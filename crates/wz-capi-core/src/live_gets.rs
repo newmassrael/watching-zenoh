@@ -157,6 +157,7 @@ mod tests {
             ReplyCallback::of_owner(
                 no_reply,
                 core::ptr::from_ref(&owner).cast_mut().cast(),
+                wz_capi_port::GetsOwner::of_place(&owner),
                 1,
                 no_end,
             )

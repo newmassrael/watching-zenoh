@@ -328,7 +328,7 @@ pub struct z_moved_querier_t {
 unsafe fn free_querier(h: *mut c_void) {
     let state = h as *mut QuerierState;
     // The querier's place is the owner its gets were asked for (`source_of`).
-    entity_engine(state).cancel_gets_of(state.cast_const().cast(), true);
+    entity_engine(state).cancel_gets_of(wz_capi_port::GetsOwner::of_place(state), true);
     // Its write filter and the listeners on it, then its key's record, before the state goes.
     (*state).entity.retract(entity_engine(state));
     crate::object_slot::retire_entity::<_, ()>(state);
@@ -611,7 +611,7 @@ pub(crate) unsafe fn source_of<'a>(
             fallback: state.encoding.as_ref(),
         },
         asked_for: crate::get::GetFor {
-            owner: at.cast(),
+            owner: Some(wz_capi_port::GetsOwner::of_place(at)),
             target_peer: None,
             filter: Some(state.entity.filter.id()),
             #[cfg(feature = "switch-doors")]

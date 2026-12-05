@@ -4907,8 +4907,9 @@ fn tables_mut<Abi: EngineCallbacks>(app: &mut App<Abi>) -> &mut CoopTables<Abi> 
     &mut app.tables
 }
 
-/// One more hold of the column that lies at `owner`, a get's or a job's owner, taken from the
-/// subscriber row that holds it; none when no row of the session holds a column there.
+/// One more hold of the column that lies at `owner`, where a get's own callback is called
+/// (`ReplyCallback::owned_context`) or a job's owner, taken from the subscriber row that holds
+/// it; none when no row of the session holds a column there.
 // Out of line: a get's first leg and a job's start find the column by this one walk.
 #[cfg(all(feature = "advanced", any(feature = "ticker", feature = "query")))]
 #[inline(never)]
@@ -15582,8 +15583,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "advanced")]
                 let shown = GetShown::new(ask.expose).holding(
                     callback
-                        .owner()
-                        .and_then(|owner| column_hold_of(&hand.state.app, owner)),
+                        .owned_context()
+                        .and_then(|at| column_hold_of(&hand.state.app, at)),
                 );
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
@@ -17872,7 +17873,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // with no lock held, or, while a call of it runs, waited for or left to the call's end, whose
     // let-go the session's walk of its tables takes.
     #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         let joins = wait && self.joins();
         let mut cursor = 0;
         while let Some((handle, retired, joined)) = self.ending_gets(|hand| {

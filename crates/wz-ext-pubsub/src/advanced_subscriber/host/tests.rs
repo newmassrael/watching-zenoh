@@ -101,7 +101,7 @@ struct GetRecord {
     #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
     legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
-    owner: Option<usize>,
+    owner: Option<wz_capi_port::GetsOwner>,
     callback: Weak<ReplyCallback>,
 }
 
@@ -672,10 +672,10 @@ impl SessionEngine for Script {
             return Err(Refusal::TableFull);
         }
         let keyexpr = ask.keyexpr;
-        let owner = callback.owner().map(|owner| owner as usize);
+        let owner = callback.owner();
         // A get a column owns holds the column until its callback is let go of, after its end, as
         // an engine holds it.
-        let callback = match self.column_at(owner) {
+        let callback = match self.column_at(callback.owned_context().map(|at| at as usize)) {
             Some(column) => {
                 let held = HeldGet {
                     callback,
@@ -796,22 +796,19 @@ impl SessionEngine for Script {
         let recorded = self.events.lock().unwrap().len();
         self.let_gos_joined.lock().unwrap().push(recorded);
     }
-    fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
         // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
-        let held_here = self
-            .walking
-            .lock()
-            .unwrap()
-            .contains(&(owner as usize, std::thread::current().id()));
+        let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
+            wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
+                && thread == std::thread::current().id()
+        });
         let wait = wait && !held_here;
         self.cancels.lock().unwrap().push(wait);
         let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
             let gets = self.gets.lock().unwrap();
-            let of_owner: Vec<&GetRecord> = gets
-                .iter()
-                .filter(|get| get.owner == Some(owner as usize))
-                .collect();
+            let of_owner: Vec<&GetRecord> =
+                gets.iter().filter(|get| get.owner == Some(owner)).collect();
             (
                 of_owner
                     .iter()
@@ -1641,12 +1638,12 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
                 .all(|(_, _, tick)| matches!(tick, Tick::Raw(_) | Tick::Owned(_))),
             "each job is a plain function over its context"
         );
-        let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
+        let owner = subscriber.rows.gets.expect("the part owns the gets");
         assert!(
-            tickers
-                .iter()
-                .all(|(_, _, tick)| tick.owner() == Some(place)),
-            "each job is owned by the subscriber's part, its column's place"
+            tickers.iter().all(
+                |(_, _, tick)| tick.owner().map(wz_capi_port::GetsOwner::of_place) == Some(owner)
+            ),
+            "each job is owned by the subscriber's part, which owns its gets"
         );
     }
     let last = script.tickers.lock().unwrap().len() - 1;
@@ -1846,8 +1843,11 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
         assert_eq!(tickers.len(), 1, "one job for the one source, started once");
         assert_eq!(tickers[0].1, 500);
         assert!(matches!(tickers[0].2, Tick::Owned(_)));
-        let place = subscriber.rows.gets.expect("the part's place") as *const core::ffi::c_void;
-        assert_eq!(tickers[0].2.owner(), Some(place));
+        let owner = subscriber.rows.gets.expect("the part owns the gets");
+        assert_eq!(
+            tickers[0].2.owner().map(wz_capi_port::GetsOwner::of_place),
+            Some(owner)
+        );
     }
     assert!(script.tick(0), "the job goes on");
     assert_eq!(script.get_count(), 1);
@@ -2870,13 +2870,14 @@ fn a_gets_callback_and_its_end_take_no_memory() {
     };
 
     let before = allocations();
-    let owner = shared.place();
-    // SAFETY: the owner is the part, which the script's column holds past the get, as the
+    let part = shared.place();
+    // SAFETY: the context is the part, which the script's column holds past the get, as the
     // engine's hold does for one `issue_get` makes.
     let callback = unsafe {
         ReplyCallback::of_owner(
             super::on_reply::<Arc<wz_capi_port::PortEngine>>,
-            owner,
+            part,
+            wz_capi_port::GetsOwner::of_place(part),
             super::Finish::History.tag(),
             super::end_get::<Arc<wz_capi_port::PortEngine>>,
         )
@@ -2972,13 +2973,14 @@ fn a_get_the_engine_refuses_ends_at_once() {
     );
 }
 
-/// Fill what `subscriber`'s machine keeps of what its engine refused, so its next walk's staging
-/// takes nothing: the walk's own hand-out empties it.
-fn fill_staging(subscriber: &EngineSubscriber) {
-    let place = subscriber.rows.gets.expect("the part's place");
+/// Fill what the machine of `script`'s one subscriber keeps of what its engine refused, so its
+/// next walk's staging takes nothing: the walk's own hand-out empties it. The machine is the
+/// subscriber's part, its column's place.
+fn fill_staging(script: &Script) {
+    let place = script.columns.lock().unwrap()[0].1.column.at();
     // SAFETY: the part stands while the subscriber does, and no walk or hand-out of its column
     // runs: this test's thread makes them all, and none is under way.
-    let shared = unsafe { &*(place as *const super::Shared<Arc<wz_capi_port::PortEngine>>) };
+    let shared = unsafe { &*place.cast::<super::Shared<Arc<wz_capi_port::PortEngine>>>() };
     // SAFETY: as above: the machine is this call's alone.
     unsafe { (*shared.state.get()).fill_kept() };
 }
@@ -3006,10 +3008,10 @@ fn timestamped_token() -> String {
 fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
-    let (subscriber, delivered, _misses) = recording(&script, options);
+    let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
     live(&sample(0, 10).record());
-    fill_staging(&subscriber);
+    fill_staging(&script);
     live(&sample(2, 12).record());
     assert_eq!(script.get_count(), 0, "the full staging sent no get");
     live(&sample(3, 13).record());
@@ -3028,7 +3030,7 @@ fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_toke
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let (subscriber, _delivered, _misses) = recording(&script, options);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
     let mut sink = script.token_callback(0);
@@ -3037,7 +3039,7 @@ fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_toke
         keyexpr: &token,
         token_id: 1,
     };
-    fill_staging(&subscriber);
+    fill_staging(&script);
     sink(put);
     assert_eq!(script.get_count(), 1, "the startup get alone");
     sink(put);
@@ -3058,7 +3060,7 @@ fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again(
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let (subscriber, _delivered, _misses) = recording(&script, options);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let token = timestamped_token();
     let mut sink = script.token_callback(0);
@@ -3068,7 +3070,7 @@ fn a_timestamped_ask_the_staging_cannot_keep_lets_its_key_go_and_is_asked_again(
         token_id: 1,
     };
     for _ in 0..=State::inline_span_records() {
-        fill_staging(&subscriber);
+        fill_staging(&script);
         sink(put);
     }
     assert_eq!(script.get_count(), 1, "no refused get went out");
@@ -3086,10 +3088,10 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
     let options = AdvancedSubscriberOptions::new()
         .with_recovery(RecoveryConfig::new())
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let (subscriber, delivered, _misses) = recording(&script, options);
+    let (_subscriber, delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let mut sink = script.token_callback(0);
-    fill_staging(&subscriber);
+    fill_staging(&script);
     sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: "demo/data/@adv/pub/zz/7/_",
@@ -3115,11 +3117,11 @@ fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     let script = Script::new(1);
     let options = jobs_per_source(AdvancedContract::Zenoh)
         .with_history(HistoryConfig::new().detect_late_publishers());
-    let (subscriber, _delivered, _misses) = recording(&script, options);
+    let (_subscriber, _delivered, _misses) = recording(&script, options);
     script.end_leg(0, 0);
     let token = format!("demo/data/@adv/pub/{}/7/_", publisher_hex());
     let mut sink = script.token_callback(0);
-    fill_staging(&subscriber);
+    fill_staging(&script);
     sink(LivelinessSample {
         kind: LivelinessSampleKind::Put,
         keyexpr: &token,

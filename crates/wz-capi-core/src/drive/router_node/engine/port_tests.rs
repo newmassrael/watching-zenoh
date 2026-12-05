@@ -2172,7 +2172,7 @@ mod shared_memory {
         let value = chunk();
         for (asker, who) in [(&engine, "the node"), (&shared.as_engine(), "a client")] {
             let place = Box::new(0_u8);
-            let owner = core::ptr::from_ref::<u8>(&*place).cast::<core::ffi::c_void>();
+            let owner = wz_capi_port::GetsOwner::of_place(&*place);
             let live = Arc::new(AtomicUsize::new(0));
             kept.lock().unwrap().clear();
             let deadline = Instant::now() + WAIT;

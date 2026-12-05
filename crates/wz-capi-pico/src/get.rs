@@ -1549,10 +1549,10 @@ pub(crate) struct GetSource<'a> {
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
-    /// Whom the get is asked for, which ends it as it goes: a querier's place, as zenoh-pico's
-    /// querier undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). Null for
-    /// a get of the session.
-    pub(crate) owner: *const c_void,
+    /// Whom the get is asked for, which ends it as it goes: a querier, as zenoh-pico's querier
+    /// undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). None for a get of
+    /// the session.
+    pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
@@ -1561,7 +1561,7 @@ pub(crate) struct GetFor {
 impl GetFor {
     /// A get of the session: no node, no filter, no set of links, no owner.
     pub(crate) const SESSION: Self = Self {
-        owner: core::ptr::null(),
+        owner: None,
         target_peer: None,
         filter: None,
         links: LinkRestriction::Any,
@@ -1717,7 +1717,10 @@ pub(crate) unsafe fn get_family(
                 wire: &wire,
                 of,
             };
-            let leg = leg.asked_for(owner);
+            let leg = match owner {
+                Some(owner) => leg.asked_for(owner),
+                None => leg,
+            };
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, token, leg),
                 None => engine.get(ask, token, leg),
