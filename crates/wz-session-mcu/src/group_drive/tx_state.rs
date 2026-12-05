@@ -33,7 +33,7 @@ use wz_session_core::runtime_cell::{CountCell, FlagCell};
     feature = "liveliness-token"
 ))]
 use wz_session_core::send_place::{conduit_of, PlaceMessage};
-use wz_session_core::send_place::{PlaceOffer, PlaceWire, SendCell, SendPlace, Waited};
+use wz_session_core::send_place::{OwnBatch, PlaceOffer, PlaceWire, SendCell, SendPlace, Waited};
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::{StatDrop, TransportStats};
@@ -76,7 +76,7 @@ pub trait GroupTxPace {
 /// driver it sends through.
 pub struct GroupTxCore<R: SessionRuntime, D> {
     /// The group's send place, one sender inside at a time.
-    place: SendCell<R::Word, GroupBatch>,
+    place: SendCell<R::Word, OwnBatch<GroupBatch>>,
     pub(super) driver: D,
     /// The group's own parameters, as its JOIN states them. A message's framing reads nothing of
     /// the batch, which the transport's datagram may cut (`Self::new`'s `framing`).
@@ -237,7 +237,11 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         limits: &SessionLimits,
     ) -> Self {
         let holds = holds && cfg!(feature = "multicast-send-hold");
-        let place = SendPlace::new(batch, GroupTxLimits::of_group(framing), holds);
+        let place = SendPlace::new(
+            OwnBatch::new(batch),
+            GroupTxLimits::of_group(framing),
+            holds,
+        );
         Self {
             place: SendCell::new(place),
             driver,
@@ -254,7 +258,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// whether the place keeps a refused datagram.
     pub(super) fn with_place<U>(
         &self,
-        f: impl FnOnce(&mut SendPlace<GroupBatch>, &TxWire<'_, R, D>) -> U,
+        f: impl FnOnce(&mut SendPlace<OwnBatch<GroupBatch>>, &TxWire<'_, R, D>) -> U,
     ) -> Option<U> {
         let wire = TxWire {
             wire: &self.driver,
@@ -371,7 +375,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// it does not encode.
     fn encode_join<'b>(
         &self,
-        place: &SendPlace<GroupBatch>,
+        place: &SendPlace<OwnBatch<GroupBatch>>,
         beacon: &'b mut [u8; JOIN_WRITTEN_MAX_BYTES],
     ) -> Option<&'b [u8]> {
         let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
