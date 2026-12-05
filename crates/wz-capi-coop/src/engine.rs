@@ -1381,27 +1381,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 
 /// The plain tables of a session's state, lent by an open's one lender
-/// (`SessionRows::lent_from`): the ring of the advanced publishers' caches; the region holds the
-/// rest (`StatePlaces::tables`). None where the tables take their memory on use, whose open lends
-/// nothing.
+/// (`SessionRows::lent_from`): the ring of the advanced publishers' caches and the rows of the
+/// application's half; the region holds the rest (`StatePlaces::tables`). None where the tables
+/// take their memory on use, whose open lends nothing.
 #[cfg(not(wz_on_use))]
 struct StateTables {
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
+    /// The first byte of the application's half's rows, of the bytes its callback set's
+    /// description lays out (`registry::placed::app_row_bytes`): read only after the lender's
+    /// finish answers no refusal (`TableLender::span_of`).
+    app_rows: core::ptr::NonNull<u8>,
 }
 
 #[cfg(not(wz_on_use))]
 impl SessionRows {
-    /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
-    /// at most `longest` bytes. A count past the address space is a table the lender refuses.
-    fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
-        // A build that asks and answers no query from the arena and caches no sample lends the
-        // state no plain table: its lender is asked nothing.
-        #[cfg(not(all(feature = "advanced-cache", not(wz_on_use))))]
-        let _ = lend;
+    /// The session's plain tables and the `app_rows` bytes of the application's half's rows,
+    /// lent by `lend`, each key at most `longest` bytes. A count past the address space is a table
+    /// the lender refuses.
+    fn lent_from(&self, lend: &mut TableLender<'_>, app_rows: usize) -> StateTables {
         StateTables {
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
+            app_rows: lend.span_of(app_rows),
         }
     }
 }
@@ -1505,7 +1507,8 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
-    } = plan.session().lent_from(&mut lend);
+        app_rows,
+    } = plan.session().lent_from(&mut lend, app_row_bytes::<Abi>());
     #[cfg(not(wz_on_use))]
     let PlaceTables {
         handle,
@@ -1516,13 +1519,11 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
-    // by what this hands back and then by the session's state; the arena's memory, which lends the
-    // application's half its rows where the build fixes the session's shape, stands as long.
+    // by what this hands back and then by the session's state; the application's half's rows are
+    // the arena's span lent above, the lender's finish having answered no refusal, which stands
+    // as long.
     #[cfg(not(wz_on_use))]
-    let keys = unsafe {
-        StateLayout::place(state.as_ptr(), resolve_limits(config), arena.arena_mut())
-            .map_err(ArenaRefused::Lend)?
-    };
+    let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config), app_rows) };
     // SAFETY: as above.
     #[cfg(wz_on_use)]
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config)) };

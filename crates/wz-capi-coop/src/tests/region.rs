@@ -107,10 +107,15 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     let (Taken { state, engine }, tail) =
         crate::image::take_with_arena::<Region, ()>(bytes, &OPENED).expect("the host has it");
     let mut arena = SessionArena::over(tail);
+    let rows = arena
+        .arena_mut()
+        .lend_span(Some(crate::engine::app_row_bytes::<
+            wz_capi_port::PortCallbacks,
+        >()))
+        .expect("the arena holds the half's rows");
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches; no key or table of the
     // region outlives the block, which the arena holds until it is dropped below.
-    let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), arena.arena_mut()) }
-        .expect("the arena holds the half's rows");
+    let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), rows) };
     assert_eq!(
         OPENED.counts(),
         (1, 0),

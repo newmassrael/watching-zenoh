@@ -99,15 +99,16 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// # Safety
     /// `at` points at a `RegistryRegion` of all zero bytes, which nothing else reaches and which
     /// neither moves nor is given back while the half stands; `keys` is the region's key arena's
-    /// space, which outlives the half. `rows` are [`app_row_bytes`] of zero bytes on
-    /// [`ARENA_ALIGN`](wz_session_core::bounded::ARENA_ALIGN), of the provenance of the memory they
-    /// lie in, reached by nothing but the half and neither moved nor given back while it stands.
+    /// space, which outlives the half. `rows` are [`app_row_bytes`] bytes on
+    /// [`ARENA_ALIGN`](wz_session_core::bounded::ARENA_ALIGN), zero or not (a column writes each
+    /// row before it reads it), of the provenance of the memory they lie in, reached by nothing but
+    /// the half and neither moved nor given back while it stands.
     pub(crate) unsafe fn open(at: NonNull<Self>, keys: KeySpace, rows: NonNull<u8>) {
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null.
         let half = unsafe { addr_of_mut!((*at.as_ptr()).app).cast::<u8>() };
         // SAFETY: the caller's contract: the half is empty at its zero bytes, each write is folded
         // from its description, a column's span or a set's handle of it, and the rows are the
-        // bytes the fold takes, zero, aligned, apart from the half and reached by nothing but its
+        // bytes the fold takes, aligned, apart from the half and reached by nothing but its
         // sets, the half's place made of the region's pointer and of no reference.
         unsafe {
             write_laid_out(NonNull::new_unchecked(half), Self::APP_LAID, rows);
@@ -230,10 +231,14 @@ mod tests {
         /// Called once, before anything reaches the region; a half bound over it is dropped
         /// before the region.
         unsafe fn place(&mut self, limits: &SessionLimits) -> KeySpace {
+            let rows = self
+                .rows
+                .arena_mut()
+                .lend_span(Some(app_row_bytes::<Abi>()))
+                .expect("the arena holds the half's rows");
             // SAFETY: the caller's contract; the region is zeroed and this test's alone, and it
-            // and the arena stand until the region is dropped.
-            unsafe { StateRegion::place(self.region, limits, self.rows.arena_mut()) }
-                .expect("the arena holds the half's rows")
+            // and the arena's span stand until the region is dropped.
+            unsafe { StateRegion::place(self.region, limits, rows) }
         }
     }
 
