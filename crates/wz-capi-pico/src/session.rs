@@ -5269,6 +5269,9 @@ unsafe fn open_on_coop(
                 compression: None,
                 // zenoh-pico authenticates no peer.
                 usrpwd: None,
+                pubkey: None,
+                // zenoh-pico holds one link to a peer and runs no multilink extension.
+                max_links: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

@@ -22,7 +22,7 @@
 use std::cell::OnceCell;
 use std::sync::Weak;
 use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_locks::RouterLocks;
+use wz_router_core::router_engine::RouterEngine;
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::*;
@@ -31,14 +31,14 @@ use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// One face of a client leg's route: what the router holds of it that is fixed while it is up.
 #[derive(Clone)]
-pub(super) struct HeldFace<F: FaceIo, L: RouterLocks> {
+pub(super) struct HeldFace<F: FaceIo, L: RouterEngine> {
     pub(super) id: FaceId,
     pub(super) tier: Region,
     peer_zid: Option<Zid>,
     runtime: Arc<FaceRuntime<F, L>>,
 }
 
-impl<F: FaceIo, L: RouterLocks> HeldFace<F, L> {
+impl<F: FaceIo, L: RouterEngine> HeldFace<F, L> {
     /// Face `id` as `state` holds it in the version a route is computed from.
     pub(super) fn of(id: FaceId, state: &RouterFaceState<F, L>) -> Self {
         Self {
@@ -229,11 +229,11 @@ impl<'a> SharedCarrier<'a> {
 /// while the leg is kept.
 ///
 /// Only the face's own thread routes its Puts, so the lock is not contended.
-pub(super) struct AliasRoutes<F: FaceIo, L: RouterLocks> {
+pub(super) struct AliasRoutes<F: FaceIo, L: RouterEngine> {
     legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<F, L>>>>,
 }
 
-impl<F: FaceIo, L: RouterLocks> Default for AliasRoutes<F, L> {
+impl<F: FaceIo, L: RouterEngine> Default for AliasRoutes<F, L> {
     fn default() -> Self {
         Self {
             legs: L::mutex(hashbrown::HashMap::default()),
@@ -242,13 +242,13 @@ impl<F: FaceIo, L: RouterLocks> Default for AliasRoutes<F, L> {
 }
 
 /// The leg of one client region kept for an alias ([`AliasRoutes`]).
-struct AliasLeg<F: FaceIo, L: RouterLocks> {
+struct AliasLeg<F: FaceIo, L: RouterEngine> {
     region: Region,
     memo: Weak<HeldClientRoutes<F, L>>,
     route: Arc<[HeldFace<F, L>]>,
 }
 
-impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
+impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
     /// The leg of `region` kept for the alias `id`, when it was read from `memo`.
     pub(super) fn get(
         &self,
@@ -292,17 +292,17 @@ impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
 
 /// The egress interceptors' view of a face reached through a held route: its fixed facts, and the
 /// key of the message read off the message itself, which a held route only sends as a literal.
-pub(super) struct HeldFaceContext<'a, F: FaceIo, L: RouterLocks> {
+pub(super) struct HeldFaceContext<'a, F: FaceIo, L: RouterEngine> {
     face: SendFace<'a, F, L>,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks> HeldFaceContext<'a, F, L> {
+impl<'a, F: FaceIo, L: RouterEngine> HeldFaceContext<'a, F, L> {
     pub(super) fn new(face: SendFace<'a, F, L>) -> Self {
         Self { face }
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> InterceptorContext for HeldFaceContext<'_, F, L> {
+impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L> {
     fn subject(&self) -> Option<Zid> {
         self.face.peer_zid
     }

@@ -90,6 +90,8 @@ fn config() -> CoopConfig {
         transport_mode: None,
         compression: None,
         usrpwd: None,
+        pubkey: None,
+        max_links: None,
     }
 }
 
