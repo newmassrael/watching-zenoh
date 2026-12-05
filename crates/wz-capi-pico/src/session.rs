@@ -54,6 +54,7 @@ use crate::config::{
 };
 use crate::config_policy::PolicyStatements;
 use crate::ffi::guarded;
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::prelude::*;
 // The read-task doors' refusals, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
@@ -5738,13 +5739,16 @@ pub struct zp_send_join_options_t {
     pub __dummy: u8,
 }
 
+/// The defaults [`zp_read_options_default`] writes: not a single read.
+#[cfg(not(feature = "multi-thread"))]
+static READ_DEFAULTS: Defaults = Defaults::of::<zp_read_options_t>(&[]);
+
 /// pico `zp_read_options_default`: `single_read = false`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t) {
-    if !options.is_null() {
-        (*options).single_read = false;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &READ_DEFAULTS) };
 }
 
 /// pico `zp_read`: read and process what the session's link holds (one message with
@@ -5773,15 +5777,18 @@ pub unsafe extern "C" fn zp_read(
     })
 }
 
+/// The defaults [`zp_send_keep_alive_options_default`] writes.
+#[cfg(not(feature = "multi-thread"))]
+static SEND_KEEP_ALIVE_DEFAULTS: Defaults = Defaults::of::<zp_send_keep_alive_options_t>(&[]);
+
 /// pico `zp_send_keep_alive_options_default`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     options: *mut zp_send_keep_alive_options_t,
 ) {
-    if !options.is_null() {
-        (*options).__dummy = 0;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
 /// pico `zp_send_keep_alive`: send a KeepAlive now. An engine that keeps its lease on its own
@@ -5800,13 +5807,16 @@ pub unsafe extern "C" fn zp_send_keep_alive(
     )
 }
 
+/// The defaults [`zp_send_join_options_default`] writes.
+#[cfg(not(feature = "multi-thread"))]
+static SEND_JOIN_DEFAULTS: Defaults = Defaults::of::<zp_send_join_options_t>(&[]);
+
 /// pico `zp_send_join_options_default`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join_options_t) {
-    if !options.is_null() {
-        (*options).__dummy = 0;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &SEND_JOIN_DEFAULTS) };
 }
 
 /// pico `zp_send_join`: send a Join now. Upstream sends one only on a multicast or
@@ -6315,24 +6325,29 @@ const _: () = assert!(
         }
 );
 
+/// The defaults [`z_subscriber_options_default`] writes: with `local-subscriber` an
+/// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
+static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(&[
+    #[cfg(feature = "local-subscriber")]
+    crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
+]);
+
 /// Fill default subscriber options (pico `z_subscriber_options_default`).
 ///
 /// # Safety
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber_options_t) {
-    if !options.is_null() {
-        // `options->allowed_origin = z_locality_default();` with the switch on.
-        #[cfg(feature = "local-subscriber")]
-        {
-            (*options).allowed_origin = crate::locality::Z_LOCALITY_ANY;
-        }
-        #[cfg(not(feature = "local-subscriber"))]
-        {
-            (*options).__dummy = 0;
-        }
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
 }
+
+/// The defaults [`z_open_options_default`] writes: with `multi-thread` the read task started and
+/// the lease task not, no task attributes, and no admin space.
+static OPEN_DEFAULTS: Defaults = Defaults::of::<z_open_options_t>(&[
+    #[cfg(feature = "multi-thread")]
+    crate::option_defaults::preset!(z_open_options_t, auto_start_read_task: bool = true),
+]);
 
 /// Fill default open options (pico `z_open_options_default`): the read task
 /// starts and the lease task does not (`vendor/zenoh-pico/src/api/api.c` @
@@ -6344,24 +6359,12 @@ pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) {
-    if !options.is_null() {
-        *options = z_open_options_t {
-            #[cfg(feature = "multi-thread")]
-            auto_start_read_task: true,
-            #[cfg(feature = "multi-thread")]
-            auto_start_lease_task: false,
-            #[cfg(feature = "multi-thread")]
-            executor_task_attributes: core::ptr::null_mut(),
-            // `options->auto_start_admin_space = false;` in pico's default.
-            #[cfg(feature = "admin-space")]
-            auto_start_admin_space: false,
-            // pico's single-threaded default writes nothing to `__dummy`; zero is what a
-            // whole-struct write here can say about it.
-            #[cfg(not(any(feature = "multi-thread", feature = "admin-space")))]
-            __dummy: 0,
-        };
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &OPEN_DEFAULTS) };
 }
+
+/// The defaults [`z_close_options_default`] writes.
+static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
 
 /// Fill default close options (pico `z_close_options_default`).
 ///
@@ -6369,10 +6372,13 @@ pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) 
 /// `options` must be null or valid and writable.
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t) {
-    if !options.is_null() {
-        (*options).__dummy = 0;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &CLOSE_DEFAULTS) };
 }
+
+/// The defaults [`zp_task_read_options_default`] writes: no task attributes.
+#[cfg(feature = "multi-thread")]
+static TASK_READ_DEFAULTS: Defaults = Defaults::of::<zp_task_read_options_t>(&[]);
 
 /// Fill default read-task options (pico `zp_task_read_options_default`).
 ///
@@ -6381,10 +6387,13 @@ pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read_options_t) {
-    if !options.is_null() {
-        (*options).task_attributes = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &TASK_READ_DEFAULTS) };
 }
+
+/// The defaults [`zp_task_lease_options_default`] writes: no task attributes.
+#[cfg(feature = "multi-thread")]
+static TASK_LEASE_DEFAULTS: Defaults = Defaults::of::<zp_task_lease_options_t>(&[]);
 
 /// Fill default lease-task options (pico `zp_task_lease_options_default`).
 ///
@@ -6393,8 +6402,79 @@ pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read
 #[cfg(feature = "multi-thread")]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lease_options_t) {
-    if !options.is_null() {
-        (*options).task_attributes = core::ptr::null_mut();
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &TASK_LEASE_DEFAULTS) };
+}
+
+#[cfg(test)]
+mod option_default_tests {
+    use super::*;
+    use crate::option_defaults::defaulted;
+    use crate::option_fields::bytes_of;
+
+    /// Each session door's default is written by its own row through the one writer, as pico's
+    /// defaults by name: the origin a subscriber hears from, the read task started and the lease
+    /// task not, and every other field zero. Turned red by a default door that writes its struct
+    /// itself or by another door's row, or a default laid at another field's offset.
+    #[test]
+    fn each_session_default_is_written_by_its_row() {
+        let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
+        // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
+        // struct given pico's defaults by name.
+        unsafe {
+            #[allow(unused_mut)]
+            let mut want: z_subscriber_options_t = core::mem::zeroed();
+            #[cfg(feature = "local-subscriber")]
+            {
+                want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+            }
+            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+                z_subscriber_options_default(at.cast());
+            });
+            assert_eq!(
+                subscriber,
+                bytes_of(&want),
+                "a subscriber hears from anywhere"
+            );
+
+            #[allow(unused_mut)]
+            let mut want: z_open_options_t = core::mem::zeroed();
+            #[cfg(feature = "multi-thread")]
+            {
+                want.auto_start_read_task = true;
+            }
+            let open = defaulted(&OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
+            assert_eq!(
+                open,
+                bytes_of(&want),
+                "the read task started, the lease task not"
+            );
+
+            assert!(zero(defaulted(&CLOSE_DEFAULTS, |at| {
+                z_close_options_default(at.cast());
+            })));
+            #[cfg(not(feature = "multi-thread"))]
+            {
+                assert!(zero(defaulted(&READ_DEFAULTS, |at| {
+                    zp_read_options_default(at.cast());
+                })));
+                assert!(zero(defaulted(&SEND_KEEP_ALIVE_DEFAULTS, |at| {
+                    zp_send_keep_alive_options_default(at.cast());
+                })));
+                assert!(zero(defaulted(&SEND_JOIN_DEFAULTS, |at| {
+                    zp_send_join_options_default(at.cast());
+                })));
+            }
+            #[cfg(feature = "multi-thread")]
+            {
+                assert!(zero(defaulted(&TASK_READ_DEFAULTS, |at| {
+                    zp_task_read_options_default(at.cast());
+                })));
+                assert!(zero(defaulted(&TASK_LEASE_DEFAULTS, |at| {
+                    zp_task_lease_options_default(at.cast());
+                })));
+            }
+        }
     }
 }
 
