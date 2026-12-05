@@ -11,12 +11,14 @@
 # The numbers are a function of the candidate's tree, as the ledger round's is (scripts/file-round.sh):
 # the integrator can run this again on a rebased candidate and get the numbers right for the new base.
 #
-# A candidate with no pending record changes nothing and needs no tool. One with a record needs the
-# pinned zig, which bx installs and places this action by (`[tools.zig]` in bx.toml, its directory
-# put first on PATH here), readelf, and the pinned kconfiglib, which this script provisions as the
-# lanes do. The baseline gate is armed (WZ_C0_REQUIRE), so an absent tool is a refusal: nothing is
-# written and the queue returns the item. Everything the tools write (the kconfiglib venv, zig's
-# caches) goes to a scratch directory removed at exit, never to the checkout or the home directory.
+# A candidate with no pending record changes nothing and runs no tool: the filer is asked first,
+# with the system's python3. One with a record needs the pinned zig and the pinned kconfiglib, both
+# tools of bx.toml (`[tools.zig]`, `[tools.kconfiglib]`) that bx places this action by and
+# `bx-provision` installs, and readelf. Nothing is installed here and no network is reached: an
+# absent tool refuses, and the baseline gate is armed (WZ_C0_REQUIRE), so the queue returns the item
+# with nothing written. The filer runs with the kconfiglib environment's interpreter, so the gate
+# it starts imports kconfiglib from there. zig's caches go to a scratch directory removed at exit,
+# never to the checkout or the home directory.
 #
 # Usage: bash scripts/abi-file.sh
 #
@@ -31,33 +33,36 @@ if [[ $# -ne 0 ]]; then
     exit 2
 fi
 
-shopt -s nullglob
-records=(docs/abi/pending/*.toml)
-shopt -u nullglob
-if [[ ${#records[@]} -eq 0 ]]; then
+pending="$(python3 -I -B scripts/lib/abi_register.py --pending)"
+if [[ -z "$pending" ]]; then
     echo "abi-file: no pending record; nothing to file"
     exit 0
 fi
+echo "abi-file: pending record(s): ${pending//$'\n'/ }"
 
-# The pin is the gate's own constant, the one place it is written; bx reads the same line.
+# Each pin is read from the one place it is written, the line bx reads too.
 zig_version="$(sed -n 's/^ZIG_VERSION = "\([0-9.]*\)"$/\1/p' scripts/lib/capi_abi_baseline_gate.py)"
-if [[ -z "$zig_version" ]]; then
-    echo "abi-file: no ZIG_VERSION in scripts/lib/capi_abi_baseline_gate.py" >&2
+kconfig_version="$(sed -n 's/^kconfiglib==\([0-9.]*\).*$/\1/p' scripts/requirements-kconfig.txt)"
+if [[ -z "$zig_version" || -z "$kconfig_version" ]]; then
+    echo "abi-file: no pin of zig or kconfiglib could be read; nothing is filed" >&2
     exit 2
 fi
-PATH="$HOME/.local/share/zig/$zig_version:$PATH"
+zig_dir="$HOME/.local/share/zig/$zig_version"
+kconfig_python="$HOME/.local/share/kconfiglib/$kconfig_version/bin/python"
+if [[ ! -x "$zig_dir/zig" || ! -x "$kconfig_python" ]]; then
+    echo "abi-file: this machine lacks the pinned zig $zig_version or kconfiglib $kconfig_version" >&2
+    echo "          (bx.toml [tools.zig], [tools.kconfiglib]; bx-provision installs them)." >&2
+    echo "          Nothing is filed." >&2
+    exit 2
+fi
+PATH="$zig_dir:$PATH"
 export PATH
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/wz-abi-file.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
+mkdir -p "$scratch/artifacts"
 export WZ_ARTIFACT_ROOT="$scratch/artifacts"
 export ZIG_GLOBAL_CACHE_DIR="$scratch/zig-cache"
 export ZIG_LOCAL_CACHE_DIR="$scratch/zig-cache"
-export PIP_NO_CACHE_DIR=1
-if ! bash scripts/provision-kconfiglib.sh; then
-    echo "abi-file: the pinned kconfiglib could not be provisioned; nothing is filed" >&2
-    exit 2
-fi
-
 export WZ_C0_REQUIRE=1
-python3 -I -B scripts/lib/abi_register.py file
+"$kconfig_python" -I -B scripts/lib/abi_register.py file

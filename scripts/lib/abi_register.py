@@ -14,6 +14,8 @@ into the register; every file that states a number is generated from the registe
                                  number it: what a verification tree runs before its lanes
     abi_register.py file         file the pending records as a landing does (section Filing):
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
+    abi_register.py --pending    print the names of the checkout's pending records, one a line:
+                                 scripts/abi-file.sh asks it before it needs any tool
     abi_register.py --check [S]  the register, the pending records, the generated files, the
                                  catalog and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
@@ -1036,6 +1038,10 @@ def main(argv: list[str]) -> int:
             print(f"abi_register: REFUSED {err}", file=sys.stderr)
             return 1
         print(f"abi_register: wrote {', '.join(written)}" if written else "abi_register: nothing to write")
+        return 0
+    if argv == ["--pending"]:
+        for name in pending_fs(ROOT):
+            print(name)
         return 0
     if argv == ["file"]:
         try:
