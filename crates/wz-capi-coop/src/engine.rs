@@ -685,6 +685,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
+    /// The public-key authentication of the session's links (zenoh's `transport/auth/pubkey`),
+    /// `None` for none: each link the session dials presents the session's RSA identity and each
+    /// it takes asks its peer's, and a peer whose key the session's set does not admit is refused.
+    /// The open takes it into the session's transport, so the config the engine keeps holds
+    /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
+    /// value.
+    pub pubkey: Option<SessionPubKey>,
 }
 
 impl CoopConfig {
@@ -721,6 +728,7 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -753,6 +761,7 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            pubkey,
         };
         (config, endpoints, listen)
     }
@@ -945,6 +954,18 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 #[cfg(not(feature = "auth-usrpwd"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionUsrPwd {}
+
+/// What [`CoopConfig::pubkey`] holds: the RSA identity the session's links present and ask, and
+/// the peer keys they admit (`auth-pubkey`).
+#[cfg(feature = "auth-pubkey")]
+pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
+
+/// What [`CoopConfig::pubkey`] holds in a build without `auth-pubkey`: the session's links run no
+/// public-key authentication, so the type has no value and the field is `None`, as
+/// [`SessionUsrPwd`] is without user-password authentication, and takes no room.
+#[cfg(not(feature = "auth-pubkey"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPubKey {}
 
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
@@ -10143,13 +10164,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
-        // config the engine keeps holds no password.
+        // config the engine keeps holds no password and no private key.
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
-        let (config, usrpwd) = {
-            let mut config = config;
-            let usrpwd = config.usrpwd.take();
-            (config, usrpwd)
-        };
+        let usrpwd = config.usrpwd.take();
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = config.pubkey.take();
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -10572,6 +10593,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).offer).write(offer);
             #[cfg(feature = "auth-usrpwd")]
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
+            #[cfg(feature = "auth-pubkey")]
+            addr_of_mut!((*transport).pubkey).write(pubkey);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10694,6 +10717,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     offer: _,
                                 #[cfg(feature = "auth-usrpwd")]
                                     usrpwd: _,
+                                #[cfg(feature = "auth-pubkey")]
+                                    pubkey: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]

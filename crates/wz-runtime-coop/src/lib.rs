@@ -160,7 +160,7 @@ pub mod session_drive;
 
 // The user-password authentication a session's links run in their handshake, built for each link
 // by its side. Documented in its own `//!`.
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 pub mod auth;
 
 // An endpoint's text read into the locator a link opens towards, for every engine over this

@@ -137,6 +137,41 @@ pub(super) fn listener(sim: &Sim, offers: CoopConfig) -> (HandedSession, String)
     (sim.hand(engine), endpoint)
 }
 
+/// The open of a client of `config` that must reach a listener of `at_listener`, and whether the
+/// listener then holds the client's face: what a refused handshake leaves at both ends.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    any(feature = "auth-usrpwd", feature = "auth-pubkey")
+))]
+pub(super) fn dial_one_that_must_reach(
+    seed: u64,
+    at_listener: CoopConfig,
+    config: CoopConfig,
+) -> (bool, usize) {
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = listener(&sim, at_listener);
+    let config = CoopConfig {
+        endpoints: vec![endpoint],
+        zid: super::config_zid(0xc1),
+        persistence: crate::OpenPersistence {
+            connect_required: true,
+            ..crate::OpenPersistence::default()
+        },
+        ..config
+    };
+    let policy = crate::engine::resolve_policy(&config);
+    let opened = sim
+        .open_ip_keyed(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .is_ok();
+    (opened, listener.faces_up())
+}
+
 /// A client on another host of the world offering what `offers` does, dialling `endpoint`,
 /// handed to the world once its face is up at `listener`.
 #[cfg(all(feature = "listen", feature = "connectivity"))]

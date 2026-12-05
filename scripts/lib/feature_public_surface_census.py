@@ -513,11 +513,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the stream they write; `auth-usrpwd` gates `SessionUsrPwd`, the user-password "
         "authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name "
         "without it), which the crate's own `tests::user_password` runs between two sessions of "
+        "the simulated world; `auth-pubkey` gates `SessionPubKey`, the public-key "
+        "authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name "
+        "without it), which the crate's own `tests::rsa_identity` runs between two sessions of "
         "the simulated world",
         frozenset(
             {
                 "advanced-cache",
                 "app-transport",
+                "auth-pubkey",
                 "auth-usrpwd",
                 "gossip",
                 "group",
@@ -1189,11 +1193,14 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `auth-usrpwd` joins: the user-password authentication of a session's links
         # (`pub mod auth`: `UsrPwdAuth`, and `TransportState::usrpwd`), selected by
         # `wz-capi-coop`'s feature of the same name, which is where a consumer reaches it; a
-        # crate-root module, the shape `raweth`'s site has.
+        # crate-root module, the shape `raweth`'s site has. `auth-pubkey` joins the same way: the
+        # public-key authentication (`auth::PubKeyAuth`, `TransportState::pubkey`), the module
+        # now gated on either method.
         frozenset(
             {
                 "alloc",
                 "app-link",
+                "auth-pubkey",
                 "auth-usrpwd",
                 "group",
                 "held-sessions",
@@ -1920,12 +1927,13 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
     # `pub mod faces`; the rest are methods. `link-loss-count` joins the same way: both of its
     # sites are behind an `any(..)` with `resource-snapshot`, which the second clause reads.
-    # `auth-usrpwd` joins with its OFF_AXIS row: its site is the crate-root `pub mod auth`, gated
-    # by the feature alone, which the derivation probes.
+    # `auth-usrpwd` and `auth-pubkey` join with their OFF_AXIS row: their site is the crate-root
+    # `pub mod auth`, gated on either, which the second clause reads.
     "wz-runtime-coop": frozenset(
         {
             "alloc",
             "app-link",
+            "auth-pubkey",
             "auth-usrpwd",
             "group",
             "held-sessions",

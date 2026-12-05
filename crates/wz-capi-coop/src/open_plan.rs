@@ -10,7 +10,7 @@
 //! what it carries and how a plan's values become its config. Where the engine runs a value of
 //! the plan otherwise than zenoh's runtime does, the field that takes it says so.
 
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
 use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -45,11 +45,13 @@ impl EngineBuild for CoopBuild {
         // The dictionary the plan reads and the credential it states become the session's
         // authentication (`PlannedOpen::of`).
         auth_usrpwd: cfg!(feature = "auth-usrpwd"),
+        // The RSA identity the plan reads becomes the session's public-key authentication
+        // (`PlannedOpen::of`).
+        auth_pubkey: cfg!(feature = "auth-pubkey"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
         tls: false,
-        auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
     };
@@ -197,6 +199,12 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-usrpwd"))]
             usrpwd: None,
+            // The identity the document's `transport/auth/pubkey` names.
+            #[cfg(feature = "auth-pubkey")]
+            pubkey: plan.auth.as_ref().and_then(pubkey_of),
+            // A plan read for a build without it that stated one of its keys was refused by the key.
+            #[cfg(not(feature = "auth-pubkey"))]
+            pubkey: None,
         };
         Ok(Self {
             config,
@@ -222,6 +230,27 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
         );
     }
     (auth.asks() || auth.presents()).then_some(auth)
+}
+
+/// The public-key authentication `statement` asks the session's links to run: the identity it
+/// names, presented on the links the session dials and asked of the peers of those it takes, and
+/// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
+/// every initiator and admits every responder; `None` for a statement of no identity.
+#[cfg(feature = "auth-pubkey")]
+fn pubkey_of(statement: &AuthStatement) -> Option<crate::SessionPubKey> {
+    use wz_auth::pubkey::rsa::pkcs1::DecodeRsaPrivateKey;
+    use wz_auth::pubkey::rsa::RsaPrivateKey;
+    use wz_auth::pubkey::PubKeyLookup;
+
+    let identity = statement.identity()?;
+    // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
+    // pin the two verdicts equal).
+    let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
+        .expect("an identity the reader held is a key rsa decodes");
+    Some(crate::SessionPubKey::new(
+        key,
+        PubKeyLookup::gated(Vec::new()),
+    ))
 }
 
 /// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first
@@ -473,6 +502,55 @@ mod tests {
             plan(
                 r#"{ mode: "client",
                      transport: { auth: { usrpwd: { user: "alice", password: "secret" } } } }"#,
+                Some("client"),
+                ROUTER,
+            )
+            .err(),
+            Some(OpenRefusal::Security)
+        );
+    }
+
+    /// A document that names an RSA identity has the session's links present it and ask the
+    /// peer's, admitting no peer key, as upstream reads none from its document; one that names
+    /// none runs no public-key authentication. Turned red by a factory that leaves the document's
+    /// identity out, or that admits every initiator.
+    #[cfg(feature = "auth-pubkey")]
+    #[test]
+    fn the_documents_pubkey_identity_is_the_sessions() {
+        use wz_auth::pubkey::generate_keypair;
+        use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+        use wz_auth::pubkey::rsa::RsaPublicKey;
+
+        let pubkey = |document: &str| opened(document, Some("client"), ROUTER).config.pubkey;
+        assert!(pubkey(r#"{ mode: "client" }"#).is_none());
+        let private = generate_keypair(512).expect("a 512-bit test key");
+        let public = RsaPublicKey::from(&private)
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("public PEM");
+        let private = private
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("private PEM")
+            .to_string();
+        let stated = pubkey(&format!(
+            "{{ mode: \"client\", transport: {{ auth: {{ pubkey: {{ public_key_pem: {public:?}, \
+             private_key_pem: {private:?} }} }} }} }}"
+        ))
+        .expect("a stated identity is the session's authentication");
+        assert!(!stated.lookup().is_disabled(), "the set gates");
+        assert!(stated.lookup().is_empty(), "and admits no peer key");
+    }
+
+    /// A build without `auth-pubkey` refuses a document that names an RSA identity, by the key,
+    /// rather than dial without presenting it. Turned red by a build that carries the method in its
+    /// statement of what it carries without carrying it.
+    #[cfg(not(feature = "auth-pubkey"))]
+    #[test]
+    fn a_build_without_pubkey_refuses_a_document_that_names_an_identity() {
+        assert_eq!(
+            plan(
+                r#"{ mode: "client",
+                     transport: { auth: { pubkey: { public_key_file: "/nonexistent/pub.pem",
+                                                    private_key_file: "/nonexistent/pri.pem" } } } }"#,
                 Some("client"),
                 ROUTER,
             )
