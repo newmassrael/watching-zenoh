@@ -17,7 +17,9 @@
 //! per priority (`zenoh-ms`), each priority above it has a unidirectional stream of its own, opened
 //! in priority order so the peer reads a stream's priority off its index. A read takes each frame
 //! whole, behind its length, from one stream before another's, so the link reads every stream as
-//! one.
+//! one. A connection that agreed on the datagram companion (`zenoh-mr`, `zenoh-ms-mr`) carries the
+//! link's best-effort batches on its datagrams, one batch to each with no length before it, and a
+//! read gives each such datagram as a frame behind the length it came without.
 //!
 //! Every call into a connection or a listener drives its endpoint first: the datagrams the socket
 //! holds are handed to quinn-proto, the timers that came due are run, and what the connections
@@ -43,6 +45,13 @@ use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket};
 use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
+
+/// The longest best-effort batch a connection that agreed on the datagram companion puts on a
+/// datagram, as upstream's companion link sizes its batches
+/// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+/// `const MIXED_RELIABILITY_MTU: BatchSize = 1_150;`): fixed rather than read off the path, so both
+/// ends batch alike whatever each one's path discovery found.
+pub const MIXED_RELIABILITY_MTU: usize = 1_150;
 
 /// How many priorities have a unidirectional stream of their own on a connection that carries a
 /// stream per priority: every priority but `Control`, which the bidirectional stream carries.

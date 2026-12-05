@@ -139,6 +139,36 @@ pub trait StreamSocket: Sized {
         self.write(bytes)
     }
 
+    /// The longest best-effort frame the connection carries apart from its streams, each on a
+    /// datagram of its own with no length before it ([`Self::send_apart`]), `None` for one that
+    /// carries every frame on its streams: a QUIC connection whose handshake agreed on the
+    /// datagram companion (`zenoh-mr`, `zenoh-ms-mr`) answers the size both ends batch to. The
+    /// link then sizes, writes and keeps alive its best-effort frames by it. Fixed once the
+    /// connection is made. The provided form carries none.
+    #[cfg(feature = "quic")]
+    fn apart_mtu(&self) -> Option<usize> {
+        None
+    }
+
+    /// Send `frame`, a best-effort batch whole, on a datagram of its own: `true` once the
+    /// connection took it, `false` for one it cannot carry (longer than the path takes now),
+    /// which is lost as a best-effort frame may be. A failure ends the link, as upstream ends the
+    /// pair on its companion's failed write. Asked only of a connection that carries frames apart
+    /// ([`Self::apart_mtu`]); the provided form takes none.
+    #[cfg(feature = "quic")]
+    fn send_apart(&self, frame: &[u8]) -> Result<bool, Self::Error> {
+        let _ = frame;
+        Ok(false)
+    }
+
+    /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
+    /// `None` before the first: the companion's last word, which the session keeps alive by its
+    /// own clock since the peer leases it apart. The provided form never sent one.
+    #[cfg(feature = "quic")]
+    fn ms_since_apart(&self) -> Option<u64> {
+        None
+    }
+
     /// Write every byte of `bytes`, waiting for room whenever the stream takes none: for a writer
     /// that has nowhere to keep what a write leaves (a secure channel's records over the stream).
     /// A link keeps the rest of a frame itself and never waits here.
@@ -2136,11 +2166,33 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn wait_for_room_lent(
         &self,
-        _class: Reliability,
+        class: Reliability,
         priority: Priority,
         wait: RoomWait,
     ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(class) {
+            return self.room_apart(priority, wait, true);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = class;
         self.room_for(priority, wait, true)
+    }
+
+    // A frame carried apart asks for the room of its own carriage, not the streams'.
+    #[cfg(feature = "quic")]
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    pub(crate) fn wait_for_room_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> RoomAnswer {
+        if self.carries_apart(class) {
+            self.room_apart(priority, wait, false).0
+        } else {
+            self.room_for(priority, wait, false).0
+        }
     }
 
     // The session encodes a batch straight into the driver's own storage behind the room its
@@ -2176,9 +2228,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         slot: TxSlot,
         start: usize,
         len: usize,
-        _reliability: Reliability,
+        reliability: Reliability,
         priority: Priority,
     ) -> LinkSendOutcome {
+        #[cfg(feature = "quic")]
+        if self.carries_apart(reliability) {
+            return self.send_apart(slot, start, len);
+        }
+        #[cfg(not(feature = "quic"))]
+        let _ = reliability;
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
         let tx = self.tx.hold();
@@ -2265,6 +2323,103 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // its length, and the buffer holds both.
     pub(crate) fn link_rx_capacity(&self) -> usize {
         self.framing.rx_capacity(self.rx.len).min(DEFAULT_LINK_MTU)
+    }
+}
+
+// The frames of a class the connection carries apart (`StreamSocket::apart_mtu`): the session's
+// best-effort frames on a QUIC connection that agreed on the datagram companion, as upstream pairs
+// its QUIC link with a datagram link over the same connection
+// (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @ `Ok(LinkUnicast(NewLink::MixedReliability {`).
+// Each leaves whole, at once and with no length before it, ahead of whatever the streams owe.
+#[cfg(feature = "quic")]
+impl<P, C: CellFlag> StreamFlow<P, C> {
+    /// The longest frame of `class` the connection carries apart, `None` for a class its
+    /// streams carry.
+    fn apart_mtu(&self, class: Reliability) -> Option<usize> {
+        match class {
+            Reliability::BestEffort => self.socket.apart_mtu(),
+            Reliability::Reliable => None,
+        }
+    }
+
+    pub(crate) fn carries_apart(&self, class: Reliability) -> bool {
+        self.apart_mtu(class).is_some()
+    }
+
+    // A frame carried apart has no length, so the slot's room for one is its own bound too.
+    pub(crate) fn link_mtu_for(&self, class: Reliability) -> usize {
+        match self.apart_mtu(class) {
+            Some(mtu) => mtu.min(self.link_mtu().saturating_sub(self.framing.headroom())),
+            None => self.link_mtu(),
+        }
+    }
+
+    pub(crate) fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        !self.carries_apart(class) && self.batch_length_prefixed()
+    }
+
+    // The streams' writes are the session's hand-overs (`StreamSocket::WRITES_NOW`); only the
+    // carriage apart has a last word of its own to report.
+    pub(crate) fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
+        if self.carries_apart(class) {
+            self.socket.ms_since_apart()
+        } else {
+            None
+        }
+    }
+
+    /// The room of a frame carried apart: a slot to encode it in, whatever the streams owe, since
+    /// the connection takes the frame whole and at once. A link that has ended answers room, so
+    /// the send that follows reports the end; with `lend` the slot is taken as it is found.
+    fn room_apart(
+        &self,
+        priority: Priority,
+        wait: RoomWait,
+        lend: bool,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
+        let tx = if wait.is_droppable() {
+            self.tx.try_hold()
+        } else {
+            Some(self.tx.hold())
+        };
+        let Some(tx) = tx else {
+            return congested;
+        };
+        if self.lost.get().is_some() {
+            return (RoomAnswer::at_once(LinkRoom::Free), None);
+        }
+        if !lend {
+            return if tx.region().claimable_for(priority) {
+                (RoomAnswer::at_once(LinkRoom::Free), None)
+            } else {
+                congested
+            };
+        }
+        match tx.region().acquire_for(self.framing.headroom(), priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => congested,
+        }
+    }
+
+    /// Send the frame `start .. start + len` of `slot` apart, its slot back at once.
+    fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
+        let tx = self.tx.hold();
+        if self.lost.get().is_some() {
+            tx.region().release(slot);
+            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+        }
+        let Some(frame) = tx.region().take(slot, start, len) else {
+            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
+        };
+        match self.socket.send_apart(frame) {
+            Ok(true) => LinkSendOutcome::Sent,
+            Ok(false) => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
+            Err(error) => {
+                self.fail(&tx, error);
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            }
+        }
     }
 }
 

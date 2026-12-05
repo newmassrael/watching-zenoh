@@ -623,6 +623,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
+| `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
@@ -815,7 +816,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/tables_cell.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/routing_policy.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/routing_region.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/runtime_pool.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/scouting_autoconnect.rs` | S4 | |

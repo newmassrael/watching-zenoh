@@ -1230,10 +1230,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "interceptor_rules`, which the tokio engine's `interceptor` and the open plan's "
         "`interceptor_rules` re-export; the five `access-*` features each gate their enforcer and "
         "rule modules inside those two, as the tokio engine's features of the same names forward "
-        "here. Held to `AXIS_REACHABLE` below rather than to this sentence",
+        "here. `routing-regions` gates the crate-root `pub mod routing_region`, the regions and "
+        "hats every routing node builds, which the tokio engine re-exports behind its "
+        "`routing-accept`. Held to `AXIS_REACHABLE` below rather than to this sentence",
         frozenset(
             {
                 "routing-peer",
+                "routing-regions",
                 "gossip",
                 "interceptors",
                 "interceptor-rules",
@@ -1978,13 +1981,14 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
-    # `routing-peer`, `gossip`, `interceptors` and `interceptor-rules` gate crate-root `pub mod`s
-    # under a simple cfg, the shape the derivation probes, and each `access-*` gates modules and
-    # items inside those public modules, which the submodule walk reads, so the row is excused only
-    # while the axis could take it for free.
+    # `routing-peer`, `routing-regions`, `gossip`, `interceptors` and `interceptor-rules` gate
+    # crate-root `pub mod`s under a simple cfg, the shape the derivation probes, and each `access-*`
+    # gates modules and items inside those public modules, which the submodule walk reads, so the
+    # row is excused only while the axis could take it for free.
     "wz-router-core": frozenset(
         {
             "routing-peer",
+            "routing-regions",
             "gossip",
             "interceptors",
             "interceptor-rules",

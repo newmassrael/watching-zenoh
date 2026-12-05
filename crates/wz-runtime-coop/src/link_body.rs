@@ -363,6 +363,63 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     fn link_rx_capacity(&self) -> usize {
         on_flow!(self, flow => flow.link_rx_capacity())
     }
+
+    // A stream link may carry its best-effort frames apart (`StreamSocket::apart_mtu`); a
+    // datagram link carries both classes alike, and a link the set adds answers for itself.
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn wait_for_room_for(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> RoomAnswer {
+        match self {
+            LinkBody::Datagram(_) => self.wait_for_room(priority, wait),
+            LinkBody::Stream(flow) => flow.wait_for_room_for(class, priority, wait),
+            LinkBody::Added(link) => link.wait_for_room_for(class, priority, wait),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn link_mtu_for(&self, class: Reliability) -> usize {
+        match self {
+            LinkBody::Datagram(flow) => flow.link_mtu(),
+            LinkBody::Stream(flow) => flow.link_mtu_for(class),
+            LinkBody::Added(link) => link.link_mtu_for(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn batch_length_prefixed_for(&self, class: Reliability) -> bool {
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.batch_length_prefixed_for(class),
+            LinkBody::Added(link) => link.batch_length_prefixed_for(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn carries_apart(&self, class: Reliability) -> bool {
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.carries_apart(class),
+            LinkBody::Added(link) => link.carries_apart(class),
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    #[inline(never)]
+    fn ms_since_wire_write_for(&self, class: Reliability) -> Option<u64> {
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.ms_since_wire_write_for(class),
+            LinkBody::Added(link) => link.ms_since_wire_write_for(class),
+        }
+    }
 }
 
 // Inline, every entry but the two marked: the session's walk of a link's input (its turn, the
