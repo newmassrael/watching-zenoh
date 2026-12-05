@@ -36,7 +36,8 @@ use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
 use wz_capi_port::SessionApi;
-// The cooperative engine answers the session's own facts by the session's trait.
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
 use wz_capi_port::SessionEngine;
 

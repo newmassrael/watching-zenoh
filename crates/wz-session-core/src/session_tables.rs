@@ -5729,13 +5729,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// One leg of the standing get `handle` names has its Final, or will have none (its face is
     /// gone): what is left of the get. The last leg ends it answered; an ended get has no leg.
-    // Out of line: each end of a get's leg, by its answer, its timeout or its face, inlined it.
-    #[inline(never)]
     pub fn end_leg(&mut self, handle: PendingGetHandle) -> Option<LegEnded> {
         self.end_legs(handle, 1)
     }
 
     /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
+    // Out of line: each end of a get's leg, by its answer, its timeout, its face or its group's
+    // loss, inlined it.
+    #[inline(never)]
     fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
         let row = self.kept_pending_get_mut(handle)?;
         if row.end != GetEnd::Standing {
@@ -5851,6 +5852,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// range that names no snapshot pending now (its get retired, or its slot held by a later get
     /// or a query), [`NotPending::NotOurs`] for an id below that range, which no snapshot of the
     /// session is asked under.
+    // Out of line: each reader of a snapshot's answer, its declaration, its Final and its lent
+    // answer, inlined the lookup.
+    #[inline(never)]
     pub fn snapshot_get(&self, id: InterestId) -> Result<PendingGetHandle, NotPending> {
         if id & SNAPSHOT_INTERESTS == 0 {
             return Err(NotPending::NotOurs);
@@ -6266,6 +6270,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// undeclaration waits for the calls of it that run ([`RowCallback::join`]): the latch it
     /// waits on, after which the row is its to let go of ([`Self::release_entity`]). `None` for a
     /// row that stands no more, a table that holds no entity, and a callback no join waits on.
+    // Out of line: an undeclaration on a live session, one on a session a step ended and the
+    // close each inlined the row's lookup.
+    #[inline(never)]
     pub fn join_entity(&self, row: DeclaredRow) -> Option<&CallLatch> {
         self.entity_row(row)?.callback.join()
     }
