@@ -1824,9 +1824,10 @@ fn a_matching_listener_is_told_each_change_once() {
         tables.next_matching_change(&mut cursor, &NoPeers),
         Some((filter, false))
     );
-    // A peer's declaration counts too.
+    // A peer's declaration counts too, read once the peers' tables moved.
     let peers = Peers::default();
     peers.declares.set(true);
+    peers.written.set(1);
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &peers),
@@ -1899,11 +1900,13 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     );
     assert_eq!(tables.take_owed_matching(&mut 0, take), None, "handed once");
     peers.declares.set(false);
+    peers.written.set(1);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, false))
     );
     peers.declares.set(true);
+    peers.written.set(2);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, true))
@@ -7431,6 +7434,45 @@ fn a_write_filter_row_answers_as_its_handle_does() {
     assert!(row_open(&tables));
     assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
     assert_eq!(peers.asked.get(), 2);
+}
+
+/// A listener's verdict is its filter's answer, read through the one answer the filter keeps until
+/// the peers' tables move: the peers are asked once for both, and again once they moved. Turned
+/// red by a listeners' read of its own, which asks the peers again.
+#[test]
+fn a_listeners_verdict_is_its_filters_answer() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    tables.declare_matching_listener(filter, 3).unwrap();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
+    assert_eq!(peers.asked.get(), 1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, true))
+    );
+    assert_eq!(
+        peers.asked.get(),
+        1,
+        "the listener read the filter's answer"
+    );
+    peers.declares.set(false);
+    peers.written.set(1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, false))
+    );
+    assert_eq!(peers.asked.get(), 2, "asked again once the peers moved");
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(false));
+    assert_eq!(
+        peers.asked.get(),
+        2,
+        "the filter read the listener's answer"
+    );
 }
 
 /// A row read by its handle names the first bytes of a key it declares, and nothing once it went

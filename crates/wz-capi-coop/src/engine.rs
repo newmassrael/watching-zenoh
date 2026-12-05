@@ -17859,6 +17859,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
+    // Out of line: every door that reads a filter's matching status is this one call, which
+    // would carry the hold and the peers' answer inlined.
+    #[inline(never)]
     fn write_filter_active(&self, id: FilterId) -> bool {
         let Some(core) = self.live() else {
             return false;
