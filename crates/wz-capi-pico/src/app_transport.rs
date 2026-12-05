@@ -175,9 +175,10 @@ unsafe impl Send for ProgramPort {}
 // SAFETY: as above; the port holds no state of its own, so a shared reference adds nothing.
 unsafe impl Sync for ProgramPort {}
 
-/// The bytes of [`CLocator`]: the build's `MAX_LOCATOR_LEN`, the most a port is handed
-/// (`AppTransport::begin_open`), and the NUL after them.
-const C_LOCATOR_ROW: usize = wz_session_core::caps::MAX_LOCATOR_LEN + 1;
+/// The bytes of [`CLocator`]: the longest locator a port is handed for a link of any kind
+/// (`AppLinkKind::LONGEST_LOCATOR`, a group's endpoint where it is the longer), and the NUL after
+/// them.
+const C_LOCATOR_ROW: usize = AppLinkKind::LONGEST_LOCATOR + 1;
 
 /// A locator as the C string the program's open reads, held in a row of the caller's stack, so
 /// naming a link to the program takes nothing of the heap.
@@ -692,20 +693,23 @@ mod tests {
     }
 
     /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one
-    /// of the build's `MAX_LOCATOR_LEN` bytes is read back whole (the CONTROL), and one a byte
-    /// longer and one with a NUL of its own are refused. Turned red by a row a byte short (the
-    /// control refused), a NUL left out (the read-back runs on) or the length check left out.
+    /// of the longest kind's bound, a group's endpoint of `MAX_GROUP_ENDPOINT_LEN` bytes, is read
+    /// back whole (the CONTROL), and one a byte longer and one with a NUL of its own are refused.
+    /// Turned red by a row a byte short or sized by a locator's bound alone (the control refused),
+    /// a NUL left out (the read-back runs on) or the length check left out.
     #[test]
     fn the_locator_the_program_reads_is_held_in_place_to_the_bound() {
-        use wz_session_core::caps::MAX_LOCATOR_LEN;
-        let at_bound = "l".repeat(MAX_LOCATOR_LEN);
+        use wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+        let head = "udp/239.7.7.7:7447#iface=lo;pad=";
+        let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
+        assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
         for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
             let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
             // SAFETY: the row holds a NUL within it, and lives past the read.
             let read = unsafe { CStr::from_ptr(held.as_ptr()) };
             assert_eq!(read.to_bytes(), locator.as_bytes());
         }
-        assert!(CLocator::new(&"l".repeat(MAX_LOCATOR_LEN + 1)).is_none());
+        assert!(CLocator::new(&alloc::format!("{at_bound}1")).is_none());
         assert!(CLocator::new("tcp/127.0.0.1:7447\0#iface=lo").is_none());
     }
 
