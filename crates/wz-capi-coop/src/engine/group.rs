@@ -880,7 +880,8 @@ pub(super) struct RowCells {
     join_asked: Cell<bool>,
     /// The spacing of the transport messages the session receives (`resource-snapshot`), retired
     /// into the session's reading when the join's end is read or the session closes
-    /// (`EngineHalf::retired_groups`).
+    /// (`EngineHalf::retired_groups`). It takes only differences of the session's clock, read on
+    /// the session's epoch (`GroupPlace::step`), and so holds no absolute time.
     #[cfg(feature = "resource-snapshot")]
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
 }
@@ -3404,8 +3405,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // SAFETY: as `GroupStep::run`'s, the buffers apart from the place in the group's row.
         #[cfg(not(feature = "reassembly-router"))]
         let reasm = unsafe { self.row.slot.member_rejoin().as_mut() };
-        // The stopped session's step leaves its end in the join's cells for the face to read.
-        let _ended = place.step(
+        // The end the step answers is not read here: the step left it in the join's cells, where the
+        // face takes it (`GroupFace::take_outcome`).
+        let _ = place.step(
             &self.row.clock,
             core::num::NonZeroUsize::MIN,
             now_us,
