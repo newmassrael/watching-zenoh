@@ -6757,8 +6757,9 @@ mod tests {
     }
 
     /// A column whose rows would pass what a span's 32 bits address, or whose room is a handle's,
-    /// is refused, and so are rows past the address space; every refusal names its reason. Turned
-    /// red by a fold that keeps the low bits of a start past 32 bits, or panics where it refuses.
+    /// is refused, and so are rows past a 32-bit target's address space; a refusal names its
+    /// reason. Turned red by a fold that keeps the low bits of a start past 32 bits, or panics
+    /// where it refuses.
     #[test]
     fn a_fold_refuses_a_column_past_a_span() {
         let handle_room = SeqPlace {
@@ -6770,15 +6771,26 @@ mod tests {
             fold_laid_out(&[handle_room], &mut out),
             Err(LayoutRefused::PastSpan)
         );
+        // The most rows of the widest stride a line states: past a 32-bit address space, and on
+        // a 64-bit one within it but past a span's 32 bits for a column after them.
         let past_all = SeqPlace {
             room: u32::MAX - 1,
             stride: u32::MAX,
             ..SeqPlace::column::<u8>(0, 1)
         };
+        #[cfg(target_pointer_width = "32")]
         assert_eq!(
             fold_laid_out(&[past_all], &mut out),
             Err(LayoutRefused::PastAddressSpace)
         );
+        #[cfg(target_pointer_width = "64")]
+        {
+            let mut two = [LaidLine::EMPTY; 2];
+            assert_eq!(
+                fold_laid_out(&[past_all, past_all], &mut two),
+                Err(LayoutRefused::PastSpan)
+            );
+        }
         // The second column starts at 8 GiB of rows, past a span's 32 bits.
         #[cfg(target_pointer_width = "64")]
         {
