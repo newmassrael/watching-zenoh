@@ -807,6 +807,60 @@ impl RwLockFamily for PlainLocks {
     }
 }
 
+#[cfg(feature = "routing-peer")]
+impl wz_router_core::router_locks::RouterLocks for PlainLocks {
+    type Guard<'a, T: 'a> = PlainGuard<'a, T>;
+    type ReadGuard<'a, T: 'a> = PlainReadGuard<'a, T>;
+    type WriteGuard<'a, T: 'a> = PlainWriteGuard<'a, T>;
+    type Contention = LockContention;
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn mutex<T>(value: T) -> PlainMutex<T> {
+        PlainMutex::new(value)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn rw_lock<T>(value: T) -> PlainRwLock<T> {
+        PlainRwLock::new(value)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn guard<'a, T: 'a>(lock: &'a PlainMutex<T>) -> PlainGuard<'a, T> {
+        lock.guard()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn try_with<T, R>(lock: &PlainMutex<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        lock.try_with(f)
+    }
+
+    fn is_held<T>(lock: &PlainMutex<T>) -> bool {
+        lock.is_held()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_guard<'a, T: 'a>(lock: &'a PlainRwLock<T>) -> PlainReadGuard<'a, T> {
+        lock.read()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn write_guard<'a, T: 'a>(lock: &'a PlainRwLock<T>) -> PlainWriteGuard<'a, T> {
+        lock.write()
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_behind_a_writer_waiting<'a, T: 'a>(
+        lock: &'a PlainRwLock<T>,
+        longer_than: std::time::Duration,
+    ) -> PlainReadGuard<'a, T> {
+        lock.read_behind_a_writer_waiting(longer_than)
+    }
+
+    fn contention<T>(lock: &PlainRwLock<T>) -> LockContention {
+        lock.contention()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,6 +900,37 @@ mod tests {
                 );
             });
         });
+    }
+
+    /// The router's family over this engine's locks: a held mutex is not taken again by a take
+    /// that does not wait and reads as held, two read guards hold the lock at once, a write guard's
+    /// change is what the reads after it see, and a report of the lock is the lock's own. Turned
+    /// red by a method of the family that answers for another lock or another kind of hold.
+    #[cfg(feature = "routing-peer")]
+    #[test]
+    fn the_router_family_holds_guards_and_answers_for_the_engine_s_own_locks() {
+        use wz_router_core::router_locks::RouterLocks;
+        let mutex = <PlainLocks as RouterLocks>::mutex(1u64);
+        {
+            let mut held = PlainLocks::guard(&mutex);
+            *held += 1;
+            assert!(PlainLocks::is_held(&mutex));
+            assert_eq!(PlainLocks::try_with(&mutex, |value| *value), None);
+        }
+        assert!(!PlainLocks::is_held(&mutex));
+        assert_eq!(PlainLocks::try_with(&mutex, |value| *value), Some(2));
+        let lock = <PlainLocks as RouterLocks>::rw_lock(5u64);
+        {
+            let first = PlainLocks::read_guard(&lock);
+            let second = PlainLocks::read_guard(&lock);
+            assert_eq!((*first, *second), (5, 5), "two reads hold the lock at once");
+            assert_eq!(PlainLocks::contention(&lock).held, LockHeld::Shared);
+        }
+        *PlainLocks::write_guard(&lock) += 1;
+        let read = PlainLocks::read_behind_a_writer_waiting(&lock, Duration::from_secs(1));
+        assert_eq!(*read, 6);
+        drop(read);
+        assert_eq!(PlainLocks::contention(&lock), lock.contention());
     }
 
     /// A write through the family is what every read after it sees, and the family's mutex hands

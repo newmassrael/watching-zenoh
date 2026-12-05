@@ -2685,10 +2685,10 @@ mod tests {
         );
     }
 
-    /// A C program's callback is handed the session's own sample as it lies when the engine holds
-    /// one ([`SubscriberSink::call_ref`]), and one read once off a view otherwise
-    /// ([`SubscriberSink::call`]), with the parts the view handed. Turned red by a raw call that
-    /// rebuilds a sample the engine already holds.
+    /// A C program's callback is handed the session's own sample as it lies by either door,
+    /// [`SubscriberSink::call_ref`] and [`SubscriberSink::call`], which takes the record as it is,
+    /// with every part the record holds. Turned red by a raw call that rebuilds a sample the engine
+    /// already holds.
     #[test]
     fn a_raw_sink_is_handed_the_sessions_sample_as_it_lies() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -2714,17 +2714,18 @@ mod tests {
         assert_eq!(HANDED.load(Ordering::SeqCst), at, "the engine's own sample");
         assert_eq!(READ.load(Ordering::SeqCst), 14);
 
+        HANDED.store(0, Ordering::SeqCst);
         READ.store(0, Ordering::SeqCst);
         sink.call(&sample);
-        assert_ne!(
+        assert_eq!(
             HANDED.load(Ordering::SeqCst),
             at,
-            "a view is read into a sample of its own"
+            "the record is handed as it is, no copy of it made"
         );
         assert_eq!(
             READ.load(Ordering::SeqCst),
             14,
-            "with every part the view handed"
+            "with every part the record holds"
         );
     }
 

@@ -7096,6 +7096,22 @@ mod tests {
         )
     }
 
+    /// `stance` with its `local-queryable` policy on, as zenoh's sessions run: a get the session
+    /// asks reaches its own queryables, which a pico-shaped stance's policy keeps off.
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    fn asking_itself(mut stance: OpenStance) -> OpenStance {
+        stance
+            .session_policy
+            .select_local_queryable(wz_session_core::policy::LocalQueryable::On)
+            .expect("a build of local-queryable holds on in its domain");
+        stance
+    }
+
     /// The close ends a get of the session's own that a query the program keeps on the session's
     /// own queryable holds open, and returns though the query is still kept and nobody releases
     /// it before the close returns: the get's end is handed out at the close, once, and the query's release after
@@ -7103,7 +7119,12 @@ mod tests {
     /// get, open before the close. Turned red by a close that joins the gets it did not end
     /// (`LiveGets::end_all` not called), which waits for the release for ever, or a release that
     /// hands the end out again.
-    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
     #[test]
     fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
         use std::sync::atomic::AtomicUsize;
@@ -7120,8 +7141,15 @@ mod tests {
         }
 
         let state = Arc::new(
-            open_peer(Vec::new(), vec!["tcp/127.0.0.1:0".to_owned()])
-                .expect("a listening peer opens"),
+            open_blocking(
+                Vec::new(),
+                vec!["tcp/127.0.0.1:0".to_owned()],
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                asking_itself(peer_stance()),
+            )
+            .expect("a listening peer opens"),
         );
         let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
         let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
@@ -7204,7 +7232,12 @@ mod tests {
     /// ended. The CONTROL is the first get, held open by the query the session's own queryable
     /// keeps. Turned red by a get past the bound that is asked (`PendingGets::admit` not read in
     /// `get_reaching`), or a place not given back at the get's end.
-    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
     #[test]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
         use std::sync::atomic::AtomicUsize;
@@ -7252,7 +7285,7 @@ mod tests {
                     queries: Some(1),
                     liveliness_gets: None,
                 },
-                ..peer_stance()
+                ..asking_itself(peer_stance())
             },
         )
         .expect("a listening peer opens");

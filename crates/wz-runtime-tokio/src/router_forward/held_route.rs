@@ -22,6 +22,7 @@
 use std::cell::OnceCell;
 use std::sync::Weak;
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::router_locks::RouterLocks;
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::*;
@@ -228,14 +229,14 @@ impl<'a> SharedCarrier<'a> {
 /// while the leg is kept.
 ///
 /// Only the face's own thread routes its Puts, so the lock is not contended.
-pub(super) struct AliasRoutes<F: FaceIo> {
-    legs: PlainMutex<hashbrown::HashMap<u64, Vec<AliasLeg<F>>>>,
+pub(super) struct AliasRoutes<F: FaceIo, L: RouterLocks = Locks> {
+    legs: L::Lock<hashbrown::HashMap<u64, Vec<AliasLeg<F>>>>,
 }
 
-impl<F: FaceIo> Default for AliasRoutes<F> {
+impl<F: FaceIo, L: RouterLocks> Default for AliasRoutes<F, L> {
     fn default() -> Self {
         Self {
-            legs: PlainMutex::default(),
+            legs: L::mutex(hashbrown::HashMap::default()),
         }
     }
 }
@@ -247,7 +248,7 @@ struct AliasLeg<F: FaceIo> {
     route: Arc<[HeldFace<F>]>,
 }
 
-impl<F: FaceIo> AliasRoutes<F> {
+impl<F: FaceIo, L: RouterLocks> AliasRoutes<F, L> {
     /// The leg of `region` kept for the alias `id`, when it was read from `memo`.
     pub(super) fn get(
         &self,
@@ -255,11 +256,14 @@ impl<F: FaceIo> AliasRoutes<F> {
         region: Region,
         memo: &Arc<HeldClientRoutes<F>>,
     ) -> Option<Arc<[HeldFace<F>]>> {
-        let legs = self.legs.guard();
-        legs.get(&id)?
-            .iter()
-            .find(|leg| leg.region == region && std::ptr::eq(leg.memo.as_ptr(), Arc::as_ptr(memo)))
-            .map(|leg| Arc::clone(&leg.route))
+        L::with(&self.legs, |legs| {
+            legs.get(&id)?
+                .iter()
+                .find(|leg| {
+                    leg.region == region && std::ptr::eq(leg.memo.as_ptr(), Arc::as_ptr(memo))
+                })
+                .map(|leg| Arc::clone(&leg.route))
+        })
     }
 
     /// Keep `route`, read from `memo`, as the leg of `region` for the alias `id`, in place of the
@@ -276,12 +280,13 @@ impl<F: FaceIo> AliasRoutes<F> {
             memo: Arc::downgrade(memo),
             route: Arc::clone(route),
         };
-        let mut legs = self.legs.guard();
-        let legs = legs.entry(id).or_default();
-        match legs.iter_mut().find(|held| held.region == region) {
-            Some(held) => *held = leg,
-            None => legs.push(leg),
-        }
+        L::with(&self.legs, |legs| {
+            let legs = legs.entry(id).or_default();
+            match legs.iter_mut().find(|held| held.region == region) {
+                Some(held) => *held = leg,
+                None => legs.push(leg),
+            }
+        })
     }
 }
 
@@ -402,7 +407,7 @@ mod tests {
     /// before. Turned red by a leg served from another memo, region or alias.
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
-        let routes = AliasRoutes::default();
+        let routes = AliasRoutes::<_, Locks>::default();
         let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let first: Arc<[HeldFace<TokioFace>]> = Arc::from([]);
