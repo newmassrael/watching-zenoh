@@ -8243,6 +8243,15 @@ mod stray_init {
 
     /// Whether each capability `negotiated_everything` set is still held, by name.
     fn still_negotiated(actions: &Actions) -> alloc::vec::Vec<(&'static str, bool)> {
+        // Mutable for the capabilities a build negotiates beside the patch level.
+        #[cfg_attr(
+            not(any(
+                feature = "transport-qos",
+                all(feature = "session-extcompression", feature = "transport-compression"),
+                all(feature = "session-extshm", feature = "transport-shm")
+            )),
+            allow(unused_mut)
+        )]
         let mut held = alloc::vec![(
             "patch",
             actions.fact_negotiated_patch(|slot| *slot) == Some(CURRENT_PATCH)
