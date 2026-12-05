@@ -9,6 +9,7 @@
 //! returned. A run whose population failed measured something other than the sharing of the
 //! tables, and fails instead of printing a number.
 
+use super::test_engine::{TestLocks, TestRouter as RouterForwarder};
 use super::*;
 use crate::route_cache::TEST_KEYS;
 use crate::Reliability;
@@ -755,7 +756,7 @@ fn nanos_line(samples: &mut [Duration]) -> String {
 /// Route every key of `names` through `memo` as a reader of `store`'s version does, every key
 /// taken as declared, and answer the time a route took.
 fn route_every_key(
-    memo: &ClientRoutes<FaceId, PlainLocks>,
+    memo: &ClientRoutes<FaceId, TestLocks>,
     store: &ClientSubStore,
     names: &[String],
 ) -> Duration {
@@ -780,7 +781,7 @@ fn route_every_key(
 /// it took. The memo it replaces is let go after the clock stops, as a retired version is let go
 /// after the publish.
 fn bring_timed(
-    memo: &mut Arc<ClientRoutes<FaceId, PlainLocks>>,
+    memo: &mut Arc<ClientRoutes<FaceId, TestLocks>>,
     store: &ClientSubStore,
 ) -> Duration {
     let retired = Arc::clone(memo);
@@ -848,16 +849,15 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
         for memo in &mut memos {
             bring_client_routes(memo, &store);
         }
-        let kept =
-            |memos: &[Arc<ClientRoutes<FaceId, PlainLocks>>; 4], want: usize, after: &str| {
-                for (memo, form) in memos.iter().zip(FORMS) {
-                    assert_eq!(
-                        memo.len(),
-                        want,
-                        "keys={keys} form={form}: kept after {after}"
-                    );
-                }
-            };
+        let kept = |memos: &[Arc<ClientRoutes<FaceId, TestLocks>>; 4], want: usize, after: &str| {
+            for (memo, form) in memos.iter().zip(FORMS) {
+                assert_eq!(
+                    memo.len(),
+                    want,
+                    "keys={keys} form={form}: kept after {after}"
+                );
+            }
+        };
         let mut misses: [Vec<Duration>; 4] = Default::default();
         let mut hits: [Vec<Duration>; 4] = Default::default();
         let mut writes: [[Vec<Duration>; 4]; 3] = Default::default();
@@ -980,7 +980,7 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace<TokioFace, PlainLocks>> = ids
+            let faces: Vec<HeldFace<TokioFace, TestLocks>> = ids
                 .iter()
                 .map(|id| HeldFace::of(*id, &tables.faces[id]))
                 .collect();

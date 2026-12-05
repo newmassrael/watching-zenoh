@@ -22,6 +22,7 @@
 //! pin with a citation (`docs/peer-region-hats.md`, section 14); it is a
 //! regression net over what that comparison established, not a second authority.
 
+use super::test_engine::{TestLocks, TestRouter as RouterForwarder};
 use super::*;
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use sce_forge_runtime::codec::Bounded;
@@ -806,7 +807,13 @@ fn heard(sample: &wz_session_core::sink::SampleRef<'_>) -> String {
 /// handlers, and read the counters and the graph it learned. An extension of the
 /// forwarder the scenes play into, so that a scene names what a session does and
 /// not the tables it reaches through.
-pub(super) trait NodeSession: FaceForwarder {
+pub(super) trait NodeSession:
+    SessionFaces<
+    Runtime = crate::runtime_impl::TokioRuntime,
+    Time = crate::runtime_impl::TokioTime,
+    Engine = TestLocks,
+>
+{
     /// Put `payload` on `keyexpr` at `priority`.
     fn publish(&self, keyexpr: &str, payload: &[u8], priority: Priority, express: bool);
     /// Delete `keyexpr`.

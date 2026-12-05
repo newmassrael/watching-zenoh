@@ -7,6 +7,7 @@
 //! tables it reads; one thread tells at a time, so a watch is told the transitions in the order
 //! the writes made them. Each test runs under both values, whatever value the build states.
 
+use super::test_engine::TestRouter as RouterForwarder;
 use super::*;
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use std::sync::{mpsc, Mutex, OnceLock};
