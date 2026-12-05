@@ -19,8 +19,12 @@
 # E, not opaque, and the median of its last five measured runs is at most 300 s; a lane never
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
+#
+# sample: S only, how an S lane is judged after the merge (RFC 0001 section 5.5): runs of it at one
+# tree, a pass when at least `passes` of them pass. Every S lane writes it out (lanes_gate.py); every
+# run must pass unless a `sample_reason` in the entry says why fewer may.
 
-schema = "wz-lanes/2"
+schema = "wz-lanes/3"
 
 [[lane]]
 id = "0"
@@ -1364,6 +1368,7 @@ class = "S"
 tier = "postsubmit"
 reason = "it reads the host's multicast interfaces, socket buffers and scheduling"
 nondet = ["interfaces", "host-buffers", "scheduler"]
+sample = { runs = 5, passes = 5 }
 # wz_package.py builds the declared-node artifact, the binary of deploy/host-slot-node.
 packages = ["deploy/host-slot-node:host-slot-node"]
 
@@ -1391,6 +1396,7 @@ class = "S"
 tier = "postsubmit"
 reason = "it compares throughput measured in wall-clock time on the host's cores"
 nondet = ["wall-clock", "cores", "scheduler"]
+sample = { runs = 5, passes = 5 }
 
 [[lane]]
 id = "S"
@@ -1399,5 +1405,6 @@ class = "S"
 tier = "postsubmit"
 reason = "it is a stress sample of the pico C ABI under the host's scheduler, timed"
 nondet = ["scheduler", "wall-clock", "cores"]
+sample = { runs = 5, passes = 5 }
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico", "crates:wz-capi-pico-lib", "crates:wz-integration-tests"]

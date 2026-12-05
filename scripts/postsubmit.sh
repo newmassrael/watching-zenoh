@@ -14,7 +14,10 @@
 #
 # The D and E lanes of G(tip) (`scripts/lib/lane_digest.py`), both tiers: a presubmit lane the
 # author ran at the same inputs is inherited from its receipt, so only what no run judged at its
-# digest runs. The units run in the fleet as `scripts/verify-once.sh` runs them, one
+# digest runs. An S lane whose digest holds no sample runs as its declared sample (`sample` in
+# scripts/lib/lanes.toml): that many runs, a pass when enough of them pass. A sample that passed
+# at another tip is not reused here (RFC 0001, 5.5); the lane is deferred. The units run in the
+# fleet as `scripts/verify-once.sh` runs them, one
 # `bx --checks ci` call, and each lane's receipt goes to the clone's store, with the call's log kept
 # beside it (`scripts/lib/postsubmit.py`, whose docstring says what each step decides). A tip is
 # judged once: its record says so to the next run, from any worktree of the clone.
@@ -177,15 +180,16 @@ checkout() {
     "$bxwt_bin" submodules --owned "$repo_root" >/dev/null
 }
 
-# run_units <commit> <ids> <mode> <label> [<observed>]: the lanes <ids> at <commit> (checked out)
-# in one `bx --checks ci` call, each recorded with the call's log; the record's exit status.
-# Mode confirm judges one lane that failed as a confirmation (bx RFC 0083, 4.6): its key alone,
-# no kept verdict looked up or kept, and with the first run's observation (<observed>, when bx
-# observed one) bx blocks the key when it passes now.
+# run_units <commit> <ids> <mode> <label> [<observed> [<kind>]]: the lanes <ids> at <commit>
+# (checked out) in one `bx --checks ci` call, an S lane as the runs of its sample, each recorded
+# with the call's log; the record's exit status. Mode confirm judges one lane that failed as a
+# confirmation (bx RFC 0083, 4.6): its key alone, no kept verdict looked up or kept, and with the
+# first run's observation (<observed>, when bx observed one) bx blocks the key when it passes now.
+# An S lane (<kind> sample) is confirmed by a second sample, whose runs are units of their own.
 run_units() {
-    local commit="$1" ids="$2" mode="$3" label="$4" observed="${5:-}" started bx_rc record_rc
+    local commit="$1" ids="$2" mode="$3" label="$4" observed="${5:-}" kind="${6:-unit}" started bx_rc record_rc
     local only=()
-    if [[ "$mode" == confirm ]]; then
+    if [[ "$mode" == confirm && "$kind" != sample ]]; then
         only=(--unit "$ids")
         [[ -z "$observed" ]] || only+=(--confirm "$observed")
     fi
@@ -193,7 +197,7 @@ run_units() {
     echo "postsubmit: running ${ids//,/ } at ${commit:0:12} in one \`bx --checks ci\` call ($mode)"
     set +e
     "$bx_bin" --checks ci "${only[@]}" --results "$work/results-$label.jsonl" -- \
-        python3 -I scripts/lib/gate_ledger.py units --head "$commit" --ids "$ids" 2>&1 \
+        python3 -I "$tool" units --head "$commit" --ids "$ids" 2>&1 \
         | tee "$work/bx-$label.log"
     bx_rc=${PIPESTATUS[0]}
     set -e
@@ -221,9 +225,9 @@ case "$plan_rc" in
     if [[ $retry_rc -ne 0 ]]; then
         echo "postsubmit: what failed once could not be read (exit $retry_rc); nothing is run again" >&2
     else
-        while IFS=$'\t' read -r lane observed; do
+        while IFS=$'\t' read -r lane kind observed; do
             [[ -n "$lane" ]] || continue
-            run_units "$tip" "$lane" confirm "confirm-${lane//[^A-Za-z0-9_.-]/_}" "$observed" || true
+            run_units "$tip" "$lane" confirm "confirm-${lane//[^A-Za-z0-9_.-]/_}" "$observed" "$kind" || true
         done < "$work/again"
     fi
     ;;

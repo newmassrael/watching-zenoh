@@ -9,7 +9,7 @@ use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
-pub const SCHEMA: &str = "wz-lanes/2";
+pub const SCHEMA: &str = "wz-lanes/3";
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
 pub const NONDET: [&str; 5] = [
@@ -19,8 +19,22 @@ pub const NONDET: [&str; 5] = [
     "interfaces",
     "cores",
 ];
-const KEYS: [&str; 9] = [
-    "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier",
+/// An S lane's sample when its entry declares none: (runs, passes), every run must pass.
+pub const DEFAULT_SAMPLE: (i64, i64) = (5, 5);
+/// The most runs one sample may ask: the stress sample of a quarantine release (RFC 0001 8.3).
+pub const MAX_SAMPLE_RUNS: i64 = 60;
+const KEYS: [&str; 11] = [
+    "id",
+    "fn",
+    "class",
+    "reason",
+    "nondet",
+    "decl",
+    "packages",
+    "legs",
+    "tier",
+    "sample",
+    "sample_reason",
 ];
 
 /// One `[[lane]]` entry that reads.
@@ -36,6 +50,30 @@ pub struct LaneDecl {
     pub legs: String,
     /// "" when the entry declares none.
     pub tier: String,
+    /// (runs, passes) as the entry declares it; None when it declares none.
+    pub sample: Option<(i64, i64)>,
+    pub sample_reason: String,
+}
+
+/// `lane_decl.sample_rule`: the sample an S lane is judged by, what it declares or
+/// `DEFAULT_SAMPLE`; None for a D or E lane, whose verdict is one run.
+pub fn sample_rule(entry: &LaneDecl) -> Option<(i64, i64)> {
+    (entry.cls == "S").then(|| entry.sample.unwrap_or(DEFAULT_SAMPLE))
+}
+
+/// `{ runs = <n>, passes = <k> }` and nothing else, as (runs, passes).
+fn sample_pair(value: &J) -> Option<(i64, i64)> {
+    let J::Dict(items) = value else {
+        return None;
+    };
+    if items.len() != 2 {
+        return None;
+    }
+    let int = |key: &str| match value.get(key) {
+        Some(J::Int(n)) => Some(*n),
+        _ => None,
+    };
+    Some((int("runs")?, int("passes")?))
 }
 
 const HEADER_KEY: &str = r#"[A-Za-z0-9_-]+|'[^'\n]*'|"[^"\\\n]*""#;
@@ -430,6 +468,41 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
         if cls_word == "S" && tier == "presubmit" {
             bad = true;
         }
+        let sample_reason = match get("sample_reason") {
+            None => String::new(),
+            Some(J::Str(s)) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        let sample = match get("sample") {
+            None => {
+                if !sample_reason.is_empty() {
+                    bad = true;
+                }
+                None
+            }
+            Some(v) => match sample_pair(v) {
+                Some((runs, passes))
+                    if cls_word == "S"
+                        && (1..=runs).contains(&passes)
+                        && runs <= MAX_SAMPLE_RUNS =>
+                {
+                    if passes < runs && py::strip(&sample_reason).is_empty() {
+                        bad = true;
+                    }
+                    if passes == runs && !sample_reason.is_empty() {
+                        bad = true;
+                    }
+                    Some((runs, passes))
+                }
+                _ => {
+                    bad = true;
+                    None
+                }
+            },
+        };
         if seen.contains(&lane) {
             findings.push(format!("DUPLICATE {DECL_PATH}: lane {lane}"));
             continue;
@@ -449,13 +522,15 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             packages,
             legs,
             tier,
+            sample,
+            sample_reason,
         });
     }
     (out, findings)
 }
 
 /// `lane_decl.canonical`: the entry as a lane's key holds it. The tier is left out: it says when
-/// a lane runs, not what it judges.
+/// a lane runs, not what it judges. So is the sample: an S lane's receipts are never reused.
 pub fn canonical(entry: &LaneDecl) -> J {
     J::Dict(vec![
         ("id".into(), J::s(&entry.id)),
@@ -503,11 +578,12 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/2\"\n\n",
+        "schema = \"wz-lanes/3\"\n\n",
         "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
         "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
         "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
+        "sample = { runs = 5, passes = 5 }\n",
     );
 
     fn ids(text: &str) -> Vec<String> {
@@ -558,13 +634,49 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/2\"", "\"wz-lanes/1\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/3\"", "\"wz-lanes/2\""), "FIELD"),
             (
                 GOOD.replace("tier = \"presubmit\"", "tier = \"nightly\""),
                 "FIELD",
             ),
             (
                 GOOD.replace("tier = \"postsubmit\"", "tier = \"presubmit\""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "class = \"D\"\n",
+                    "class = \"D\"\nsample = { runs = 5, passes = 5 }\n",
+                ),
+                "FIELD",
+            ),
+            (GOOD.replace("passes = 5 }", "passes = 6 }"), "FIELD"),
+            (
+                GOOD.replace("runs = 5, passes = 5", "runs = 61, passes = 61"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("runs = 5, passes = 5", "runs = 0, passes = 0"),
+                "FIELD",
+            ),
+            (GOOD.replace("passes = 5 }", "passes = 4 }"), "FIELD"),
+            (
+                GOOD.replace("passes = 5 }\n", "passes = 5 }\nsample_reason = \"r\"\n"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "sample = { runs = 5, passes = 5 }\n",
+                    "sample_reason = \"r\"\n",
+                ),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("sample = { runs = 5, passes = 5 }", "sample = 5"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("passes = 5 }", "passes = 5, seed = 1 }"),
                 "FIELD",
             ),
         ] {
@@ -574,6 +686,25 @@ mod tests {
                 "{broken}: {found:?}"
             );
         }
+        // Red if the declared sample is dropped, a widened one is refused with its reason, or an
+        // S lane that declares none is not given DEFAULT_SAMPLE.
+        assert_eq!(entries[2].sample, Some((5, 5)));
+        assert_eq!(sample_rule(&entries[2]), Some((5, 5)));
+        let (widened, found) = parse(&GOOD.replace(
+            "passes = 5 }\n",
+            "passes = 4 }\nsample_reason = \"one host in five drops multicast\"\n",
+        ));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(widened[2].sample, Some((5, 4)));
+        assert!(widened[2].sample_reason.starts_with("one host"));
+        let (bare, found) = parse(&GOOD.replace("sample = { runs = 5, passes = 5 }\n", ""));
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(bare[2].sample, None);
+        assert_eq!(sample_rule(&bare[2]), Some(DEFAULT_SAMPLE));
+        assert_eq!(sample_rule(&entries[0]), None);
+        assert_eq!(sample_rule(&entries[1]), None);
+        // Red if `canonical` puts the sample in the key.
+        assert_eq!(canonical(&entries[2]), canonical(&widened[2]));
         assert_eq!(
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]

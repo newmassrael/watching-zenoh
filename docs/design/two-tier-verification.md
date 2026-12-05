@@ -2,8 +2,8 @@
 
 Status: design, 2026-12-05, branch `preflight-1204`. Owner ruling of 2026-12-05: "ignore cost,
 the most long-term correct textbook structure". The presubmit tier is this branch's; the
-postsubmit tier is another worker's (`scripts/postsubmit.sh`), and this note fixes only its
-interface. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
+postsubmit tier is another worker's (`scripts/postsubmit.sh`): section 3 fixes its interface,
+and section 10 says how it is built against it. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
 
 ## 1. The defect, measured
 
@@ -210,3 +210,40 @@ declaring its inputs is what moves it back.
 5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows
    that say how a run ended, and verdicts kept in the fleet under the caller's digest. Scheduling
    by measured duration is built in bx (RFC 0046 section 9) and asked nothing.
+
+## 10. The postsubmit tier as built
+
+`scripts/postsubmit.sh` and `scripts/lib/postsubmit.py` hold the interface of section 3; their
+docstrings say what each step decides. Where the build reads the interface more strictly, or
+does not yet hold it:
+
+- **Trigger.** The main session runs `bash scripts/postsubmit.sh` after each `scripts/land.sh`
+  that landed, in a worktree of its own with a detached HEAD. bx's `[land]` has no step after a
+  landing, and the integrator's clone does not share the submitter's receipt store; both are
+  asked in `postsubmit.bx-request.md` (1). A run is idempotent per tip: a tip with a record is
+  not judged again unless `--again` asks.
+- **Selection.** A tip's run selects every D and E lane of G(tip), both tiers, whose digest holds
+  no pass in the store, rather than comparing with the last tip it judged. The two select the
+  same lanes when every tip was judged; when one was not (a run skipped, a clone new), the
+  store still says which digests hold no verdict, so nothing between them goes unjudged.
+- **Confirmation.** A lane that fails once at the tip runs once more at the same digest in the
+  same run, as bx's queue confirms a failure (`--unit --confirm`, bx RFC 0083, 4.6). Two fails
+  are red, a fail and a pass are flaky: both runs are kept with their logs and machines, and the
+  digest is never read as a pass again, here or in a presubmit plan (`gate_ledger.standing`).
+  bx chooses the second run's machine; asking for another one is `postsubmit.bx-request.md` (2),
+  and until then a red whose two fails ran on one machine is said as `red (same host)`.
+- **Record.** Each receipt is keyed by digest with mode `postsubmit` (or `confirm`, `bisect`) and
+  names the log of its bx call, kept in the store by its SHA-256. The tip's record lists each
+  lane's outcome; the run exits 0 green, 1 red or unmeasured, 3 flaky and nothing red.
+- **Quarantine.** The tip's own `deploy/quarantine.json` is read as a presubmit plan reads the
+  branch's (`gate_ledger.quarantine_at`); a red or flaky lane an unexpired entry holds is
+  `quarantined`, printed with `gate_ledger.held_line`, and keeps the tip green.
+- **Culprit.** Section 7, step 2: `postsubmit.py culprit` walks main's first parents to the last
+  pass of the lane, keeps only the landings that moved D(L), and bisects them when more than one
+  did, the lane alone run at each step. It writes the repay round's decision, verification and
+  carry files in the store and prints the `scripts/land.sh` line that files them with the fix.
+- **Samples.** A class S lane runs as the sample its entry declares (`sample = { runs, passes }`
+  in `lanes.toml`, every run by default): its runs are units of their own in the tip's bx call,
+  one receipt holds the sample, and from there it is judged as a D or E lane's run is (confirmed,
+  red, flaky, culprit). A passing sample is not reused at another tip (RFC 0001, 5.5): there the
+  lane is deferred until a landing moves its inputs. A presubmit plan still defers every S lane.
