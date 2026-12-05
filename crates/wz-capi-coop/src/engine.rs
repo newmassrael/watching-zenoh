@@ -1956,7 +1956,7 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     #[cfg(any(feature = "listen", feature = "group"))]
     link_timers: direct::LinkTimers,
     /// The last mark an operation's hold of the faces was given (`direct`'s `next_mark`).
-    #[cfg(wz_face_places)]
+    #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
     hold_marks: core::sync::atomic::AtomicUsize,
     /// How many times a face's link came up, counted under the session's lock as the life brings
     /// it up (`direct`'s `bring_up`): an operation's hold reads it before it walks the faces and
@@ -8559,7 +8559,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     id: u64::from(id),
                     plane: filter_plane_of(row.plane()),
                     keyexpr: row.key(),
-                    wire: &wire,
+                    names: wire.names_in(row.key()),
                 };
                 group.tell(
                     push,
@@ -10732,9 +10732,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).timers).write(direct::RowsTimers::new());
             #[cfg(any(feature = "listen", feature = "group"))]
             addr_of_mut!((*at).link_timers).write(direct::LinkTimers::new());
+            #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
+            addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(wz_face_places)]
             {
-                addr_of_mut!((*at).hold_marks).write(core::sync::atomic::AtomicUsize::new(0));
                 addr_of_mut!((*at).faces_brought_up).write(AtomicU64::new(0));
                 addr_of_mut!((*at).put_takes).write(AtomicU64::new(0));
             }
@@ -10840,7 +10841,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     timers: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     link_timers: _,
-                #[cfg(wz_face_places)]
+                #[cfg(all(wz_face_places, any(not(wz_plans), all(test, feature = "std"))))]
                     hold_marks: _,
                 #[cfg(wz_face_places)]
                     faces_brought_up: _,
@@ -14466,7 +14467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 id: u64::from(declared.id),
                 plane,
                 keyexpr,
-                wire,
+                names: wire.names_in(keyexpr),
             });
             #[cfg(not(feature = "group"))]
             let ask = None;
@@ -15718,27 +15719,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             true
         };
+        // A query that came in on a group is answered through the group's answer sink, under the
+        // group's row's send place (`Legs::own_group`).
+        #[cfg(feature = "group")]
+        let reply = replay::Answer {
+            link: reply,
+            group: |sink: &dyn wz_session_core::response_sink::ResponseSink| {
+                if !raised.get() {
+                    raised.set(sink.hold_replies());
+                }
+                sink.send_reply_parts(parts);
+            },
+        };
         let sent = self.planned_with(Some(&reply), |core, legs| -> Result<(), ReplyError> {
             fits(core)?;
-            // A query that came in on a group is answered through the group's row's send place,
-            // which the operation holds (`through_group`).
+            // A query that came in on a group is answered through the group's row's send place.
             #[cfg(feature = "group")]
             if let Some(group) = group_at(&core.session.faces, &core.engine.groups, at) {
                 if !group.answers_as(generation) {
                     self.plane.note_stale();
                     return Ok(());
                 }
-                let mut answer = Some(parts);
-                through_group::<L, C>(group, legs.tx(), |push| {
-                    push.answer(&mut |sink| {
-                        if !raised.get() {
-                            raised.set(sink.hold_replies());
-                        }
-                        if let Some(parts) = answer.take() {
-                            sink.send_reply_parts(parts);
-                        }
-                    });
-                });
+                legs.own_group(group);
                 return Ok(());
             }
             let Some(link) = core.answer_wire(at, generation) else {
@@ -15850,6 +15852,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             true
         };
+        // A query that came in on a group is ended through the group's answer sink, under the
+        // group's row's send place (`Legs::own_group`).
+        #[cfg(feature = "group")]
+        let end = replay::Answer {
+            link: end,
+            group: |sink: &dyn wz_session_core::response_sink::ResponseSink| {
+                if let Some(qos) = due_now.get() {
+                    sink.send_response_final(rid, qos);
+                }
+                sink.release_replies(replies);
+            },
+        };
         let answered = self.planned_with(Some(&end), |core, legs| {
             let (at, due) = due(cfg!(wz_finals_kept));
             // A query with no row was answered already: its turn holds no reply of the link.
@@ -15857,9 +15871,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 return;
             };
             due_now.set(due);
-            // A query that came in on a group is ended through the group's row's send place,
-            // which the operation holds (`through_group`); one whose place holds another session
-            // since sends nothing, its Final counted as dropped.
+            // A query that came in on a group is ended through the group's row's send place; one
+            // whose place holds another session since sends nothing, its Final counted as dropped.
             #[cfg(feature = "group")]
             if let Some(group) = group_at(&core.session.faces, &core.engine.groups, at) {
                 if !group.answers_as(generation) {
@@ -15868,14 +15881,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     }
                     return;
                 }
-                through_group::<L, C>(group, legs.tx(), |push| {
-                    push.answer(&mut |sink| {
-                        if let Some(qos) = due {
-                            sink.send_response_final(rid, qos);
-                        }
-                        sink.release_replies(replies);
-                    });
-                });
+                legs.own_group(group);
                 return;
             }
             let Some(link) = core.answer_wire(at, generation) else {
