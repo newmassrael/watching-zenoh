@@ -578,6 +578,45 @@ fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
 
 type Queued = (String, String, &'static str, String, Names, Names);
 
+/// `_Reach`: what a walk of texts from their seeds reached ([`Digester::walk`]).
+#[derive(Default)]
+struct Reach {
+    scripts: IndexMap<String, String>,
+    files: BTreeSet<String>,
+    links: IndexMap<String, String>,
+    named_dirs: BTreeSet<String>,
+    builds: IndexMap<String, BTreeSet<String>>,
+    unresolved: Vec<String>,
+    /// why the dispatch script is an input whole
+    whole: Vec<String>,
+    /// whether a text names the dispatch script as a script it runs, not only one it reads
+    runs_runci: bool,
+    reads_graph: bool,
+    /// The modes each script has been read in, keyed by the path and whether it is read as the
+    /// planner's code, which names no input: a module the planner and a lane's script both
+    /// import is read for each.
+    modes_read: IndexMap<(String, bool), Names>,
+    /// The names each module imported and not run has been read for.
+    names_read: IndexMap<(String, bool), BTreeSet<String>>,
+}
+
+fn record_builds(got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>) {
+    for (root, key) in got {
+        builds.entry(root).or_default().insert(key);
+    }
+}
+
+/// `_PROGRAM_ENVIRON`: the variables of this process's environment a program's run is keyed
+/// by, the tree's own and the toolchain's, in order of their names.
+fn program_environ() -> Env {
+    let mut vars: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| k.starts_with("WZ_") || k.starts_with("CARGO") || k.starts_with("RUST"))
+        .collect();
+    vars.sort();
+    vars.into_iter().collect()
+}
+
 /// The digest of one checkout's trees, with the Python module's caches.
 pub struct Digester {
     pub root: PathBuf,
@@ -885,12 +924,10 @@ impl Digester {
         }
         let gitlinks = &b.gitlinks;
         let mut opaque: Vec<String> = Vec::new();
-        let mut unresolved: Vec<String> = Vec::new();
-        let mut scripts: IndexMap<String, String> = IndexMap::new();
-        let mut files: BTreeSet<String> = BTreeSet::new();
-        let mut links: IndexMap<String, String> = IndexMap::new();
-        let mut named_dirs: BTreeSet<String> = BTreeSet::new();
-        let mut builds: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+        let mut r = Reach {
+            whole,
+            ..Reach::default()
+        };
         // (text, the directory of its file, its kind, its path, the options its call sites pass,
         // the names its importers use); the dispatch script runs from the root and is in scripts/.
         let mut queue: Vec<Queued> = texts
@@ -906,11 +943,6 @@ impl Digester {
                 )
             })
             .collect();
-        // Keyed by the path and whether it is read as the planner's code, which names no input: a
-        // module the planner and a lane's script both import is read for each.
-        let mut modes_read: IndexMap<(String, bool), Names> = IndexMap::new();
-        let mut names_read: IndexMap<(String, bool), BTreeSet<String>> = IndexMap::new();
-        let mut reads_graph = false;
         let mut first: Vec<String> = Vec::new();
         if tree.entries().contains_key(PLANNER) {
             first.push(PLANNER.into());
@@ -925,7 +957,7 @@ impl Digester {
                 ));
                 continue;
             };
-            scripts.insert(path.clone(), oid);
+            r.scripts.insert(path.clone(), oid);
             let kind = if path == PLANNER {
                 "code"
             } else if path.ends_with(".py") {
@@ -950,181 +982,22 @@ impl Digester {
             } else {
                 None
             };
-            modes_read.insert((path.clone(), kind == "code"), mode.clone());
+            r.modes_read
+                .insert((path.clone(), kind == "code"), mode.clone());
             queue.push((text, py::dirname(&path), kind, path, mode, None));
         }
-        let record_builds =
-            |got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>| {
-                for (root, key) in got {
-                    builds.entry(root).or_default().insert(key);
-                }
-            };
-        while let Some((text, base, kind, where_, modes, used)) = queue.pop() {
-            let body = executed(&text);
-            if kind == "python" {
-                let refs = self.python_refs(&text, &modes, &used);
-                match &refs {
-                    None => unresolved.push(format!(
-                        "{where_} does not parse as python, so what it spawns is unknown"
-                    )),
-                    Some(refs) => {
-                        let mut spawned: BTreeSet<String> = BTreeSet::new();
-                        for (sub, words) in &refs.cargo {
-                            if CARGO_READS.contains(&sub.as_str()) {
-                                reads_graph = true;
-                                continue;
-                            }
-                            if CARGO_ASKS.contains(&sub.as_str()) {
-                                continue;
-                            }
-                            // A list of constants is the shell call it spells; its cwd is unknown.
-                            let plain = sub != "?"
-                                && words.as_ref().is_some_and(|ws| {
-                                    ws.iter().all(|w| plain_word_re().fullmatch(w).is_some())
-                                });
-                            let calls = if plain {
-                                cargo_calls(&format!(
-                                    "cargo {}",
-                                    words.clone().unwrap_or_default().join(" ")
-                                ))
-                            } else {
-                                vec![]
-                            };
-                            if calls.is_empty() {
-                                spawned.insert(sub.clone());
-                            }
-                            for call in &calls {
-                                let (got, call_links, why) = resolve_call(&b, call)?;
-                                record_builds(got, &mut builds);
-                                for link in call_links {
-                                    let c = gitlinks[&link].clone();
-                                    links.insert(link, c);
-                                }
-                                if !why.is_empty() {
-                                    spawned.insert(sub.clone());
-                                }
-                            }
-                        }
-                        if !spawned.is_empty() {
-                            unresolved.push(format!(
-                                "{where_} spawns cargo {} from an argv list",
-                                spawned.into_iter().collect::<Vec<_>>().join(", ")
-                            ));
-                        }
-                        if refs.runs_lane {
-                            unresolved.push(format!("{where_} runs another lane of run-ci.sh"));
-                        }
-                    }
-                }
-            } else if kind == "shell" {
-                if runs_lane_re().search(&body).is_some() {
-                    unresolved.push("it runs another lane of run-ci.sh".into());
-                }
-                if spawns_cargo_re().search(&body).is_some() {
-                    unresolved.push("a text it runs spawns cargo from an argv list".into());
-                }
-                for call in cargo_calls(&text) {
-                    if CARGO_READS.contains(&call.sub.as_str()) {
-                        reads_graph = true;
-                        continue;
-                    }
-                    let (got, call_links, why) = resolve_call(&b, &call)?;
-                    record_builds(got, &mut builds);
-                    for link in call_links {
-                        let c = gitlinks[&link].clone();
-                        links.insert(link, c);
-                    }
-                    if !why.is_empty() {
-                        unresolved.push(why);
-                    }
-                }
-            }
-            let named = self.names_in(&b, &text, &base, kind, &modes, &used);
-            for link in &named.links {
-                links.insert(link.clone(), gitlinks[link].clone());
-            }
-            named_dirs.extend(named.dirs.iter().cloned());
-            files.extend(named.files.iter().cloned());
-            if named.files.contains(RUNCI) {
-                whole.push(format!("{where_} reads it"));
-            }
-            // A module imported whose use is not read may run any of its code, as a script does.
-            let mut run: BTreeSet<String> = named.scripts.clone();
-            run.extend(
-                named
-                    .imported
-                    .iter()
-                    .filter(|(_, n)| n.is_none())
-                    .map(|(p, _)| p.clone()),
-            );
-            for path in run {
-                if path == RUNCI {
-                    whole.push(format!(
-                        "a text of {where_} names it (another lane run whole, or the script read)"
-                    ));
-                    continue;
-                }
-                let data = tree.read(&path)?.unwrap_or_default();
-                let script = py::decode_replace(&data);
-                let is_python = path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python");
-                let sub = if kind == "code" {
-                    "code"
-                } else if is_python {
-                    "python"
-                } else {
-                    "shell"
-                };
-                // A shell line that runs a python script says which of its modes runs; anything
-                // else may run any.
-                let mut mode: Names = if kind == "shell" && sub == "python" {
-                    let opts = self.py_options(&script);
-                    call_modes(&text, &path, opts.as_ref())
-                } else {
-                    None
-                };
-                let key = (path.clone(), sub == "code");
-                if let Some(before) = modes_read.get(&key) {
-                    let Some(before) = before else { continue };
-                    if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
-                        continue;
-                    }
-                    mode = mode.map(|m| m.union(before).cloned().collect());
-                }
-                modes_read.insert(key, mode.clone());
-                scripts.insert(path.clone(), listed_oid(tree, &path)?);
-                queue.push((script, py::dirname(&path), sub, path, mode, None));
-            }
-            let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
-            imported.sort_by(|a, b| a.0.cmp(b.0));
-            // A module the planner's code imports is code too: it names no input either.
-            let sub = if kind == "code" { "code" } else { "python" };
-            for (path, names) in imported {
-                let Some(names) = names else { continue };
-                let key = (path.clone(), sub == "code");
-                if matches!(modes_read.get(&key), Some(None)) {
-                    continue;
-                }
-                let before = names_read.get(&key);
-                if before.is_some_and(|b| names.is_subset(b)) {
-                    continue;
-                }
-                let names: BTreeSet<String> = match before {
-                    None => names.clone(),
-                    Some(b) => b.union(names).cloned().collect(),
-                };
-                names_read.insert(key, names.clone());
-                scripts.insert(path.clone(), listed_oid(tree, path)?);
-                let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
-                queue.push((
-                    text,
-                    py::dirname(path),
-                    sub,
-                    path.clone(),
-                    None,
-                    Some(names),
-                ));
-            }
-        }
+        self.walk(&b, queue, &mut r)?;
+        let Reach {
+            scripts,
+            mut files,
+            mut links,
+            named_dirs,
+            mut builds,
+            unresolved,
+            mut whole,
+            reads_graph,
+            ..
+        } = r;
         for d in &named_dirs {
             for path in tree.under(d) {
                 if let Some(c) = gitlinks.get(&path) {
@@ -1216,6 +1089,314 @@ impl Digester {
             opaque: opaque.into_iter().collect(),
             views,
         })
+    }
+
+    /// `_walk`: reads each text of `queue` and every text it runs or imports, into `r`: the
+    /// scripts, the files and directories it names, the cargo builds it makes and what this
+    /// reader cannot read.
+    fn walk(&mut self, b: &Base, mut queue: Vec<Queued>, r: &mut Reach) -> Result<(), Error> {
+        let tree = &b.tree;
+        let gitlinks = &b.gitlinks;
+        while let Some((text, base, kind, where_, modes, used)) = queue.pop() {
+            let body = executed(&text);
+            if kind == "python" {
+                let refs = self.python_refs(&text, &modes, &used);
+                match &refs {
+                    None => r.unresolved.push(format!(
+                        "{where_} does not parse as python, so what it spawns is unknown"
+                    )),
+                    Some(refs) => {
+                        let mut spawned: BTreeSet<String> = BTreeSet::new();
+                        for (sub, words) in &refs.cargo {
+                            if CARGO_READS.contains(&sub.as_str()) {
+                                r.reads_graph = true;
+                                continue;
+                            }
+                            if CARGO_ASKS.contains(&sub.as_str()) {
+                                continue;
+                            }
+                            // A list of constants is the shell call it spells; its cwd is unknown.
+                            let plain = sub != "?"
+                                && words.as_ref().is_some_and(|ws| {
+                                    ws.iter().all(|w| plain_word_re().fullmatch(w).is_some())
+                                });
+                            let calls = if plain {
+                                cargo_calls(&format!(
+                                    "cargo {}",
+                                    words.clone().unwrap_or_default().join(" ")
+                                ))
+                            } else {
+                                vec![]
+                            };
+                            if calls.is_empty() {
+                                spawned.insert(sub.clone());
+                            }
+                            for call in &calls {
+                                let (got, call_links, why) = resolve_call(b, call)?;
+                                record_builds(got, &mut r.builds);
+                                for link in call_links {
+                                    let c = gitlinks[&link].clone();
+                                    r.links.insert(link, c);
+                                }
+                                if !why.is_empty() {
+                                    spawned.insert(sub.clone());
+                                }
+                            }
+                        }
+                        if !spawned.is_empty() {
+                            r.unresolved.push(format!(
+                                "{where_} spawns cargo {} from an argv list",
+                                spawned.into_iter().collect::<Vec<_>>().join(", ")
+                            ));
+                        }
+                        if refs.runs_lane {
+                            r.unresolved
+                                .push(format!("{where_} runs another lane of run-ci.sh"));
+                        }
+                    }
+                }
+            } else if kind == "shell" {
+                if runs_lane_re().search(&body).is_some() {
+                    r.unresolved
+                        .push("it runs another lane of run-ci.sh".into());
+                }
+                if spawns_cargo_re().search(&body).is_some() {
+                    r.unresolved
+                        .push("a text it runs spawns cargo from an argv list".into());
+                }
+                for call in cargo_calls(&text) {
+                    if CARGO_READS.contains(&call.sub.as_str()) {
+                        r.reads_graph = true;
+                        continue;
+                    }
+                    let (got, call_links, why) = resolve_call(b, &call)?;
+                    record_builds(got, &mut r.builds);
+                    for link in call_links {
+                        let c = gitlinks[&link].clone();
+                        r.links.insert(link, c);
+                    }
+                    if !why.is_empty() {
+                        r.unresolved.push(why);
+                    }
+                }
+            }
+            let named = self.names_in(b, &text, &base, kind, &modes, &used);
+            for link in &named.links {
+                r.links.insert(link.clone(), gitlinks[link].clone());
+            }
+            r.named_dirs.extend(named.dirs.iter().cloned());
+            r.files.extend(named.files.iter().cloned());
+            if named.files.contains(RUNCI) {
+                r.whole.push(format!("{where_} reads it"));
+            }
+            // A module imported whose use is not read may run any of its code, as a script does.
+            let mut run: BTreeSet<String> = named.scripts.clone();
+            run.extend(
+                named
+                    .imported
+                    .iter()
+                    .filter(|(_, n)| n.is_none())
+                    .map(|(p, _)| p.clone()),
+            );
+            for path in run {
+                if path == RUNCI {
+                    r.runs_runci = true;
+                    r.whole.push(format!(
+                        "a text of {where_} names it (another lane run whole, or the script read)"
+                    ));
+                    continue;
+                }
+                let data = tree.read(&path)?.unwrap_or_default();
+                let script = py::decode_replace(&data);
+                let is_python = path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python");
+                let sub = if kind == "code" {
+                    "code"
+                } else if is_python {
+                    "python"
+                } else {
+                    "shell"
+                };
+                // A shell line that runs a python script says which of its modes runs; anything
+                // else may run any.
+                let mut mode: Names = if kind == "shell" && sub == "python" {
+                    let opts = self.py_options(&script);
+                    call_modes(&text, &path, opts.as_ref())
+                } else {
+                    None
+                };
+                let key = (path.clone(), sub == "code");
+                if let Some(before) = r.modes_read.get(&key) {
+                    let Some(before) = before else { continue };
+                    if mode.as_ref().is_some_and(|m| m.is_subset(before)) {
+                        continue;
+                    }
+                    mode = mode.map(|m| m.union(before).cloned().collect());
+                }
+                r.modes_read.insert(key, mode.clone());
+                r.scripts.insert(path.clone(), listed_oid(tree, &path)?);
+                queue.push((script, py::dirname(&path), sub, path, mode, None));
+            }
+            let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
+            imported.sort_by(|a, b| a.0.cmp(b.0));
+            // A module the planner's code imports is code too: it names no input either.
+            let sub = if kind == "code" { "code" } else { "python" };
+            for (path, names) in imported {
+                let Some(names) = names else { continue };
+                let key = (path.clone(), sub == "code");
+                if matches!(r.modes_read.get(&key), Some(None)) {
+                    continue;
+                }
+                let before = r.names_read.get(&key);
+                if before.is_some_and(|b| names.is_subset(b)) {
+                    continue;
+                }
+                let names: BTreeSet<String> = match before {
+                    None => names.clone(),
+                    Some(b) => b.union(names).cloned().collect(),
+                };
+                r.names_read.insert(key, names.clone());
+                r.scripts.insert(path.clone(), listed_oid(tree, path)?);
+                let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
+                queue.push((
+                    text,
+                    py::dirname(path),
+                    sub,
+                    path.clone(),
+                    None,
+                    Some(names),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `program_record`: what a run of the python program `path` of `rev`'s tree reads, run as
+    /// `argv` in `cwd` with `env` (KEY=VALUE words) added to this process's environment: what a
+    /// lane that ran it would read for it (`walk` from the program in the modes `argv` passes),
+    /// which of the paths that decide the targets cargo discovers are there where it asks cargo
+    /// about the graph (`lane_graph::graph_file`), the machine and the variables
+    /// `program_environ` matches. None for a path that is no python program of the tree, and for
+    /// a program that builds, runs a lane or does what this reader cannot read.
+    pub fn program_record(
+        &mut self,
+        rev: &str,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[String],
+        reader: Option<EnvReader>,
+    ) -> Result<Option<J>, Error> {
+        let ctx = self.context(rev, None)?;
+        let b = ctx.base.clone();
+        let tree = &b.tree;
+        if !tree.entries().contains_key(path) {
+            return Ok(None);
+        }
+        let data = tree.read(path)?.unwrap_or_default();
+        if !(path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python")) {
+            return Ok(None);
+        }
+        let text = py::decode_replace(&data);
+        let opts = self.py_options(&text);
+        let mode = call_modes(&argv.join(" "), path, opts.as_ref());
+        let mut r = Reach::default();
+        r.scripts.insert(path.to_string(), listed_oid(tree, path)?);
+        r.modes_read.insert((path.to_string(), false), mode.clone());
+        let seed = (
+            text,
+            py::dirname(path),
+            "python",
+            path.to_string(),
+            mode,
+            None,
+        );
+        self.walk(&b, vec![seed], &mut r)?;
+        if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci {
+            return Ok(None);
+        }
+        let mut files = r.files.clone();
+        let mut links = r.links.clone();
+        for d in &r.named_dirs {
+            for p in tree.under(d) {
+                if let Some(c) = b.gitlinks.get(&p) {
+                    links.insert(p, c.clone());
+                } else {
+                    files.insert(p);
+                }
+            }
+        }
+        let mut present: BTreeSet<String> = BTreeSet::new();
+        if r.reads_graph {
+            let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
+            // A path that decides which targets cargo discovers is read for being there, not for
+            // what it holds: a line of a crate's `src/lib.rs` leaves the graph as it was.
+            present = graph_paths
+                .iter()
+                .filter(|p| !files.contains(*p) && !lane_graph::graph_file(p))
+                .cloned()
+                .collect();
+            files.extend(graph_paths.into_iter().filter(|p| !present.contains(p)));
+            links.extend(graph_links);
+        }
+        let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
+        let channel = channel_re().search(&toolchain).map(|m| m.g(1).to_string());
+        let machine = match reader {
+            Some(read) => read(channel.as_deref()),
+            None => self.machine_reader(channel.as_deref()),
+        };
+        let mut env: Vec<String> = env.to_vec();
+        env.sort();
+        let mut scripts: Vec<[String; 2]> = r
+            .scripts
+            .iter()
+            .map(|(p, o)| [p.clone(), o.clone()])
+            .collect();
+        scripts.sort();
+        let mut listed_files: Vec<[String; 3]> = files
+            .iter()
+            .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
+            .collect::<Result<_, _>>()?;
+        listed_files.sort();
+        let mut gitlinks: Vec<[String; 2]> =
+            links.iter().map(|(p, c)| [p.clone(), c.clone()]).collect();
+        gitlinks.sort();
+        Ok(Some(J::Dict(vec![
+            ("schema".into(), J::s(SCHEMA)),
+            ("program".into(), J::s(path)),
+            ("cwd".into(), J::s(cwd)),
+            ("argv".into(), J::strs(argv.to_vec())),
+            ("env".into(), J::strs(env)),
+            ("environ".into(), env_json(&program_environ())),
+            ("machine".into(), env_json(&machine)),
+            (
+                "scripts".into(),
+                J::List(scripts.into_iter().map(J::strs).collect()),
+            ),
+            (
+                "files".into(),
+                J::List(listed_files.into_iter().map(J::strs).collect()),
+            ),
+            ("present".into(), J::strs(present)),
+            (
+                "gitlinks".into(),
+                J::List(gitlinks.into_iter().map(J::strs).collect()),
+            ),
+        ])))
+    }
+
+    /// `program_digest`: the digest of `program_record`, None where it has none.
+    pub fn program_digest(
+        &mut self,
+        rev: &str,
+        path: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[String],
+        reader: Option<EnvReader>,
+    ) -> Result<Option<String>, Error> {
+        Ok(self
+            .program_record(rev, path, argv, cwd, env, reader)?
+            .map(|rec| sha(canon(&rec).as_bytes())))
     }
 
     /// `machine_reader`: what this machine reports, once per channel.
@@ -1991,6 +2172,7 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         failed += 1;
     }
     failed += guard_selection(&mut d, &ctx, GUARD_TESTS, GUARD_UNMOVED, &Tables::default())?;
+    failed += guard_programs(&mut d, &ctx, GUARD_PROGRAMS, GUARD_SOURCE, Some(&fixed))?;
     if failed > 0 {
         return Ok(1);
     }
@@ -2066,4 +2248,87 @@ pub fn guard_selection(
         moved.len()
     );
     Ok(findings.len())
+}
+
+/// The programs a plan runs for a value a lane captures whose output `check` holds kept across a
+/// change to a crate's source (`guard_programs`): each asks cargo about the graph alone.
+pub const GUARD_PROGRAMS: &[&str] = &["scripts/lib/nostd_workspace_members.py"];
+pub const GUARD_SOURCE: &str = "crates/wz-session-core/src/lib.rs";
+
+/// `_guard_programs`: keys a run of each of `programs` at ctx's commit and at that commit with
+/// a line added to `source`; the number of findings: a program with no key, or one the line
+/// moves.
+pub fn guard_programs(
+    d: &mut Digester,
+    ctx: &Ctx,
+    programs: &[&str],
+    source: &str,
+    reader: Option<EnvReader>,
+) -> Result<usize, Error> {
+    let commit = commit_of(&ctx.base.tree).to_string();
+    let changed = match d.paths_commit(&commit, &[source.to_string()], None) {
+        Ok((_, changed)) => changed,
+        Err(Error::Digest(err) | Error::Git(err)) => {
+            eprintln!("lane_digest: FAIL -- the program guard could not change {source}: {err}");
+            return Ok(1);
+        }
+        Err(err) => return Err(err),
+    };
+    let mut findings = 0;
+    for path in programs {
+        let argv = vec!["python3".to_string(), path.to_string()];
+        let mut recs: Vec<Option<J>> = Vec::new();
+        let mut why = "this reader cannot say all it reads".to_string();
+        for rev in [&commit, &changed] {
+            match d.program_record(rev, path, &argv, "", &[], reader) {
+                Ok(rec) => recs.push(rec),
+                Err(Error::Digest(err) | Error::Graph(err) | Error::Git(err)) => {
+                    why = err;
+                    recs.push(None);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        match (&recs[0], &recs[1]) {
+            (Some(before), Some(after)) if before != after => {
+                let rows = |rec: &J| -> BTreeSet<String> {
+                    match rec.get("files") {
+                        Some(J::List(items)) => items.iter().map(canon).collect(),
+                        _ => BTreeSet::new(),
+                    }
+                };
+                let (a, b) = (rows(before), rows(after));
+                let names: Vec<String> = a
+                    .symmetric_difference(&b)
+                    .take(6)
+                    .map(|row| {
+                        row.trim_start_matches("[\"")
+                            .split('"')
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .collect();
+                let shown = if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                };
+                eprintln!(
+                    "lane_digest: FAIL -- a line added to {source} moves the key of {path}, which \
+                     reads the graph alone: a plan runs it again for every change (files that \
+                     differ: {shown})"
+                );
+                findings += 1;
+            }
+            (Some(_), Some(_)) => {}
+            _ => {
+                eprintln!(
+                    "lane_digest: FAIL -- {path} has no key ({why}): a plan runs it every time"
+                );
+                findings += 1;
+            }
+        }
+    }
+    Ok(findings)
 }

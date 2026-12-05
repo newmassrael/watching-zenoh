@@ -1602,3 +1602,115 @@ fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
     // change, or finds something where the change moves units and leaves that one.
     assert_eq!(found, vec![0, 1, 1]);
 }
+
+#[test]
+fn digest_a_program_is_keyed_by_what_it_reads() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
+    let mut files = fixture();
+    files.push(("scripts/lib/q.py".into(), prog.into()));
+    files.push(("scripts/lib/d.py".into(), in_dir.into()));
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let base = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&base, None).expect("a context");
+    let guarded = |dg: &mut Digester, programs: &[&str]| {
+        guard_programs(dg, &ctx, programs, "crates/core/src/inner.rs", Some(reader))
+            .expect("a guard")
+    };
+    // Red if the guard passes a program a source line moves (one that names the directory the
+    // sources are in) or one with no key, or fails one that reads the graph alone.
+    let found: Vec<usize> = [
+        &["scripts/lib/q.py"][..],
+        &["scripts/lib/d.py"],
+        &["scripts/lib/build.py"],
+        &["scripts/lib/q.py", "scripts/lib/d.py"],
+    ]
+    .iter()
+    .map(|programs| guarded(&mut dg, programs))
+    .collect();
+    assert_eq!(found, vec![0, 1, 1, 1]);
+    let run: Vec<String> = vec!["python3".into(), "scripts/lib/q.py".into()];
+    let pd =
+        |dg: &mut Digester, rev: &str, path: &str, argv: &[String], cwd: &str, env: &[String]| {
+            dg.program_digest(rev, path, argv, cwd, env, Some(reader))
+                .expect("a program's key")
+        };
+    let key = pd(&mut dg, &base, "scripts/lib/q.py", &run, "", &[]);
+    let source = fx.commit(
+        &[
+            ("crates/core/src/inner.rs", Some("pub fn j() {}\n")),
+            ("crates/core/src/lib.rs", Some("pub fn k() {}\n")),
+        ],
+        &[],
+    );
+    let target = fx.commit(
+        &[("crates/core/tests/t.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    let notes = fx.commit(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    let manifest_text = format!(
+        "{}\n[features]\nx = []\n",
+        lookup(&files, "tool/Cargo.toml")
+    );
+    let manifest = fx.commit(&[("tool/Cargo.toml", Some(manifest_text.as_str()))], &[]);
+    let code_text = format!("{prog}X = 1\n");
+    let code = fx.commit(&[("scripts/lib/q.py", Some(code_text.as_str()))], &[]);
+    let keys: Vec<Option<String>> = [&source, &notes, &manifest, &code]
+        .iter()
+        .map(|rev| pd(&mut dg, rev, "scripts/lib/q.py", &run, "", &[]))
+        .collect();
+    // Red if a source the program does not read moves its key, whatever its graph discovers in it.
+    assert!(key.is_some() && keys[0] == key, "{key:?} {keys:?}");
+    // Red if a target cargo discovers that was not there leaves the key of a graph reader.
+    let discovered = pd(&mut dg, &target, "scripts/lib/q.py", &run, "", &[]);
+    assert!(discovered.is_some() && discovered != key);
+    // Red if a file it names, a manifest of the graph or its code leaves its key.
+    let distinct: BTreeSet<&Option<String>> = keys.iter().collect();
+    assert!(
+        keys.iter().all(Option::is_some) && distinct.len() == 4,
+        "{keys:?}"
+    );
+    // Red if its words, its variables or its directory are not in its key.
+    let mut more = run.clone();
+    more.push("--x".into());
+    let variants: BTreeSet<Option<String>> = [
+        key.clone(),
+        pd(&mut dg, &base, "scripts/lib/q.py", &more, "", &[]),
+        pd(
+            &mut dg,
+            &base,
+            "scripts/lib/q.py",
+            &run,
+            "",
+            &["A=1".to_string()],
+        ),
+        pd(&mut dg, &base, "scripts/lib/q.py", &run, "crates", &[]),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(variants.len(), 4);
+    // Red if a program that builds, or a path that is no python program of the tree, has a key.
+    let build: Vec<String> = vec!["python3".into(), "scripts/lib/build.py".into()];
+    assert_eq!(
+        pd(&mut dg, &base, "scripts/lib/build.py", &build, "", &[]),
+        None
+    );
+    assert_eq!(
+        pd(&mut dg, &base, "scripts/lib/none.py", &run, "", &[]),
+        None
+    );
+    assert_eq!(pd(&mut dg, &base, "docs/other.md", &run, "", &[]), None);
+}
