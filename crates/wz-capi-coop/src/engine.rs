@@ -12623,13 +12623,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// general way, which no epoch counts. The first leg asks the filter, which holds the put
     /// back on this session unless the session holds a group it does not ask
     /// (`Self::holds_back_in`), and of a plain put whether it is plain on this node.
-    // One body where each face's leg is sent apart: every leg calls it between its take of a
-    // face's send place and of the session's lock, the four legs that decide a put (a face's, the
-    // take of its own and the groups' two) would each carry it whole, and a call is nothing beside
-    // those takes. Elsewhere it is inlined whole into the leg that sends a put, which takes no other
-    // lock around it, as a put's path is the one a message takes each time.
-    #[cfg_attr(wz_face_places, inline(never))]
-    #[cfg_attr(not(wz_face_places), inline(always))]
+    // Out of line in every build: each take that decides a put calls it, and a call is nothing
+    // beside the take of the session it is made under. Where each face's leg is sent apart the
+    // four legs that decide a put (a face's, the take of its own and the groups' two) would each
+    // carry it whole; elsewhere the leg that sends a put and the take of its own
+    // (`Self::decide_alone`) would carry it twice.
+    #[inline(never)]
     fn decide_put<'p>(
         core: &Core<L, C, Abi>,
         published: Published<'_>,
