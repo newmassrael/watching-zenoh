@@ -7676,8 +7676,9 @@ def cmd_selftest() -> int:
         expect("a capability asked over the preset is built, and one the cooperative engine lacks refused",
                preset_named_features("coop", ["app-transport"], good, None, decl, preset)[-1] == "app-transport"
                and "unstable-api" in preset_features("coop", ["app-transport"], good, None, decl, preset)
-               and "gossip" in refusal_text(
-                   lambda: preset_named_features("coop", ["gossip"], good, None, decl, preset))
+               and "transport-link-quic" in refusal_text(lambda: preset_named_features(
+                   "coop", ["transport-link-quic"], good, None, decl, preset))
+               and preset_named_features("coop", ["gossip"], good, None, decl, preset)[-1] == "gossip"
                and "cooperative" in refusal_text(
                    lambda: preset_named_features("tokio", [], good, "nostd", decl, preset)))
         expect("the reference of the preset is pico's default build on the switches wz answers",
@@ -10103,7 +10104,7 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             comparison = PROFILES / "host-client-tcp-query.conf"
             expect("the host comparison preset resolves to the build it was measured with",
                    cargo_args(decl, "c", resolved_caps(decl, resolve([comparison])))
-                   == "--no-default-features --features query")
+                   == "--no-default-features --features engine-tokio,query")
             expect("a symbol the tree does not have is refused",
                    refused([preset(d, "unknown.conf", "CONFIG_WZ_CAP_NO_SUCH=y\n")], "NO_SUCH"))
             expect("an assignment a select overrides is refused",
