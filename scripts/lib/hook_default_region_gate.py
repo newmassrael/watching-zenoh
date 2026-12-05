@@ -170,8 +170,8 @@ REQUIRED: tuple[Required, ...] = (
     ),
     Required(
         ("scripts/lib/red_lanes.py --judge",),
-        "not measured at writing; with no row on main it reads one file and git's log of "
-        "the landing, and a row asks lane_digest for that unit's digest at both ends",
+        "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's "
+        "digest of that unit at both ends)",
         "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it "
         "would land on a red no run has judged since; this refuses a landing to main that "
         "moves a red unit with no commit saying `Repays: <unit>`, or that claims a repay "
