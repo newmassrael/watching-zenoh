@@ -87,6 +87,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(sample) = sample else {
             return;
         };
+        // A node whose clock stamps takes a received Put's time into its clock, or stamps a bare
+        // one, before any subscriber is handed it, as zenoh's node treats a Put it routes
+        // (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `macro_rules! treat_timestamp {`).
+        #[cfg(feature = "stamp-received")]
+        let stamped;
+        #[cfg(feature = "stamp-received")]
+        let sample = match self
+            .node_clock
+            .view()
+            .treat_received(sample.kind == SampleKind::Put, sample.timestamp_hint())
+        {
+            None => return,
+            Some(None) => sample,
+            Some(Some(stamp)) => {
+                stamped = stamp;
+                SampleRef {
+                    timestamp: Some((stamped.time, stamped.zid_prefix())),
+                    plain: false,
+                    ..sample
+                }
+            }
+        };
         #[cfg(feature = "link-peer")]
         let sample = SampleRef {
             link_peer: link_peer_of(&held.0.session.faces, face),

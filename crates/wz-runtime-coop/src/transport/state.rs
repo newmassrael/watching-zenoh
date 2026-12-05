@@ -900,13 +900,6 @@ impl<T: TransportFaces> TransportState<T> {
         listened.map_err(|why| refused(Refusal::Link(why)))
     }
 
-    /// Whether a link of the session holds input it has already taken from its stack: with a
-    /// group that took a datagram its next step reads (`Self::group_took_input`), what makes a
-    /// read's wait none ([`Self::idle_wait`]), a face whose row is lent passed over.
-    pub fn holds_input(&self, faces: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>) -> bool {
-        self.links.holds_input(faces)
-    }
-
     /// Whether the dial role's face has what an open waits for: its link is up, or it stands by
     /// for the node it reached, which another face holds (with `listen`), or the session goes on
     /// without it past its first walk (`UnicastLink::open_settled`).
