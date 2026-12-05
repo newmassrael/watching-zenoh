@@ -2264,6 +2264,11 @@ pub(crate) struct Takes {
     /// (`CoopEngine::hand_out_mid_issue`).
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
+    /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
+    /// gets out (`CoopEngine::hand_out_mid_issue`), with no lock held, as another thread may
+    /// between two of the issue's holds.
+    #[cfg(all(feature = "query", feature = "std"))]
+    pub(crate) mid_issue: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -15583,9 +15588,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// [`Takes::hands_out_mid_issue`]: the ended gets handed out here, with no lock held, when a
-    /// test asks for it.
+    /// test asks for it, after what a test set to run here once ([`Takes::mid_issue`]).
     #[cfg(all(test, feature = "query"))]
     fn hand_out_mid_issue(&self) {
+        #[cfg(feature = "std")]
+        if let Some(run) = self
+            .takes
+            .mid_issue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            run();
+        }
         if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
             self.hand_ended_gets();
         }
