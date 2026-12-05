@@ -167,7 +167,9 @@ half's slot and the `look` from the read are replaced by the one reader and the 
 `Walked::Owed` and the `Resume` after owed calls are gone: a hand makes the calls a record pinned
 before it returns, so a walk ends `Done` or `Ended`. `RecordHand` is the receive's one sink
 (`EventSink`) plus `reads_on`, and `HandSink` is gone; the kind is matched once in the hand's
-record (`CoopEngine::on_record`), which is the `on_message` of that note.
+record (`CoopEngine::on_record`), which is the `on_message` of that note. S3a folds the two
+traits into one: `reads_on` is a defaulted method of `EventSink`, `RecordHand` is deleted, and a
+walk takes any sink (`walk<H: EventSink>`), a closure among them.
 
 `FaceIo` is today's `link_life::LinkIo` (dial, begin the handshake, lose, take out, the departure)
 plus the write of a batch through the face's send place; `carry` stays the one carrier of the
@@ -536,7 +538,8 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
 | **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
 | **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups`, `GroupHold`, `AwaitedGroup` | B2 (MC5), B3 (MC7) of twin-sessions; the round's arm is deleted by D6.5b (`d6-one-lock.md` 4.3.4), so S2 is built over the direct form alone | -4,000 to -7,000 | 0 (no group) |
-| **S3** | the close and the drive's calls of the C ABI on the pump | `<CoopEngine as SessionDrive>::close`, `CoopEngine`, `Core`, `CoreLock` | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
+| **S3** | the close and the drive's calls of the C ABI on the pump: S3a the pump's step as the walk (`LinkSession::step` over `FaceRead::walk`), S3b `Core` and `CoreLock` as one, S3c the close under the one lock | `<CoopEngine as SessionDrive>::close`, `Core`, `CoreLock`, the pump's own unit loop; type deletion: D3-8 (`CoopEngine` and its `SessionEngine` and `SessionDrive` impls) | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
+| **S3t** | the tokio `FacePump` onto the walk (`FaceRead::walk` over its receive), its waiting outside the walk | the pump's own unit loop in `wz-runtime-tokio/src/face_pump.rs` | S3a | to be read | 0 |
 | **T1** (residual, named by U6-4c) | the observer engines (tokio, lwip) answer a peer's token Interest from the entity table's Token rows, as the cooperative engine does: the generic observer is handed the one session core's tables | `LocalTokenRegistry` as a holder of the session's tokens (`slot_observer.rs` @ `addr_of_mut!((*at).local_tokens),` and its `held_tokens`), its register and unregister in `wz-runtime-tokio` | S3 | to be read (no bytes on the twin: it links none of it) | 0 |
 
 ### 5.1 K1 read to the line
@@ -1693,13 +1696,14 @@ the tokio read beside the walk goes:
   outcome. Red if either stops reaching the machine or the hand.
 
 Host sinks outside S1h, each an `EventSink` a host's own drive hands its receive, named here with
-the step that takes it:
+the step that took it. Closed by S3a: one trait, `reads_on` defaulted. A sink is a hand as it is,
+and the pump's step hands it what the walk reads, so none of the three changed.
 
 | sink | where | taken by | why there |
 |---|---|---|---|
-| `PumpedSink` | `wz-capi-core/src/drive.rs` | S3 | the C ABI node's pumped face, which the drive's calls on the pump reach |
-| `AcceptorSink` | `wz-mcu-session-acceptor/src/fixed.rs` | S3 | an image's session task over the pump, the MCU acceptor's |
-| `EventsOf` | `wz-session-mcu/src/slot_dial.rs` | S3 | the MCU session driver's report to its application layer, over the same pump |
+| `PumpedSink` | `wz-capi-core/src/drive.rs` | S3a: one trait, `reads_on` defaulted | the C ABI node's pumped face, which the drive's calls on the pump reach |
+| `AcceptorSink` | `wz-mcu-session-acceptor/src/fixed.rs` | S3a: one trait, `reads_on` defaulted | an image's session task over the pump, the MCU acceptor's |
+| `EventsOf` | `wz-session-mcu/src/slot_dial.rs` | S3a: one trait, `reads_on` defaulted | the MCU session driver's report to its application layer, over the same pump |
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
