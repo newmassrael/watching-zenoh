@@ -111,7 +111,6 @@ tokio_only!(
     "transport_unixpipe",
     "transport_vsock",
     "zenoh-c-shared-memory",
-    "auth_usrpwd",
     "interceptors"
 );
 
