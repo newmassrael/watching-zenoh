@@ -690,8 +690,13 @@ def judge(pin: str | None, tags: list[str]) -> tuple[str, int]:
 #
 # ⚠ THE POPULATION IS STRUCTURAL, NOT A LIST OF PLACES SOMEBODY REMEMBERED.
 # Two shapes, both of which are what the workflow actually writes:
-#   * `rustup toolchain install <channel>` — must equal the channel the pinned
-#     release itself declares in `rust-toolchain.toml`;
+#   * `rustup toolchain install` of a pinned release's channel — must take the
+#     channel from the record (`<var>="$(python3 scripts/lib/upstream_release_distance.py
+#     --toolchain <repo>)"` in the same step). A literal channel is refused: it is
+#     the second copy of the release this tree moved off, and the record is the one
+#     `--fetch` writes from the release itself. zenoh's channel must be installed
+#     that way at least once (`record_installs`), because a check that finds no
+#     install to hold reads the same as one that holds them all;
 #   * `key: <name>-<version>-<os>-…` — the version must be one this tree pins
 #     somewhere. Not "the zenoh one": ANY derived pin, so a key for a different
 #     upstream is not forced to name zenoh's.
@@ -700,6 +705,16 @@ def judge(pin: str | None, tags: list[str]) -> tuple[str, int]:
 # how the workflow drifted from the script in the first place.
 CACHE_KEY = re.compile(r"^\s*key:\s*[a-z0-9-]+?-(\d+\.\d+\.\d+)-[a-z]", re.M)
 TOOLCHAIN_INSTALL = re.compile(r"rustup\s+toolchain\s+install\s+(\d+\.\d+\.\d+)")
+# An install whose channel is a shell variable, and the record read that sets one.
+TOOLCHAIN_INSTALL_VAR = re.compile(r'rustup\s+toolchain\s+install\s+"?\$\{?(\w+)\}?"?')
+RECORD_READ = re.compile(
+    r'\b(\w+)="\$\(python3 scripts/lib/upstream_release_distance\.py --toolchain ([\w./-]+)\)"'
+)
+# A step of the workflow starts at a list item's dash, so a variable an install names is
+# read from the step it is installed in and never from another step that reuses the name
+# (zenoh-c's step sets `channel` from its checkout).
+STEP_START = re.compile(r"(?m)^\s*- (?=[a-z-]+:)")
+ZENOH_REPO = "eclipse-zenoh/zenoh"
 
 
 def release_toolchain(repo: str, ref: str, fetch=None) -> str | None:
@@ -735,8 +750,19 @@ def live_toolchain(repo: str, ref: str) -> str | None:
     return m.group(1) if m else None
 
 
-def pin_consistency(workflow: str, pins: dict[str, str], toolchains: set[str]) -> list[str]:
-    """Complaints about version literals in the workflow that no pin explains."""
+def record_installs(workflow: str, repo: str) -> int:
+    """How many `rustup toolchain install` steps of `workflow` take `repo`'s channel from
+    the record (`--toolchain <repo>` read into the variable the step installs)."""
+    count = 0
+    for step in STEP_START.split(workflow):
+        reads = dict(RECORD_READ.findall(step))
+        count += sum(1 for var in TOOLCHAIN_INSTALL_VAR.findall(step) if reads.get(var) == repo)
+    return count
+
+
+def pin_consistency(workflow: str, pins: dict[str, str]) -> list[str]:
+    """Complaints about version literals in the workflow that no pin explains, and about
+    a toolchain install that does not take its channel from the record."""
     bad: list[str] = []
     known = set(pins.values())
     for version in set(CACHE_KEY.findall(workflow)):
@@ -746,11 +772,16 @@ def pin_consistency(workflow: str, pins: dict[str, str], toolchains: set[str]) -
                 f"(derived: {sorted(known)})"
             )
     for channel in set(TOOLCHAIN_INSTALL.findall(workflow)):
-        if channel not in toolchains:
-            bad.append(
-                f"the workflow installs toolchain {channel}, which no pinned "
-                f"release declares (declared: {sorted(toolchains)})"
-            )
+        bad.append(
+            f"the workflow installs toolchain {channel} as a literal; a pinned "
+            f"release's channel is read from the record "
+            f"(`upstream_release_distance.py --toolchain <repo>`)"
+        )
+    if record_installs(workflow, ZENOH_REPO) == 0:
+        bad.append(
+            f"no step of the workflow installs {ZENOH_REPO}'s channel from the record "
+            f"(`--toolchain {ZENOH_REPO}`), so there is no install to hold to it"
+        )
     return sorted(bad)
 
 
@@ -1014,7 +1045,7 @@ def run(fetch=None, tc_fetch=None, stale: list[str] | None = None) -> int:
     workflow_path = ROOT / ".github" / "workflows" / "ci.yml"
     drift: list[str] = []
     try:
-        drift = pin_consistency(workflow_path.read_text(errors="replace"), pins, toolchains)
+        drift = pin_consistency(workflow_path.read_text(errors="replace"), pins)
     except OSError as exc:
         failures.append(f"cannot read {workflow_path}: {exc}")
 
@@ -1398,23 +1429,49 @@ def selftest() -> int:
     # itself. The control is the FIRST case: a workflow matching the pins must
     # produce NO complaint, or the arm would red on everything and mean nothing.
     fx_pins = {"https://github.com/eclipse-zenoh/zenoh": "1.10.0"}
-    fx_tcs = {"1.97.1"}
-    agreeing = (
+    cache_step = (
+        "      - name: Cache the oracle\n"
+        "        with:\n"
         "          key: zenohd-1.10.0-ubuntu-22.04-x\n"
-        "          run: rustup toolchain install 1.97.1 --profile minimal\n"
     )
+    record_step = (
+        "      - name: Install zenoh's channel\n"
+        "        run: |\n"
+        '          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"\n'
+        '          rustup toolchain install "$channel" --profile minimal\n'
+    )
+    # zenoh-c's step reuses the name `channel` for a checkout's answer: not a record install,
+    # and not taken for one by a record read of another step.
+    checkout_step = (
+        "      - name: Install zenoh-c's channel\n"
+        "        run: |\n"
+        '          channel="$(sed -n p "$HOME/zenoh-c-ref/rust-toolchain.toml")"\n'
+        '          rustup toolchain install "$channel" --profile minimal\n'
+    )
+    literal_step = (
+        "      - name: Install a channel\n"
+        "        run: rustup toolchain install 1.97.1 --profile minimal\n"
+    )
+    other_repo = record_step.replace("--toolchain eclipse-zenoh/zenoh)", "--toolchain eclipse-zenoh/zenoh-c)")
+    agreeing = cache_step + record_step + checkout_step
     stale_key = agreeing.replace("zenohd-1.10.0", "zenohd-1.5.0")
-    stale_tc = agreeing.replace("install 1.97.1", "install 1.85.0")
-    for label, wf, want_complaints in (
-        ("a workflow that agrees", agreeing, 0),
-        ("a cache key at the old release", stale_key, 1),
-        ("a toolchain at the old channel", stale_tc, 1),
-        ("both stale", stale_key.replace("install 1.97.1", "install 1.85.0"), 2),
+    for label, wf, want in (
+        ("a workflow that installs from the record", agreeing, []),
+        ("a cache key at the old release", stale_key, ["cache key names 1.5.0"]),
+        ("a literal channel beside the record install", agreeing + literal_step, ["toolchain 1.97.1 as a literal"]),
+        ("a literal channel and no record install", cache_step + literal_step,
+         ["toolchain 1.97.1 as a literal", "no step of the workflow installs"]),
+        ("no toolchain install at all", cache_step, ["no step of the workflow installs"]),
+        ("only a checkout's channel", cache_step + checkout_step, ["no step of the workflow installs"]),
+        ("only another repository's record", cache_step + other_repo, ["no step of the workflow installs"]),
+        ("the record read in one step, the install in another",
+         cache_step + record_step.replace('          rustup toolchain install "$channel" --profile minimal\n', "")
+         + checkout_step, ["no step of the workflow installs"]),
     ):
-        got = pin_consistency(wf, fx_pins, fx_tcs)
-        if len(got) != want_complaints:
+        got = pin_consistency(wf, fx_pins)
+        if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
             bad += 1
-            print(f"  selftest FAIL: {label} gave {len(got)} complaint(s), want {want_complaints}")
+            print(f"  selftest FAIL: {label} gave {got}, want one complaint naming each of {want}")
 
     # ── 2026-11-07: the snapshot, which is all the verdict reads ──────────
     #
