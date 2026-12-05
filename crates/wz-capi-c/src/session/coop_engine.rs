@@ -256,6 +256,9 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        // zenoh's session answers its own liveliness gets with its own tokens, as the tokio
+        // engine's open states it.
+        liveliness_to_self: true,
         // The session runs on the host's clock, which no program moves.
         clock_moves: None,
     };
@@ -1704,6 +1707,99 @@ mod tests {
             }
             assert_eq!(asked.ended.load(SeqCst), 1, "the get ended once");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session's liveliness get is answered with the session's own tokens on its key though no
+    /// peer is linked, as zenoh's session answers it: one reply for the token on the key and none
+    /// for the token off it, and none once that token was undeclared, the get ending once each
+    /// time. Turned red by an open that states the cooperative engine's `liveliness_to_self` off,
+    /// or a snapshot that asks the session's peers alone.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_sessions_liveliness_get_finds_its_own_token_until_it_goes() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{z_liveliness_declare_token, z_liveliness_undeclare_token};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each get's context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let view_of = |text: &CString| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let (on, off, asked) = (
+                CString::new("wz/coop/self/a").unwrap(),
+                CString::new("wz/coop/elsewhere").unwrap(),
+                CString::new("wz/coop/self/**").unwrap(),
+            );
+            let (on, off, asked) = (view_of(&on), view_of(&off), view_of(&asked));
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut token,
+                    z_view_keyexpr_loan(&on),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            let mut elsewhere: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut elsewhere,
+                    z_view_keyexpr_loan(&off),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+
+            let found: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), found), Z_OK);
+            assert!(
+                within_stall(|| found.ended.load(SeqCst) == 1),
+                "the get ended"
+            );
+            assert_eq!(found.replies.load(SeqCst), 1, "the token on the key alone");
+
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            let gone: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), gone), Z_OK);
+            assert!(
+                within_stall(|| gone.ended.load(SeqCst) == 1),
+                "the second get ended"
+            );
+            assert_eq!(gone.replies.load(SeqCst), 0, "CONTROL: the token went");
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut elsewhere as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }

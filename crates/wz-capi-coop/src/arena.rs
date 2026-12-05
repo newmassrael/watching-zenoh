@@ -17,8 +17,8 @@
 //!   (`MAX_DECL_OBSERVERS` rows each), one row of their spans;
 //! - the legs of the session's gets, one relation the faces share, a share of it
 //!   (`MAX_PENDING_QUERIES`, and with `liveliness-get` `MAX_PENDING_LIVELINESS_GETS`) for each
-//!   face the session may hold at once, and with `local-queryable` one for those pending on the
-//!   session's own queryables, which no face holds ([`GetTables`]), and with
+//!   face the session may hold at once, and with `local-queryable` or `liveliness-get` one for
+//!   those pending on the session itself, which no face holds ([`GetTables`]), and with
 //!   `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
 //!   when the face comes and given back when it goes ([`FacePeers`]): the `Final`s owed to its
@@ -1311,8 +1311,8 @@ pub struct EntityRows {
 
 /// The pending gets a session holds, and the holders of their legs: how many gets of each kind it
 /// holds pending, and how many holders a get's column names, one for each face the session may
-/// hold at once and, with `local-queryable`, its own queryables. A get's legs are a column of its
-/// row in the session's tables, so the arena lends them nothing of their own.
+/// hold at once and, with `local-queryable` or `liveliness-get`, the session itself. A get's legs
+/// are a column of its row in the session's tables, so the arena lends them nothing of their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GetTables {
     /// The rows of one holder's share: the gets of each kind the session holds pending.
@@ -2337,7 +2337,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         } else {
             0
         };
-        let tables = self.sized(faces.checked_add(cfg!(feature = "local-queryable") as usize));
+        let tables = self.sized(
+            faces.checked_add(
+                cfg!(any(feature = "local-queryable", feature = "liveliness-get")) as usize,
+            ),
+        );
         self.session.gets = GetTables {
             rows: RequesterRows {
                 queries,
