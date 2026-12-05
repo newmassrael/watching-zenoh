@@ -4827,7 +4827,7 @@ pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
 };
 
 /// The background subscriber door's row.
-static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
     declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),

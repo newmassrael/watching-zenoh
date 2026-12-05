@@ -1419,7 +1419,7 @@ impl Declarer<EngineHold> for PlainEntities {
         // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
         // The caller's key names the entity by its declaration only where that was told every link
         // the entity is told to.
-        let announced_on = facts.on_callers_key.then(|| {
+        let announced_on = facts.announced_on(|| {
             let session = EngineHold::as_ref(engine);
             let told = RowLinks::keeping(self.links);
             match role {
