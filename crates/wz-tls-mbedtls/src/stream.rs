@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The channel as a stream over a stream: [`TlsStream`] is a [`StreamSocket`] over another one,
-//! [`TlsDial`] the [`StreamDial`] that connects the stream under it and completes the handshake
-//! before the link sees a byte, and [`TlsListener`] the [`StreamListen`] that takes a connection
-//! and completes the handshake as the accepting end. A dial begun without waiting
-//! ([`StreamDial::dial_started`]) runs the same handshake one step for each ask of
-//! [`StreamSocket::connected`], so whoever holds the session while it asks never waits on the
-//! peer's records. The stream link's framing, loss handling and lent-slot send
-//! (`wz_runtime_coop::stream_link`) stay written once: they run over this stream as over a plain
-//! connection.
+//! The channel as a stream over a stream (`wz_runtime_coop::tls_stream`, which holds the stream,
+//! the dial and the listener for every library): [`TlsStream`] is a [`StreamSocket`] over
+//! another one, [`TlsDial`] the [`StreamDial`] that connects the stream under it and completes
+//! the handshake before the link sees a byte, and [`TlsListener`] the [`StreamListen`] that takes
+//! a connection and completes the handshake as the accepting end. What this module adds is the
+//! channel those run over, an Mbed TLS session and its rings ([`MbedChannel`]), and the policy
+//! that makes it ([`MbedPolicy`]).
 //!
 //! Who the peer is depends on the policy the dial or the listener was made with:
 //!
@@ -22,45 +20,62 @@
 //!   is not derived from its key (a router's is its own), so the stream offers no credential zid
 //!   and the session takes the zid the peer states; the chain was the proof.
 //!
-//! The session never touches the stream below. Mbed TLS seals records into a ring of ciphertext
-//! the stream holds and opens them from another (`wire`), both in memory its dial took for it,
-//! so a call into the library is a computation over memory that returns want-write on a full ring
-//! and want-read on an empty one and cannot wait. The stream's own calls (the write the link
-//! hands a frame to, the read its receive makes, the handshake's turns) move bytes between the
-//! rings and the stream below without waiting, outside every session call, and the waits between
-//! them are the stream below's. So the session's lock guards memory alone and is never held across
-//! a call on the stream below: two peers whose streams fill each other at once each go on reading
-//! what the other sent, and neither holds the session the other's progress needs.
+//! Mbed TLS seals records into a ring of ciphertext the channel holds and opens them from another
+//! (`wire`), both in memory its dial took for it, so a call into the library is a computation
+//! over memory that returns want-write on a full ring and want-read on an empty one and cannot
+//! wait, as the stream over it asks of a channel.
+//!
+//! [`StreamSocket`]: wz_runtime_coop::stream_link::StreamSocket
+//! [`StreamSocket::peer_credential_zid`]: wz_runtime_coop::stream_link::StreamSocket::peer_credential_zid
 
-use core::cell::{Cell, RefCell};
-use core::ffi::{c_int, CStr};
-use core::net::{IpAddr, SocketAddr};
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(feature = "host-lock"))]
+use core::cell::RefCell;
+use core::ffi::CStr;
+use core::net::SocketAddr;
 
 use wz_runtime_coop::locator_text::HOST_NAME_MAX;
-use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
-use wz_runtime_coop::ClockSource;
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
+use wz_runtime_coop::tls_stream::SealedChannel;
+use wz_runtime_coop::tls_stream::{self as tls, ChannelError, ChannelPolicy, DialName, Refused};
+pub use wz_runtime_coop::tls_stream::{AcceptBudget, AcceptTimer, ClockedAccept, HandshakeBudget};
 use wz_session_core::byte_cells::ByteSource;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Want, Zid};
+use crate::channel::{Identity, Role, ServerName, Session, Step, TlsError, Trust, Zid};
 use crate::wire::{RingBytes, Wire, RING_BYTES};
 
-/// Why a [`TlsStream`] call failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TlsStreamError<E> {
-    /// The stream under the channel failed, for this reason.
-    Transport(E),
-    /// The channel failed.
-    Tls(TlsError),
-}
+/// Why a [`TlsStream`] call failed: the stream under the channel's, or the channel's.
+pub type TlsStreamError<E> = tls::TlsStreamError<E, TlsError>;
 
-/// The channel's failure as the channel states it: the stream below failing is its transport's.
-fn tls_error<E>(e: TlsStreamError<E>) -> TlsError {
-    match e {
-        TlsStreamError::Tls(e) => e,
-        TlsStreamError::Transport(_) => TlsError::Transport,
+/// A secure channel over the connected stream `S`, its handshake done: the bytes the link
+/// writes leave as TLS records and the bytes it reads arrive from them, and the peer is the
+/// holder of the key whose zid [`tls::TlsStream::peer_zid`] names.
+///
+/// With `host-lock` it moves to another thread and is shared between threads wherever `S` is, as
+/// a link whose regions' flags are atomic asks of the socket it holds: its session and the rings
+/// it seals into are `Send` there, and its lock shares them.
+pub type TlsStream<S> = tls::TlsStream<S, MbedChannel>;
+
+/// The listening end of a secure channel over the listener `L` (`tls::TlsListener`). An arena or
+/// a key store with no room, or a ring table with no cell free ([`TlsDial::with_rings`]), is its
+/// [`TlsError::OutOfMemory`] drop (the arena and the store measured,
+/// `tests/arena_exhaustion.rs` and `tests/key_store_exhaustion.rs`). Mbed TLS itself reports a
+/// full key store as its generic handshake failure, so the channel asks the store when a handshake
+/// fails that way.
+pub type TlsListener<L, A = AcceptBudget> = tls::TlsListener<L, MbedPolicy, A>;
+
+impl ChannelError for TlsError {
+    const TRANSPORT: Self = TlsError::Transport;
+    const OUT_OF_MEMORY: Self = TlsError::OutOfMemory;
+
+    /// An arena with no room is worth a later try as a full table is; a policy that cannot make a
+    /// session is permanent; anything else is the other end not taking the link.
+    fn link_open(self) -> LinkOpenError {
+        match self {
+            TlsError::OutOfMemory => LinkOpenError::Exhausted,
+            TlsError::NoTrust => LinkOpenError::Unsupported,
+            _ => LinkOpenError::Refused,
+        }
     }
 }
 
@@ -94,7 +109,6 @@ impl Sealing {
         Ok(true)
     }
 }
-
 /// The channel's state, which a stream's read and its writes both reach: a link whose read steps
 /// it on one thread while another thread sends on it (the cooperative engine's read task beside a
 /// publisher, each holding its own half of the link) reaches it from both at once, and one Mbed
@@ -145,353 +159,86 @@ impl<T> SessionCell<T> {
 #[cfg(not(feature = "host-lock"))]
 const REENTERED: TlsError = TlsError::State;
 
-/// The most bytes one move between a ring and the stream below carries, copied through the caller's
-/// stack so that no lock is held while the stream below is called.
-const PUMP_BYTES: usize = if RING_BYTES < 512 { RING_BYTES } else { 512 };
-
-/// A secure channel over the connected stream `S`, its handshake done: the bytes the link
-/// writes leave as TLS records and the bytes it reads arrive from them, and the peer is the
-/// holder of the key whose zid [`TlsStream::peer_zid`] names.
-///
-/// With `host-lock` it moves to another thread and is shared between threads wherever `S` is, as
-/// a link whose regions' flags are atomic asks of the socket it holds: its session and the rings
-/// it seals into are `Send` there, and its lock shares them.
-pub struct TlsStream<S: StreamSocket + 'static> {
-    socket: S,
+/// One Mbed TLS session and the two rings of ciphertext it seals into and opens from: the channel
+/// a [`TlsStream`] runs over.
+pub struct MbedChannel {
     state: SessionCell<Sealing>,
-    /// Whether a call is moving the out-ring onto the stream below. One at a time, so that a byte
-    /// is written once: the send half is the one mover once the stream is open, and a shutdown
-    /// beside it leaves the move to it. Only ever tried, never waited for.
-    flushing: AtomicBool,
-    /// The zid of the key the peer's certificate carries: always there for a pinned stream, and
-    /// for a chain stream whenever the peer presented a certificate (a server that asked for no
-    /// client certificate has none to name).
-    peer_zid: Option<Zid>,
-    /// Whether that zid is the peer's credential (pinned), or only the key's name (chain).
-    pinned: bool,
-    /// How far a stream begun without waiting is in its opening; `Open` for one handed out whole.
-    opening: Opening,
 }
 
-/// Where a [`TlsStream`] is in its opening.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Opening {
-    /// The stream under the channel is still connecting.
-    Connecting,
-    /// Connected; the handshake has not finished.
-    Handshaking,
-    /// The handshake is done and the peer is known.
-    Open,
-}
+impl SealedChannel for MbedChannel {
+    type Error = TlsError;
 
-impl<S: StreamSocket + 'static> TlsStream<S> {
-    /// The channel over `socket` whose session is `session`, sealing into and opening from the
-    /// rings of `wire`, made under `policy`, at `opening`.
-    fn over(
-        socket: S,
-        session: Session<'static, Wire>,
-        wire: Wire,
-        policy: &Policy,
-        opening: Opening,
-    ) -> Self {
-        Self {
-            socket,
-            state: SessionCell::new(Sealing { session, wire }),
-            flushing: AtomicBool::new(false),
-            peer_zid: None,
-            pinned: policy.pinned(),
-            opening,
-        }
+    // A move is copied through the caller's stack, as far as a ring holds.
+    const PUMP_BYTES: usize = if RING_BYTES < tls::PUMP_BYTES_MAX {
+        RING_BYTES
+    } else {
+        tls::PUMP_BYTES_MAX
+    };
+
+    // A turn after the session is done only moves what is left of its last flight
+    // (`vendor/mbedtls/library/ssl_tls.c` @ `while (ssl->state != MBEDTLS_SSL_HANDSHAKE_OVER)`).
+    fn handshake(&self) -> Result<Step<()>, TlsError> {
+        self.state
+            .call(|state| state.session.handshake(&state.wire))
     }
 
-    /// The zid of the key the peer proved in the handshake (decision D1).
-    pub fn peer_zid(&self) -> Option<Zid> {
-        self.peer_zid
+    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, TlsError> {
+        self.state.call(|state| state.seal(bytes, taken))
     }
 
-    /// The negotiated cipher suite.
-    pub fn suite(&self) -> Option<&'static str> {
+    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, TlsError> {
+        self.state
+            .call(|state| state.session.read(&state.wire, buf))
+    }
+
+    // A part of a record the session keeps is not among the bytes it holds: it waits for the rest
+    // from the socket (`vendor/mbedtls/library/ssl_msg.c` @ `int mbedtls_ssl_check_pending(`).
+    fn holds_unread(&self) -> bool {
+        self.state
+            .with(|state| state.session.pending() || state.wire.in_held())
+            .unwrap_or(false)
+    }
+
+    // A record a write left half sent goes in the notice's place, and the end of the stream below
+    // is what ends that write (`vendor/mbedtls/library/ssl_msg.c` @
+    // `int mbedtls_ssl_send_alert_message(`).
+    fn close_notify(&self) {
+        let _ = self
+            .state
+            .with(|state| state.session.close_notify(&state.wire));
+    }
+
+    fn peek_out(&self, into: &mut [u8]) -> Result<usize, TlsError> {
+        self.state.with(|state| state.wire.peek_out(into))
+    }
+
+    fn consume_out(&self, n: usize) -> Result<(), TlsError> {
+        self.state.with(|state| state.wire.consume_out(n))
+    }
+
+    fn in_room(&self) -> Result<usize, TlsError> {
+        self.state.with(|state| state.wire.in_room())
+    }
+
+    fn push_in(&self, bytes: &[u8]) -> Result<usize, TlsError> {
+        self.state.with(|state| state.wire.push_in(bytes))
+    }
+
+    fn end_in(&self) -> Result<(), TlsError> {
+        self.state.with(|state| state.wire.end_in())
+    }
+
+    fn peer_zid(&self) -> Result<Zid, TlsError> {
+        self.state.call(|state| state.session.peer_zid())
+    }
+
+    fn suite(&self) -> Option<&'static str> {
         self.state
             .with(|state| state.session.suite())
             .ok()
             .flatten()
             .and_then(|name| name.to_str().ok())
     }
-
-    /// Move what the out-ring holds onto the stream below, as far as it takes it without waiting:
-    /// `true` once the ring is empty. A move another call is making is left to it, and answered
-    /// `false`, as a stream below with no room is.
-    fn flush(&self) -> Result<bool, TlsStreamError<S::Error>> {
-        if self.flushing.swap(true, Ordering::Acquire) {
-            return Ok(false);
-        }
-        let drained = self.drain();
-        self.flushing.store(false, Ordering::Release);
-        drained
-    }
-
-    /// [`Self::flush`], made by its one mover.
-    ///
-    /// Out of line, as [`Self::fill`] is: the chunk each moves through is then in a frame of its
-    /// own, beneath which only the stream below is called, and not in the frame of the dial or the
-    /// accept that turns the handshake, beneath which the session's deeper calls run.
-    #[inline(never)]
-    fn drain(&self) -> Result<bool, TlsStreamError<S::Error>> {
-        let mut chunk = [0u8; PUMP_BYTES];
-        loop {
-            let held = self
-                .state
-                .with(|state| state.wire.peek_out(&mut chunk))
-                .map_err(TlsStreamError::Tls)?;
-            if held == 0 {
-                return Ok(true);
-            }
-            let taken = self
-                .socket
-                .write(&chunk[..held])
-                .map_err(TlsStreamError::Transport)?;
-            if taken == 0 {
-                return Ok(false);
-            }
-            self.state
-                .with(|state| state.wire.consume_out(taken))
-                .map_err(TlsStreamError::Tls)?;
-        }
-    }
-
-    /// Bring what the stream below has queued into the in-ring, as far as the ring has room and
-    /// without waiting: whether anything came (bytes, or the end of the stream, seen once). Reads
-    /// are made one at a time (the link's receive is one), so the room found is still there when
-    /// the bytes are put in it.
-    #[inline(never)]
-    fn fill(&self) -> Result<bool, TlsStreamError<S::Error>> {
-        let mut chunk = [0u8; PUMP_BYTES];
-        let room = self
-            .state
-            .with(|state| state.wire.in_room())
-            .map_err(TlsStreamError::Tls)?;
-        let into = &mut chunk[..room.min(PUMP_BYTES)];
-        if into.is_empty() {
-            return Ok(false);
-        }
-        match self
-            .socket
-            .try_read(into)
-            .map_err(TlsStreamError::Transport)?
-        {
-            None => Ok(false),
-            Some(0) => {
-                self.state
-                    .with(|state| state.wire.end_in())
-                    .map_err(TlsStreamError::Tls)?;
-                Ok(true)
-            }
-            Some(n) => {
-                let came = &into[..n];
-                let kept = self
-                    .state
-                    .with(|state| state.wire.push_in(came))
-                    .map_err(TlsStreamError::Tls)?;
-                debug_assert_eq!(kept, n, "a read beside the read took the room it was given");
-                Ok(true)
-            }
-        }
-    }
-
-    /// One turn of the handshake, as far as it goes without waiting: the stream below is moved both
-    /// ways between the session's steps. Done once the session is and its last flight has reached
-    /// the stream below, which the peer waits for; otherwise what the turn waits for. A turn after
-    /// the session is done only moves what is left of that flight
-    /// (`vendor/mbedtls/library/ssl_tls.c` @ `while (ssl->state != MBEDTLS_SSL_HANDSHAKE_OVER)`).
-    fn open_turn(&self) -> Result<Step<()>, TlsStreamError<S::Error>> {
-        loop {
-            if !self.flush()? {
-                return Ok(Step::Wait(Want::Write));
-            }
-            let step = self
-                .state
-                .call(|state| state.session.handshake(&state.wire))
-                .map_err(TlsStreamError::Tls)?;
-            match step {
-                Step::Done(()) => {
-                    return Ok(if self.flush()? {
-                        Step::Done(())
-                    } else {
-                        Step::Wait(Want::Write)
-                    });
-                }
-                // The out-ring is full: the next pass moves it on.
-                Step::Wait(Want::Write) => {}
-                Step::Wait(Want::Read) => {
-                    if !self.fill()? {
-                        return Ok(Step::Wait(Want::Read));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Keep the peer the finished handshake names, and open: refused when it is not who the policy
-    /// needs, the stream still not open.
-    fn learn_peer(&mut self) -> Result<(), TlsError> {
-        let pinned = self.pinned;
-        self.peer_zid = self.state.call(|state| peer_of(&state.session, pinned))?;
-        self.opening = Opening::Open;
-        Ok(())
-    }
-}
-
-impl<S: StreamSocket + 'static> StreamSocket for TlsStream<S> {
-    type Error = TlsStreamError<S::Error>;
-
-    /// The stream under the channel tells its own number; the channel's failure has none.
-    fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
-        match error {
-            TlsStreamError::Transport(below) => S::lost_cause_of(below),
-            TlsStreamError::Tls(_) => wz_session_core::link::LostCause::OsError(0),
-        }
-    }
-
-    // The channel takes what the stream below takes: over one that writes without waiting, a
-    // record it has no room for waits in the out-ring and in the session, and the write answers
-    // what reached the stream below before it.
-    const WRITES_NOW: bool = S::WRITES_NOW;
-
-    // The channel's ends are the connection's, under its own protocol.
-    fn ends(&self) -> StreamEnds<'_> {
-        self.socket.ends().speaking(LinkProto::Tls)
-    }
-
-    // A write's bytes are taken once the records they were sealed into have reached the stream
-    // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
-    // session is held to seal a record, never while the stream below is written.
-    fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
-        let mut taken = 0;
-        loop {
-            if !self.flush()? {
-                return Ok(taken);
-            }
-            let more = self
-                .state
-                .call(|state| state.seal(bytes, &mut taken))
-                .map_err(TlsStreamError::Tls)?;
-            if !more {
-                return Ok(taken);
-            }
-        }
-    }
-
-    // Bytes the session opened and the link has not read, and ciphertext the stream delivered
-    // that the session has not opened, lie in the channel where the socket's wait does not see
-    // them: the socket is waited on only when there are none. A part of a record the session
-    // keeps is not among them: it waits for the rest from the socket
-    // (`vendor/mbedtls/library/ssl_msg.c` @ `int mbedtls_ssl_check_pending(`).
-    fn wait_readable(&self, timeout_ms: c_int) {
-        let held = self
-            .state
-            .with(|state| state.session.pending() || state.wire.in_held())
-            .unwrap_or(false);
-        if !held {
-            self.socket.wait_readable(timeout_ms);
-        }
-    }
-
-    // A write takes bytes only as far as their records reach the stream below, so that stream's
-    // room is the channel's.
-    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        self.socket.wait_writable(timeout_us)
-    }
-
-    // The same room, waited on from another thread: the stream's own wait, handed out.
-    wz_runtime_coop::with_heap_link_seams! {
-        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            self.socket.room_wait()
-        }
-
-    }
-
-    /// A stream begun without waiting connects the stream under it, then runs one turn of its
-    /// handshake for each ask: a turn that waits for the peer's records (or for room) answers
-    /// `Ok(false)` and is taken up again at the next ask. The stream keeps no deadline of its
-    /// own; whoever asks gives the dial up (the engine at its open deadline), and dropping the
-    /// stream ends the connection.
-    fn connected(&mut self) -> Result<bool, Self::Error> {
-        if self.opening == Opening::Connecting {
-            match self.socket.connected() {
-                Ok(false) => return Ok(false),
-                Ok(true) => self.opening = Opening::Handshaking,
-                Err(e) => return Err(TlsStreamError::Transport(e)),
-            }
-        }
-        if self.opening == Opening::Handshaking {
-            if let Step::Wait(_) = self.open_turn()? {
-                return Ok(false);
-            }
-            // Done, but the peer is not who the policy needs.
-            if let Err(e) = self.learn_peer() {
-                self.socket.shutdown();
-                return Err(TlsStreamError::Tls(e));
-            }
-        }
-        Ok(true)
-    }
-
-    // The session opens what the in-ring holds; when that is no whole record the stream below is
-    // read into the ring, without waiting, and the session asked again.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
-        loop {
-            let step = self
-                .state
-                .call(|state| state.session.read(&state.wire, buf))
-                .map_err(TlsStreamError::Tls)?;
-            if let Step::Done(n) = step {
-                return Ok(Some(n));
-            }
-            if !self.fill()? {
-                return Ok(None);
-            }
-        }
-    }
-
-    // The notice is sealed into the out-ring as any record is and leaves as far as the stream
-    // below takes it now; it is not waited for, and a move the send half is making is left to it.
-    // A record a write left half sent goes in the notice's place, and the end of the stream below
-    // is what ends that write (`vendor/mbedtls/library/ssl_msg.c` @
-    // `int mbedtls_ssl_send_alert_message(`).
-    fn shutdown(&self) {
-        let _ = self
-            .state
-            .with(|state| state.session.close_notify(&state.wire));
-        let _ = self.flush();
-        self.socket.shutdown();
-    }
-
-    fn peer_credential_zid(&self) -> Option<Zid> {
-        // A pinned stream's key names the peer, so the session can report the peer's zid as
-        // verified against it. A chain stream's peer is vouched for by an authority, and its zid
-        // is whatever it states.
-        self.peer_zid.filter(|_| self.pinned)
-    }
-}
-
-/// How long a dial waits for the peer during the handshake: `waits` waits of `wait_ms` each, for
-/// its records or for the room it makes by reading, after which the peer is taken as not
-/// answering and the dial is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandshakeBudget {
-    /// One wait on the stream, in milliseconds.
-    pub wait_ms: c_int,
-    /// How many waits the handshake may spend on the peer.
-    pub waits: u32,
-}
-
-impl HandshakeBudget {
-    /// Ten seconds in waits of 100 ms: zenoh's own link open timeout, and well past a software
-    /// P-256 handshake on the kit (about 1.5 s per role, Round 3495).
-    pub const DEFAULT: Self = Self {
-        wait_ms: 100,
-        waits: 100,
-    };
 }
 
 /// What a chain-verified channel presents and verifies against. A pico `tls/` link is made of
@@ -523,28 +270,9 @@ enum Policy {
     Chain(ChainTrust),
 }
 
-/// The name a dial knows its server by: the host name its endpoint writes, which is the server's
-/// at every address the name resolved to, as zenoh-pico sets it
-/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
-/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`); or the address it
-/// connects to, for an endpoint that writes an address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DialName<'a> {
-    Host(&'a str),
-    Address(IpAddr),
-}
-
-impl<'a> DialName<'a> {
-    /// The name of a dial of `to` as an address of `peer`.
-    fn of(to: SocketAddr, peer: DialPeer<'a>) -> Self {
-        peer.host_name()
-            .map_or(DialName::Address(to.ip()), DialName::Host)
-    }
-}
-
 impl Policy {
     /// A session of `role`, for a dial of the server `name` when it is the client.
-    fn open(
+    fn session(
         &self,
         role: Role,
         name: Option<DialName<'_>>,
@@ -586,10 +314,6 @@ impl Policy {
             }
         }
     }
-
-    fn pinned(&self) -> bool {
-        matches!(self, Policy::Pinned(_))
-    }
 }
 
 /// A host name as the NUL-terminated text mbedtls is handed, in a buffer of its own (nothing here
@@ -623,78 +347,13 @@ impl NameText {
     }
 }
 
-/// How a listener times one inbound handshake: the time now, on the clock the deadline is kept
-/// on, and how long a handshake may take on that clock. The accept never blocks on the network
-/// (the node's loop is what waits), so a handshake that is waiting for its peer is looked at
-/// again on the next accept and ends by this deadline, not by a count of waits.
-///
-/// The clock is the one the listener's sessions run on, so that a program that moves its
-/// session's time itself (paused, or faster than the wall) moves this deadline with it:
-/// [`AcceptBudget`] reads a clock an image supplies as a function, [`ClockedAccept`] reads the
-/// clock source a session of the cooperative runtime is driven by.
-pub trait AcceptTimer: Clone {
-    /// The time now, in milliseconds of a monotonic clock.
-    fn now_ms(&self) -> u64;
-
-    /// The time one inbound handshake may take, in milliseconds of that clock.
-    fn timeout_ms(&self) -> u64;
-}
-
-/// How long a listener lets one inbound handshake take before it drops the connection, on a
-/// clock the deploy supplies as a function: an image whose sessions run on the platform's own
-/// monotonic clock.
-#[derive(Clone, Copy)]
-pub struct AcceptBudget {
-    /// A monotonic clock, in milliseconds.
-    pub clock: fn() -> u64,
-    /// The time one inbound handshake may take, in milliseconds.
-    pub timeout_ms: u64,
-}
-
-impl AcceptTimer for AcceptBudget {
-    fn now_ms(&self) -> u64 {
-        (self.clock)()
-    }
-
-    fn timeout_ms(&self) -> u64 {
-        self.timeout_ms
-    }
-}
-
-/// How long a listener lets one inbound handshake take, on the clock source its sessions are
-/// driven by: the same clock their lease, keepalive and handshake deadlines read, whether the
-/// host's or one a program moves.
-#[derive(Clone, Copy)]
-pub struct ClockedAccept<C> {
-    /// The sessions' clock source.
-    pub clock: C,
-    /// The time one inbound handshake may take, in milliseconds of that clock.
-    pub timeout_ms: u64,
-}
-
-impl<C: ClockSource + Clone> AcceptTimer for ClockedAccept<C> {
-    fn now_ms(&self) -> u64 {
-        self.clock.now_us() / 1_000
-    }
-
-    fn timeout_ms(&self) -> u64 {
-        self.timeout_ms
-    }
-}
-
 /// The dial of a secure channel: the stream `D` connects, then a TLS 1.3 handshake under the
 /// policy the dial was made with. The link sees the stream only once the peer is known by it.
 /// The same value listens (`StreamDial::listen`, which a build without `alloc` or with
 /// `session-slot` does not have, and [`TlsDial::listener`]) once it has an [`AcceptTimer`]
 /// (`A`), an [`AcceptBudget`] unless it was given another.
 #[derive(Clone, Copy)]
-pub struct TlsDial<D, A = AcceptBudget> {
-    inner: D,
-    policy: Policy,
-    budget: HandshakeBudget,
-    accept: Option<A>,
-    rings: Rings,
-}
+pub struct TlsDial<D, A = AcceptBudget>(tls::TlsDial<D, MbedPolicy, A>);
 
 /// The bytes of one cell of a table a dial takes its streams' rings from ([`TlsDial::with_rings`]):
 /// the state a stream keeps with its rings, and two rings of the size the heap form gives it.
@@ -748,48 +407,78 @@ impl Rings {
     }
 }
 
+/// What makes an Mbed TLS session for a dial or an accept: who the peer must be, and where each
+/// stream's rings are taken from.
+#[derive(Clone, Copy)]
+pub struct MbedPolicy {
+    policy: Policy,
+    rings: Rings,
+}
+
+impl MbedPolicy {
+    const fn of(policy: Policy) -> Self {
+        Self {
+            policy,
+            rings: DEFAULT_RINGS,
+        }
+    }
+}
+
+impl ChannelPolicy for MbedPolicy {
+    type Channel = MbedChannel;
+
+    // The rings and the policy first: a dial with no room for a stream, or a policy that cannot
+    // make a session, never connects.
+    fn open(
+        &self,
+        role: Role,
+        name: Option<DialName<'_>>,
+    ) -> Result<MbedChannel, Refused<TlsError>> {
+        let wire = self.rings.claim().map_err(Refused::Link)?;
+        let session = self.policy.session(role, name).map_err(Refused::Channel)?;
+        Ok(MbedChannel {
+            state: SessionCell::new(Sealing { session, wire }),
+        })
+    }
+
+    fn pinned(&self) -> bool {
+        matches!(self.policy, Policy::Pinned(_))
+    }
+
+    fn can_open(&self) -> bool {
+        self.rings.given()
+    }
+}
+
 impl<D> TlsDial<D> {
     /// The pinned channel over the streams `inner` connects, presenting `identity`.
     pub const fn new(inner: D, identity: &'static Identity) -> Self {
-        Self {
+        Self(tls::TlsDial::new(
             inner,
-            policy: Policy::Pinned(identity),
-            budget: HandshakeBudget::DEFAULT,
-            accept: None,
-            rings: DEFAULT_RINGS,
-        }
+            MbedPolicy::of(Policy::Pinned(identity)),
+        ))
     }
 
     /// The chain-verified channel over the streams `inner` connects.
     pub const fn chain(inner: D, trust: ChainTrust) -> Self {
-        Self {
+        Self(tls::TlsDial::new(
             inner,
-            policy: Policy::Chain(trust),
-            budget: HandshakeBudget::DEFAULT,
-            accept: None,
-            rings: DEFAULT_RINGS,
-        }
+            MbedPolicy::of(Policy::Chain(trust)),
+        ))
     }
 }
 
 impl<D, A> TlsDial<D, A> {
     /// The dial with another handshake budget.
     #[must_use]
-    pub const fn with_budget(mut self, budget: HandshakeBudget) -> Self {
-        self.budget = budget;
-        self
+    pub fn with_budget(self, budget: HandshakeBudget) -> Self {
+        Self(self.0.with_budget(budget))
     }
 
     /// The dial that can also listen, dropping an inbound handshake that outlasts `accept`.
     #[must_use]
     pub fn with_accept<B: AcceptTimer>(self, accept: B) -> TlsDial<D, B> {
-        TlsDial {
-            inner: self.inner,
-            policy: self.policy,
-            budget: self.budget,
-            accept: Some(accept),
-            rings: self.rings,
-        }
+        TlsDial(self.0.with_accept(accept))
     }
 
     /// The dial whose streams, and those of the listener it makes, each take their two rings (the
@@ -807,7 +496,7 @@ impl<D, A> TlsDial<D, A> {
     /// by nothing outside it.
     #[must_use]
     pub fn with_rings(mut self, table: &'static (dyn ByteSource + Sync)) -> Self {
-        self.rings = Rings::Lent(table);
+        self.0.policy_mut().rings = Rings::Lent(table);
         self
     }
 }
@@ -820,42 +509,7 @@ impl<D, A: AcceptTimer> TlsDial<D, A> {
     where
         L::Stream: 'static,
     {
-        let accept = self.accept.clone().ok_or(LinkOpenError::Unsupported)?;
-        if !self.rings.given() {
-            return Err(LinkOpenError::Unsupported);
-        }
-        Ok(TlsListener {
-            inner,
-            policy: self.policy,
-            rings: self.rings,
-            accept,
-            pending: RefCell::new(None),
-            dropped: Cell::new(0),
-            last_drop: Cell::new(None),
-        })
-    }
-}
-
-/// A channel failure as a stack's dial states it: an arena with no room is worth a later try as
-/// a full table is; a policy that cannot make a session is permanent; anything else is the
-/// other end not taking the link.
-fn open_error(e: TlsError) -> LinkOpenError {
-    match e {
-        TlsError::OutOfMemory => LinkOpenError::Exhausted,
-        TlsError::NoTrust => LinkOpenError::Unsupported,
-        _ => LinkOpenError::Refused,
-    }
-}
-
-/// The zid a finished handshake names the peer by, when the policy needs one: a `pinned` one
-/// (`Policy::pinned`) always does.
-fn peer_of(session: &Session<'static, Wire>, pinned: bool) -> Result<Option<Zid>, TlsError> {
-    if pinned {
-        // A pinned peer is known by its key: a handshake that gave none is no handshake.
-        session.peer_zid().map(Some)
-    } else {
-        // A chain peer was verified by its chain; the key is only named when it presented one.
-        Ok(session.peer_zid().ok())
+        self.0.listener(inner)
     }
 }
 
@@ -869,63 +523,20 @@ where
     const IPV6: bool = D::IPV6;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_for(to, DialPeer::NONE)
+        self.0.dial(to)
     }
 
     /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
     /// is, or else by `to`'s address.
     fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
-        // The rings and the policy first: a dial with no room for a stream, or a policy that
-        // cannot make a session, never connects.
-        let wire = self.rings.claim()?;
-        let session = self
-            .policy
-            .open(Role::Client, Some(DialName::of(to, peer)))
-            .map_err(open_error)?;
-        let mut stream = TlsStream::over(
-            self.inner.dial(to)?,
-            session,
-            wire,
-            &self.policy,
-            Opening::Handshaking,
-        );
-        let wait_us = u64::try_from(self.budget.wait_ms)
-            .unwrap_or(0)
-            .saturating_mul(1_000);
-        let mut idle = 0;
-        loop {
-            match stream.open_turn().map_err(|e| open_error(tls_error(e)))? {
-                Step::Done(()) => break,
-                Step::Wait(want) => {
-                    if idle == self.budget.waits {
-                        stream.socket.shutdown();
-                        return Err(LinkOpenError::Refused);
-                    }
-                    idle += 1;
-                    match want {
-                        Want::Read => stream.socket.wait_readable(self.budget.wait_ms),
-                        Want::Write => {
-                            stream.socket.wait_writable(wait_us);
-                        }
-                    }
-                }
-            }
-        }
-        match stream.learn_peer() {
-            Ok(()) => Ok(stream),
-            Err(e) => {
-                stream.socket.shutdown();
-                Err(open_error(e))
-            }
-        }
+        self.0.dial_for(to, peer)
     }
 
-    /// The session is made under the policy and the connection under it begun without waiting
-    /// (the wrapped dial's `dial_started`); the stream is returned at once and completes its
-    /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
-    /// the waiting [`Self::dial`] only: a begun dial is given up by whoever asks it.
+    /// The session is made under the policy and the connection under it begun without waiting;
+    /// the stream completes its handshake as it is asked. The [`HandshakeBudget`] bounds the
+    /// waiting [`Self::dial`] only.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_started_for(to, DialPeer::NONE)
+        self.0.dial_started(to)
     }
 
     /// [`Self::dial_started`], naming the server as [`Self::dial_for`] does.
@@ -934,18 +545,7 @@ where
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<Self::Stream, LinkOpenError> {
-        let wire = self.rings.claim()?;
-        let session = self
-            .policy
-            .open(Role::Client, Some(DialName::of(to, peer)))
-            .map_err(open_error)?;
-        Ok(TlsStream::over(
-            self.inner.dial_started(to)?,
-            session,
-            wire,
-            &self.policy,
-            Opening::Connecting,
-        ))
+        self.0.dial_started_for(to, peer)
     }
 
     // The trait declares the method where the runtime has its heap link layer
@@ -956,7 +556,7 @@ where
             &self,
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-            Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+            self.0.listen(at)
         }
     }
 }
@@ -971,191 +571,20 @@ impl<D: StreamDial, A: AcceptTimer + 'static> TlsDial<D, A>
 where
     D::Stream: 'static,
 {
-    /// [`StreamDial::listen`] with the listener left typed, so its [`TlsListener::dropped`] and
-    /// [`TlsListener::last_drop`] can be read by the program that holds it (the boxed form of
-    /// `listen` hides them).
+    /// [`StreamDial::listen`] with the listener left typed, so its [`tls::TlsListener::dropped`]
+    /// and [`tls::TlsListener::last_drop`] can be read by the program that holds it (the boxed
+    /// form of `listen` hides them).
     pub fn listen_counted(
         &self,
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Stream, A>, LinkOpenError> {
-        // Checked before the port is bound, so a dial that cannot accept does not take the port.
-        if self.accept.is_none() {
-            return Err(LinkOpenError::Unsupported);
-        }
-        let inner = self.inner.listen(at)?;
-        self.listener(inner)
-    }
-}
-
-/// An inbound connection whose handshake is not done.
-struct Pending<S: StreamSocket + 'static> {
-    stream: TlsStream<S>,
-    /// The listener's clock when the connection was taken.
-    since_ms: u64,
-}
-
-/// The listening end of a secure channel over the listener `L`: a connection `L` takes is not
-/// handed on until its handshake is done, so the link above sees only streams whose peer the
-/// policy accepted.
-///
-/// One handshake runs at a time, and each [`StreamListen::accept`] advances it without blocking
-/// on the network: a connection arriving behind it waits in `L`'s own queue, the arena holds one
-/// inbound session and not a table of them, and a peer that stalls is dropped by the
-/// [`AcceptTimer`]. A handshake that fails (a peer that is not trusted, a plain TCP client, a
-/// reset) is dropped and is not the listener's failure, but it is counted: [`Self::dropped`] and
-/// [`Self::last_drop`] are how a program sees that the arena or the key store had no room for a
-/// handshake, which the caller of `accept` otherwise sees only as nothing to accept.
-pub struct TlsListener<L: StreamListen, A = AcceptBudget>
-where
-    L::Stream: 'static,
-{
-    inner: L,
-    policy: Policy,
-    rings: Rings,
-    accept: A,
-    pending: RefCell<Option<Pending<L::Stream>>>,
-    dropped: Cell<u32>,
-    last_drop: Cell<Option<TlsError>>,
-}
-
-impl<L: StreamListen, A> TlsListener<L, A>
-where
-    L::Stream: 'static,
-{
-    /// End the inbound connection and look for the next.
-    fn drop_pending(&self, pending: Pending<L::Stream>, why: Option<TlsError>) {
-        pending.stream.socket.shutdown();
-        self.dropped.set(self.dropped.get().saturating_add(1));
-        self.last_drop.set(why);
-    }
-
-    /// How many inbound connections this listener took and ended without a stream: a handshake
-    /// that failed, a peer the policy did not accept, a peer that stalled past the
-    /// [`AcceptTimer`]. Saturates at `u32::MAX`.
-    pub fn dropped(&self) -> u32 {
-        self.dropped.get()
-    }
-
-    /// The channel's error for the latest drop, `None` when that drop had none (a stall past the
-    /// budget) or when there has been none. An arena or a key store with no room, or a ring table
-    /// with no cell free ([`TlsDial::with_rings`]), is [`TlsError::OutOfMemory`] (the arena and
-    /// the store measured, `tests/arena_exhaustion.rs` and `tests/key_store_exhaustion.rs`). Mbed
-    /// TLS itself reports a full key store as its generic handshake failure, so the channel asks
-    /// the store when a handshake fails that way.
-    pub fn last_drop(&self) -> Option<TlsError> {
-        self.last_drop.get()
-    }
-}
-
-impl<L: StreamListen, A: AcceptTimer> StreamListen for TlsListener<L, A>
-where
-    L::Stream: 'static,
-{
-    type Stream = TlsStream<L::Stream>;
-
-    fn local(&self) -> SocketAddr {
-        self.inner.local()
-    }
-
-    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
-        let mut slot = self
-            .pending
-            .try_borrow_mut()
-            .map_err(|_| LinkOpenError::Unsupported)?;
-        if slot.is_none() {
-            let Some(socket) = self.inner.accept()? else {
-                return Ok(None);
-            };
-            let wire = match self.rings.claim() {
-                Ok(wire) => wire,
-                Err(e) => {
-                    // No room for the stream: taken off the port and not served, as a node with
-                    // no buffer for a link closes it, and counted as a drop. A table with every
-                    // cell lent is the channel's memory running out, as a full arena is.
-                    socket.shutdown();
-                    self.dropped.set(self.dropped.get().saturating_add(1));
-                    self.last_drop
-                        .set((e == LinkOpenError::Exhausted).then_some(TlsError::OutOfMemory));
-                    return Err(e);
-                }
-            };
-            match self.policy.open(Role::Server, None) {
-                Ok(session) => {
-                    *slot = Some(Pending {
-                        stream: TlsStream::over(
-                            socket,
-                            session,
-                            wire,
-                            &self.policy,
-                            Opening::Handshaking,
-                        ),
-                        since_ms: self.accept.now_ms(),
-                    });
-                }
-                Err(e) => {
-                    // Taken off the port and not served: the peer sees the close. The caller is
-                    // told by the error, and the drop is counted as any other is.
-                    socket.shutdown();
-                    self.dropped.set(self.dropped.get().saturating_add(1));
-                    self.last_drop.set(Some(e));
-                    return Err(open_error(e));
-                }
-            }
-        }
-        let Some(mut pending) = slot.take() else {
-            return Ok(None);
-        };
-        match pending.stream.open_turn() {
-            Ok(Step::Done(())) => match pending.stream.learn_peer() {
-                Ok(()) => Ok(Some(pending.stream)),
-                // Done, but the peer is not who the policy needs.
-                Err(e) => {
-                    self.drop_pending(pending, Some(e));
-                    Ok(None)
-                }
-            },
-            // Waiting for the peer's records, or for the room it makes by reading.
-            Ok(Step::Wait(_)) => {
-                let waited = self.accept.now_ms().saturating_sub(pending.since_ms);
-                if waited > self.accept.timeout_ms() {
-                    self.drop_pending(pending, None);
-                } else {
-                    *slot = Some(pending);
-                }
-                Ok(None)
-            }
-            Err(e) => {
-                self.drop_pending(pending, Some(tls_error(e)));
-                Ok(None)
-            }
-        }
+        self.0.listen_counted(at)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::net::Ipv4Addr;
-
-    /// A dial knows its server by the host name its endpoint writes, at every address the name
-    /// resolved to, and by the address it connects to when the endpoint writes an address or no
-    /// endpoint is given.
-    #[test]
-    fn a_dial_names_its_server_by_its_endpoints_host_name_else_its_address() {
-        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        let at = DialName::Address(to.ip());
-        for (peer, named) in [
-            (
-                DialPeer::of("tls/router.example:7447"),
-                DialName::Host("router.example"),
-            ),
-            (DialPeer::of("tls/127.0.0.1:7447"), at),
-            (DialPeer::of("tls/[::1]:7447"), at),
-            (DialPeer::NONE, at),
-        ] {
-            assert_eq!(DialName::of(to, peer), named, "{peer:?}");
-        }
-    }
 
     /// The longest host name a dial reads fits with its NUL; a name past it, or one with a NUL
     /// mbedtls would read shorter, has no text, and the session refuses to open rather than check
@@ -1168,52 +597,6 @@ mod tests {
         let past = "a".repeat(HOST_NAME_MAX + 1);
         assert!(NameText::of(&past).is_none());
         assert!(NameText::of("router\0.example").is_none());
-    }
-
-    /// A clock source that stands at the microsecond it was made with.
-    #[derive(Clone, Copy)]
-    struct At(u64);
-
-    impl ClockSource for At {
-        fn now_us(&self) -> u64 {
-            self.0
-        }
-    }
-
-    /// A listener's deadline reads the clock its timer was given: an image's function as it
-    /// answers, and a session's clock source in whole milliseconds of its microseconds, so a
-    /// handshake is timed on the clock the session runs on and on no other.
-    #[test]
-    fn an_accept_timer_reads_the_clock_it_was_given() {
-        fn seven() -> u64 {
-            7
-        }
-        let budget = AcceptBudget {
-            clock: seven,
-            timeout_ms: 30,
-        };
-        assert_eq!(budget.now_ms(), 7);
-        assert_eq!(AcceptTimer::timeout_ms(&budget), 30);
-
-        let clocked = ClockedAccept {
-            clock: At(2_500_999),
-            timeout_ms: 40,
-        };
-        assert_eq!(
-            clocked.now_ms(),
-            2_500,
-            "microseconds read as whole milliseconds"
-        );
-        assert_eq!(AcceptTimer::timeout_ms(&clocked), 40);
-        let later = ClockedAccept {
-            clock: At(2_541_000),
-            ..clocked
-        };
-        assert_eq!(
-            later.now_ms() - clocked.now_ms(),
-            41,
-            "the time waited is the session clock's"
-        );
     }
 
     /// A dial's streams take their rings from a cell each of the table it was given: a table with
@@ -1266,8 +649,11 @@ mod tests {
 #[cfg(test)]
 mod place {
     use super::*;
-    use core::net::Ipv4Addr;
+    use core::ffi::c_int;
+    use core::net::{IpAddr, Ipv4Addr};
     use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf};
+    use wz_runtime_coop::session_drive::LinkProto;
+    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
 
     /// The widest stream socket a platform makes, by its parts: its handle, the two ends of its
     /// connection and two words of what its waits keep, as the Windows host's TCP socket is (its
@@ -1395,14 +781,18 @@ mod threads {
 #[cfg(all(test, feature = "vendored", feature = "host-lock"))]
 mod over_memory {
     use super::*;
-    use core::net::Ipv4Addr;
-    use core::sync::atomic::AtomicUsize;
+    use core::cell::RefCell;
+    use core::ffi::c_int;
+    use core::net::{IpAddr, Ipv4Addr};
+    use core::sync::atomic::{AtomicUsize, Ordering};
     use std::boxed::Box;
     use std::collections::VecDeque;
     use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
     use std::vec::Vec;
+    use wz_runtime_coop::session_drive::LinkProto;
+    use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket};
 
     /// One direction of an in-memory connection, holding at most `room` bytes; every change wakes
     /// whoever waits on it.
@@ -1567,37 +957,38 @@ mod over_memory {
         Box::leak(Box::new(Identity::generate(subject).expect("an identity")))
     }
 
-    /// The two ends' streams, pinned, their handshake carried by their own turns over the pipes.
+    /// The two ends' streams, pinned, their handshake carried by their own turns over the pipes,
+    /// each turn ending in the peer it learned once its handshake is done.
     fn opened(client: End, server: End) -> (TlsStream<End>, TlsStream<End>) {
-        let client_policy = Policy::Pinned(identity(c"CN=wz-client"));
-        let server_policy = Policy::Pinned(identity(c"CN=wz-server"));
-        let open = |end: End, role: Role, policy: &Policy| {
-            let session = policy.open(role, None).expect("a session");
-            TlsStream::over(
-                end,
-                session,
-                crate::wire::test_wire(),
-                policy,
-                Opening::Handshaking,
-            )
+        let open = |end: End, role: Role, subject: &CStr| {
+            let session = Policy::Pinned(identity(subject))
+                .session(role, None)
+                .expect("a session");
+            let channel = MbedChannel {
+                state: SessionCell::new(Sealing {
+                    session,
+                    wire: crate::wire::test_wire(),
+                }),
+            };
+            TlsStream::handshaking(end, channel, true)
         };
-        let mut client = open(client, Role::Client, &client_policy);
-        let mut server = open(server, Role::Server, &server_policy);
+        let mut client = open(client, Role::Client, c"CN=wz-client");
+        let mut server = open(server, Role::Server, c"CN=wz-server");
         let (mut client_done, mut server_done) = (false, false);
         for _ in 0..1_000 {
             if !client_done {
-                client_done = client.open_turn().expect("the client's turn") == Step::Done(());
+                client_done = client.connected().expect("the client's turn");
             }
             if !server_done {
-                server_done = server.open_turn().expect("the server's turn") == Step::Done(());
+                server_done = server.connected().expect("the server's turn");
             }
             if client_done && server_done {
                 break;
             }
         }
         assert!(client_done && server_done, "the handshake did not finish");
-        client.learn_peer().expect("the server proved its key");
-        server.learn_peer().expect("the client proved its key");
+        assert!(client.peer_zid().is_some(), "the server proved its key");
+        assert!(server.peer_zid().is_some(), "the client proved its key");
         (client, server)
     }
 
@@ -1632,7 +1023,7 @@ mod over_memory {
         let (client, server) = opened(client_end, server_end);
         let (begun_tx, begun) = sync_channel(1);
         let (let_go, let_go_rx) = sync_channel(1);
-        *client.socket.hold.lock().expect("the hold") = Some((begun_tx, let_go_rx));
+        *client.below().hold.lock().expect("the hold") = Some((begun_tx, let_go_rx));
         let lent = Lent(&client);
         let (beside, read, written) = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
@@ -1864,7 +1255,7 @@ mod over_memory {
         assert_eq!(listener.last_drop(), Some(TlsError::OutOfMemory));
         drop(held);
         let (second, _, _, _) = End::pair(Duration::from_secs(30));
-        *listener.inner.0.borrow_mut() = Some(second);
+        *listener.inner().0.borrow_mut() = Some(second);
         assert!(
             listener.accept().expect("the handshake begins").is_none(),
             "the handshake waits for its peer"
