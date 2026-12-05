@@ -64,7 +64,7 @@
 use alloc::sync::Arc;
 use core::fmt::Write;
 
-use wz_capi_port::{QueryRow, QueryableSink, SessionEngine};
+use wz_capi_port::{QueryRow, SessionEngine};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
@@ -179,7 +179,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             session: crate::session::EngineHold::downgrade(engine_held(handle)),
             identity,
         });
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        let sink = crate::query::shared_queryable(move |query: &QueryRef<'_>, row: QueryRow| {
             answerer.answer(query, row)
         });
         let pico = match PlainQueryable::declare(
@@ -222,7 +222,7 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let declared = key.clone();
     // Weak, as the admin space's own queryable holds its session.
     let session = crate::session::EngineHold::downgrade(engine_held(handle));
-    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+    let sink = crate::query::shared_queryable(move |query: &QueryRef<'_>, row: QueryRow| {
         // A session that is gone answers nothing, and nothing before the first snapshot.
         let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json()) else {
             return;

@@ -191,6 +191,7 @@ fn config() -> CoopConfig {
         limits: SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
+        namespace: None,
         gossip: None,
     }
 }

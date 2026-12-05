@@ -495,6 +495,14 @@ PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # theirs, so none of it is linked.
 REASSEMBLY_ROUTER = (r"wz_session_core::reassembly_dispatch::|ReassemblyDispatcher"
                      r"|wz_session_core::reassembly_slot::|RouterLend|\brejoin_fragment\b")
+# The port's callbacks, the shapes the Rust ABI, the zenoh-c ABI and the tokio engine share (G2 of
+# docs/design/d3-one-call-path.md): the pico library's cooperative engine holds this ABI's own set
+# (`wz_capi_pico::callbacks::PicoCallbacks`: a subscriber's, a liveliness subscriber's, a matching
+# listener's, a queryable's and a get's callback, D3-3), so no body of the port's sinks, nor of
+# the plain callback they share, is linked there. Path-qualified, as the session core and the tokio
+# engine hold namesakes.
+PORT_SINKS = (r"wz_capi_port::(query::)?(SubscriberSink|QueryableSink|LivelinessSink|MatchingSink"
+              r"|ReplyCallback|PlainCallback)\b")
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -504,6 +512,8 @@ CONTROL_PENDING: dict[str, str] = {
                  "pools: the first such case requires the counting body",
     PACED_TRANSFER: "no case builds the pico library with `declaration-sync-pacing` on, the pace "
                     "a transfer reaches: the first such case requires the cursor",
+    PORT_SINKS: "no reading yet names the case of the Rust or zenoh-c ABI whose image links a "
+                "body of the port's sinks; the reading that names one requires the pattern there",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -1212,7 +1222,7 @@ CASES: tuple[Case, ...] = (
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
                  CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
-                 *COOP_REMOVED),
+                 PORT_SINKS, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, FAN_OUT, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1501,7 +1511,7 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, PACED_TRANSFER,
                  REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE,
-                 *COOP_REMOVED),
+                 PORT_SINKS, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, FAN_OUT,
                   TRANSFER, PICO_ADV_ARMS),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
@@ -4326,6 +4336,7 @@ def cmd_selftest() -> int:
         (REASSEMBLY_ROUTER, "<wz_session_core::reassembly_slot::Slot>::end"),
         (REASSEMBLY_ROUTER, "<wz_session_core::unicast_rx::RouterLend<R, P>>::lend_alone_for"),
         (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"),
+        (PORT_SINKS, "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop"),
     )
     # Red if an example is not v0-shaped (a legacy `<impl ..>` segment or hash), a pattern misses
     # its own example, or a pattern a case, a removal or a pending control names has no example.
@@ -4361,6 +4372,20 @@ def cmd_selftest() -> int:
                "<wz_capi_coop::engine::CoopEngine<L, C>>::read_direct",
                "<wz_capi_coop::engine::CoreGuard<L, C>>::wait",
                "<wz_capi_coop::engine::HandBack>::wait")))
+    expect("each of the port's sinks and the plain callback they share is the port's",
+           all(re.search(PORT_SINKS, s) for s in (
+               "core::ptr::drop_in_place::<wz_capi_port::SubscriberSink>",
+               "<wz_capi_port::LivelinessSink as wz_capi_port::PortLiveliness>::column_route",
+               "<wz_capi_port::MatchingSink as core::ops::drop::Drop>::drop",
+               "<wz_capi_port::query::QueryableSink>::call",
+               "<wz_capi_port::query::ReplyCallback as core::ops::drop::Drop>::drop",
+               "<wz_capi_port::PlainCallback<M> as core::ops::drop::Drop>::drop")))
+    expect("the session core's namesakes and this ABI's own callbacks are not the port's sinks",
+           not any(re.search(PORT_SINKS, s) for s in (
+               "<wz_session_core::declare::matching::MatchingSink>::matching_status",
+               "<wz_capi_core::pending_gets::ReplyCallbacks>::take",
+               "<wz_capi_pico::callbacks::PicoReply as wz_capi_port::query::PortReply>::owner",
+               "<wz_capi_port::query::ToldState>::told")))
     expect("a link's and a group member's own buffers are not the reassembly Router",
            not any(re.search(REASSEMBLY_ROUTER, s) for s in (
                "<wz_session_core::face_rejoin::RejoinPair<C>>::fragment",

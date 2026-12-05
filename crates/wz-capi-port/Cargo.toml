@@ -37,24 +37,13 @@ crate-type = ["rlib"]
 # The host: the lock, the mutex and the condition variable the port's state is held under are the
 # process's (`wz-platform`'s `std`), and the cancellation token (whose cancel blocks on a condition
 # variable) is built. Without it the port is `no_std` with `alloc`, its lock is the critical section
-# an MCU image links, and the token waits for the MCU host layer. The observation plane's clocks and
-# once-made values are `wz-host-sync`'s in its `std` build.
+# an MCU image links, and the token waits for the MCU host layer.
 default = ["std"]
-std = ["wz-platform/std", "dep:wz-host-sync", "wz-host-sync/std", "wz-node-time?/std"]
+std = ["wz-platform/std"]
 # A publish that takes a buffer of shared memory some owner of a segment holds
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
 transport-shm = ["wz-session-core/transport-shm"]
-# The four instruments of the observation plane, which the doors of every C ABI act on
-# (`observation`): wz's own, so each is off by default as the reference builds are. They are the
-# node's and not a session's, so the cooperative engine hosts the same four. They need a host's
-# lock and clock for their process-wide state, `std`'s build of `wz-host-sync` or its own calls'
-# (`os-sys`), and a build with neither is refused by name (src/lib.rs); the clock and the ring are
-# `wz-node-time`'s and the supervisor and the snapshot are `wz-session-core`'s.
-clock-source = ["dep:wz-node-time", "wz-node-time/clock-source"]
-event-ring = ["dep:wz-node-time", "wz-node-time/event-ring"]
-supervision = ["wz-session-core/supervision", "wz-session-core/process-runtime"]
-resource-snapshot = ["wz-session-core/resource-snapshot"]
 # The key ids every node of a deployment shares (`SessionEngine::key_wire_by_form`): the engine
 # that holds a dictionary answers how a key goes on the wire under the session's key-wire form.
 # The dictionary and the rule are session-core's; an engine that holds none answers nothing.
@@ -63,7 +52,7 @@ shared-key-ids = ["wz-session-core/shared-key-ids"]
 # `os-sys`: pthreads, or Win32's slim lock) in place of `std`'s and of the critical section an image
 # links, for a host library built without `std`, which runs threads and must export nothing but its
 # C ABI. Beside `std` it changes nothing: a `std` build answers the same names with the same calls.
-os-sys = ["wz-platform/os-sys", "dep:wz-host-sync", "wz-node-time?/host-sync"]
+os-sys = ["wz-platform/os-sys"]
 # A Rust program's own closure as a subscriber's or a matching listener's callback, shared by a
 # count (`SubscriberSink::shared`, `MatchingSink::shared`): the form an engine with a Rust API
 # hands the port (`wz-capi-core`, `wz-zenoh`, and `wz-capi-c`'s matching, whose one closure every
@@ -85,22 +74,16 @@ key-anchors = ["owned-key-rests"]
 # length in the key it hands with it (`WireKey::aliased_tail`), so a build without it holds no
 # text in a key and a key has no drop.
 owned-key-rests = []
-# The listener rows a session holds for an extension (`ext_listeners`): the advanced subscriber's
-# sample-miss listeners, keyed by their subscriber, which the engine holds and walks without reading
-# the event. An engine whose ABI hosts the advanced plane names it; a build without it has no table.
-ext-listeners = []
+# The engine's answer of the listener rows a session holds for an extension
+# (`SessionEngine::ext_listeners`): the rows are the session core's (`wz-session-core`'s
+# `ext-listeners`). An engine whose ABI hosts the advanced plane names it; a build without it has no
+# table and no entry for one.
+ext-listeners = ["wz-session-core/ext-listeners"]
 # A side subscription of a subscriber whose callbacks share one machine (`SubscriberSink::Column`,
 # `LivelinessSink::Column`, `ColumnRoute`): what it is handed is walked through that subscriber's
 # column, by the route its engine's form has, and no callback is called. An engine whose ABI hosts
 # the advanced plane names it; a build without it keeps each sink to its callback forms.
 column-sides = []
-# A listener that may retract itself, or be retracted, from inside its own call: the table counts
-# each row's calls and lets a retracted row's callback go with its last call, so a call runs with the
-# table's lock released. wz's own; without it the rows are held as zenoh-pico holds its miss
-# handlers, called with the table's lock held, so a retraction made inside a call of the same table
-# never returns, as zenoh-pico's does not. Only `wz-capi-pico`'s `advanced-miss-self-retract` names
-# it, as the ABI's calls of `retract` are spelled for the build its feature says.
-ext-listeners-reentrant = []
 # The kinds of entity a declaration orders beside the subscriber (`EntityOrder`), each named for
 # the capability that serves it: the queryable (`queryable`), and the liveliness token and
 # subscriber (`liveliness`). The crates that compile a door or an engine of the kind turn it on,
@@ -126,12 +109,6 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-matching",
     "declare-interest",
 ] }
-# The node's clock registry and event ring, which the observation plane's doors act on. Optional:
-# only `clock-source` and `event-ring` name it.
-# Without its default features: this crate's `std` or `os-sys` names its lock and clock.
-wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
-# The host's lock and condition variable and its threads, with `std` and without (`os-sys`).
-wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
 # A test build without `std` takes the platform's lock from a critical section and its mutex from

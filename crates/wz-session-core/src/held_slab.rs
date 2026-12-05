@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The queries an engine keeps on the heap past their callbacks, each named by the row the port
-//! names a query by ([`QueryRow`]).
+//! The queries an engine keeps on the heap past their callbacks, each named by the row a query is
+//! named by across the engine port ([`QueryRow`]).
 //!
 //! The cooperative engine keeps a query in the row of its Final and names it by the link it came
 //! in on. An engine whose runtime holds a kept query as a value of its own (the tokio registry's
 //! face sessions, a router node's forwarder) keeps that value here: one row per keep, the id being
 //! the row's. A row's turn moves each time it is let go of, so the id of a keep released already
 //! names nothing, whatever keep has taken the row since. No id of a keep has the top bit of its
-//! generation ([`CALL_ROWS`]): an engine names the queries its callbacks answer there, so a row
-//! a callback was handed never names a keep.
+//! generation ([`CALL_ROWS`](crate::query_sink::CALL_ROWS)): an engine names the queries its
+//! callbacks answer there, so a row a callback was handed never names a keep.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use wz_session_core::wire_id::RequestId;
-
-use crate::{QueryRow, Refusal};
 use wz_platform::sync::Lock;
+
+use crate::query_sink::QueryRow;
+use crate::wire_id::RequestId;
 
 /// The values an engine keeps for the queries a program keeps past their handlers, each under the
 /// [`QueryRow`] its keep answers ([`Self::keep`]) and given back once ([`Self::release`]).
@@ -53,13 +53,13 @@ impl<T> HeldSlab<T> {
     }
 
     /// Keep `value` for the query `rid`: one keep, under an id of its own. Refused with
-    /// [`Refusal::TableFull`] once every row an id can name is taken, and `value` is then dropped
-    /// after the slab's lock is let go of.
-    pub fn keep(&self, rid: RequestId, value: T) -> Result<QueryRow, Refusal> {
+    /// [`SlabFull`] once every row an id can name is taken, and `value` is then dropped after the
+    /// slab's lock is let go of.
+    pub fn keep(&self, rid: RequestId, value: T) -> Result<QueryRow, SlabFull> {
         let held = Arc::new(value);
         self.rows
             .with(|rows| rows.take_row(rid, held))
-            .map_err(|_unkept| Refusal::TableFull)
+            .map_err(|_unkept| SlabFull)
     }
 
     /// The value kept under `id`, shared: `None` for an id released already or never answered.
@@ -80,6 +80,10 @@ impl<T> HeldSlab<T> {
             .with(|rows| rows.rows.iter().filter(|row| row.kept.is_some()).count())
     }
 }
+
+/// Why a slab kept nothing: every row an id can name is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlabFull;
 
 impl<T> Default for HeldSlab<T> {
     fn default() -> Self {
@@ -130,11 +134,8 @@ impl<T> Rows<T> {
     }
 }
 
-/// The generations no keep's id has: an engine names the queries its callbacks answer with them,
-/// so a row a callback was handed is never read as a keep's.
-pub const CALL_ROWS: u64 = 1 << 63;
-
-/// The turns a row counts, in the bits of the generation [`CALL_ROWS`] leaves to keeps.
+/// The turns a row counts, in the bits of the generation
+/// [`CALL_ROWS`](crate::query_sink::CALL_ROWS) leaves to keeps.
 const TURNS: u32 = u32::MAX >> 1;
 
 /// The row `index` as a place in the rows.
@@ -161,6 +162,7 @@ fn place_of(id: QueryRow) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query_sink::CALL_ROWS;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     /// A value that counts its drops.

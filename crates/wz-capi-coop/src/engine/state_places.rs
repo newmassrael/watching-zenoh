@@ -117,7 +117,7 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    decl_watches: MaybeUninit<DeclWatches>,
+    decl_watches: MaybeUninit<DeclWatches<Abi::DeclWatch>>,
     /// What the face holding each set names for a wait for its room, a place for each set the
     /// region holds; where the tables take their memory on use, each face's place is made at its
     /// first hold of a wait instead, none in the state (`crate::engine::RoomPlaces`).
@@ -251,7 +251,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
         at: NonNull<Self>,
         watches: usize,
         longest_key: Quota,
-    ) -> Placed<DeclWatches> {
+    ) -> Placed<DeclWatches<Abi::DeclWatch>> {
         // SAFETY: the caller's contract; the field is aligned for the watches, the owner's alone,
         // and stays where it is.
         unsafe {

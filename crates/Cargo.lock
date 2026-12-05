@@ -3941,6 +3941,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-node-time",
+ "wz-open-plan",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
@@ -4059,8 +4060,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]

@@ -726,6 +726,15 @@ four facts fix the step's form.
 - G2's pattern for the subscriber's sink, `wz_capi_port::SubscriberSink\b`, added to the forbid list
   of both pico cases in D3-3a's own commit. Its control is a case of the Rust or zenoh-c ABI.
 
+**Acceptance of D3-3b.** The criteria of 7.1, on both cases, read by the coordinator, over its four
+commits (liveliness, matching, queryable, reply) as one item. The step is held by:
+
+- a size assertion for each kind in the pico crate, in a build without `advanced`: `PicoLiveliness`,
+  `PicoMatching`, `PicoQueryable` and `PicoReply` each smaller than the port's form of its kind;
+- G2's whole pattern (`PORT_SINKS` in `scripts/lib/capability_cost_gate.py`) in the forbid list of
+  both pico cases, in place of the subscriber's alone, after the reply's commit; its control is still
+  pending, as D3-3a's was.
+
 The prediction is 4.7's: 0 to -300 B on the client and the peer, and on receive -2 to -8 instructions
 a message for each subscriber.
 
@@ -974,6 +983,30 @@ does not rise, so it stays without code. It comes back only with a declaration p
 operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
 image rises. D3-8, which needs D3-2, stays blocked with it.
 
+The lane reopened (coordinator, 2026-12-05). D1.2 landed on main (`8f001280bc`) and took neither the
+fan over the one table of entities nor the per-kind pairs D9 leaves open (D9 10.4). D3-2 takes them,
+without the relation: main keeps every kind of entity in one table over `slot_map::Core`, the kind the
+variant of the row's callback (`crates/wz-session-core/src/session_tables.rs` @
+`pub fn undeclare_row(`), so each step deletes per-kind code over that table and adds no kind byte, no
+kind directory and no walk of a kind, the three things D9's readings found more costly than what they
+replaced (D9 10.3). The one declare of section 6.1 is not among the steps; it comes back only with a form
+whose reading does not rise, and D3-8 stays blocked with it.
+
+| step | deletes | adds | callers | contract tests |
+|---|---|---|---|---|
+| D3-2.1 one begin, one release | `begin_subscriber`, `begin_queryable`, `begin_liveliness_subscriber`, `release_subscriber`, `release_queryable`, `release_liveliness_subscriber`, `pin_next_subscriber`; `release_drained_subscriber` folds into `release_drained_row` | `begin_entity` of a `DeclaredRow`; `release_entity` stays | one outside the tests (`crates/wz-capi-coop/src/engine/pinned.rs` @ `begin_liveliness_subscriber(`); the rest are called by tests alone, so their removal moves no byte of an image | a word of one kind begins no call of another kind's row; a row undeclared while its call runs is released once, by the call that ends last |
+| D3-2.2 one pin | `pin_subscribers` (client 784, api 1,064 B at D9 9.2's reading), `pin_queryables` (api 1,137 B) | one walk of the one table, `pin_fan`, the fan naming its reach rule and its call (a sample's, a token's, a query's) | `crates/wz-capi-coop/src/engine/pinned.rs` @ `.pin_subscribers(fan`, `crates/wz-capi-coop/src/engine/queries.rs` @ `fn pin_queryables(` | the pins' tests of `session_tables/tests.rs` and `query/pinned.rs`, moved onto `pin_fan`; a sample's fan reaches no queryable, a query's no subscriber, and a full room resumes at the row it had no room for |
+| D3-2.3 one arm for the entity tables | the four-arm matches of `undeclare_row`, `release_entity` and `release_drained_row` (`undeclare_row`'s client 900 and api 3,221 B, and its closure's api 124 B, at D9 9.2's reading, are the ceiling, not the gain) | one arm through `DeclaredTable::listener` | `crates/wz-capi-coop/src/engine.rs` @ `fn undeclare_row(` | `undeclare_row` of a row of each kind answers as that kind's own undeclaration; a key expression's and a write filter's row answer none |
+
+The order is D3-2.1, which frees the names and moves at most its one caller's bytes, then D3-2.2 and
+D3-2.3; each step lands alone, on the main it is built on.
+
+Acceptance, for each step against that main, read by the coordinator: the nostd and the pdef images
+each at most 0 B; lq is read and reported, and judges nothing. A step whose build rises in either image
+does not land: it is abandoned on the record with its reading, and comes back only with another form
+whose reading does not rise. Each step carries its contract tests in the commit that changes the code,
+and the lane is done when the three steps have landed or been refused by their readings.
+
 ### 11.7 D3-10: the door's wait goes, the engine is the one eye
 
 The door's count of closures (`wz_capi_pico::ffi` `OpenClosures`) stays only as what gives an owner's
@@ -1012,3 +1045,41 @@ D3-5's rows are left to its own reading.
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | `engine-tokio` stands in the pico crate's features (`crates/wz-capi-pico/Cargo.toml`); `docs/c-abi-engine-and-memory.md` P5's preconditions are not met | blocked |
 | D3-10 | the door's wait is gone and listed in `REMOVED` (`DOOR_CLOSURE_WAIT` in `scripts/lib/capability_cost_gate.py`) | done, as 11.7 states |
+
+### 11.9 D3-5 read on this tree
+
+What section 6 lists for D3-5, against the lane's tree after D3-3b:
+
+| item | state | where |
+|---|---|---|
+| `ReplyCallback` in the pico library | gone from the cooperative engine | D3-3b's reply commit: the row holds `PicoReply` |
+| the door's options copy (U2 G1) | landed before this lane read it | `crates/wz-capi-pico/src/get.rs` @ `pub(crate) struct GetFacts {` |
+| `keep_reply_copy` | gone before this lane read it | no definition in the tree |
+| the door's reply gate | gone: the get's row judges a reply's key | `accept_replies` reaches the row through `GetShape` |
+| `GetPlace` / `GetRecord` | gone from the cooperative engine: a told get's end lies in its row (`PicoReply::Told`), and the session lays out no place of a pending get; the tokio engine keeps its told get's place until D3-9 | D3-5a, D3-5b |
+| a kept reply a count | not done: `z_reply_clone` of a lent reply copies it (`clone_reply_marshal`), as zenoh-pico's clone copies; a count needs the reply's bytes held past the delivery, which no stage of L3 holds | closed by the coordinator (2026-12-05): the copy stays, as the zenoh-pico preset's contract, and no gain of a count was measured |
+
+`wz_capi_pico::get::GetPlace` cannot go into `REMOVED` while the tokio engine defines it (`removed_defined`); it goes there with D3-9.
+
+A stage that keeps a reply is opened as a lane of its own once a consumer holds a reply past its
+delivery or the cost of the copy is measured.
+
+### 11.10 D3-6 read on this tree
+
+What section 6 lists for D3-6, against the lane's tree after D3-6d:
+
+| store | state | where |
+|---|---|---|
+| `decl_watch` | its vocabulary (the event, its plane and phase, the key, the id) is L3's; a watch's callback is its ABI's own kind (`AbiCallbacks`), the pico library's row keeping the C closure; the port keeps the sink the tokio engine is handed until D3-9 | D3-6a |
+| `face_rows` | gone: the gathering of a face's rows into its snapshot is L3's (`wz_session_core::face::RowGathering`); the cooperative engine holds one under a lock in a place of its own for each watcher of snapshots (`told.rs` @ `pub(super) struct SnapshotsOfRows {`) | D3-6b |
+| `face_record` | stays: the record of an engine that tells snapshots, which only the tokio engine is; it goes with D3-9 | none |
+| `ext_listeners` | the rows, their callback and their walk are L3's (`wz_session_core::ext_listeners`, features `ext-listeners` and `ext-listeners-reentrant`), laid out as before (the table's own `PlacedRows` in the engine's place, the growing blocks a heap engine's); the port's feature answers the core's table (`SessionEngine::ext_listeners`), and whether a thread delivers for an engine (`EngineDeliveries`) is the core's question, which the port re-exports | D3-6c |
+| `listeners` | the set of a C program's listeners on one entity is L3's (`wz_session_core::listener_set`, feature `listener-sets`), which only the zenoh-c ABI's engine names and re-exports where it was | D3-6c |
+| `observation` | went to the node's time layer, not to L3: the four instruments are the node's and not a session's, and the clock registry and the event log they act on are `wz-node-time`'s, which stands on the session core, so L3 cannot hold them without turning the layers round; the doors of both C ABIs name `wz_node_time::observation`, and the port has no observation feature left | D3-6d |
+| `held_key` | the key an object outside the session's lock keeps and its one door are L3's (`wz_session_core::held_key`, beside the key arena), which the port re-exports under the names its engines use | D3-6d |
+| `held_slab` | the queries kept on the heap are L3's (`wz_session_core::held_slab`, feature `held-slab`), which only the tokio engine names; the bit of a callback's row lies beside `QueryRow` (`query_sink::CALL_ROWS`), and a full slab is `SlabFull`, which that engine turns into its refusal | D3-6d |
+| `held_tick` | a periodic job's holder is L3's (`wz_session_core::held_tick`, feature `held-tick`), generic over the core's `PeriodicJob`, which the port's `Tick` is; only the tokio engine names it | D3-6d |
+
+`wz_capi_port::face_rows::` is not in `REMOVED`: a row there names the case whose reading of the
+body the step counted, and this lane holds no reading of a case that linked one (the pico library
+watches its faces by rows, through its hub, and never by snapshots).

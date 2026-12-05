@@ -19,12 +19,12 @@
 //! `drop-newest` nothing is freed by reading; the program says how far it is done with
 //! (`zext_event_advance`), and that is what makes room.
 //!
-//! What the log does is [`wz_capi_port::observation::events`]'s, which the zenoh-c ABI's doors act
+//! What the log does is [`wz_node_time::observation::events`]'s, which the zenoh-c ABI's doors act
 //! on too; this file is the pico ABI's names and result codes for it.
 
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use crate::sized::{Out, SizedOut};
-use wz_capi_port::observation::events::{self, Read};
+use wz_node_time::observation::events::{self, Read};
 
 /// What a read found, one of the `ZEXT_EVENT_*` kinds below.
 pub type zext_event_kind_t = u8;

@@ -33,25 +33,10 @@ use std::ffi::{c_char, CStr};
 use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
-use wz_capi_core::drive::ConfiguredZid;
+use wz_open_plan::configured_zid::ConfiguredZid;
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 
-/// zenoh-c's `mode` key (`Z_CONFIG_MODE_KEY`, `zenoh_constants.h:23`).
-pub(crate) const MODE_KEY: &str = "mode";
-/// `connect/endpoints` (`Z_CONFIG_CONNECT_KEY`, `:24`).
-pub(crate) const CONNECT_KEY: &str = "connect/endpoints";
-/// `listen/endpoints` (`Z_CONFIG_LISTEN_KEY`, `:25`).
-pub(crate) const LISTEN_KEY: &str = "listen/endpoints";
-/// `scouting/multicast/address` (`Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY`, `:30`) —
-/// the group a scout beacons onto: a socket address, as zenoh's config types it, and not a
-/// zenoh-pico locator. The doors read it through the document reader, so only the tests of the
-/// declared keys name it here.
-#[cfg(test)]
-pub(crate) const MULTICAST_ADDRESS_KEY: &str = "scouting/multicast/address";
-/// `scouting/timeout` (`Z_CONFIG_SCOUTING_TIMEOUT_KEY`, `:32`).
-#[cfg(test)]
-pub(crate) const SCOUTING_TIMEOUT_KEY: &str = "scouting/timeout";
 /// `id` — the session zid. NOT in `zenoh_constants.h`'s `Z_CONFIG_*` list (it is
 /// a plain json5 field of zenoh's own config schema), which is why it is spelled
 /// out here rather than cited to a `#define` that does not exist.
@@ -173,42 +158,6 @@ fn set_below(
 }
 
 impl ConfigState {
-    /// The first string the value at `key` denotes, if any.
-    ///
-    /// A string denotes itself; an array denotes its first STRING element. The
-    /// open path reads endpoints and a mode this way, and both are spelled
-    /// either bare or as a one-element list by upstream's own `parse_args.h`.
-    /// Anything else — an object, a number, a bool — denotes no string, and
-    /// `None` is the honest answer rather than its rendered text.
-    pub(crate) fn first(&self, key: &str) -> Option<&str> {
-        match self.entries.get(key)? {
-            Json5Value::String(text) => Some(text),
-            Json5Value::Array(items) => items.iter().find_map(|item| match item {
-                Json5Value::String(text) => Some(&**text),
-                _ => None,
-            }),
-            _ => None,
-        }
-    }
-
-    /// EVERY string the value at `key` denotes, in written order: a string
-    /// denotes itself, an array its string elements. R2948 — the open path's
-    /// `connect/endpoints`, because zenoh-c dials the whole list and
-    /// [`Self::first`] reads one.
-    pub(crate) fn all(&self, key: &str) -> Vec<&str> {
-        match self.entries.get(key) {
-            Some(Json5Value::String(text)) => vec![text.as_str()],
-            Some(Json5Value::Array(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    Json5Value::String(text) => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     /// Store one json5 VALUE at `key`, decomposing an object into the leaves it
     /// states and REPLACING whatever stood at or beneath that key.
     ///
@@ -219,7 +168,7 @@ impl ConfigState {
     ///
     /// The store of zenoh's keys; the doors store through [`Self::insert`], which takes a path
     /// of the [`EXT_MEMBER`] to the member's tree instead.
-    fn insert_value(&mut self, key: &str, value: Json5Value) {
+    pub(crate) fn insert_value(&mut self, key: &str, value: Json5Value) {
         let under = format!("{key}/");
         self.entries
             .retain(|stored, _| stored != key && !stored.starts_with(&under));
@@ -358,7 +307,7 @@ impl ConfigState {
         if let Some(below) = below_ext_member(key) {
             return self.ext_value(&below).map(Json5Value::to_json5_text);
         }
-        if let Some(value) = self.entries.get(key) {
+        if let Some(value) = self.value(key) {
             return Some(value.to_json5_text());
         }
         let prefix = format!("{key}/");
@@ -425,7 +374,7 @@ impl ConfigState {
     }
 
     /// An independent copy — the config is a plain value, so this is a clone.
-    fn deep_copy(&self) -> Self {
+    pub(crate) fn deep_copy(&self) -> Self {
         Self {
             entries: self.entries.clone(),
             ext: self.ext.clone(),
@@ -435,20 +384,10 @@ impl ConfigState {
         }
     }
 
-    /// A copy of this config that states `mode`, as `mode` when it states none.
-    ///
-    /// The open path picks its role from `mode` and dials as a client
-    /// when the key is absent, while wz's reader resolves an absent `mode` to
-    /// upstream's default. A mode-dependent value such as
-    /// `connect/timeout_ms: { client: 0, peer: -1 }` read through that reader
-    /// would then be resolved for a role the session does not dial as; stating
-    /// the dialled role first makes the two readings one.
-    pub(crate) fn with_default_mode(&self, mode: &str) -> Self {
-        let mut copy = self.deep_copy();
-        if !copy.entries.contains_key(MODE_KEY) {
-            copy.insert_value(MODE_KEY, Json5Value::String(mode.to_owned()));
-        }
-        copy
+    /// The leaf stored at exactly `key` among zenoh's keys: a key above leaves, an object
+    /// stated whole, has none, and the [`EXT_MEMBER`]'s paths are not among them.
+    pub(crate) fn value(&self, key: &str) -> Option<&Json5Value> {
+        self.entries.get(key)
     }
 }
 
@@ -1337,6 +1276,20 @@ pub unsafe extern "C" fn z_internal_config_null(this_: *mut z_owned_config_t) {
 mod tests {
     use super::*;
 
+    // zenoh-c's keys (`zenoh_constants.h`), which the store's fixtures state: the store holds any
+    // key alike, and these are the spellings a program writes.
+    /// `Z_CONFIG_MODE_KEY` (`:23`).
+    const MODE_KEY: &str = "mode";
+    /// `Z_CONFIG_CONNECT_KEY` (`:24`).
+    const CONNECT_KEY: &str = "connect/endpoints";
+    /// `Z_CONFIG_LISTEN_KEY` (`:25`).
+    const LISTEN_KEY: &str = "listen/endpoints";
+    /// `Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY` (`:30`): a socket address, as zenoh's config
+    /// types it, and not a zenoh-pico locator.
+    const MULTICAST_ADDRESS_KEY: &str = "scouting/multicast/address";
+    /// `Z_CONFIG_SCOUTING_TIMEOUT_KEY` (`:32`).
+    const SCOUTING_TIMEOUT_KEY: &str = "scouting/timeout";
+
     /// A json5 STRING value.
     fn scalar_of(text: &str) -> Option<Json5Value> {
         Some(Json5Value::String(String::from(text)))
@@ -1457,7 +1410,7 @@ mod tests {
     /// a test is that there is nothing to catch.
     #[test]
     fn the_flat_spelling_parses_clean_and_drops_every_path_key() {
-        use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+        use wz_open_plan::zenoh_config::ZenohNodeConfig;
 
         let mut state = ConfigState::default();
         state.insert_value(
@@ -2075,9 +2028,9 @@ mod tests {
                 "stating `{object}` at {parent} must reach {path}"
             );
             assert_eq!(
-                by_object.first(path),
-                by_leaf.first(path),
-                "the OPEN path reads {path}, and it must see the same either way"
+                by_object.value(path),
+                by_leaf.value(path),
+                "a reader of the leaf at {path} must see the same either way"
             );
             assert_eq!(
                 by_object.render_nested().expect("no conflict"),
@@ -2128,7 +2081,7 @@ mod tests {
     /// the export reads back to the same member.
     mod wz_member {
         use super::*;
-        use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+        use wz_open_plan::zenoh_config::ZenohNodeConfig;
         use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
         use wz_session_core::policy_binding::PolicyValue;
         use wz_session_core::policy_document::{resolve_document, Origin, Resolved};

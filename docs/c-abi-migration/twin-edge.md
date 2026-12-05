@@ -163,8 +163,8 @@ of RAM a face; it is for a lane that measures each step's inlining in the engine
 group's locator and the row held the endpoint the group was joined by, copied into every member's
 row. The first design named the group by its index and had the readers ask the engine for its texts
 (`SessionEngine::group_texts(index)`). That premise does not hold for one of the readers: the
-port's watcher of snapshots made of rows (`wz_capi_port::face_rows::snapshots_of_rows`, the
-`Gathering`) is a sink of the face plane, told `(kind, &NumberedRow)` with no lock held and with
+port's watcher of snapshots made of rows (then `wz_capi_port::face_rows::snapshots_of_rows`, the
+`Gathering`; now the cooperative engine's `SnapshotsOfRows` over `RowGathering`) is a sink of the face plane, told `(kind, &NumberedRow)` with no lock held and with
 no reach of the engine, and a gathering that held the engine would close a cycle (the engine
 holds the plane, the plane its sinks, the sink the engine). Its row must carry what it reads.
 The sound shape is a pointer, not an index: the group's texts (its locator and its endpoint,

@@ -7586,3 +7586,103 @@ mod lease_expiry {
         );
     }
 }
+
+/// The keys a session originates under a routing namespace.
+#[cfg(all(
+    feature = "routing-namespace",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "declare-undeclare",
+    not(feature = "tx-lend-only")
+))]
+mod namespace_egress {
+    use super::{bundle, CountingLink};
+
+    /// What a session originates through its own declaration and interest sends goes out under
+    /// its routing namespace, a queryable's retraction naming its key under it too, while a
+    /// subscriber's retraction names its key as held, as upstream's decorator leaves it. The
+    /// CONTROL is the same declaration before the namespace is installed. Turned red by
+    /// `send_owned_declaration`, `dispatch_originated_interest` or `retract_queryable`
+    /// dispatching what they send undecorated.
+    #[test]
+    fn the_declarations_and_interests_a_namespaced_session_sends_name_their_keys_under_it() {
+        use crate::keyexpr_prefix::OwnedNonWildKeyExpr;
+        use crate::named_key::NamedKey;
+
+        /// Whether a frame the link took since its `from`th names `needle`.
+        fn wrote(link: &CountingLink, from: usize, needle: &str) -> bool {
+            link.frames.lock().expect("no write panicked")[from..]
+                .iter()
+                .any(|frame| {
+                    frame
+                        .windows(needle.len())
+                        .any(|at| at == needle.as_bytes())
+                })
+        }
+        let taken = |link: &CountingLink| link.frames.lock().expect("no write panicked").len();
+        let literal = |text| NamedKey::literal(text).expect("a key");
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        assert_eq!(
+            actions.send_declare_subscriber(1, literal("demo/s0")),
+            Ok(())
+        );
+        assert!(
+            wrote(&link, 0, "demo/s0") && !wrote(&link, 0, "myns/"),
+            "CONTROL: with no namespace the key goes out as named"
+        );
+
+        actions.set_namespace(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_declare_subscriber(2, literal("demo/s")),
+            Ok(())
+        );
+        assert!(wrote(&link, from, "myns/demo/s"), "the subscriber");
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_declare_queryable(3, literal("demo/q"), false),
+            Ok(())
+        );
+        assert!(wrote(&link, from, "myns/demo/q"), "the queryable");
+        let from = taken(&link);
+        assert_eq!(actions.send_declare_token(4, literal("demo/t")), Ok(()));
+        assert!(wrote(&link, from, "myns/demo/t"), "the token");
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_interest_liveliness_subscriber(5, false, 0, Some("demo/l")),
+            Ok(())
+        );
+        assert!(wrote(&link, from, "myns/demo/l"), "the liveliness interest");
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_interest_liveliness_get(6, 0, Some("demo/g")),
+            Ok(())
+        );
+        assert!(wrote(&link, from, "myns/demo/g"), "the liveliness get");
+        let from = taken(&link);
+        assert_eq!(
+            actions.send_interest_subscribers(7, true, true, 0, Some("demo/i")),
+            Ok(())
+        );
+        assert!(
+            wrote(&link, from, "myns/demo/i"),
+            "the subscribers' interest"
+        );
+        let from = taken(&link);
+        actions.send_undeclare_queryable_naming(3, 0, "demo/q");
+        assert!(
+            wrote(&link, from, "myns/demo/q"),
+            "the queryable's retraction"
+        );
+        let from = taken(&link);
+        actions.send_undeclare_subscriber_naming(2, 0, "demo/s");
+        assert!(
+            wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
+            "the subscriber's retraction names its key as held"
+        );
+    }
+}

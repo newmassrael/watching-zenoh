@@ -71,8 +71,9 @@ impl EntityKind {
     /// C handle is their engine and their row, the row holds their callback, and what an ABI lends
     /// of them (a key's loan) lies in the row's own words. Nor do a publisher and a querier, whose
     /// handles are their engine and their write filter, whose row keeps their key, its loan, their
-    /// facts and a publisher's schema, nor a transport and a link events listener, whose handles are
-    /// their engine and their id on their session's hub, whose row keeps their callback.
+    /// facts and a publisher's schema, nor a pending get of either kind, whose row holds its
+    /// callback and how its end is told, nor a transport and a link events listener, whose handles
+    /// are their engine and their id on their session's hub, whose row keeps their callback.
     pub const fn keeps_place(self) -> bool {
         !matches!(
             self,
@@ -82,6 +83,8 @@ impl EntityKind {
                 | Self::Queryable
                 | Self::Token
                 | Self::LivelinessSubscriber
+                | Self::PendingGet
+                | Self::PendingLivelinessGet
                 | Self::MatchingListener
                 | Self::DeclWatch
                 | Self::TransportEventsListener
