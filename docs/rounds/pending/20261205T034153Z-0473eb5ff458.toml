@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+- Local and hosted reds left on main after the batch landings, each repaid by its own cause. Layer C1co built its tokio and cooperative clients without the interest-answer policy, so the pico z_pub dialing them got no answer to its interest and never declared; the clients now state it. Layer C1pl hashed only each pinned package's own directory, so a change in the vendor submodule a build script reads went unseen; a package now declares what it reads outside itself under [package.metadata.wz-build] reads, and the gate holds that list to the paths its build script names.
+- round_fed_gate_reach did not see a gate the hook runs through scripts/wz-verify.sh, and runci_leg_ledger_gate was in no hook list; the hook now runs it, and preflight_shapes and unit_times are deferred with their measured reasons. The zenoh-c archive arm names lease-expiry-close as a capability with no door. The deterministic-test system layer rows three tests that reach the clock or a socket. The logic census places the files main left unplaced. limit_read_gate allows the three reads of the build's locator row bound, which a port is handed every locator in.
+'''
+changes = '''
+- scripts/run-ci.sh: C1co builds hold_a_listener with WZ_POLICY_INTEREST_ANSWER=on.
+- scripts/lib/pinned_library_gate.py and the Cargo.toml of freertos-sys, lwip-sys, zenoh-pico-sys and wz-tls-mbedtls: outside reads declared and hashed.
+- scripts/lib/round_fed_gate_reach.py, .githooks/pre-push: wz-verify ports read as their gate; runci_leg_ledger_gate in the hook; two deferrals.
+- scripts/lib/zenoh_c_archive_arm.py, scripts/lib/limit_read_gate.py, docs/deterministic-tests/system-layer.tsv, docs/zenoh-logic-as-sce-kinds/: rows and allowances above.
+- crates/wz-session-core/src/transport_tx.rs: one comment word.
+'''
+verification = '''
+- bash scripts/run-ci.sh --layer C1co through bx: pass (1059s), the pico z_pub reaching both the tokio and the cooperative listener.
+- bash scripts/run-ci.sh --layer C1pl through bx: pass; python3 scripts/lib/pinned_library_gate.py --selftest: 15/15.
+- python3 scripts/lib/limit_read_gate.py --check and --selftest, round_fed_gate_reach.py --check and --selftest, runci_leg_ledger_gate.py --selftest and --check, the logic census completeness gate and the deterministic-test system layer gate: pass.
+'''
+carry = '''
+- Layer Vasan is red on main apart from this round, in four places: wz-capi-coop's slot_wakes is never read in the C library's features (threads without std), no_heap_after_open imports put where SocketPair is not built, session-core's chain_cut_without_a_stop_fragment first-fragment test keeps a slot, and coop_sends_overlap's ordering assertion failed once under AddressSanitizer. Each is repaid as its own round.
+'''

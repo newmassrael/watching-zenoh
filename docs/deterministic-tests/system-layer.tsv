@@ -6,6 +6,8 @@
 # rows of each crate's first day are every module of it that reached a source then (the gate's
 # --rows), and a row is added after that only for a module whose subject is the host.
 path	kind	sources	reason
+crates/wz-capi-c/tests/it/files/registry_get_refusals.rs	pending	clock	a peer session opened alone through the C doors, its refused gets ended within the call; waits on or reads the wall clock
+crates/wz-capi-c/tests/it/files/registry_get_shm_value.rs	pending	clock	a peer session opened alone through the C doors, its own queryable answering a get of shared memory; waits on or reads the wall clock
 crates/wz-capi-coop/src/scout/tests.rs	system	clock,socket,thread	the scouting window over sockets the test owns on loopback: the host datagram sockets are its subject
 crates/wz-capi-coop/src/tests.rs	system	clock,socket,thread,random	the test root: the router stand-in on the host and the helpers that open a session on the host links; it stays while a module of this table needs them
 crates/wz-capi-coop/src/tests/admission_heap.rs	pending	clock,socket,thread,random	takes open_with of the test root
@@ -175,6 +177,7 @@ crates/wz-capi-pico/tests/it/files/teardown_drain.rs	pending	clock,thread	sessio
 crates/wz-capi-pico/tests/it/files/time_base_accept.rs	system	clock,socket	the accept timeout on a program time base against a raw host stream that never speaks: the host accept is its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs	system	clock	the TLS link through the C doors over the host sockets: the host TLS stream is its subject; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/transfer_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/udp_batches_fit_a_datagram.rs	system	clock,socket,thread	datagrams read through a recording relay over host UDP sockets: the length of each datagram on the host socket is its subject; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
 crates/wz-capi-pico/tests/it/files/unixpipe_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/it/files/ws_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/link_roundtrip/mod.rs	system	clock	one sample across each link the host offers, through the C doors: the host link is its subject; waits on or reads the wall clock

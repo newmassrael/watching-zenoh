@@ -319,6 +319,38 @@ def needed_submodules(submodules: list[str], package_dirs: list[str]) -> list[st
                   if any(d == p or d.startswith(p.rstrip("/") + "/") for d in package_dirs))
 
 
+#: The manifest section where a package names the directories outside it that its build script reads
+#: (`reads`, each as the script joins it to the package's directory). A submodule read from there lies
+#: under no package of the graph, so a snapshot keeping only the packages' submodules would leave it
+#: out and the build script would find an empty path.
+OUTSIDE_SECTION = "wz-build"
+#: A path outside its package that a build script names: a string that climbs out of the package.
+OUTSIDE_LITERAL = re.compile(r'"((?:\.\./)+[^"\s]+)"')
+
+
+def outside_mismatch(declared: list[str], scripts: list[str]) -> tuple[list[str], list[str]]:
+    """The paths outside the package that the build scripts' texts name and the manifest does not
+    declare, and the declared paths that no script names."""
+    named = {path for text in scripts for path in OUTSIDE_LITERAL.findall(text)}
+    return sorted(named - set(declared)), sorted(set(declared) - named)
+
+
+def outside_reads(package: dict) -> list[str]:
+    """The directories outside its own that a package's build reads, relative to the checkout: those
+    its manifest declares under `[package.metadata.wz-build] reads`. A refusal when the declaration
+    and the build script differ, either way: the snapshot would then leave out what the build reads."""
+    declared = ((package.get("metadata") or {}).get(OUTSIDE_SECTION) or {}).get("reads", [])
+    scripts = [pathlib.Path(t["src_path"]).read_text(encoding="utf-8")
+               for t in package["targets"] if "custom-build" in t["kind"]]
+    undeclared, unnamed = outside_mismatch(declared, scripts)
+    if undeclared or unnamed:
+        raise Refusal(f"{package['name']}: its build script reads {undeclared} outside the package without "
+                      f"[package.metadata.{OUTSIDE_SECTION}] reads naming them, which declares {unnamed} "
+                      "the script does not read")
+    base = pathlib.Path(package["manifest_path"]).parent.resolve()
+    return [(base / path).resolve().relative_to(ROOT.resolve()).as_posix() for path in declared]
+
+
 def gitmodules_text(kept: list[tuple[str, str, str]]) -> str:
     """A `.gitmodules` of the (name, path, url) of `kept`."""
     return "".join(f'[submodule "{name}"]\n\tpath = {path}\n\turl = {url}\n' for name, path, url in kept)
@@ -370,9 +402,11 @@ def git_source(work: pathlib.Path) -> tuple[str, str]:
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--all-features",
                                           "--manifest-path", str(CRATES / "Cargo.toml")], cwd=CRATES,
                                          capture_output=True, text=True, check=True).stdout)
+    packages = [p for p in capi_library_build.build_normalization.graph_packages(metadata, WZ_CRATE)
+                if pathlib.Path(p["manifest_path"]).resolve().is_relative_to(ROOT.resolve())]
+    # Each package's own directory, and the directories outside it that its build reads.
     dirs = [pathlib.Path(p["manifest_path"]).parent.resolve().relative_to(ROOT.resolve()).as_posix()
-            for p in capi_library_build.build_normalization.graph_packages(metadata, WZ_CRATE)
-            if pathlib.Path(p["manifest_path"]).resolve().is_relative_to(ROOT.resolve())]
+            for p in packages] + [path for p in packages for path in outside_reads(p)]
     submodules = gitmodules_of(ROOT, head)
     kept: list[tuple[str, str, str]] = []
     gitlinks: dict[str, str] = {}
@@ -458,6 +492,13 @@ def selftest() -> int:
                            "submodule.b.path vendor/b\n") == {"vendor/a": "vendor/a", "vendor/b": "b"}
            and needed_submodules(["vendor/a", "vendor/b", "vendor/ab"], ["vendor/a/rust/x", "crates/y"])
            == ["vendor/a"])
+    expect("a build script's path outside its package is declared, and a declared path is named",
+           outside_mismatch(["../../vendor/a"], ['x.join("../../vendor/a")', 'let s = "src";']) == ([], [])
+           and outside_mismatch([], ['source("../../vendor/a")']) == (["../../vendor/a"], [])
+           and outside_mismatch(["../../vendor/b"], ['source("../../vendor/a")'])
+           == (["../../vendor/a"], ["../../vendor/b"]))
+    expect("a declared directory outside a package keeps the submodule it lies in",
+           needed_submodules(["vendor/a", "vendor/b"], ["crates/y", "vendor/a"]) == ["vendor/a"])
     expect("a .gitmodules is written for the submodules kept, each at its local URL",
            gitmodules_text([("s", "vendor/s", "file:///t/s.git")])
            == '[submodule "s"]\n\tpath = vendor/s\n\turl = file:///t/s.git\n' and gitmodules_text([]) == "")

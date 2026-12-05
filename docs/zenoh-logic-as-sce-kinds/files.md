@@ -197,6 +197,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/registry/sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replay.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/replies.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/room_wait.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/state_places.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ticker.rs` | S7 | |
@@ -266,6 +267,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/plain_put.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/program_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/region.rs` | excluded: test | Test-only file by its name. |
@@ -593,6 +595,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/atomic.rs` | S5 | |
 | `crates/wz-runtime-coop/src/const_layout.rs` | S5 | |
 | `crates/wz-runtime-coop/src/cs.rs` | S5 | |
+| `crates/wz-runtime-coop/src/datagram_loss.rs` | S5 | |
 | `crates/wz-runtime-coop/src/dial.rs` | S5 | |
 | `crates/wz-runtime-coop/src/either_links.rs` | S5 | |
 | `crates/wz-runtime-coop/src/erased_socket.rs` | S5 | |
@@ -656,6 +659,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-core/src/time.rs` | S9 | |
 | `crates/wz-runtime-freertos/src/lib.rs` | S9 | |
 | `crates/wz-runtime-posix/src/control.rs` | S9 | |
+| `crates/wz-runtime-posix/src/datagram_loss.rs` | S9 | |
 | `crates/wz-runtime-posix/src/file.rs` | S9 | |
 | `crates/wz-runtime-posix/src/glue.rs` | S9 | |
 | `crates/wz-runtime-posix/src/group.rs` | S9 | |
@@ -919,6 +923,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declare_ext_keyexpr.rs` | S2 | |
 | `crates/wz-session-core/src/declare_ext_qos.rs` | S2 | |
 | `crates/wz-session-core/src/declare_form.rs` | S2 | |
+| `crates/wz-session-core/src/declare_reply_sink.rs` | S2 | |
 | `crates/wz-session-core/src/declare_routing_context.rs` | S2 | |
 | `crates/wz-session-core/src/declared_keyexprs.rs` | S1 | |
 | `crates/wz-session-core/src/deferred_fire.rs` | S2 | |
@@ -1158,6 +1163,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/scouting_message.rs` | S1 | |
 | `crates/wz-session-core/src/scouting_message_parity.rs` | excluded: test | Parity tests of Scout and Hello against their documents, compiled only under `#[cfg(all(test, ...))]` (`lib.rs:1139`). |
 | `crates/wz-session-core/src/sealed_command.rs` | S1 | |
+| `crates/wz-session-core/src/seams/mod.rs` | S1 | |
+| `crates/wz-session-core/src/seams/session_body.rs` | S1 | |
+| `crates/wz-session-core/src/seams/session_generated/init_outcome.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/session_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
+| `crates/wz-session-core/src/seams/session_generated/mod.rs` | S1 | |
+| `crates/wz-session-core/src/seams/session_generated/session_seam.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/session_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
+| `crates/wz-session-core/src/seams/transport_body.rs` | S1 | |
+| `crates/wz-session-core/src/seams/transport_generated/init_outcome.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
+| `crates/wz-session-core/src/seams/transport_generated/link_tx.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
+| `crates/wz-session-core/src/seams/transport_generated/mod.rs` | S1 | |
+| `crates/wz-session-core/src/seams/transport_generated/transport_seam.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
+| `crates/wz-session-core/src/seams/transport_generated/tx_result.rs` | excluded: generated | Written by `sce-codegen generate` from `sources/session/proposed/transport_seam.scxml` (`// SCE-GENERATED`); the body over it is S1 row 100. |
 | `crates/wz-session-core/src/selector_params.rs` | S2 | |
 | `crates/wz-session-core/src/send_declare_error.rs` | S3 | |
 | `crates/wz-session-core/src/send_deferral.rs` | S1 | |
