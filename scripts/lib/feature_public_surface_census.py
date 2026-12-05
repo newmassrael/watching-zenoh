@@ -1041,6 +1041,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
                 "group-events",
+                "group-membership",
             }
         ),
     ),
