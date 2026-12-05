@@ -3491,7 +3491,10 @@ mod tests {
                     "demo/l",
                     true,
                     KeyForm::default(),
-                    super::super::LivelinessRow::new(WireKey::literal().into_anchor(), sink),
+                    super::super::LivelinessRow::<wz_capi_port::PortCallbacks>::new(
+                        WireKey::literal().into_anchor(),
+                        sink,
+                    ),
                 )
                 .map_err(|refused| refused.why)
                 .expect("the liveliness subscriber is declared");

@@ -556,14 +556,57 @@ impl MadeSample for SubscriberSink {
     }
 }
 
+/// What an engine asks of a liveliness subscriber's callback past handing it a change: the row of
+/// a side subscription, whose changes the engine walks through that subscriber's column instead of
+/// calling it.
+pub trait PortLiveliness: wz_session_core::callbacks::LivelinessCallback {
+    /// The subscriber row whose column walks this side subscription's changes, none for a
+    /// callback: a set with no column form of its own answers none for each of its callbacks.
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        None
+    }
+}
+
+impl PortLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column_route(&self) -> Option<EntityRow> {
+        LivelinessSink::column_route(self)
+    }
+}
+
+// A set whose build keeps no liveliness subscriber names no callback of the kind.
+impl PortLiveliness for core::convert::Infallible {}
+
+/// The liveliness callback a plane over an engine makes itself, rather than take from a program: a
+/// side subscription walked through a subscriber's column. What the advanced subscriber's host asks
+/// of its engine's set, as [`MadeSample`].
+pub trait MadeLiveliness: PortLiveliness + Sized {
+    /// A side subscription walked through the column of `row`.
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self;
+}
+
+impl MadeLiveliness for LivelinessSink {
+    #[cfg(feature = "column-sides")]
+    fn column(row: EntityRow) -> Self {
+        LivelinessSink::column(row)
+    }
+}
+
 /// A callback set an engine of this port takes: each callback what the engine asks of it.
 pub trait EngineCallbacks:
-    wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync
+    wz_session_core::callbacks::AbiCallbacks<Sample: PortSample, Liveliness: PortLiveliness>
+    + Send
+    + Sync
 {
 }
 
-impl<A: wz_session_core::callbacks::AbiCallbacks<Sample: PortSample> + Send + Sync> EngineCallbacks
-    for A
+impl<
+        A: wz_session_core::callbacks::AbiCallbacks<Sample: PortSample, Liveliness: PortLiveliness>
+            + Send
+            + Sync,
+    > EngineCallbacks for A
 {
 }
 
@@ -573,6 +616,7 @@ pub enum PortCallbacks {}
 
 impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Sample = SubscriberSink;
+    type Liveliness = LivelinessSink;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
@@ -1002,6 +1046,13 @@ impl LivelinessSink {
             Self::Column(row) => Some(*row),
             _ => None,
         }
+    }
+}
+
+impl wz_session_core::callbacks::LivelinessCallback for LivelinessSink {
+    #[inline]
+    fn hand(&self, sample: LivelinessSample<'_>) {
+        self.call(sample);
     }
 }
 

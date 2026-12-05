@@ -18,6 +18,8 @@ use crate::engine::LivelinessCall;
 use crate::engine::QueryableCall;
 use crate::engine::{CallEnd, SubscriberCall};
 use crate::form::CoopForm;
+#[cfg(feature = "liveliness")]
+use wz_capi_port::PortLiveliness;
 use wz_capi_port::{EngineCallbacks, PortSample};
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -33,7 +35,7 @@ pub(crate) struct CoopCalls<Abi>(
 impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
     type Subscriber = SubscriberCall<Abi::Sample>;
     #[cfg(feature = "liveliness")]
-    type Liveliness = LivelinessCall;
+    type Liveliness = LivelinessCall<Abi::Liveliness>;
     #[cfg(not(feature = "liveliness"))]
     type Liveliness = core::convert::Infallible;
     #[cfg(feature = "queryable")]
@@ -138,14 +140,14 @@ impl wz_session_core::round::ReplyCall for GetCall {
 }
 
 #[cfg(feature = "liveliness")]
-impl RoundCall for LivelinessCall {
+impl<V: PortLiveliness> RoundCall for LivelinessCall<V> {
     fn end(self) -> bool {
         walked(LivelinessCall::end(self))
     }
 }
 
 #[cfg(feature = "liveliness")]
-impl wz_session_core::round::TokenCall for LivelinessCall {
+impl<V: PortLiveliness> wz_session_core::round::TokenCall for LivelinessCall<V> {
     fn same_row(&self, other: &Self) -> bool {
         LivelinessCall::same_row(self, other)
     }

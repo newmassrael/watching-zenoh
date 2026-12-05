@@ -13,12 +13,22 @@ use core::ffi::c_void;
 use wz_capi_port::{CCall, CDrop, LetGo};
 use wz_session_core::callbacks::{AbiCallbacks, SampleCallback};
 use wz_session_core::sink::SampleRef;
+#[cfg(feature = "liveliness")]
+use {
+    wz_session_core::callbacks::LivelinessCallback,
+    wz_session_core::declare::liveliness_sample::LivelinessSample,
+};
 
 /// The callback set of this ABI's sessions: the engine is instantiated with it alone.
 pub(crate) enum PicoCallbacks {}
 
 impl AbiCallbacks for PicoCallbacks {
     type Sample = PicoSample;
+    #[cfg(feature = "liveliness")]
+    type Liveliness = PicoLiveliness;
+    // A build without liveliness keeps no liveliness subscriber's row.
+    #[cfg(not(feature = "liveliness"))]
+    type Liveliness = core::convert::Infallible;
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
@@ -27,7 +37,7 @@ impl AbiCallbacks for PicoCallbacks {
 /// (`wz_capi_port::MadeSample`). Each form is matched where it lies, with no load of a marshal.
 pub(crate) enum PicoSample {
     /// A C program's closure.
-    C(CSample),
+    C(CParts),
     /// A Rust function over a context, the advanced subscriber's own.
     #[cfg(feature = "advanced")]
     Raw(RawSample),
@@ -53,7 +63,7 @@ impl PicoSample {
         drop: Option<CDrop>,
         then: Option<LetGo>,
     ) -> Self {
-        Self::C(CSample {
+        Self::C(CParts {
             call,
             context,
             drop,
@@ -66,7 +76,20 @@ impl SampleCallback for PicoSample {
     #[inline]
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
         match self {
-            Self::C(closure) => closure.hand(sample, shows_timestamp),
+            Self::C(closure) => {
+                if let Some(call) = closure.call {
+                    // SAFETY: `Self::c`'s contract: the closure's own C function with its own
+                    // context, which may be called from here, now.
+                    unsafe {
+                        crate::pubsub::marshal_sample(
+                            call,
+                            closure.context,
+                            sample,
+                            shows_timestamp,
+                        )
+                    }
+                }
+            }
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => raw.hand(sample, shows_timestamp),
             #[cfg(feature = "advanced")]
@@ -107,8 +130,9 @@ impl wz_capi_port::MadeSample for PicoSample {
     }
 }
 
-/// The parts of a C program's sample closure, held in the engine's row with no heap.
-pub(crate) struct CSample {
+/// The parts of a C program's closure, held in the engine's row with no heap: each kind's C form,
+/// which calls them through its own marshal.
+pub(crate) struct CParts {
     /// The C function, erased by the pointee of its first argument; `None` for a closure given
     /// none, which is handed nothing.
     call: Option<CCall>,
@@ -117,21 +141,11 @@ pub(crate) struct CSample {
     then: Option<LetGo>,
 }
 
-impl CSample {
-    #[inline(always)]
-    fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool) {
-        if let Some(call) = self.call {
-            // SAFETY: `PicoSample::c`'s contract: the closure's own C function with its own
-            // context, which may be called from here, now.
-            unsafe { crate::pubsub::marshal_sample(call, self.context, sample, shows_timestamp) }
-        }
-    }
-}
-
-impl Drop for CSample {
+impl Drop for CParts {
     fn drop(&mut self) {
-        // SAFETY: `PicoSample::c`'s contract: the row drops its callback once, after its last
-        // call, since a call borrows the row and the row is dropped only once no borrow is left.
+        // SAFETY: the contract of the constructor that made the parts (`PicoSample::c`,
+        // `PicoLiveliness::c`): the row drops its callback once, after its last call, since a call
+        // borrows the row and the row is dropped only once no borrow is left.
         unsafe { wz_capi_port::let_go_c(self.context, self.drop, self.then) };
     }
 }
@@ -179,6 +193,85 @@ unsafe impl Send for PicoSample {}
 // SAFETY: as `Send`.
 unsafe impl Sync for PicoSample {}
 
+/// A liveliness subscriber's callback as the engine's row holds it: a C program's closure, or, with
+/// `advanced`, the late-publisher side subscription the advanced subscriber's host walks through
+/// its subscriber's column (`wz_capi_port::MadeLiveliness`).
+#[cfg(feature = "liveliness")]
+pub(crate) enum PicoLiveliness {
+    /// A C program's sample closure, handed each change as a sample of its kind.
+    C(CParts),
+    /// A side subscription, walked by the engine through the column of its subscriber row: no
+    /// callback is called.
+    #[cfg(feature = "advanced")]
+    Column(wz_capi_port::EntityRow),
+}
+
+#[cfg(feature = "liveliness")]
+impl PicoLiveliness {
+    /// A C program's sample closure, as [`PicoSample::c`] holds one: each change marshalled into a
+    /// sample of its kind.
+    ///
+    /// # Safety
+    /// [`PicoSample::c`]'s.
+    pub(crate) unsafe fn c(
+        call: Option<CCall>,
+        context: *mut c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+    ) -> Self {
+        Self::C(CParts {
+            call,
+            context,
+            drop,
+            then,
+        })
+    }
+}
+
+#[cfg(feature = "liveliness")]
+impl LivelinessCallback for PicoLiveliness {
+    #[inline]
+    fn hand(&self, sample: LivelinessSample<'_>) {
+        match self {
+            Self::C(closure) => {
+                if let Some(call) = closure.call {
+                    // SAFETY: `Self::c`'s contract: the closure's own C function with its own
+                    // context, which may be called from here, now.
+                    unsafe { crate::pubsub::marshal_liveliness(call, closure.context, sample) }
+                }
+            }
+            #[cfg(feature = "advanced")]
+            Self::Column(_) => {}
+        }
+    }
+}
+
+#[cfg(feature = "liveliness")]
+impl wz_capi_port::PortLiveliness for PicoLiveliness {
+    #[cfg(feature = "advanced")]
+    fn column_route(&self) -> Option<wz_capi_port::EntityRow> {
+        match self {
+            Self::Column(row) => Some(*row),
+            Self::C(_) => None,
+        }
+    }
+}
+
+#[cfg(feature = "advanced")]
+impl wz_capi_port::MadeLiveliness for PicoLiveliness {
+    fn column(row: wz_capi_port::EntityRow) -> Self {
+        Self::Column(row)
+    }
+}
+
+// SAFETY: as `PicoSample`'s: a C closure is made only by `PicoLiveliness::c`, whose caller promises
+// what the marker traits ask of it; a side subscription holds no pointer.
+#[cfg(feature = "liveliness")]
+unsafe impl Send for PicoLiveliness {}
+// SAFETY: as `Send`.
+#[cfg(feature = "liveliness")]
+unsafe impl Sync for PicoLiveliness {}
+
 // A build with `advanced` holds the advanced subscriber's forms beside the C closure's.
 #[cfg(all(test, not(feature = "advanced")))]
 mod tests {
@@ -192,6 +285,18 @@ mod tests {
             core::mem::size_of::<PicoSample>()
                 < core::mem::size_of::<wz_capi_port::SubscriberSink>(),
             "the pico sample keeps no marshal"
+        );
+    }
+
+    /// A liveliness subscriber's C closure is held as a subscriber's is, with no marshal: smaller
+    /// than the port's liveliness sink. Turned red by a pico form that keeps a marshal.
+    #[cfg(feature = "liveliness")]
+    #[test]
+    fn a_c_liveliness_closures_row_is_smaller_than_the_ports_sink() {
+        assert!(
+            core::mem::size_of::<super::PicoLiveliness>()
+                < core::mem::size_of::<wz_capi_port::LivelinessSink>(),
+            "the pico liveliness callback keeps no marshal"
         );
     }
 }

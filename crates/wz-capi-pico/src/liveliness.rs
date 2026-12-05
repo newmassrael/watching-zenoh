@@ -694,11 +694,14 @@ mod tests {
         let context = 0x5c_usize as *mut c_void;
         let closure = crate::pubsub::CClosure::uncounted(context, Some(noted), Some(dropped));
         let sink = liveliness_sink(closure, None);
-        sink.call(LivelinessSample {
-            kind: LivelinessSampleKind::Delete,
-            keyexpr: "demo/alive",
-            token_id: 1,
-        });
+        wz_session_core::callbacks::LivelinessCallback::hand(
+            &sink,
+            LivelinessSample {
+                kind: LivelinessSampleKind::Delete,
+                keyexpr: "demo/alive",
+                token_id: 1,
+            },
+        );
         assert_eq!(CALLS.load(Ordering::SeqCst), 1, "the change handed");
         assert_eq!(
             KIND.load(Ordering::SeqCst),

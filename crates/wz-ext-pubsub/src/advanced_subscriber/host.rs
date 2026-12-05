@@ -65,7 +65,7 @@ use wz_capi_port::column::{
     Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
-    EngineHolder, EntityOrder, EntityRow, LivelinessSink, MadeSample, Refusal, ReplyCallback,
+    EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeSample, Refusal, ReplyCallback,
     Retraction, SessionEngine, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::callbacks::AbiCallbacks;
@@ -880,21 +880,33 @@ impl EntityRole {
 
 /// What holds an engine the host runs an advanced subscriber over: one whose subscriber callback
 /// the host makes itself, as a Rust function over the subscriber's part and as a side
-/// subscription walked through its column ([`MadeSample`]), whichever callback set the engine
-/// takes.
+/// subscription walked through its column ([`MadeSample`]), and its late-publisher liveliness
+/// subscription as a side subscription too ([`MadeLiveliness`]), whichever callback set the
+/// engine takes.
 pub trait SubscriberHost:
-    EngineHolder<Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample>>>
+    EngineHolder<
+    Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness>>,
+>
 {
 }
 
-impl<E: EngineHolder<Target: SessionEngine<Callbacks: AbiCallbacks<Sample: MadeSample>>>>
-    SubscriberHost for E
+impl<
+        E: EngineHolder<
+            Target: SessionEngine<
+                Callbacks: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness>,
+            >,
+        >,
+    > SubscriberHost for E
 {
 }
 
 /// The subscriber callback of the engine `E` holds.
 type SampleOf<E> =
     <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Sample;
+
+/// The liveliness subscriber callback of the engine `E` holds.
+type LivelinessOf<E> =
+    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Liveliness;
 
 /// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
 pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks>;
@@ -1216,7 +1228,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 EntityRole::LatePublishers,
                 EntityOrder::LivelinessSubscriber {
                     history: true,
-                    sink: LivelinessSink::column(subscriber),
+                    sink: LivelinessOf::<E>::column(subscriber),
                 },
             )?;
             rows.late_publishers = Some(row);

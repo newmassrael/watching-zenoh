@@ -625,6 +625,10 @@ pub(crate) type Callbacks = wz_capi_port::PortCallbacks;
 /// A subscriber's callback as a row of the session holds it.
 pub(crate) type Sample = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
 
+/// A liveliness subscriber's callback as a row of the session holds it.
+#[cfg(feature = "liveliness")]
+pub(crate) type Liveliness = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+
 /// An order of an entity of the session's engine, its callbacks of the session's set.
 pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 

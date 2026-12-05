@@ -7,6 +7,7 @@
 //! zenoh-pico (`vendor/zenoh-pico/src/session/subscription.c` @
 //! `sub_info->_callback(&sample, sub_info->_arg);`).
 
+use crate::declare::liveliness_sample::LivelinessSample;
 use crate::sink::SampleRef;
 
 /// A subscriber's callback as a row of the session holds it. It is called through a shared borrow,
@@ -18,10 +19,27 @@ pub trait SampleCallback: Send + Sync {
     fn hand(&self, sample: &SampleRef<'_>, shows_timestamp: bool);
 }
 
+/// A liveliness subscriber's callback as a row of the session holds it: told each token a peer
+/// declares on its key and each it retracts, called and let go of as a [`SampleCallback`] is.
+pub trait LivelinessCallback: Send + Sync {
+    /// Hand `sample`, the change of one token, to the callback.
+    fn hand(&self, sample: LivelinessSample<'_>);
+}
+
+// The liveliness callback of a set whose build keeps no liveliness subscriber: no row holds one,
+// so none is made.
+impl LivelinessCallback for core::convert::Infallible {
+    fn hand(&self, _sample: LivelinessSample<'_>) {
+        match *self {}
+    }
+}
+
 /// The callbacks one ABI hands its session: the type of each kind a row of the session holds.
 /// A build instantiates its session with one set, so a callback is erased once, at the program's
 /// edge, and nowhere inside the library.
 pub trait AbiCallbacks: 'static {
     /// A subscriber's.
     type Sample: SampleCallback;
+    /// A liveliness subscriber's: [`core::convert::Infallible`] for a set whose build keeps none.
+    type Liveliness: LivelinessCallback;
 }

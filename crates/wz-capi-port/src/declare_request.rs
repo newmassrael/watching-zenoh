@@ -21,8 +21,6 @@ use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
-#[cfg(feature = "liveliness")]
-use crate::LivelinessSink;
 #[cfg(feature = "queryable")]
 use crate::QueryableSink;
 use crate::{
@@ -127,7 +125,7 @@ pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
         /// Whether the tokens already alive are delivered first.
         history: bool,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: LivelinessSink,
+        sink: A::Liveliness,
     },
 }
 
@@ -785,7 +783,7 @@ mod tests {
     #[test]
     fn a_tokens_key_is_admitted_in_the_tokens_role() {
         assert_eq!(
-            super::EntityOrder::Token.gated_kind(),
+            super::EntityOrder::<crate::PortCallbacks>::Token.gated_kind(),
             Some(EntityKind::LivelinessToken)
         );
     }

@@ -449,7 +449,6 @@ pub(crate) use liveliness::{LivelinessCall, LivelinessRow};
 #[cfg(feature = "liveliness")]
 use {
     registry::HistoryCursor,
-    wz_capi_port::LivelinessSink,
     wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind},
     wz_session_core::session_tables::LivelinessSubscriberHandle,
 };
@@ -4530,7 +4529,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
     #[cfg(feature = "liveliness")]
-    type LivelinessSubscriber = LivelinessRow;
+    type LivelinessSubscriber = LivelinessRow<Abi>;
     // A row of the subscribers' one table is a subscriber's alone: the other kind takes no room
     // and no arm of it is compiled.
     #[cfg(not(feature = "liveliness"))]
@@ -4656,12 +4655,12 @@ fn retraction_of<K: KeyBacking>(
 /// What the program hands a declaration of an entity besides its key: its kind, its key as the
 /// wire names it, and what the kind's row keeps ([`CoopEngine::declare_row`]). An
 /// entity's row keeps what its key keeps alive; a write filter's key stays the program's.
-enum RowOrder<'w, S> {
+enum RowOrder<'w, Abi: EngineCallbacks> {
     /// A subscriber taking what `origin` admits.
     Subscriber {
         wire: WireKey,
         origin: Locality,
-        sink: S,
+        sink: Abi::Sample,
     },
     /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
     /// `history`.
@@ -4681,7 +4680,7 @@ enum RowOrder<'w, S> {
     LivelinessSubscriber {
         wire: WireKey,
         history: bool,
-        sink: LivelinessSink,
+        sink: Abi::Liveliness,
     },
     /// The write filter of a publisher or a querier on `plane`, its Interest named as `ask`
     /// says, or none, the session's own entities counted as `count_local` asks
@@ -4696,7 +4695,7 @@ enum RowOrder<'w, S> {
     },
 }
 
-impl<S> RowOrder<'_, S> {
+impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// The table the row of the entity is kept in.
     fn table(&self) -> DeclaredTable {
         match self {
@@ -6240,12 +6239,12 @@ impl<Abi: EngineCallbacks>
     wz_session_core::declare::liveliness_subscriber::LivelinessDelivered<
         RoundDelivery<Abi>,
         LivelinessSubscriberHandle,
-    > for LivelinessRow
+    > for LivelinessRow<Abi>
 {
     fn tell(
         _cx: &mut RoundDelivery<Abi>,
         _id: LivelinessSubscriberHandle,
-        _row: RowAccess<'_, LivelinessRow>,
+        _row: RowAccess<'_, LivelinessRow<Abi>>,
         _sample: LivelinessSample<'_>,
     ) {
     }
@@ -14326,7 +14325,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // rather than copy it into one of its own: what it does not take into a row, and what the
         // tables refuse, is let go of after the lock, as is a token's key, which its row does not
         // keep.
-        mut unmade: Option<RowOrder<'_, Abi::Sample>>,
+        mut unmade: Option<RowOrder<'_, Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
@@ -14405,7 +14404,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     history,
                     sink,
                 } => {
-                    let callback = LivelinessRow::new(wire.into_anchor(), sink);
+                    let callback = LivelinessRow::<Abi>::new(wire.into_anchor(), sink);
                     EntityAsk::LivelinessSubscriber { history, callback }
                 }
                 // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
@@ -15952,7 +15951,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the call: a side row's is walked through the column of the row its route names, a callback's
     /// handed to it, neither once the subscriber was undeclared.
     #[cfg(feature = "liveliness")]
-    pub(super) fn tell_token(&self, call: &LivelinessCall, sample: LivelinessSample<'_>) {
+    pub(super) fn tell_token(
+        &self,
+        call: &LivelinessCall<Abi::Liveliness>,
+        sample: LivelinessSample<'_>,
+    ) {
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
             if !call.retired() {
@@ -16579,7 +16582,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         history: bool,
         links: LinkRestriction,
-        sink: LivelinessSink,
+        sink: Abi::Liveliness,
     ) -> Result<Declared<EntityRow>, Declined> {
         // Its Interest names no key when it ends: its id alone does.
         let declared = self.declare_row(

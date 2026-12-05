@@ -825,7 +825,7 @@ unsafe impl Sync for CClosure {}
 /// # Safety
 /// `call` is a C sample callback [`erase_sample_call`] erased, and `ctx` its closure's context.
 #[cfg(feature = "liveliness")]
-unsafe fn marshal_liveliness(
+pub(crate) unsafe fn marshal_liveliness(
     call: wz_capi_port::CCall,
     ctx: *mut c_void,
     event: LivelinessSample<'_>,
@@ -856,20 +856,46 @@ unsafe fn marshal_liveliness(
 pub(crate) fn liveliness_sink(
     closure: CClosure,
     session: Option<wz_capi_port::LetGo>,
-) -> wz_capi_port::LivelinessSink {
+) -> crate::session::Liveliness {
     let (context, call, drop) = closure.into_c_parts();
     // SAFETY: as `subscriber_sink`'s: `marshal_liveliness` calls the closure's own C function
     // with its own context, which a C sample closure admits from any thread and from inside
     // itself; the row runs the drop once, after the last call, and the session's hold after it.
-    unsafe {
-        wz_capi_port::LivelinessSink::c(
-            marshal_liveliness,
-            call.map(erase_sample_call),
-            context,
-            drop,
-            session,
-        )
-    }
+    unsafe { held_liveliness(call.map(erase_sample_call), context, drop, session) }
+}
+
+/// A C liveliness closure's parts as the cooperative engine's row holds them: this ABI's own
+/// liveliness callback.
+///
+/// # Safety
+/// [`crate::callbacks::PicoLiveliness::c`]'s.
+#[cfg(all(feature = "liveliness", not(feature = "engine-tokio")))]
+#[inline(always)]
+unsafe fn held_liveliness(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Liveliness {
+    // SAFETY: the caller's.
+    unsafe { crate::callbacks::PicoLiveliness::c(call, context, drop, then) }
+}
+
+/// A C liveliness closure's parts as the tokio engine's row holds them: the port's sink, with the
+/// liveliness marshal beside them.
+///
+/// # Safety
+/// `wz_capi_port::LivelinessSink::c`'s, with `marshal_liveliness` as its marshal.
+#[cfg(all(feature = "liveliness", feature = "engine-tokio"))]
+#[inline(always)]
+unsafe fn held_liveliness(
+    call: Option<wz_capi_port::CCall>,
+    context: *mut c_void,
+    drop: Option<wz_capi_port::CDrop>,
+    then: Option<wz_capi_port::LetGo>,
+) -> crate::session::Liveliness {
+    // SAFETY: the caller's.
+    unsafe { wz_capi_port::LivelinessSink::c(marshal_liveliness, call, context, drop, then) }
 }
 
 /// Build the wz-side subscriber callback for ONE face from a shared C closure.
