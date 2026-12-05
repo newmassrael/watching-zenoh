@@ -21,7 +21,7 @@ fn hold(engine: &Engine, take: bool, most_ms: u32) -> Result<(), TransmitHoldRef
 #[cfg(wz_transmit_hold)]
 #[test]
 fn a_held_link_drops_another_threads_droppable_put_until_it_is_let_go() {
-    use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::qos::CongestionControl;

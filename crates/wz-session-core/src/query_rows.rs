@@ -52,6 +52,9 @@ enum Stage {
     /// The link had no room for the Final: the row waits for the engine to send it again
     /// ([`FinalHolds::take_unsent`]).
     Unsent,
+    /// The link had no room for the Final sent again by a walk of the unsent Finals: the row waits
+    /// for that walk's end ([`FinalHolds::unsent_walked`]), so the walk takes it once.
+    Again,
 }
 
 impl Stage {
@@ -599,7 +602,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// ([`Self::take_unsent`]). Whether a row was leaving: a query whose Final left no row
     /// behind is the sender's alone.
     pub fn final_left(&mut self, generation: u64, rid: RequestId, left: bool) -> bool {
-        self.left_keyed(generation_key(generation), rid, left)
+        self.left_keyed(generation_key(generation), rid, left, Stage::Unsent)
     }
 
     /// The next Final left unsent ([`Self::final_left`]), its row marked leaving again for the
@@ -617,19 +620,34 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     }
 
     /// The Final `unsent` taken to be sent again ([`Self::take_unsent`]) was sent: as
-    /// [`Self::final_left`]. A Final whose place holds another session since is told as left,
-    /// nobody there having asked it.
+    /// [`Self::final_left`], but a Final its link again had no room for waits for the walk's end
+    /// ([`Self::unsent_walked`]), so the walk that took it does not take it again. A Final whose
+    /// place holds another session since is told as left, nobody there having asked it.
     pub fn unsent_left(&mut self, unsent: &UnsentFinal, left: bool) {
-        let _ = self.left_keyed(unsent.generation, unsent.rid, left);
+        let _ = self.left_keyed(unsent.generation, unsent.rid, left, Stage::Again);
+    }
+
+    /// A walk of the unsent Finals ended: each its links again had no room for waits for the next
+    /// walk ([`Self::take_unsent`]). Whether any was left so.
+    pub fn unsent_walked(&mut self) -> bool {
+        let mut left = false;
+        for hold in self.holds.iter_mut().filter(|h| h.stage == Stage::Again) {
+            hold.stage = Stage::Unsent;
+            left = true;
+        }
+        left
     }
 
     /// Whether a Final waits to be sent again ([`Self::take_unsent`]).
     pub fn has_unsent(&self) -> bool {
-        self.holds.iter().any(|h| h.stage == Stage::Unsent)
+        self.holds
+            .iter()
+            .any(|h| matches!(h.stage, Stage::Unsent | Stage::Again))
     }
 
-    /// [`Self::final_left`] of the row whose generation's key is `key`.
-    fn left_keyed(&mut self, key: u32, rid: RequestId, left: bool) -> bool {
+    /// [`Self::final_left`] of the row whose generation's key is `key`, a Final not taken
+    /// kept at `kept`.
+    fn left_keyed(&mut self, key: u32, rid: RequestId, left: bool, kept: Stage) -> bool {
         let Some(at) = self
             .holds
             .iter()
@@ -640,7 +658,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         if left {
             let _ = self.holds.take(at);
         } else if let Some(row) = self.holds.get_mut(at) {
-            row.stage = Stage::Unsent;
+            row.stage = kept;
         }
         true
     }

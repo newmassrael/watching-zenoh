@@ -47,7 +47,7 @@ unsafe fn redeclare_entity(loaned: *const core::ffi::c_void) -> ZResult {
     let Some(handle) = (unsafe { crate::entity_handle::entity_of(loaned) }) else {
         return Z_ERR_NULL;
     };
-    result_of(wz_capi_port::SessionEngine::redeclare_entity(
+    result_of(wz_capi_port::SessionApi::redeclare_entity(
         &**handle.engine(),
         handle.row(),
     ))
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn zext_session_redeclare(session: *const z_loaned_session
         let Some(handle) = session_handle(session) else {
             return Z_ERR_NULL;
         };
-        result_of(wz_capi_port::SessionEngine::redeclare(
+        result_of(wz_capi_port::SessionApi::redeclare(
             crate::session::engine_ref(handle),
         ))
     })

@@ -900,6 +900,7 @@ fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_s
 #[test]
 fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     use std::sync::{Arc, Mutex};
+    use wz_capi_port::SessionApi;
     use wz_capi_port::{QueryRow, QueryableSink};
 
     let first = Router::start(CatchAll::None);

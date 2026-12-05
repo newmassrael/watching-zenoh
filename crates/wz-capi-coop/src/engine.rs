@@ -118,8 +118,8 @@ use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
     FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
-    PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
-    TransmitHoldRefused, WireKey,
+    PlaceLender, ReadTaskStartRefused, SessionApi, SessionClosed, SessionDrive, SessionEngine,
+    StepRefused, TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
@@ -2605,7 +2605,7 @@ pub(crate) struct Takes {
     #[cfg(wz_plans)]
     pub(crate) legs_counted: core::sync::atomic::AtomicUsize,
     /// The writers of a plan that waited for a face's send place another sender held
-    /// (`direct`'s `CoopEngine::write_leg_waiting`), counted as each began its wait.
+    /// (`direct`'s `CoopEngine::write_leg`, waiting), counted as each began its wait.
     #[cfg(wz_plans)]
     pub(crate) plan_place_waits: core::sync::atomic::AtomicUsize,
     /// The legs of a plan found at their write on a link the face holds no more, or on no link,
@@ -4127,7 +4127,7 @@ impl PutBy<'_> {
 /// How a put's key is named (`PutOn`): by its caller, or by its write filter's row.
 #[derive(Clone, Copy)]
 enum PutNamed<'a> {
-    /// A publish no publisher made (`SessionEngine::publish_on_wire_all`): its key, and how its
+    /// A publish no publisher made (`wz_capi_port::SessionApi::publish_on_wire_all`): its key, and how its
     /// sender names it, the declaration each link names it by where it can.
     Given { keyexpr: &'a str, wire: &'a WireKey },
     /// A write of the entity whose write filter this is: the filter's row keeps the entity's key
@@ -4146,11 +4146,11 @@ struct PutKey<'p> {
     /// `None` for a put no filter names, and under the other scopes.
     matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
-    /// (`SessionEngine::limit_write_filter_links`), which a put that states no set of its own goes
+    /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     links: RowLinks,
     /// The one node its publisher is addressed to, as the filter's row keeps it
-    /// (`SessionEngine::address_write_filter`), which a put that names no node of its own goes to
+    /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     node: Option<SessionZid>,
 }
@@ -11520,7 +11520,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// transport, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
     /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
     /// with no transport. A transport is what the batch doors ask of the session too
-    /// (`SessionEngine::has_transport`): a link up, a port that listens or a group joined, so a
+    /// (`wz_capi_port::SessionApi::has_transport`): a link up, a port that listens or a group joined, so a
     /// session that only joins a group takes a write once the group is joined. A declaration is
     /// not a write: the session's tables keep it, and the link that comes up is told it as a link
     /// that comes up again is. `false` in any other session.
@@ -12857,7 +12857,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // as they are, with no range to check.
         let listener = NonZeroU32::new(word).and_then(Handle::from_bits);
         let found = listener.is_some_and(|listener| self.undeclare_listener(listener));
-        wz_capi_port::Retraction::found(found, || SessionEngine::is_closed(self))
+        wz_capi_port::Retraction::found(found, || wz_capi_port::SessionApi::is_closed(self))
     }
 
     /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an
@@ -12911,9 +12911,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// One put of the session, the body every put goes through: a publish with options
-    /// (`SessionEngine::publish_on_wire_all`, `SessionEngine::publish_filtered`) and a plain put
-    /// through a write filter (`SessionEngine::publish_filtered` with none,
-    /// `SessionEngine::put_plain_filtered`), sent to the peers the session's faces reach, then to
+    /// (`wz_capi_port::SessionApi::publish_on_wire_all`, `wz_capi_port::SessionApi::publish_filtered`) and a plain put
+    /// through a write filter (`wz_capi_port::SessionApi::publish_filtered` with none,
+    /// `wz_capi_port::SessionApi::put_plain_filtered`), sent to the peers the session's faces reach, then to
     /// its own subscribers, as zenoh-pico's `_z_write` sends one put over its transmit path.
     /// Where each face's leg is sent apart, one take of the session answers the put, reads the
     /// faces it goes to and writes each group's row (`Self::put_on_faces`); elsewhere each face's leg (`Self::put_leg`) takes the session in its turn and the
@@ -13061,7 +13061,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
     /// (`Self::decide_put`). A closed session holds nothing back, as
-    /// `SessionEngine::write_filter_holds_back` answers, for a publish its caller names; a write
+    /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller names; a write
     /// of a filter's entity on one has no row to name its key, and sends nothing.
     // Out of line: a put whose take decided it takes none of this.
     #[inline(never)]
@@ -15304,7 +15304,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.live_or_unreleased(|core| end(core.hand())).flatten()
     }
 
-    /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
+    /// The core's one get ([`wz_capi_port::SessionApi::get`]), of either kind, its kind read as data: its legs
     /// by the one walk (`Self::ask_legs`); then the asker's own leg, where the walk left it
     /// standing (its token cancelled it meanwhile, or no leg was held), ended in a hold of its own,
     /// the last leg ending the get answered; and the ends written meanwhile handed out, with no lock
@@ -16384,7 +16384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
             if !call.retired() {
-                wz_capi_port::SessionEngine::walk_column(
+                wz_capi_port::SessionApi::walk_column(
                     self,
                     row,
                     wz_capi_port::column::Entry::Token(&sample),
@@ -16608,7 +16608,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         open.is_some_and(|open| !open)
     }
 
-    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// What write filter `id` answers link by link (`wz_capi_port::SessionApi::write_filter_links`): each
     /// face that is up and each group, by the slot it is numbered by, whose peers declared what
     /// the filter counts, and to which a write of its entity goes now, as a put reaches it: not at
     /// all while the filter holds the write back ([`Self::holds_back_in`]), else to the faces and
@@ -16918,7 +16918,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`: the port's
-    /// declaration of every kind, on every link or on a set (`SessionEngine::declare_entity_on_wire`
+    /// declaration of every kind, on every link or on a set (`wz_capi_port::SessionApi::declare_entity_on_wire`
     /// and its twin on a set), each kind's arm handing the one out-of-line declaration its order.
     /// The caller has admitted the set (`Self::refuses_links`).
     // Left to inline into the key step's one body (`SessionEngine::declare_entity`), whose own
@@ -16995,7 +16995,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Declare a liveliness subscriber on `keyexpr`, asking for the tokens as `wire` names them
     /// on the links of `links`: the port's declaration of the kind
-    /// ([`SessionEngine::declare_entity_on_wire`]), which hands it the tokens the session knows
+    /// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), which hands it the tokens the session knows
     /// first with `history`.
     #[cfg(feature = "liveliness")]
     fn declare_liveliness_subscriber(
@@ -17196,15 +17196,997 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 // The operations a door of a C ABI calls on the session's tables are out of line: the engine is
 // one type per build, so each is one body the doors call, counted as the engine's, and not a
 // copy inside each door.
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
+// The declarations' operations of the session, which the engine's inherent methods of the same
+// names carry, so a door that names the engine's type calls them without the trait.
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
+    /// Declare an entity on every link ([`SessionApi::declare_entity_on_wire`]).
+    // Left to inline into the key step's one body (`SessionEngine::declare_entity`).
+    #[inline]
+    pub fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        self.declare_on(keyexpr, wire, LinkRestriction::Any, retraction, order)
+    }
+
+    /// Declare an entity on a set of links ([`SessionApi::declare_entity_on_link_set`]).
+    // A set is honoured where the build keeps sets and the session's policy admits one, and
+    // refused by name otherwise, with nothing declared.
+    pub fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_on(keyexpr, wire, links, retraction, order)
+    }
+
+    /// The session's [`SessionApi::filter_key_loan`].
+    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
+    // line: each reader of a publisher's key inlined the hold and the lookup.
+    #[inline(never)]
+    pub fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .map(|row| row.key_loan())
+    }
+
+    /// The session's [`SessionApi::filter_facts`].
+    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
+    // by this one body.
+    #[inline(never)]
+    pub fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .map(|row| row.facts())
+    }
+
+    /// The session's [`SessionApi::filter_schema`].
+    // The schema lies where the session keeps its keys, held by the row until it is undeclared.
+    // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
+    #[inline(never)]
+    pub fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .and_then(|row| row.schema())
+            .map(wz_capi_port::BytesView::of)
+    }
+
+    /// The session's [`SessionApi::declare_matching_listener`].
+    pub fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: Abi::Matching,
+        // The session's own subscribers count under the `local-subscriber` policy and its own
+        // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
+        // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
+        // locally.
+        count_local: bool,
+    ) -> Result<MatchId, Declined> {
+        // A build that keeps no filter rows for a listener on a key, or does not hold the plane,
+        // refuses it first, with nothing taken. Every refusal lets `sink` go as it returns, before
+        // the caller hears of it.
+        #[cfg(not(feature = "key-matching-listener"))]
+        {
+            let _ = (plane, keyexpr, sink, count_local);
+            Err(Declined::NotBuilt)
+        }
+        #[cfg(feature = "key-matching-listener")]
+        {
+            if !counts(plane) {
+                return Err(Declined::NotBuilt);
+            }
+            // The listener is a row of the session's tables on a write filter of its own, which
+            // holds an Interest: a full table, a key the session cannot hold or an Interest it
+            // cannot hold or number refuses it before anything is asked, as a listener that could
+            // ask no peer would never hear one.
+            self.matching_declared(|core| {
+                tables_mut(&mut core.session.app).declare_matching_listener_on(
+                    plane_of(plane),
+                    keyexpr,
+                    counts_own(plane, count_local, &core.engine.policy),
+                    MatchingCall { sink: Some(sink) },
+                )
+            })
+        }
+    }
+
+    /// The session's [`SessionApi::declare_filter_matching_listener`].
+    #[inline(never)]
+    pub fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: Abi::Matching,
+    ) -> Result<EntityRow, Declined> {
+        let handle = row_of(filter).ok_or(Declined::Closed)?;
+        // The listener is a callback of the filter's row, which it reads and goes with, and asks
+        // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
+        // named by its handle's word under a listener's tag, so the one undeclaration of every
+        // entity retracts it.
+        self.matching_declared(|core| {
+            tables_mut(&mut core.session.app)
+                .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
+                .map(|handle| Watching {
+                    handle,
+                    interest: None,
+                })
+        })
+        .map(EntityRow::of_matching)
+    }
+
+    /// The session's [`SessionApi::undeclare_matching_listener`].
+    pub fn undeclare_matching_listener(&self, id: MatchId) {
+        if let Some(handle) = row_of(id) {
+            self.undeclare_listener(handle);
+        }
+    }
+
+    /// The session's [`SessionApi::declare_write_filter`].
+    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
+    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
+    pub fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        // See `declare_matching_listener`: the session's own subscribers count with
+        // `local-subscriber`.
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<Declared<FilterId>, Declined> {
+        self.declare_filter_on(
+            wz_capi_port::FilterOrder {
+                plane,
+                keyexpr,
+                wire,
+                ask,
+                count_local,
+                schema,
+            },
+            LinkRestriction::Any,
+        )
+    }
+
+    /// The session's [`SessionApi::declare_write_filter_on_link_set`].
+    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
+    // set from its declaration, before its Interest is told to the faces the set admits.
+    pub fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_filter_on(filter, links)
+    }
+
+    /// The session's [`SessionApi::asks_write_filters_on_link_set`].
+    // Every build: one without sets refuses a set at the key's declaration, before anything is
+    // declared or told.
+    pub fn asks_write_filters_on_link_set(&self) -> bool {
+        true
+    }
+
+    /// The session's [`SessionApi::write_filter_active`].
+    pub fn write_filter_active(&self, id: FilterId) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        Self::filter_active_in(&core.0, id)
+    }
+
+    /// The session's [`SessionApi::write_filter_holds_back`].
+    pub fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        Self::holds_back_in(&core.0, self.core.published(), id)
+    }
+
+    /// The session's [`SessionApi::undeclare_write_filter`].
+    // Out of line: each door that ends a filter calls this one reading of its row.
+    #[inline(never)]
+    pub fn undeclare_write_filter(&self, id: FilterId) {
+        if let Some(handle) = row_of(id) {
+            // Its listeners go first, each as its own undeclaration lets it go: its callback let
+            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
+            // it.
+            while let Some(listener) = self.listener_of(handle) {
+                self.undeclare_listener(listener);
+            }
+            let _ = self.unwatch(WatchedRow::Filter(handle));
+        }
+    }
+
+    /// The session's [`SessionApi::keep_write_filter_plain`].
+    #[inline(never)]
+    pub fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        let Some(core) = self.live() else {
+            return;
+        };
+        if let Some(handle) = row_of(filter) {
+            tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
+            // The way is written where a dropped put reads it as this hold lets the session go.
+            core.0.engine.verdicts_at.set(None);
+        }
+    }
+
+    /// The session's [`SessionApi::limit_write_filter_links`].
+    // A publisher's set, which every write of it that states none of its own is sent by
+    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
+    pub fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        if !links.is_restricted() {
+            return Ok(());
+        }
+        if self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter).is_some_and(|handle| {
+            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
+        });
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
+        }
+    }
+
+    /// The session's [`SessionApi::is_closed`].
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// The session's [`SessionApi::next_entity_id`].
+    pub fn next_entity_id(&self) -> Option<EntityId> {
+        // The session's tables number every entity, open or closed: an id is taken under the lock.
+        self.core.lock().0.session.take_entity_id()
+    }
+
+    /// The session's [`SessionApi::redeclare`].
+    pub fn redeclare(&self) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        #[cfg(wz_plans)]
+        let told = self.redeclare_faces();
+        #[cfg(not(wz_plans))]
+        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
+        told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
+    }
+
+    /// The session's [`SessionApi::redeclare_entity`].
+    pub fn redeclare_entity(
+        &self,
+        row: EntityRow,
+    ) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        // Every kind is a row of the one table of entities; a word no row writes names none.
+        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
+            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
+        };
+        self.planned(|core, legs| core.reannounce(declared, legs))
+            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+    }
+
+    /// The session's [`SessionApi::undeclare_entity`].
+    // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
+    // is this one body, which reads the row's word once.
+    #[inline(never)]
+    pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        // A declaration watch is a row of the watches' own table, named by its id.
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(id) = row.as_decl_watch() {
+            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
+                wz_capi_port::SessionApi::is_closed(self)
+            });
+        }
+        // A matching listener is a row of its own table, retired as its filter's callback and
+        // named by its handle's word; it is no declaration, so no table of declarations names it.
+        if let Some(word) = row.as_matching() {
+            // The word is the handle's 32 bits (`Handle::to_word`), so only those are handed on and
+            // the tag above them is never cleared.
+            return self.retract_listener(word as u32);
+        }
+        // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
+        // off the row: a write filter's row, or a word no row writes, is let be.
+        match DeclaredRow::from_bits(row.bits()) {
+            Some(row) => self.undeclare_row(row),
+            None => wz_capi_port::Retraction::Unknown,
+        }
+    }
+
+    /// The session's [`SessionApi::defer_let_go`].
+    // The session's own list, run where the last delivery in flight returns.
+    pub unsafe fn defer_let_go(
+        &self,
+        node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>,
+    ) -> bool {
+        // SAFETY: the caller's.
+        unsafe { self.deliveries.defer(node) };
+        true
+    }
+
+    /// The session's [`SessionApi::join_let_gos`].
+    // What the session owes on other threads, joined by the one join.
+    pub fn join_let_gos(&self) {
+        self.join_owed();
+    }
+
+    /// The session's [`SessionApi::entity_id_of`].
+    pub fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
+        // Read off the row where it stands: a closed session's rows are gone, as zenoh-pico
+        // answers its entities' ids with the null id.
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        // Every kind is a row of the one table of entities, read by one lookup.
+        tables(&guard.0.session.app)
+            .entity_of(declared)
+            .map(|(id, _)| id)
+    }
+
+    /// The session's [`SessionApi::entity_key`].
+    pub fn entity_key(&self, row: EntityRow) -> KeyView {
+        // Read where the row holds it, as the declaration lent it: the row's text stands where it
+        // is while the row does, so the view is answered past the lock.
+        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
+            return KeyView::ABSENT;
+        };
+        let Some(guard) = self.live() else {
+            return KeyView::ABSENT;
+        };
+        let tables = tables(&guard.0.session.app);
+        tables
+            .entity_key(declared)
+            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
+    }
+
+    /// The session's [`SessionApi::entity_key_loan`].
+    pub fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        // The words lie in the row, which stands where it was put until it is retracted, so they
+        // are answered where they lie, with no lock kept past the lookup.
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app).entity_key_loan(declared)
+    }
+
+    /// The session's [`SessionApi::has_transport`].
+    pub fn has_transport(&self) -> bool {
+        // A session that joined a group holds it, in its row, from its join to the close, so it
+        // holds a transport for as long as it is open, read with no take of its lock: the batch
+        // doors ask before each step, on the thread of a put that waits for its send. A group
+        // whose join is under way holds none yet, which the session's state says.
+        #[cfg(feature = "group")]
+        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
+            return !self.closed.load(Ordering::Acquire);
+        }
+        self.live().is_some_and(|core| {
+            core.0.engine.transport.holds_transport(
+                &core.0.session.faces,
+                #[cfg(feature = "group")]
+                core.0.engine.groups.joins(),
+            )
+        })
+    }
+
+    /// The session's [`SessionApi::publish_on_wire_all`].
+    #[inline(never)]
+    pub fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        match self.put_on_links(&PutOn {
+            named: PutNamed::Given { keyexpr, wire },
+            payload,
+            by: PutBy::Options(opts),
+        }) {
+            FilteredPut::Sent(sent) => sent,
+            // A publish no publisher made has no filter to hold it back, and is no plain put.
+            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
+        }
+    }
+
+    /// The session's [`SessionApi::put_plain_filtered`].
+    pub fn put_plain_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> FilteredPut {
+        // Named by the filter's row, whose declaration names the whole key, as a group is sent it
+        // too; it rides as the facts it is sent from say.
+        self.put_on_links(&PutOn {
+            named: PutNamed::Row(filter),
+            payload,
+            by: PutBy::Plain {
+                given: Some(*params),
+                rides: wz_capi_port::BareWrite::of_plain(params),
+            },
+        })
+    }
+
+    /// The session's [`SessionApi::publish_filtered`].
+    #[inline(never)]
+    pub fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut {
+        // A write with options goes the general way, written from its publisher's plain way where
+        // the options leave it a plain put; one that brings nothing of its own goes the plain way
+        // its filter's row keeps, riding as its caller says. Either asks its filter under the take
+        // its first leg makes.
+        let by = match write {
+            FilteredWrite::Options(opts) => PutBy::Options(opts),
+            FilteredWrite::Bare(rides) => PutBy::Plain { given: None, rides },
+        };
+        // Named by the filter's row, which keeps the entity's key and its wire form.
+        self.put_on_links(&PutOn {
+            named: PutNamed::Row(filter),
+            payload,
+            by,
+        })
+    }
+
+    /// The session's [`SessionApi::batch_all`].
+    /// Each group the session joined takes the step too, and is counted as a link is: a group's
+    /// window holds what the session sends on the group, as pico's batch holds what it sends on
+    /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
+    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
+    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
+    /// another face.
+    pub fn batch_all(&self, step: BatchStep) -> usize {
+        // Before the faces that are up are read, so that a link brought up after takes the
+        // window (`direct`'s `DirectIo::bring_up`).
+        if let Some(open) = window_open(step) {
+            self.batching.store(open, Ordering::SeqCst);
+        }
+        // Where each face keeps its own place, the session is taken once, to read which faces are
+        // up, and only where one is: each face's step is made with it let go of, and the groups'
+        // rows are stepped under their own places, so a session whose one transport is a group
+        // takes its lock for no step, as zenoh-pico's batch on a multicast transport takes none
+        // of its session's.
+        #[cfg(wz_face_places)]
+        {
+            let mut links = 0usize;
+            if self.direct.any_awake() {
+                let Some(core) = self.live() else {
+                    return 0;
+                };
+                let take = self.mark_faces_up(&core.0, Reach::every());
+                drop(core);
+                let _ = self.on_face_legs(
+                    false,
+                    take,
+                    None,
+                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                        if tx
+                            .alone_wire()
+                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
+                        {
+                            links = links.saturating_add(1);
+                        }
+                        Ok(0)
+                    },
+                );
+            }
+            #[cfg(feature = "group")]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(feature = "group"))]
+            let groups = 0;
+            links.saturating_add(groups)
+        }
+        // The one link's place is taken before the session, as every send on it takes them; the
+        // groups' rows after both are let go of, each row's place before the session again.
+        #[cfg(not(wz_face_places))]
+        {
+            let links = self
+                .live_on_link(|core, tx| {
+                    let links = core
+                        .up_wires_at()
+                        .filter(|(_, wire)| {
+                            send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                                batch_link(actions, step)
+                            }) == Some(true)
+                        })
+                        .count();
+                    let groups = 0;
+                    links.saturating_add(groups)
+                })
+                .unwrap_or(0);
+            #[cfg(feature = "group")]
+            let groups = self.batch_group_rows(step);
+            #[cfg(not(feature = "group"))]
+            let groups = 0;
+            links.saturating_add(groups)
+        }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi
     for CoopEngine<L, C, Abi>
 {
     type Callbacks = Abi;
 
-    fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
+    #[inline(always)]
+    fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        CoopEngine::declare_entity_on_wire(self, keyexpr, wire, retraction, order)
     }
 
+    #[inline(always)]
+    fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: wz_capi_port::EntityOrder<Abi>,
+    ) -> Result<Declared<EntityRow>, Declined> {
+        CoopEngine::declare_entity_on_link_set(self, keyexpr, wire, links, retraction, order)
+    }
+
+    #[inline(always)]
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        CoopEngine::filter_key_loan(self, id)
+    }
+
+    #[inline(always)]
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
+        CoopEngine::filter_facts(self, id)
+    }
+
+    #[inline(always)]
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        CoopEngine::filter_schema(self, id)
+    }
+
+    #[inline(always)]
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: Abi::Matching,
+        count_local: bool,
+    ) -> Result<MatchId, Declined> {
+        CoopEngine::declare_matching_listener(self, plane, keyexpr, sink, count_local)
+    }
+
+    #[inline(always)]
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: Abi::Matching,
+    ) -> Result<EntityRow, Declined> {
+        CoopEngine::declare_filter_matching_listener(self, filter, sink)
+    }
+
+    #[inline(always)]
+    fn undeclare_matching_listener(&self, id: MatchId) {
+        CoopEngine::undeclare_matching_listener(self, id)
+    }
+
+    #[inline(always)]
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<Declared<FilterId>, Declined> {
+        CoopEngine::declare_write_filter(self, plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    #[inline(always)]
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        CoopEngine::declare_write_filter_on_link_set(self, filter, links)
+    }
+
+    #[inline(always)]
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        CoopEngine::asks_write_filters_on_link_set(self)
+    }
+
+    #[inline(always)]
+    fn write_filter_active(&self, id: FilterId) -> bool {
+        CoopEngine::write_filter_active(self, id)
+    }
+
+    #[inline(always)]
+    fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        CoopEngine::write_filter_holds_back(self, id)
+    }
+
+    // A build without the answer by link (`filter-links`, over `link-sets`) has none.
+    #[cfg(feature = "filter-links")]
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let core = self.live()?;
+        Self::filter_links_in(&core.0, self.core.published(), id)
+    }
+
+    #[cfg(feature = "set-reads")]
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        let core = self.live()?;
+        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
+        Some(row.links().restriction())
+    }
+
+    #[inline(always)]
+    fn undeclare_write_filter(&self, id: FilterId) {
+        CoopEngine::undeclare_write_filter(self, id)
+    }
+
+    #[inline(always)]
+    fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        CoopEngine::keep_write_filter_plain(self, filter, plain)
+    }
+
+    #[inline(always)]
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        CoopEngine::limit_write_filter_links(self, filter, links)
+    }
+
+    // A publisher addressed to one node, which every write of it that names none of its own goes
+    // to alone (`Reach::of_row`) and whose answer and listeners count that node's face alone
+    // (`Core::peers`); a build without `publish-target` refuses it by name, as the port does.
+    #[cfg(feature = "publish-target")]
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter)
+            .is_some_and(|handle| tables(&core.0.session.app).address_write_filter(handle, node));
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
+        }
+    }
+
+    #[inline(always)]
+    fn is_closed(&self) -> bool {
+        CoopEngine::is_closed(self)
+    }
+
+    #[inline(always)]
+    fn next_entity_id(&self) -> Option<EntityId> {
+        CoopEngine::next_entity_id(self)
+    }
+
+    #[inline(always)]
+    fn redeclare(&self) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        CoopEngine::redeclare(self)
+    }
+
+    #[inline(always)]
+    fn redeclare_entity(&self, row: EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal> {
+        CoopEngine::redeclare_entity(self, row)
+    }
+
+    #[inline(always)]
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        CoopEngine::undeclare_entity(self, row)
+    }
+
+    #[inline(always)]
+    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
+        unsafe { CoopEngine::defer_let_go(self, node) }
+    }
+
+    #[inline(always)]
+    fn join_let_gos(&self) {
+        CoopEngine::join_let_gos(self)
+    }
+
+    #[inline(always)]
+    fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
+        CoopEngine::entity_id_of(self, row)
+    }
+
+    #[inline(always)]
+    fn entity_key(&self, row: EntityRow) -> KeyView {
+        CoopEngine::entity_key(self, row)
+    }
+
+    #[inline(always)]
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        CoopEngine::entity_key_loan(self, row)
+    }
+
+    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`), in a
+    // build that reads one back (`set-reads`).
+    #[cfg(feature = "set-reads")]
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let guard = self.live()?;
+        let tables = tables(&guard.0.session.app);
+        // `links_of` answers every link for a row that stands no more; that one answers none.
+        tables.entity_of(declared)?;
+        Some(tables.links_of(declared).restriction())
+    }
+
+    // Read off each face's replay, whose order the token's place is counted in, and needs the
+    // links numbered (`link-sets`) to name them.
+    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        let declared = DeclaredRow::from_bits(row.bits())?;
+        let core = self.live()?;
+        Self::token_state_in(&core.0, declared)
+    }
+
+    #[inline(always)]
+    fn has_transport(&self) -> bool {
+        CoopEngine::has_transport(self)
+    }
+
+    #[inline(always)]
+    fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        CoopEngine::publish_on_wire_all(self, keyexpr, wire, payload, opts)
+    }
+
+    // Under `write-filter-scope = link` the querier's get is asked only of the faces and groups
+    // whose peers declared a queryable its filter counts, on its filter's key, which is the key the
+    // get is asked on; under the other scopes, and for a filter the tables hold no more, as `get`
+    // is.
+    #[cfg(feature = "query")]
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        let filtered = self.live().and_then(|core| {
+            if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
+                return None;
+            }
+            Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
+        });
+        self.get_on(ask, RowLinks::ANY, filtered, token, callback)
+    }
+
+    // A query states its set in its options, so one asked with a set here is refused as the
+    // provided answer refuses it, as the tokio engine refuses it; a liveliness snapshot is asked
+    // on the set, which is refused by name where the session honours none.
+    #[cfg(feature = "query")]
+    fn get_on_link_set(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        links: LinkRestriction,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
+            wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
+            return CoopEngine::get(self, ask, token, callback);
+        }
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.get_on(ask, link_sets::of_set(links), None, token, callback)
+    }
+
+    #[inline(always)]
+    fn put_plain_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> FilteredPut {
+        CoopEngine::put_plain_filtered(self, filter, payload, params)
+    }
+
+    #[inline(always)]
+    fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut {
+        CoopEngine::publish_filtered(self, filter, payload, write)
+    }
+
+    #[inline(always)]
+    fn batch_all(&self, step: BatchStep) -> usize {
+        CoopEngine::batch_all(self, step)
+    }
+
+    // Each get's row is retired by one of the walks that tell its callback how it ended: the
+    // delivery of an answered or timed-out get, a cancellation, the close.
+    #[cfg(feature = "query")]
+    fn tells_get_ends(&self) -> bool {
+        true
+    }
+
+    // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
+    // left to its call's end is let go of by the session's walk of its tables.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
+        self.retire_gets_by(GetsEnder::Owner(owner), wait && self.joins());
+        // A get of the owner its deadline or its answer retired before the walk, whose last call
+        // or drop still runs on another thread, is out of the tables: waited for as owed.
+        if wait {
+            self.join_owed();
+        }
+    }
+
+    #[cfg(feature = "query")]
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<TokenRef>,
+        callback: Abi::Reply,
+    ) -> Result<usize, Declined> {
+        CoopEngine::get(self, ask, token, callback)
+    }
+
+    // The column is written into the subscriber's row under the session's lock, where the dispatch
+    // reads it.
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Declined> {
+        let handle = DeclaredRow::from_bits(row.bits())
+            .and_then(DeclaredRow::handle::<kind::Subscriber>)
+            .ok_or(Declined::NotBuilt)?;
+        let guard = self.live().ok_or(Declined::Closed)?;
+        let subscriber = tables(&guard.0.session.app)
+            .subscriber(handle)
+            .and_then(|entity| entity.callback().samples())
+            .filter(|subscriber| subscriber.column().is_none())
+            .ok_or(Declined::NotBuilt)?;
+        // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
+        // returns. The deliveries the finisher defers through are the engine's, which outlive the
+        // session's rows and jobs (dropped after its state).
+        let hold = unsafe {
+            wz_capi_port::column::ColumnLife::first_hold(life, column::finisher(&self.deliveries))
+        };
+        // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
+        // this one was staged.
+        unsafe { subscriber.attach(machine, hold) };
+        Ok(())
+    }
+
+    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
+    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        let Some(handle) =
+            DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
+        else {
+            return;
+        };
+        let call = {
+            let Some(core) = self.live() else {
+                return;
+            };
+            tables(&core.0.session.app)
+                .subscriber(handle)
+                .and_then(|entity| entity.callback().samples())
+                .and_then(RowCallback::begin)
+                .map(SubscriberCall::new)
+        };
+        let Some(call) = call else {
+            return;
+        };
+        self.walk_kept(call.row(), entry, None);
+        // A row undeclared while the walk held it is let go of by the call that ends last.
+        self.entity_call_ended(call.end());
+    }
+
+    #[cfg(feature = "queryable")]
+    fn answer_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+        query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), ReplyError> {
+        match self.reply_row(row, query_key, write) {
+            // A closed session answers nothing and refuses nothing.
+            Ok(()) | Err(None) => Ok(()),
+            Err(Some(refused)) => Err(refused),
+        }
+    }
+
+    #[cfg(feature = "queryable")]
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
+        self.keep_row(row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.answer(row.generation, row.rid, query::Release::Kept, false);
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionEngine
+    for CoopEngine<L, C, Abi>
+{
     fn session_zid(&self) -> SessionZid {
         self.zid
     }
@@ -17225,11 +18207,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The session's own clock, which is what its deadlines and its jobs run on. Read under the
         // session's lock, which nothing here holds while a callback runs.
         self.core.lock().0.engine.clock.now_us() / 1000
-    }
-
-    fn next_entity_id(&self) -> Option<EntityId> {
-        // The session's tables number every entity, open or closed: an id is taken under the lock.
-        self.core.lock().0.session.take_entity_id()
     }
 
     #[inline(never)]
@@ -17369,7 +18346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "connectivity")]
     fn watch_face_rows(&self, sink: FaceRowSink) -> Result<u64, Declined> {
-        if SessionEngine::is_closed(self) {
+        if wz_capi_port::SessionApi::is_closed(self) {
             return Err(Declined::Closed);
         }
         // A refused sink is let go of here, with the plane's lock let go of.
@@ -17433,24 +18410,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(EntityRow::of_decl_watch(id))
     }
 
-    fn has_transport(&self) -> bool {
-        // A session that joined a group holds it, in its row, from its join to the close, so it
-        // holds a transport for as long as it is open, read with no take of its lock: the batch
-        // doors ask before each step, on the thread of a put that waits for its send. A group
-        // whose join is under way holds none yet, which the session's state says.
-        #[cfg(feature = "group")]
-        if self.joins_groups && self.groups_joined.load(Ordering::Acquire) {
-            return !self.closed.load(Ordering::Acquire);
-        }
-        self.live().is_some_and(|core| {
-            core.0.engine.transport.holds_transport(
-                &core.0.session.faces,
-                #[cfg(feature = "group")]
-                core.0.engine.groups.joins(),
-            )
-        })
-    }
-
     #[inline(never)]
     fn has_router_peer(&self) -> bool {
         self.live().is_some_and(|core| {
@@ -17471,183 +18430,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    fn redeclare(&self) -> Result<usize, wz_capi_port::RedeclareRefusal> {
-        #[cfg(wz_plans)]
-        let told = self.redeclare_faces();
-        #[cfg(not(wz_plans))]
-        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
-        told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
-    }
-
-    fn redeclare_entity(&self, row: EntityRow) -> Result<usize, wz_capi_port::RedeclareRefusal> {
-        // Every kind is a row of the one table of entities; a word no row writes names none.
-        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
-            return Err(wz_capi_port::RedeclareRefusal::Undeclared);
-        };
-        self.planned(|core, legs| core.reannounce(declared, legs))
-            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
-    }
-
-    #[inline(never)]
-    fn publish_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        match self.put_on_links(&PutOn {
-            named: PutNamed::Given { keyexpr, wire },
-            payload,
-            by: PutBy::Options(opts),
-        }) {
-            FilteredPut::Sent(sent) => sent,
-            // A publish no publisher made has no filter to hold it back, and is no plain put.
-            FilteredPut::Suppressed | FilteredPut::NotPlain => Ok(0),
-        }
-    }
-
-    // Left to inline into the key step's one body (`SessionEngine::declare_entity`).
-    #[inline]
-    fn declare_entity_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        self.declare_on(keyexpr, wire, LinkRestriction::Any, retraction, order)
-    }
-
-    // A set is honoured where the build keeps sets and the session's policy admits one, and
-    // refused by name otherwise, with nothing declared.
-    fn declare_entity_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-        order: wz_capi_port::EntityOrder<Abi>,
-    ) -> Result<Declared<EntityRow>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.declare_on(keyexpr, wire, links, retraction, order)
-    }
-
-    // Under `write-filter-scope = link` the querier's get is asked only of the faces and groups
-    // whose peers declared a queryable its filter counts, on its filter's key, which is the key the
-    // get is asked on; under the other scopes, and for a filter the tables hold no more, as `get`
-    // is.
-    #[cfg(feature = "query")]
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        let filtered = self.live().and_then(|core| {
-            if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
-                return None;
-            }
-            Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
-        });
-        self.get_on(ask, RowLinks::ANY, filtered, token, callback)
-    }
-
-    // A query states its set in its options, so one asked with a set here is refused as the
-    // provided answer refuses it, as the tokio engine refuses it; a liveliness snapshot is asked
-    // on the set, which is refused by name where the session honours none.
-    #[cfg(feature = "query")]
-    fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        links: LinkRestriction,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
-            wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-            return CoopEngine::get(self, ask, token, callback);
-        }
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.get_on(ask, link_sets::of_set(links), None, token, callback)
-    }
-
-    // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
-    // is this one body, which reads the row's word once.
-    #[inline(never)]
-    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
-        // A declaration watch is a row of the watches' own table, named by its id.
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        if let Some(id) = row.as_decl_watch() {
-            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
-                SessionEngine::is_closed(self)
-            });
-        }
-        // A matching listener is a row of its own table, retired as its filter's callback and
-        // named by its handle's word; it is no declaration, so no table of declarations names it.
-        if let Some(word) = row.as_matching() {
-            // The word is the handle's 32 bits (`Handle::to_word`), so only those are handed on and
-            // the tag above them is never cleared.
-            return self.retract_listener(word as u32);
-        }
-        // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
-        // off the row: a write filter's row, or a word no row writes, is let be.
-        match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => self.undeclare_row(row),
-            None => wz_capi_port::Retraction::Unknown,
-        }
-    }
-
-    // The session's own list, run where the last delivery in flight returns.
-    unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
-        // SAFETY: the caller's.
-        unsafe { self.deliveries.defer(node) };
-        true
-    }
-
-    // What the session owes on other threads, joined by the one join.
-    fn join_let_gos(&self) {
-        self.join_owed();
-    }
-
-    fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
-        // Read off the row where it stands: a closed session's rows are gone, as zenoh-pico
-        // answers its entities' ids with the null id.
-        let declared = DeclaredRow::from_bits(row.bits())?;
-        let guard = self.live()?;
-        // Every kind is a row of the one table of entities, read by one lookup.
-        tables(&guard.0.session.app)
-            .entity_of(declared)
-            .map(|(id, _)| id)
-    }
-
-    fn entity_key(&self, row: EntityRow) -> KeyView {
-        // Read where the row holds it, as the declaration lent it: the row's text stands where it
-        // is while the row does, so the view is answered past the lock.
-        let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
-            return KeyView::ABSENT;
-        };
-        let Some(guard) = self.live() else {
-            return KeyView::ABSENT;
-        };
-        let tables = tables(&guard.0.session.app);
-        tables
-            .entity_key(declared)
-            .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
-    }
-
     unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
@@ -17662,57 +18444,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables
             .key_of_loan(words)
             .map_or(KeyView::ABSENT, |key| lent_key(tables, key))
-    }
-
-    fn entity_key_loan(
-        &self,
-        row: EntityRow,
-    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        // The words lie in the row, which stands where it was put until it is retracted, so they
-        // are answered where they lie, with no lock kept past the lookup.
-        let declared = DeclaredRow::from_bits(row.bits())?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app).entity_key_loan(declared)
-    }
-
-    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
-    // line: each reader of a publisher's key inlined the hold and the lookup.
-    #[inline(never)]
-    fn filter_key_loan(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .map(|row| row.key_loan())
-    }
-
-    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
-    // by this one body.
-    #[inline(never)]
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .map(|row| row.facts())
-    }
-
-    // The schema lies where the session keeps its keys, held by the row until it is undeclared.
-    // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
-    #[inline(never)]
-    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .and_then(|row| row.schema())
-            .map(wz_capi_port::BytesView::of)
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -17852,467 +18583,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "advanced")]
     fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
-    }
-
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: Abi::Matching,
-        // The session's own subscribers count under the `local-subscriber` policy and its own
-        // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
-        // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
-        // locally.
-        count_local: bool,
-    ) -> Result<MatchId, Declined> {
-        // A build that keeps no filter rows for a listener on a key, or does not hold the plane,
-        // refuses it first, with nothing taken. Every refusal lets `sink` go as it returns, before
-        // the caller hears of it.
-        #[cfg(not(feature = "key-matching-listener"))]
-        {
-            let _ = (plane, keyexpr, sink, count_local);
-            Err(Declined::NotBuilt)
-        }
-        #[cfg(feature = "key-matching-listener")]
-        {
-            if !counts(plane) {
-                return Err(Declined::NotBuilt);
-            }
-            // The listener is a row of the session's tables on a write filter of its own, which
-            // holds an Interest: a full table, a key the session cannot hold or an Interest it
-            // cannot hold or number refuses it before anything is asked, as a listener that could
-            // ask no peer would never hear one.
-            self.matching_declared(|core| {
-                tables_mut(&mut core.session.app).declare_matching_listener_on(
-                    plane_of(plane),
-                    keyexpr,
-                    counts_own(plane, count_local, &core.engine.policy),
-                    MatchingCall { sink: Some(sink) },
-                )
-            })
-        }
-    }
-
-    #[inline(never)]
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: Abi::Matching,
-    ) -> Result<EntityRow, Declined> {
-        let handle = row_of(filter).ok_or(Declined::Closed)?;
-        // The listener is a callback of the filter's row, which it reads and goes with, and asks
-        // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
-        self.matching_declared(|core| {
-            tables_mut(&mut core.session.app)
-                .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
-                .map(|handle| Watching {
-                    handle,
-                    interest: None,
-                })
-        })
-        .map(EntityRow::of_matching)
-    }
-
-    fn undeclare_matching_listener(&self, id: MatchId) {
-        if let Some(handle) = row_of(id) {
-            self.undeclare_listener(handle);
-        }
-    }
-
-    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
-    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        ask: Option<InterestAsk<'_>>,
-        // See `declare_matching_listener`: the session's own subscribers count with
-        // `local-subscriber`.
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<Declared<FilterId>, Declined> {
-        self.declare_filter_on(
-            wz_capi_port::FilterOrder {
-                plane,
-                keyexpr,
-                wire,
-                ask,
-                count_local,
-                schema,
-            },
-            LinkRestriction::Any,
-        )
-    }
-
-    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
-    // set from its declaration, before its Interest is told to the faces the set admits.
-    fn declare_write_filter_on_link_set(
-        &self,
-        filter: wz_capi_port::FilterOrder<'_>,
-        links: LinkRestriction,
-    ) -> Result<Declared<FilterId>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.declare_filter_on(filter, links)
-    }
-
-    // Every build: one without sets refuses a set at the key's declaration, before anything is
-    // declared or told.
-    fn asks_write_filters_on_link_set(&self) -> bool {
-        true
-    }
-
-    fn write_filter_active(&self, id: FilterId) -> bool {
-        let Some(core) = self.live() else {
-            return false;
-        };
-        Self::filter_active_in(&core.0, id)
-    }
-
-    fn write_filter_holds_back(&self, id: FilterId) -> bool {
-        let Some(core) = self.live() else {
-            return false;
-        };
-        Self::holds_back_in(&core.0, self.core.published(), id)
-    }
-
-    // A build without the answer by link (`filter-links`, over `link-sets`) has none.
-    #[cfg(feature = "filter-links")]
-    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
-        let core = self.live()?;
-        Self::filter_links_in(&core.0, self.core.published(), id)
-    }
-
-    // Read off the row, which keeps the set only where the build keeps sets (`link-sets`), in a
-    // build that reads one back (`set-reads`).
-    #[cfg(feature = "set-reads")]
-    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        let declared = DeclaredRow::from_bits(row.bits())?;
-        let guard = self.live()?;
-        let tables = tables(&guard.0.session.app);
-        // `links_of` answers every link for a row that stands no more; that one answers none.
-        tables.entity_of(declared)?;
-        Some(tables.links_of(declared).restriction())
-    }
-
-    // Read off each face's replay, whose order the token's place is counted in, and needs the
-    // links numbered (`link-sets`) to name them.
-    #[cfg(all(feature = "link-sets", feature = "liveliness"))]
-    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
-        let declared = DeclaredRow::from_bits(row.bits())?;
-        let core = self.live()?;
-        Self::token_state_in(&core.0, declared)
-    }
-
-    #[cfg(feature = "set-reads")]
-    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
-        let core = self.live()?;
-        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
-        Some(row.links().restriction())
-    }
-
-    // Out of line: each door that ends a filter calls this one reading of its row.
-    #[inline(never)]
-    fn undeclare_write_filter(&self, id: FilterId) {
-        if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let
-            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
-            // it.
-            while let Some(listener) = self.listener_of(handle) {
-                self.undeclare_listener(listener);
-            }
-            let _ = self.unwatch(WatchedRow::Filter(handle));
-        }
-    }
-
-    fn put_plain_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> FilteredPut {
-        // Named by the filter's row, whose declaration names the whole key, as a group is sent it
-        // too; it rides as the facts it is sent from say.
-        self.put_on_links(&PutOn {
-            named: PutNamed::Row(filter),
-            payload,
-            by: PutBy::Plain {
-                given: Some(*params),
-                rides: wz_capi_port::BareWrite::of_plain(params),
-            },
-        })
-    }
-
-    #[inline(never)]
-    fn keep_write_filter_plain(
-        &self,
-        filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
-    ) {
-        let Some(core) = self.live() else {
-            return;
-        };
-        if let Some(handle) = row_of(filter) {
-            tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
-            // The way is written where a dropped put reads it as this hold lets the session go.
-            core.0.engine.verdicts_at.set(None);
-        }
-    }
-
-    // A publisher's set, which every write of it that states none of its own is sent by
-    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
-    fn limit_write_filter_links(
-        &self,
-        filter: FilterId,
-        links: LinkRestriction,
-    ) -> Result<(), Declined> {
-        if !links.is_restricted() {
-            return Ok(());
-        }
-        if self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        let core = self.live().ok_or(Declined::Closed)?;
-        let kept = row_of(filter).is_some_and(|handle| {
-            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
-        });
-        if kept {
-            Ok(())
-        } else {
-            Err(Declined::Closed)
-        }
-    }
-
-    // A publisher addressed to one node, which every write of it that names none of its own goes
-    // to alone (`Reach::of_row`) and whose answer and listeners count that node's face alone
-    // (`Core::peers`); a build without `publish-target` refuses it by name, as the port does.
-    #[cfg(feature = "publish-target")]
-    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
-        let core = self.live().ok_or(Declined::Closed)?;
-        let kept = row_of(filter)
-            .is_some_and(|handle| tables(&core.0.session.app).address_write_filter(handle, node));
-        if kept {
-            Ok(())
-        } else {
-            Err(Declined::Closed)
-        }
-    }
-
-    #[inline(never)]
-    fn publish_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut {
-        // A write with options goes the general way, written from its publisher's plain way where
-        // the options leave it a plain put; one that brings nothing of its own goes the plain way
-        // its filter's row keeps, riding as its caller says. Either asks its filter under the take
-        // its first leg makes.
-        let by = match write {
-            FilteredWrite::Options(opts) => PutBy::Options(opts),
-            FilteredWrite::Bare(rides) => PutBy::Plain { given: None, rides },
-        };
-        // Named by the filter's row, which keeps the entity's key and its wire form.
-        self.put_on_links(&PutOn {
-            named: PutNamed::Row(filter),
-            payload,
-            by,
-        })
-    }
-
-    /// Each group the session joined takes the step too, and is counted as a link is: a group's
-    /// window holds what the session sends on the group, as pico's batch holds what it sends on
-    /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
-    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
-    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
-    /// another face.
-    fn batch_all(&self, step: BatchStep) -> usize {
-        // Before the faces that are up are read, so that a link brought up after takes the
-        // window (`direct`'s `DirectIo::bring_up`).
-        if let Some(open) = window_open(step) {
-            self.batching.store(open, Ordering::SeqCst);
-        }
-        // Where each face keeps its own place, the session is taken once, to read which faces are
-        // up, and only where one is: each face's step is made with it let go of, and the groups'
-        // rows are stepped under their own places, so a session whose one transport is a group
-        // takes its lock for no step, as zenoh-pico's batch on a multicast transport takes none
-        // of its session's.
-        #[cfg(wz_face_places)]
-        {
-            let mut links = 0usize;
-            if self.direct.any_awake() {
-                let Some(core) = self.live() else {
-                    return 0;
-                };
-                let take = self.mark_faces_up(&core.0, Reach::every());
-                drop(core);
-                let _ = self.on_face_legs(
-                    false,
-                    take,
-                    None,
-                    &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                        if tx
-                            .alone_wire()
-                            .is_some_and(|wire| batch_link::<C, SinkOf<L>>(&wire.actions, step))
-                        {
-                            links = links.saturating_add(1);
-                        }
-                        Ok(0)
-                    },
-                );
-            }
-            #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            links.saturating_add(groups)
-        }
-        // The one link's place is taken before the session, as every send on it takes them; the
-        // groups' rows after both are let go of, each row's place before the session again.
-        #[cfg(not(wz_face_places))]
-        {
-            let links = self
-                .live_on_link(|core, tx| {
-                    let links = core
-                        .up_wires_at()
-                        .filter(|(_, wire)| {
-                            send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-                                batch_link(actions, step)
-                            }) == Some(true)
-                        })
-                        .count();
-                    let groups = 0;
-                    links.saturating_add(groups)
-                })
-                .unwrap_or(0);
-            #[cfg(feature = "group")]
-            let groups = self.batch_group_rows(step);
-            #[cfg(not(feature = "group"))]
-            let groups = 0;
-            links.saturating_add(groups)
-        }
-    }
-
-    #[cfg(feature = "query")]
-    fn get(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<TokenRef>,
-        callback: Abi::Reply,
-    ) -> Result<usize, Declined> {
-        CoopEngine::get(self, ask, token, callback)
-    }
-
-    // Each get's row is retired by one of the walks that tell its callback how it ended: the
-    // delivery of an answered or timed-out get, a cancellation, the close.
-    #[cfg(feature = "query")]
-    fn tells_get_ends(&self) -> bool {
-        true
-    }
-
-    // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
-    // left to its call's end is let go of by the session's walk of its tables.
-    #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        self.retire_gets_by(GetsEnder::Owner(owner), wait && self.joins());
-        // A get of the owner its deadline or its answer retired before the walk, whose last call
-        // or drop still runs on another thread, is out of the tables: waited for as owed.
-        if wait {
-            self.join_owed();
-        }
-    }
-
-    // The column is written into the subscriber's row under the session's lock, where the dispatch
-    // reads it.
-    #[cfg(feature = "advanced")]
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        machine: wz_capi_port::column::Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Declined> {
-        let handle = DeclaredRow::from_bits(row.bits())
-            .and_then(DeclaredRow::handle::<kind::Subscriber>)
-            .ok_or(Declined::NotBuilt)?;
-        let guard = self.live().ok_or(Declined::Closed)?;
-        let subscriber = tables(&guard.0.session.app)
-            .subscriber(handle)
-            .and_then(|entity| entity.callback().samples())
-            .filter(|subscriber| subscriber.column().is_none())
-            .ok_or(Declined::NotBuilt)?;
-        // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
-        // returns. The deliveries the finisher defers through are the engine's, which outlive the
-        // session's rows and jobs (dropped after its state).
-        let hold = unsafe {
-            wz_capi_port::column::ColumnLife::first_hold(life, column::finisher(&self.deliveries))
-        };
-        // SAFETY: the session's lock is held, and the row holds no column yet, so no record of
-        // this one was staged.
-        unsafe { subscriber.attach(machine, hold) };
-        Ok(())
-    }
-
-    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
-    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
-    #[cfg(feature = "advanced")]
-    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        let Some(handle) =
-            DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
-        else {
-            return;
-        };
-        let call = {
-            let Some(core) = self.live() else {
-                return;
-            };
-            tables(&core.0.session.app)
-                .subscriber(handle)
-                .and_then(|entity| entity.callback().samples())
-                .and_then(RowCallback::begin)
-                .map(SubscriberCall::new)
-        };
-        let Some(call) = call else {
-            return;
-        };
-        self.walk_kept(call.row(), entry, None);
-        // A row undeclared while the walk held it is let go of by the call that ends last.
-        self.entity_call_ended(call.end());
-    }
-
-    #[cfg(feature = "queryable")]
-    fn answer_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-        query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), ReplyError> {
-        match self.reply_row(row, query_key, write) {
-            // A closed session answers nothing and refuses nothing.
-            Ok(()) | Err(None) => Ok(()),
-            Err(Some(refused)) => Err(refused),
-        }
-    }
-
-    #[cfg(feature = "queryable")]
-    fn keep_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
-        self.keep_row(row)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn release_query(&self, row: wz_capi_port::QueryRow) {
-        self.answer(row.generation, row.rid, query::Release::Kept, false);
     }
 }
 

@@ -327,7 +327,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "advanced")]
                                 if let Some(route) = call.row().sink.column_route() {
                                     if !call.row().latch.retired() {
-                                        wz_capi_port::SessionEngine::walk_column(
+                                        wz_capi_port::SessionApi::walk_column(
                                             self,
                                             route.row,
                                             wz_capi_port::column::Entry::Side(route.side, sample),
