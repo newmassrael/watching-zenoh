@@ -5223,8 +5223,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// is this answer too ([`Self::next_matching_change`]), as zenoh-pico's listeners read
     /// their filter's state
     /// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_ctx_update_state`).
-    // Out of line: a put's verdicts, a filter's answer and its listeners' read are this one body.
-    #[inline(never)]
+    // Not held out of line: in line at each reader the peers' reads keep the face table's type,
+    // where out of line they go through its trait object and the build keeps the table's vtable.
     pub fn write_filter_row_open(
         &self,
         row: &WriteFilterRow<P::Key>,
