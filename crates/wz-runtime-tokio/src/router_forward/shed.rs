@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 use crate::accept_loop::FaceId;
 use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_locks::RouterLocks;
+use wz_router_core::router_engine::RouterEngine;
 
 /// One session of the registry: how to ask it to close, and whether that was done.
 struct Held<F: FaceIo> {
@@ -40,12 +40,12 @@ struct Held<F: FaceIo> {
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-pub struct ShedRegistry<F: FaceIo, L: RouterLocks = crate::sync::PlainLocks> {
+pub struct ShedRegistry<F: FaceIo, L: RouterEngine = crate::sync::PlainLocks> {
     held: L::Lock<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
 
-impl<F: FaceIo, L: RouterLocks> Default for ShedRegistry<F, L> {
+impl<F: FaceIo, L: RouterEngine> Default for ShedRegistry<F, L> {
     fn default() -> Self {
         Self {
             held: L::mutex(BTreeMap::new()),
@@ -54,7 +54,7 @@ impl<F: FaceIo, L: RouterLocks> Default for ShedRegistry<F, L> {
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> ShedRegistry<F, L> {
+impl<F: FaceIo, L: RouterEngine> ShedRegistry<F, L> {
     /// `f` on the registry's map. The family's lock is not poisoned by a panic in a holder: a
     /// panic while it was held left a map of handles, which is still a map of handles.
     fn with<R>(&self, f: impl FnOnce(&mut BTreeMap<FaceId, Held<F>>) -> R) -> R {

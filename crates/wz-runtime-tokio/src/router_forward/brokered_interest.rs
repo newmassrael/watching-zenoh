@@ -45,6 +45,7 @@
 use super::*;
 use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use wz_codecs::interest_body::InterestBodyOwned;
+use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_session_core::interest_build::{
     build_interest_final_propagated, build_interest_propagated, build_interest_propagated_as,
@@ -177,7 +178,7 @@ fn relay_answer_for_client(
     rebuilt.ok()
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// zenoh's `routing.interests.timeout`: how long an interest this node brokered waits for its
     /// gateway's `DeclareFinal` before the sweep abandons it and finalizes the client anyway.
     /// Takes effect for interests brokered after the call.
@@ -199,7 +200,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
