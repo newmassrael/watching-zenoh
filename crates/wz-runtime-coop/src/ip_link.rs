@@ -8,9 +8,9 @@
 //! through it so too. Each link is held by one owner, the session's sink, and what a face keeps
 //! to wait on the link reads it behind a table.
 //!
-//! The links the stacks wrapping it make (`ws/`, `unixpipe/`, `serial/`) are the stack's own
-//! body's stream variant, placed in its cells ([`PlacesStream`]). The one kind of link the stack's
-//! composer makes and places itself ([`HeldKind`]) is the variant [`LinkBody::Added`]
+//! The links the stacks wrapping it make (`ws/`, `unixpipe/`, `quic/`, `serial/`) are the stack's
+//! own body's stream variant, placed in its cells ([`PlacesStream`]). The one kind of link the
+//! stack's composer makes and places itself ([`HeldKind`]) is the variant [`LinkBody::Added`]
 //! ([`HoldsLink`]), whose sends then go through the stack's one type as the stack's links' do, so
 //! a build holds one instance of the walk a session sends with. A stack whose composer holds none
 //! names [`NoLink`], which no link can be, and the variant costs such a build nothing.
@@ -361,7 +361,15 @@ where
 /// ([`PlacesStream::opened`]), with the count not asked.
 #[cfg(any(
     feature = "app-link",
-    all(test, any(feature = "serial", feature = "ws", feature = "unixpipe"))
+    all(
+        test,
+        any(
+            feature = "serial",
+            feature = "ws",
+            feature = "unixpipe",
+            feature = "quic"
+        )
+    )
 ))]
 pub(crate) fn owned_open_opened<E, N>(whole: CellRc<E, N>) -> OwnedOpenLink<N>
 where
