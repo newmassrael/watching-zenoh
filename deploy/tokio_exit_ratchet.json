@@ -195,7 +195,6 @@
         "scout-wildcard-ask",
         "shared-key-ids",
         "stats",
-        "supervision",
         "switch-doors",
         "time-base",
         "transport_compression",
@@ -223,6 +222,7 @@
         "query",
         "queryable",
         "segment-sender",
+        "supervision",
         "timestamping"
       ]
     },
