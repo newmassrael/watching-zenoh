@@ -800,6 +800,20 @@ tx-lend-only = ["wz-session-core/tx-lend-only"]
 # (`wz-session-core`'s `routing-namespace`). Off, the config's field holds no value and the
 # image carries none of the decoration.
 routing-namespace = ["wz-session-core/routing-namespace"]
+# The QoS transport (zenoh's `transport/unicast/qos/enabled`, `CoopConfig::transport_mode`): each
+# link the session dials or takes offers a conduit for each priority, and a sample rides its
+# priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
+# it is refused at its open.
+transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+# The lean transport (zenoh's `transport/unicast/lowlatency`, `CoopConfig::transport_mode`): each
+# link the session dials or takes offers it, and one whose peer offered it too carries each
+# network message bare, with no frame, no sequence number and no fragment, behind a length of four
+# bytes on a stream (the runtime's and the session core's `transport-lowlatency`). Off, a session
+# that asks for it is refused at its open.
+transport-lowlatency = [
+    "wz-runtime-coop/transport-lowlatency",
+    "wz-session-core/transport-lowlatency",
+]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
 # for an open, read for what this engine carries (`open_plan::CoopBuild`) and made into the
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is

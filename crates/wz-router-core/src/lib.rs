@@ -22,12 +22,18 @@
 
 #[cfg(any(
     feature = "routing-peer",
+    feature = "routing-regions",
     feature = "gossip",
     feature = "interceptor-rules"
 ))]
 extern crate alloc;
 
 pub mod face;
+
+// The regions a node serves and the hat of each, and which messages cross between them: the
+// structure every routing table is keyed by.
+#[cfg(feature = "routing-regions")]
+pub mod routing_region;
 
 // The gossip of a peer: what a new link is told, what a received list changes and passes on, the
 // nodes worth dialling, and the policy a configuration's `scouting/gossip` keys resolve to.

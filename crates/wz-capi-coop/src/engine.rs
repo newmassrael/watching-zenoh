@@ -105,6 +105,8 @@ use wz_session_core::session_tables::{
     RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+use wz_session_core::transport_mode::{SessionOffer, TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -646,6 +648,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
+    /// The unicast transport every link of the session offers in its handshake, `None` for the
+    /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
+    /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
+    /// refuses the two together. What a link runs is what both ends offered. A mode the build does
+    /// not carry is refused at the open (`OpenError::TransportMode`). Always `None` in a build
+    /// with neither `transport-qos` nor `transport-lowlatency`, whose [`SessionTransport`] has no
+    /// value.
+    pub transport_mode: Option<SessionTransport>,
 }
 
 impl CoopConfig {
@@ -679,6 +689,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -708,6 +719,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         };
         (config, endpoints, listen)
     }
@@ -859,6 +871,20 @@ pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 #[derive(Debug, Clone, Copy)]
 pub enum GossipAsk {}
 
+/// What [`CoopConfig::transport_mode`] holds: the unicast transport the session's links offer
+/// (`transport-qos`, `transport-lowlatency`).
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+pub type SessionTransport = wz_session_core::transport_mode::TransportMode;
+
+/// What [`CoopConfig::transport_mode`] holds in a build with neither `transport-qos` nor
+/// `transport-lowlatency`: the session's
+/// links offer the universal transport, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`. Uninhabited rather than left out, so a config written for
+/// one build is written for the other, and the field takes no room and no drop of the config's.
+#[cfg(not(any(feature = "transport-qos", feature = "transport-lowlatency")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTransport {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -897,6 +923,33 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     config.groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
     })
+}
+
+/// Whether this build of the engine carries the transport `mode` names: the universal one in
+/// every build, the QoS transport with `transport-qos` and the lean one with
+/// `transport-lowlatency`.
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError> {
+    #[cfg(not(all(feature = "transport-qos", feature = "transport-lowlatency")))]
+    let unsupported = |capability, feature| {
+        Err(OpenError::TransportMode(UnsupportedCapability {
+            capability,
+            feature,
+        }))
+    };
+    match mode {
+        None | Some(TransportMode::Universal) => Ok(()),
+        #[cfg(feature = "transport-qos")]
+        Some(TransportMode::Qos) => Ok(()),
+        #[cfg(not(feature = "transport-qos"))]
+        Some(TransportMode::Qos) => unsupported("TransportMode::Qos", "transport-qos"),
+        #[cfg(feature = "transport-lowlatency")]
+        Some(TransportMode::LowLatency) => Ok(()),
+        #[cfg(not(feature = "transport-lowlatency"))]
+        Some(TransportMode::LowLatency) => {
+            unsupported("TransportMode::LowLatency", "transport-lowlatency")
+        }
+    }
 }
 
 /// Whether the transport `config` states is one this build holds. Without
@@ -1008,6 +1061,10 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
+    /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
+    /// engine does not carry, named with the feature that would carry it.
+    #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+    TransportMode(UnsupportedCapability),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -9998,6 +10055,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         admit_sn_widths(&config)?;
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        admit_transport_mode(config.transport_mode)?;
+        // What every link offers in its handshake, the transport mode the open admitted.
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        let offer = SessionOffer::universal().with_mode(config.transport_mode.unwrap_or_default());
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
@@ -10399,6 +10461,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
+            #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+            addr_of_mut!((*transport).offer).write(offer);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10513,6 +10577,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
+                                #[cfg(any(
+                                    feature = "transport-qos",
+                                    feature = "transport-lowlatency"
+                                ))]
+                                    offer: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]

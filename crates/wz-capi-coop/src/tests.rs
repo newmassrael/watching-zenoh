@@ -1525,6 +1525,7 @@ fn client_config() -> CoopConfig {
         reply_keys: Default::default(),
         namespace: None,
         gossip: None,
+        transport_mode: None,
     }
 }
 
@@ -5470,6 +5471,8 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// The transport a session's links offer, and the modes a build refuses.
+mod transport_mode;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;

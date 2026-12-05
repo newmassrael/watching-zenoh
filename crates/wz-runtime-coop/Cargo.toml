@@ -280,8 +280,10 @@ unixpipe = ["alloc", "session-unicast"]
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
 # host's to give, so this takes `alloc` and the unicast session and links on no image. Without it a
-# `quic/` endpoint is a scheme the build does not carry.
-quic = ["alloc", "session-unicast"]
+# `quic/` endpoint is a scheme the build does not carry. A connection that agreed on the datagram
+# companion carries its best-effort frames apart, which the peer leases on its own, so the session
+# keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
+quic = ["alloc", "session-unicast", "wz-session-core/link-wire-reports"]
 
 # Multicast groups over raw Ethernet (`reth/` endpoints, `raweth_group`): the joiner that opens
 # the device a host gives for the interface a `reth/` group names, and hands every other group to
@@ -368,6 +370,11 @@ transport-batching = ["dep:wz-session-core", "wz-session-core/transport-batching
 # no_std session core (proves the `[..; Priority::NUM]` conduit arrays
 # cross-compile no-alloc on the MCU targets; the array shape is compile-time).
 transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
+# The lean transport (zenoh's `transport/unicast/lowlatency`): once a link's session establishes
+# it, the link frames each batch it writes and reads on a stream behind a length of four bytes
+# (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
+# reads the lean units.
+transport-lowlatency = ["dep:wz-session-core", "wz-session-core/transport-lowlatency"]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-

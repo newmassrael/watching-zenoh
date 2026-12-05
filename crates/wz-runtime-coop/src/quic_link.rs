@@ -16,20 +16,22 @@
 //! ([`StreamSocket::write_lane`]), and the bidirectional stream carries `Control`, the handshake
 //! among it, as upstream's link does
 //! (`io/zenoh-link-commons/src/quic/unicast.rs` @ `let prio = priority.unwrap_or(Priority::Control) as usize;`).
-//! The best-effort datagram companion (`mixed_rel`) is not carried: a locator that requires it is
-//! refused, and one that leaves it to the peer offers the protocols without it.
+//! A connection that agreed on the datagram companion (`zenoh-mr`, `zenoh-ms-mr`) carries the
+//! best-effort frames apart, each whole on a datagram of its own ([`StreamSocket::apart_mtu`]), and
+//! the session sizes and keeps alive that carriage by its own bound and clock.
 //!
 //! [`QuicOpen`]: crate::quic_link::QuicOpen
 //! [`StreamFlow`]: crate::stream_link::StreamFlow
 //! [`StreamSocket`]: crate::stream_link::StreamSocket
 //! [`StreamSocket::write_lane`]: crate::stream_link::StreamSocket::write_lane
+//! [`StreamSocket::apart_mtu`]: crate::stream_link::StreamSocket::apart_mtu
 
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::SocketAddr;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+use wz_session_core::locator::QuicStreams;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::erased_socket::HoldsSocket;
@@ -55,7 +57,10 @@ const DIAL_LOOK_MS: c_int = 10;
 ///   negotiated a stream per priority, on the bidirectional stream otherwise and for `Control`;
 ///   [`StreamSocket::write`] is the bidirectional stream's.
 /// - [`StreamSocket::try_read`] reads the bytes of every stream the peer writes, each frame whole
-///   behind its length before another stream's: the link reads them as one stream.
+///   behind its length before another stream's: the link reads them as one stream. A datagram the
+///   peer sent apart is read as such a frame too, behind the length it came without.
+/// - [`StreamSocket::apart_mtu`] answers the companion's batch size on a connection that agreed on
+///   it, and [`StreamSocket::send_apart`] puts a best-effort frame on a datagram of its own.
 ///
 /// [`StreamEnds::Quic`]: crate::stream_link::StreamEnds::Quic
 pub trait QuicOpen {
@@ -82,20 +87,6 @@ pub trait QuicOpen {
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
     fn listen(&self, at: SocketAddr, streams: QuicStreams)
         -> Result<Self::Listener, LinkOpenError>;
-}
-
-/// The streams a link of this engine opens for `asked`, the streams a locator states: every
-/// `multistream` setting as it is, and `mixed_rel` off. A locator that requires the datagram
-/// companion is [`LinkOpenError::Unsupported`]; one that leaves it to the peer (`auto`) offers the
-/// protocols without it, which a peer of either setting takes.
-pub fn carried_streams(asked: QuicStreams) -> Result<QuicStreams, LinkOpenError> {
-    match asked.mixed_rel {
-        QuicStreamChoice::Enabled => Err(LinkOpenError::Unsupported),
-        QuicStreamChoice::Auto | QuicStreamChoice::Disabled => Ok(QuicStreams {
-            mixed_rel: QuicStreamChoice::Disabled,
-            ..asked
-        }),
-    }
 }
 
 /// The link over a QUIC connection, as a stack of the heap profile holds it: placed by the stack
@@ -284,15 +275,14 @@ impl<S, O: QuicOpen, N: CountKind> QuicLinks<S, O, N> {
         self
     }
 
-    /// The dial of `at`, its streams narrowed to those this engine carries.
+    /// The dial of `at`, offering the protocols its streams state.
     fn dial<T>(
         &self,
         at: crate::session_drive::QuicLocator,
         peer: DialPeer<'_>,
     ) -> Result<QuicDial<O, T, N>, LinkOpenError> {
-        let streams = carried_streams(at.streams)?;
         Ok(QuicDial {
-            connection: Some(self.opener.dial(at.at, streams, peer)?),
+            connection: Some(self.opener.dial(at.at, at.streams, peer)?),
             shape: self.shape,
             placing: PhantomData,
         })
@@ -419,10 +409,9 @@ where
         let Some(at) = at.as_quic() else {
             return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
-        let streams = carried_streams(at.streams)?;
         Ok(ListenerBeside::Own(QuicListener {
-            listener: self.opener.listen(at.at, streams)?,
-            streams,
+            listener: self.opener.listen(at.at, at.streams)?,
+            streams: at.streams,
             shape: self.shape,
             placing: PhantomData,
         }))
