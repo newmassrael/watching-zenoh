@@ -10,8 +10,8 @@ use core::net::{IpAddr, Ipv4Addr};
 use std::boxed::Box;
 use std::collections::VecDeque;
 use std::vec::Vec;
-use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::udp_link::Received;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 const PORT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7447);
 const A: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)), 7001);

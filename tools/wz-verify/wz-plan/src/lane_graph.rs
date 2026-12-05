@@ -4,12 +4,14 @@
 //! (`scripts/lib/lane_graph.py`): RFC 0001 4.3's closure, 5.3's reverse closure, and what a call
 //! that builds a closure or reads the graph reads.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
 use crate::error::Error;
+use crate::rust_items::{rust_scan, string_end, RustScan};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{glob_regex, Corpus};
@@ -747,6 +749,303 @@ pub fn inputs(
         }
     }
     (paths, links, lock_entries)
+}
+
+/// Below a package's directory, the targets a build of the package as a dependency never compiles.
+pub const TEST_DIRS: [&str; 3] = ["tests", "benches", "examples"];
+
+/// What a file read without its test-only items is listed with in place of its blob: this prefix
+/// and the sha256 of that text.
+pub const TEST_FREE: &str = "sha256-without-test-items:";
+
+/// The scans of the Rust sources read so far, by blob.
+pub type Scans = HashMap<String, Rc<RustScan>>;
+
+fn join(base: &str, rel: &str) -> String {
+    if base.is_empty() {
+        rel.to_string()
+    } else {
+        format!("{base}/{rel}")
+    }
+}
+
+/// `path` with its `.` and `..` segments resolved; none when it leaves the tree or is its root.
+fn norm(path: &str) -> Option<String> {
+    let mut out: Vec<&str> = vec![];
+    for s in path.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                out.pop()?;
+            }
+            _ => out.push(s),
+        }
+    }
+    (!out.is_empty()).then(|| out.join("/"))
+}
+
+/// Whether `path` is one of `places` or below one.
+fn held(path: &str, places: &HashSet<String>) -> bool {
+    let mut p = path;
+    loop {
+        if places.contains(p) {
+            return true;
+        }
+        match p.rfind('/') {
+            Some(i) => p = &p[..i],
+            None => return false,
+        }
+    }
+}
+
+/// Where the module a `mod name;` of the source `path` declares may live: beside the source or
+/// in the directory named after it (which of the two depends on how the source is reached), as
+/// `name.rs` or a directory `name`, or where its `#[path]` literal says.
+fn mod_places(path: &str, name: &str, lit: Option<&str>) -> Vec<String> {
+    let stem = path.strip_suffix(".rs").unwrap_or(path);
+    let mut out = vec![];
+    for base in [py::dirname(path), stem.to_string()] {
+        match lit {
+            Some(lit) => out.extend(norm(&join(&base, lit))),
+            None => {
+                out.push(join(&base, &format!("{name}.rs")));
+                out.push(join(&base, name));
+            }
+        }
+    }
+    out
+}
+
+/// A string literal's parts between its format placeholders (`{}`, `{name}`).
+fn pieces(value: &str) -> Vec<&str> {
+    let b = value.as_bytes();
+    let mut out = vec![];
+    let (mut last, mut i) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'{' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'{' && b[j] != b'}' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'}' {
+                out.push(&value[last..i]);
+                last = j + 1;
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push(&value[last..]);
+    out
+}
+
+/// The paths a string literal of the source `path` may name: each part of it, relative to the
+/// source's directory, to its package's directory (`CARGO_MANIFEST_DIR`) and to the directory
+/// named after the source.
+fn string_places(path: &str, owner: &str, value: &str, out: &mut HashSet<String>) {
+    if value.chars().count() > 400 || value.contains('\n') {
+        return;
+    }
+    let mut bases = vec![py::dirname(path), owner.to_string()];
+    if let Some(stem) = path.strip_suffix(".rs") {
+        bases.push(stem.to_string());
+    }
+    for piece in pieces(value) {
+        let rel = piece.trim_matches([' ', '\t']).trim_start_matches('/');
+        if rel.split('/').all(|s| matches!(s, "" | "." | "..")) {
+            continue;
+        }
+        for base in &bases {
+            out.extend(norm(&join(base, rel)));
+        }
+    }
+}
+
+/// The strings of a manifest, basic and literal, outside its comments.
+fn manifest_strings(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = vec![];
+    let mut pos = 0;
+    while pos < n {
+        match bytes[pos] {
+            b'#' => pos = text[pos..].find('\n').map_or(n, |i| pos + i),
+            b'"' => {
+                let end = string_end(bytes, pos + 1);
+                out.push(&text[pos + 1..end.map_or(n, |e| e - 1)]);
+                pos = end.unwrap_or(n);
+            }
+            b'\'' => match text[pos + 1..].find('\'') {
+                Some(i) => {
+                    out.push(&text[pos + 1..pos + 1 + i]);
+                    pos += i + 2;
+                }
+                None => {
+                    out.push(&text[pos + 1..]);
+                    pos = n;
+                }
+            },
+            _ => pos += 1,
+        }
+    }
+    out
+}
+
+fn scan_of(tree: &Corpus, path: &str, scans: &mut Scans) -> Result<Rc<RustScan>, Error> {
+    let oid = tree.oid(path)?;
+    if let Some(found) = oid.as_ref().and_then(|o| scans.get(o)) {
+        return Ok(found.clone());
+    }
+    let scan = Rc::new(rust_scan(tree.text(path)?.unwrap_or_default()));
+    if let Some(oid) = oid {
+        scans.insert(oid, scan.clone());
+    }
+    Ok(scan)
+}
+
+/// The deepest package directory holding `path`.
+fn owner(path: &str, level: &HashMap<String, u8>) -> Option<String> {
+    let mut p = path;
+    while let Some(i) = p.rfind('/') {
+        p = &p[..i];
+        if level.contains_key(p) {
+            return Some(p.to_string());
+        }
+    }
+    level.contains_key("").then(String::new)
+}
+
+/// What a kept file of a lane's inputs may name of the files [`test_free`] leaves out: the
+/// strings of a source (of one a dependency's build compiles, those outside its test-only items)
+/// and its `mod` declarations, and the strings of a dependency's manifest.
+fn places(
+    tree: &Corpus,
+    path: &str,
+    owner: Option<&str>,
+    narrowed: bool,
+    scans: &mut Scans,
+    out: &mut HashSet<String>,
+) -> Result<(), Error> {
+    let owner = owner.map_or_else(|| py::dirname(path), str::to_string);
+    if path.ends_with(".rs") {
+        let scan = scan_of(tree, path, scans)?;
+        let strings = if narrowed {
+            &scan.kept_strings
+        } else {
+            &scan.strings
+        };
+        for s in strings {
+            string_places(path, &owner, s, out);
+        }
+        if narrowed {
+            for name in &scan.mods {
+                out.extend(mod_places(path, name, None));
+            }
+        }
+    } else if narrowed && py::basename(path) == "Cargo.toml" {
+        for s in manifest_strings(tree.text(path)?.unwrap_or_default()) {
+            string_places(path, &owner, s, out);
+        }
+    }
+    Ok(())
+}
+
+/// Of `paths`, the closure of `builds` (`{workspace root: root keys}`), what a lane reads of a
+/// package it builds only as a dependency: no file below the package's `tests`, `benches` and
+/// `examples`, no source of a module a test-only `mod` declares, and each other source without
+/// its test-only items (`rust_items`). A file a kept file may name (a string literal, a `mod`)
+/// stays, and a package that is a root in any workspace, or outside the closure and below one of
+/// it, is read whole. (the paths left out, {path: what it is listed with}).
+pub fn test_free(
+    tree: &Corpus,
+    spaces: &IndexMap<String, Workspace>,
+    builds: &IndexMap<String, BTreeSet<String>>,
+    paths: &BTreeSet<String>,
+    scans: &mut Scans,
+) -> Result<(BTreeSet<String>, BTreeMap<String, String>), Error> {
+    let mut level: HashMap<String, u8> = HashMap::new();
+    for ws in spaces.values() {
+        for p in ws.packages.values() {
+            for d in &p.dirs {
+                level.entry(d.clone()).or_insert(0);
+            }
+        }
+    }
+    for (root, keys) in builds {
+        let ws = &spaces[root];
+        for k in closure(ws, keys) {
+            let l = if keys.contains(&k) { 2 } else { 1 };
+            for d in &ws.packages[&k].dirs {
+                let e = level.entry(d.clone()).or_insert(0);
+                *e = (*e).max(l);
+            }
+        }
+    }
+    let owners: HashMap<&String, Option<String>> =
+        paths.iter().map(|p| (p, owner(p, &level))).collect();
+    let narrowed = |p: &String| owners[p].as_ref().is_some_and(|o| level[o] == 1);
+    let mut deps: BTreeMap<String, Vec<&String>> = BTreeMap::new();
+    for p in paths {
+        if let Some(o) = owners[p].as_ref().filter(|o| level[*o] == 1) {
+            deps.entry(o.clone()).or_default().push(p);
+        }
+    }
+    let mut dropped: BTreeSet<String> = BTreeSet::new();
+    for (d, files) in &deps {
+        let test_dirs: Vec<String> = TEST_DIRS
+            .iter()
+            .map(|t| format!("{}/", join(d, t)))
+            .collect();
+        let mut targets: HashSet<String> = HashSet::new();
+        for p in files {
+            if test_dirs.iter().any(|t| p.starts_with(t.as_str())) {
+                dropped.insert((*p).clone());
+            } else if p.ends_with(".rs") {
+                for (name, lit) in &scan_of(tree, p, scans)?.test_mods {
+                    targets.extend(mod_places(p, name, lit.as_deref()));
+                }
+            }
+        }
+        for p in files {
+            if held(p, &targets) {
+                dropped.insert((*p).clone());
+            }
+        }
+    }
+    let mut kept: Vec<&String> = paths.iter().filter(|p| !dropped.contains(*p)).collect();
+    while !kept.is_empty() && !dropped.is_empty() {
+        let mut found: HashSet<String> = HashSet::new();
+        for p in &kept {
+            places(
+                tree,
+                p,
+                owners[*p].as_deref(),
+                narrowed(p),
+                scans,
+                &mut found,
+            )?;
+        }
+        let back: BTreeSet<String> = dropped
+            .iter()
+            .filter(|q| held(q, &found))
+            .cloned()
+            .collect();
+        dropped.retain(|q| !back.contains(q));
+        kept = paths.iter().filter(|p| back.contains(*p)).collect();
+    }
+    let mut views = BTreeMap::new();
+    for files in deps.values() {
+        for p in files {
+            if dropped.contains(*p) || !p.ends_with(".rs") {
+                continue;
+            }
+            if let Some(free) = &scan_of(tree, p, scans)?.free {
+                views.insert((*p).clone(), format!("{TEST_FREE}{free}"));
+            }
+        }
+    }
+    Ok((dropped, views))
 }
 
 /// The (workspace, key) pairs a package spec names.

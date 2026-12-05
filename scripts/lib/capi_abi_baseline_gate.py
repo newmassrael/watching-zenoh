@@ -14,7 +14,7 @@ reading of the text for one data model.
 
     --check              compare every arm and target with its baseline, and read each arm's C++
                          linkage (also with no argument)
-    --write [--reason R] rewrite the baselines from the headers (an author's act; see below)
+    --write [--reason R] rewrite the baselines from the headers (the landing's act; see below)
     --against REV        with --check: judge the committed baselines' own change since REV
                          (default: the merge base with origin/main), so a hand-edited baseline is
                          judged as the headers are
@@ -35,11 +35,15 @@ ADDITIONS: a new function, type or macro; an enumerator added to an enum the bas
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
-break); the revision (ZEXT_ABI_REVISION) raised, which zext/version.h moves with every addition and
+break); the revision (ZEXT_ABI_REVISION) raised, which the landing moves with every addition and
 never moves back (lowered, it is a break; a change of ZEXT_ABI_MAJOR is one, which the move of the
 major accepts as it accepts any break).
 BREAKS: everything else that differs.
 
+The numbers are not written by a change. A lane declares its change in a pending record
+(docs/abi/pending/), and the landing numbers it in the register (docs/abi/capi-pico/register.toml),
+generates zext/revision.h and revision_generated.rs from it and then runs --write with the pinned
+compiler (scripts/abi-file.sh, docs/design/abi-revision-at-landing.md); a lane runs neither.
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
 records, and refuses breaks unless the revision has moved too and --reason names why (kept in the
 baseline's changes list); a break of a major a release has shipped is refused too unless
@@ -86,8 +90,8 @@ release has shipped is refused: it moves the major.
 No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one ABI major a release has
 shipped the surface only grows, by the additions above, each moving the revision. A break is made
 whenever a better structure is found, and it moves the major: WZ_CAPI_PICO_ABI_MAJOR in
-crates/wz-capi-pico/src/revision.rs, the one constant the Windows package names the DLL with
-(<library>-<major>.dll), which this gate reads with the package script's own reader
+crates/wz-capi-pico/src/revision_generated.rs, generated from the register, the one number the
+Windows package names the DLL with (<library>-<major>.dll), which this gate reads with the package script's own reader
 (pico_windows_package.abi_major) and zext/version.h states as ZEXT_ABI_MAJOR. A library of a new
 major is a new file, so no program built against the old major loads it. The major never moves
 back. Each baseline records the major it belongs to ("major"; one written before baselines
@@ -95,8 +99,10 @@ recorded it belongs to the ZEXT_ABI_MAJOR its own macros state), and a break is 
 changes as {"major": M, "revision": N, "reason": R, "breaks": [...]}.
 
 A major binds a program only once a library of it has shipped. The majors a release has shipped
-are recorded in one place, WZ_CAPI_PICO_RELEASED_MAJORS beside the major in revision.rs, read by
-the package script's own reader (pico_windows_package.released_majors), whose --release refuses a
+are recorded in one place, the register's released majors (a pending record with release = true
+records the current one at its landing), generated as WZ_CAPI_PICO_RELEASED_MAJORS beside the major
+in revision_generated.rs, read by the package script's own reader
+(pico_windows_package.released_majors), whose --release refuses a
 package of a major the commit does not record, so the record cannot lag a release. A baseline whose
 major is not recorded there belongs to a major no program can have been built against: a break of
 it moves the revision alone, as an addition does, with --reason, and is recorded under that same
@@ -1306,7 +1312,7 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
 def source_version() -> tuple[int, int, tuple[int, ...]]:
     """The ABI major, the revision and the released majors the ABI crate states
     (WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_ABI_REVISION, WZ_CAPI_PICO_RELEASED_MAJORS in
-    revision.rs), read by the package script's own readers, so the major this gate judges a break by
+    revision_generated.rs, generated from the register), read by the package script's own readers, so the major this gate judges a break by
     is the one the DLL is named with and the released majors are the ones its --release holds."""
     import pico_windows_package as pk
 

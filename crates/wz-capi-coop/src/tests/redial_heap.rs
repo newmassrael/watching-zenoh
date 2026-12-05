@@ -22,11 +22,12 @@ use crate::tests::{host_links, PosixLinks};
 use crate::LinkCount;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
+use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
@@ -715,7 +716,7 @@ fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
 #[test]
 fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     use crate::{EndpointAt, EndpointRefusal, Refusal};
-    use wz_runtime_coop::locator_text::DialRefused;
+    use wz_session_core::transport_refusal::DialRefused;
 
     // Asked through a function, as the transport asks it of the links it is generic over.
     fn resolves<L: SessionLinks<LinkCount>>() -> bool {

@@ -425,7 +425,7 @@ pub struct TakenAhead {
     /// (`QueryPeer::pin_request`).
     pub queries: bool,
     /// Every peer token, bound or unbound in the peer's table and handed to the liveliness
-    /// subscribers by the caller (`PeerTokens::take_token_view`): the plane keeps only the marks
+    /// subscribers by the caller (`RemoteTokens::take_token_view`): the plane keeps only the marks
     /// that end the subscribers' histories.
     pub tokens: bool,
     /// Every `Declare` of an owned frame, dispatched to the planes that tell what a peer declares
@@ -1967,16 +1967,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let face = peers.face_link();
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_messages_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_subscribers(),
             messages,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_messages_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_queryables(),
             messages,
             peer_table,
             &own,
@@ -2233,7 +2243,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     );
                 }
             } else {
+                let face = peers.face_link();
                 let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
+                let mut tokens = crate::table_view::TableViewMut::from_set(
+                    &mut peers.remote,
+                    crate::table_view::SetLent::new(&peers.keys, face),
+                )
+                .into_tokens();
                 match subscribers {
                     Some(mut subscribers) => {
                         #[cfg(feature = "shared-application-half")]
@@ -2241,8 +2257,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                             subs: &mut subscribers,
                             holders: &mut self.token_holders,
                         };
-                        peers.tokens.dispatch_record_unclaimed(
-                            &peers.keys,
+                        tokens.dispatch_record_unclaimed(
                             &mut subscribers,
                             cx,
                             record,
@@ -2251,8 +2266,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         )
                     }
                     // Tables that keep no liveliness subscriber still keep the peer's tokens.
-                    None => peers.tokens.dispatch_record_unclaimed(
-                        &peers.keys,
+                    None => tokens.dispatch_record_unclaimed(
                         &mut crate::session_tables::AbsentTable::<
                             <K::Tables<P> as LivelinessTables<
                                 K::LivelinessSubscriber,
@@ -2284,16 +2298,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let face = peers.face_link();
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_record_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_subscribers(),
             record,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_record_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_queryables(),
             record,
             peer_table,
             &own,
@@ -2396,15 +2420,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         holders: &mut self.token_holders,
                     };
                     peers
-                        .tokens
-                        .flush_on_link_loss_while(&peers.keys, &mut subscribers, cx, &mut || true)
+                        .tokens_mut()
+                        .flush_on_link_loss_while(&mut subscribers, cx, &mut || true)
                         .0
                 }
                 None => {
                     peers
-                        .tokens
+                        .tokens_mut()
                         .flush_on_link_loss_while(
-                            &peers.keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2436,7 +2459,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         {
-            let (tokens, keys) = (&mut peers.tokens, &peers.keys);
+            let mut tokens = peers.tokens_mut();
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(mut subscribers) => {
@@ -2446,13 +2469,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         holders: &mut self.token_holders,
                     };
                     tokens
-                        .flush_on_link_loss_while(keys, &mut subscribers, cx, room)
+                        .flush_on_link_loss_while(&mut subscribers, cx, room)
                         .1
                 }
                 None => {
                     tokens
                         .flush_on_link_loss_while(
-                            keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2503,26 +2525,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         {
             dropped = dropped.saturating_add(
                 self.remote_subscribers
-                    .flush_declarations_on_link_loss_of_kind(
-                        crate::table_view::TableViewMut::new(
-                            &mut peers.remote_subscribers,
-                            &peers.keys,
-                        ),
-                        &own,
-                    ),
+                    .flush_declarations_on_link_loss_of_kind(peers.remote_subscribers_mut(), &own),
             );
         }
         #[cfg(feature = "declare-queryable")]
         {
             dropped = dropped.saturating_add(
                 self.remote_queryables
-                    .flush_declarations_on_link_loss_of_kind(
-                        crate::table_view::TableViewMut::new(
-                            &mut peers.remote_queryables,
-                            &peers.keys,
-                        ),
-                        &own,
-                    ),
+                    .flush_declarations_on_link_loss_of_kind(peers.remote_queryables_mut(), &own),
             );
         }
         let _ = (&peers, others);
@@ -3095,7 +3105,7 @@ mod tests {
             panic!("one more new id than the member's rows is refused");
         };
         let mut f = fixture(false);
-        let refused = f.peers.remote_subscribers.refusals(&f.peers.keys);
+        let refused = f.peers.remote_subscribers().refusals();
         let record = |refused: bool| {
             let record = crate::driver_loop::InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(&declare),
@@ -3120,7 +3130,7 @@ mod tests {
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
-            f.peers.remote_subscribers.refusals(&f.peers.keys),
+            f.peers.remote_subscribers().refusals(),
             refused + 1,
             "the refused declaration is counted with the subscribers' table's refusals"
         );
@@ -4237,14 +4247,14 @@ mod tests {
                     log.0.is_empty(),
                     "a token the caller took is told to no row"
                 );
-                assert_eq!(peers.tokens.count(&peers.keys), 0, "nor bound by the plane");
+                assert_eq!(peers.tokens().count(), 0, "nor bound by the plane");
             } else {
                 assert_eq!(
                     log.0,
                     vec![(asked.handle, LivelinessSampleKind::Put)],
                     "CONTROL: the token is told"
                 );
-                assert_eq!(peers.tokens.count(&peers.keys), 1, "CONTROL: and bound");
+                assert_eq!(peers.tokens().count(), 1, "CONTROL: and bound");
             }
         }
     }

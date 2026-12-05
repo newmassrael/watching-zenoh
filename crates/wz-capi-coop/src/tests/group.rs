@@ -369,7 +369,7 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_past_the_task_cells_is_refused_for_want_of_a_task() {
-    use wz_runtime_coop::executor::SpawnRefusal;
+    use wz_runtime_core::error::SpawnRefusal;
     use wz_session_core::caps::MAX_TASKS;
 
     let network = Arc::new(Network::default());
@@ -585,6 +585,54 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
             .any(|payload| payload == b"after-the-loss")
     });
     assert_eq!(network.joins_of(2), 2, "joined again once, and only once");
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
+/// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
+/// it is opened from that plan: once the open returns the config keeps no copy of the text and the
+/// row's plan holds it as written, a member joined again is joined by the stack with the
+/// endpoint as written (the stack refuses any other), and its member's link is reported by that
+/// endpoint. Turned red by a join again that reads the config's text (`Core::group_joining`
+/// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
+/// open that keeps the config's copy beside the plan, or by a report read from another copy.
+#[test]
+fn a_group_is_joined_again_from_the_plan_its_open_read() {
+    let network = Arc::new(Network::default());
+    let redialling = |member: u8| CoopConfig {
+        redial_ms: Some(100),
+        ..member_config(member, GROUP)
+    };
+    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
+    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
+    assert_eq!(
+        second.group_endpoint_copies(),
+        (vec![String::new()], vec![String::from(GROUP)]),
+        "the row's plan is the one copy of the endpoint, as written"
+    );
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+    assert_eq!(network.joins_of(2), 1, "CONTROL: joined once at the open");
+
+    network.cut(2);
+    eventually("the second member's stack to be joined again", || {
+        network.joins_of(2) == 2
+    });
+    until_members_know_each_other(&first, &second);
+    #[cfg(feature = "connectivity")]
+    {
+        use wz_capi_port::SessionEngine;
+        let reported: Vec<Option<String>> = SessionEngine::face_snapshots(&*second)
+            .iter()
+            .flat_map(|face| face.links.iter())
+            .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
+            .collect();
+        assert!(
+            !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
+            "each member's link is reported by the endpoint as written: {reported:?}"
+        );
+    }
     SessionDrive::close(&*second);
     SessionDrive::close(&*first);
 }
@@ -970,11 +1018,10 @@ fn a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form() {
     SessionDrive::close(&*member);
 }
 
-/// An operation reaches each group through the group row's send place its hold keeps: a member
-/// that declares a subscriber tells its group through that place. Turned red by an operation's
-/// hold that keeps no group row's place (`KeptSend::keep`, `KeptSend::group_for`), or a group's
-/// arm that reaches the group's transmit state through its join and not through its row
-/// (`through_group`).
+/// An operation reaches each group through the group row's send place: a member that declares a
+/// subscriber tells its group through that place. Turned red by a plan's leg to a group's row
+/// that is not written (`CoopEngine::write_group_leg`), or a group's arm that reaches the group's
+/// transmit state through its join and not through its row (`Legs::tell_group`).
 #[test]
 fn an_operation_tells_the_group_through_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -984,6 +1031,49 @@ fn an_operation_tells_the_group_through_the_group_rows_send_place() {
     assert!(
         member.groups_told() > told,
         "the subscriber's declaration reached the group through its row's send place"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A declaration is decided while another thread holds the group's row's send place: the operation
+/// holds no row's place across its decision, so it lets the session go and waits for the row's
+/// place only to write its leg to the group, which is told once that place is let go of. The
+/// CONTROL is that the group is told nothing while its place is held. Turned red by a decision
+/// that holds the groups' rows' places before the session's lock, which waits for the place before
+/// it decides and so never waits to write.
+#[cfg(all(feature = "std", wz_plans))]
+#[test]
+fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let told = member.groups_told();
+    let waits = member.takes.plan_place_waits.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let mut declaring = None;
+        let held = member.holding_the_group_place(|| {
+            declaring = Some(scope.spawn(|| subscribe(&member, "demo/group/held")));
+            eventually("the leg's writer to wait for the group's place", || {
+                member.takes.plan_place_waits.load(Ordering::SeqCst) > waits
+            });
+            assert!(
+                member.session_is_free(),
+                "the decision let the session go before its write"
+            );
+            assert_eq!(
+                member.groups_told(),
+                told,
+                "CONTROL: the group is told nothing while its place is held"
+            );
+        });
+        assert!(held.is_some(), "the group's row holds its send part");
+        let _heard = declaring
+            .expect("the declaration began")
+            .join()
+            .expect("the declaration returns once the group's place is free");
+    });
+    assert!(
+        member.groups_told() > told,
+        "the group is told the declaration once its place is let go of"
     );
     SessionDrive::close(&*member);
 }
@@ -1472,8 +1562,18 @@ mod asked {
 
     /// Ask the peers of `engine` on `keyexpr`, with a deadline long past the test's waits.
     fn ask(engine: &Engine, keyexpr: &str) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+        ask_under(engine, keyexpr, Locality::Remote, None)
+    }
+
+    /// [`ask`] of `destination`, under `token` when there is one.
+    fn ask_under(
+        engine: &Engine,
+        keyexpr: &str,
+        destination: Locality,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         let mut opts = QueryOptions::get();
-        opts.allowed_destination = Locality::Remote;
+        opts.allowed_destination = destination;
         opts.timeout_ms = 3_000;
         let seen = Arc::new(Mutex::new(Seen::default()));
         let into = Arc::clone(&seen);
@@ -1492,7 +1592,7 @@ mod asked {
                 wire: &WireKey::literal(),
                 of: wz_capi_port::GetOf::Query(&opts),
             },
-            None,
+            token,
             callback,
         );
         (issued, seen)
@@ -1550,6 +1650,100 @@ mod asked {
                 b"answer-over-the-group".to_vec()
             )]
         );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
+    /// A get whose token is cancelled between two of its issue's steps, after the first hold began
+    /// its row (the session's own queryables' leg, held there) and before its group's, is ended by
+    /// the cancel, and the issue stops at the group's hold, which finds the get's row no longer
+    /// standing: the call answers the legs issued (none), the get's callback is let go of before it
+    /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
+    /// which the member answers. Turned red by an issue that asks the group after the cancel (the
+    /// member counts a query), or that reads the ended row as a want of room (`LegHeld::Ended` in
+    /// `CoopEngine::ask_legs`'s groups; the call answers `TableFull`).
+    #[cfg(all(feature = "std", feature = "local-queryable"))]
+    #[test]
+    fn a_get_cancelled_between_its_links_and_its_groups_asks_no_group() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::Duration;
+        use wz_capi_port::cancellation::{CancellationToken, TokenRef};
+
+        let network = Arc::new(Network::default());
+        // The first asks its own queryables too, whose leg is held, and the row begun, in the
+        // issue's first hold, before the cancel.
+        let config = member_config(1, GROUP);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_local_queryable(wz_session_core::policy::LocalQueryable::On)
+            .expect("a build carrying local-queryable admits it on");
+        let first = crate::tests::group_stack::open_member_under(&network, 1, config, policy)
+            .expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counts = Arc::clone(&asked);
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: crate::tests::answering(&second, move |query, out| {
+                        counts.fetch_add(1, SeqCst);
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"answer",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second);
+
+        let token = CancellationToken::new().expect("a token place is free");
+        let cancels = token.clone();
+        *first.takes.mid_issue.lock().unwrap() =
+            Some(Box::new(move || cancels.cancel_without_waiting()));
+        let (issued, seen) = ask_under(
+            &first,
+            "demo/group/cancelled",
+            Locality::Any,
+            Some(TokenRef::shared(token.clone())),
+        );
+        assert!(
+            token.is_cancelled(),
+            "CONTROL: the cancel ran inside the issue"
+        );
+        assert_eq!(issued, Ok(0), "no leg was issued before the cancel");
+        assert!(
+            seen.lock().unwrap().ended,
+            "the cancel let the get's callback go before the call returned"
+        );
+        assert_eq!(token.active(), 0);
+
+        let (issued, later) = ask(&first, "demo/group/later");
+        assert_eq!(issued, Ok(1), "CONTROL: one leg, the group");
+        eventually("the later get to end", || later.lock().unwrap().ended);
+        assert_eq!(
+            later.lock().unwrap().replies.len(),
+            1,
+            "CONTROL: the member answered the later get"
+        );
+        // Anything the cancelled get had written reached the member before the later get's
+        // answer came back, and a little longer is given for a write that might trail it.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            asked.load(SeqCst),
+            1,
+            "the member was asked the later get alone"
+        );
+        assert!(seen.lock().unwrap().replies.is_empty());
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }

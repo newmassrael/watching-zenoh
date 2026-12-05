@@ -32,13 +32,13 @@
 //! implement it in a few lines and keep their own socket pools, listeners and names: the session
 //! host is written once, over the stack's driver and pump link.
 
-use wz_runtime_coop::executor::SpawnRefusal;
 pub use wz_runtime_coop::session_drive::SlotStack;
 use wz_runtime_coop::session_drive::{
-    spawn_pump_with, LinkOpenError, PumpRef, PumpSlots, SessionDriveConfig, SessionSpawnRefused,
+    spawn_pump_with, PumpRef, PumpSlots, SessionDriveConfig, SessionSpawnRefused,
 };
 use wz_runtime_coop::session_runtime::{new_session_in_slot, SessionHandle};
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopRuntime, CoopTime};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::entropy::EntropySource;
@@ -47,6 +47,7 @@ use wz_session_core::policy::SnResolution;
 use wz_session_core::policy_binding::OutsideDomain;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_slot::{ClaimRefused, SessionSlots, SlotClaim};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// Why a session could not be opened for want of room in a table. Each table keeps its own
 /// count of the refusals it made (`SessionSlots::refused`, `PumpSlots::refused`,

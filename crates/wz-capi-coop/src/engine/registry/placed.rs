@@ -433,7 +433,7 @@ mod tests {
             let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
             let views = peer.views_mut();
             self.app.remote_subscribers.dispatch_declare(
-                views.remote_subscribers,
+                views.remote.into_subscribers(),
                 &declare.body,
                 views.subscribers.shared().mapping_spaces(),
             );

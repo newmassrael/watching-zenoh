@@ -430,15 +430,9 @@ pub struct ObserverFace<'a> {
     pub subscribers: TableViewMut<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a mut crate::query::QueryPeer,
-    /// The subscribers the peer declared.
-    #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: TableViewMut<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
-    /// The queryables the peer declared.
-    #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: TableViewMut<'a, crate::declare::queryable::RemoteQueryablePeer>,
-    /// The tokens the peer declared.
-    #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: TableViewMut<'a, crate::declare::liveliness_subscriber::PeerTokens>,
+    /// What the peer declared, of every kind: its subscribers, queryables and tokens, one kind's
+    /// view at a time.
+    pub remote: TableViewMut<'a, crate::declare::remote::RemoteDeclPeer>,
     /// What answers the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a mut crate::declare::local_token::TokenAnswers,
@@ -457,15 +451,8 @@ pub struct ObserverFaceRef<'a> {
     pub subscribers: TableView<'a, crate::pubsub::SubscriberPeer>,
     /// What the peer's queries are judged by.
     pub queries: &'a crate::query::QueryPeer,
-    /// The subscribers the peer declared.
-    #[cfg(feature = "declare-subscriber")]
-    pub remote_subscribers: TableView<'a, crate::declare::subscriber::RemoteSubscriberPeer>,
-    /// The queryables the peer declared.
-    #[cfg(feature = "declare-queryable")]
-    pub remote_queryables: TableView<'a, crate::declare::queryable::RemoteQueryablePeer>,
-    /// The tokens the peer declared.
-    #[cfg(feature = "liveliness-subscriber")]
-    pub tokens: TableView<'a, crate::declare::liveliness_subscriber::PeerTokens>,
+    /// What the peer declared, of every kind: its subscribers, queryables and tokens.
+    pub remote: TableView<'a, crate::declare::remote::RemoteDeclPeer>,
     /// What answers the peer's liveliness interests.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: &'a crate::declare::local_token::TokenAnswers,
@@ -488,18 +475,20 @@ fn face_of<'a>(
     peers: &'a mut PeerTables,
     requesters: &'a mut ObserverRequesters,
 ) -> ObserverFace<'a> {
-    let keys = &peers.keys;
-    ObserverFace {
-        subscribers: TableViewMut::new(&mut peers.subscribers, keys),
-        queries: &mut peers.queries,
-        #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: TableViewMut::new(&mut peers.remote_subscribers, keys),
-        #[cfg(feature = "declare-queryable")]
-        remote_queryables: TableViewMut::new(&mut peers.remote_queryables, keys),
-        #[cfg(feature = "liveliness-subscriber")]
-        tokens: TableViewMut::new(&mut peers.tokens, keys),
+    let crate::peer_tables::PeerTablesMut {
+        subscribers,
+        remote,
+        queries,
         #[cfg(feature = "liveliness-token")]
-        token_answers: &mut peers.token_answers,
+        token_answers,
+        ..
+    } = peers.views_mut();
+    ObserverFace {
+        subscribers,
+        queries,
+        remote,
+        #[cfg(feature = "liveliness-token")]
+        token_answers,
         replies: &mut requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &mut requesters.liveliness_gets,
@@ -514,12 +503,7 @@ fn face_ref_of<'a>(
     ObserverFaceRef {
         subscribers: peers.subscribers(),
         queries: &peers.queries,
-        #[cfg(feature = "declare-subscriber")]
-        remote_subscribers: peers.remote_subscribers(),
-        #[cfg(feature = "declare-queryable")]
-        remote_queryables: peers.remote_queryables(),
-        #[cfg(feature = "liveliness-subscriber")]
-        tokens: peers.tokens(),
+        remote: peers.remote(),
         #[cfg(feature = "liveliness-token")]
         token_answers: &peers.token_answers,
         replies: &requesters.replies,
@@ -1171,7 +1155,7 @@ mod tests {
         let publisher = observer.with_parts(|app, face| {
             assert!(app.admits_matching_listener(), "an empty session has room");
             app.remote_subscribers.declare_matching_listener_seeded(
-                face.remote_subscribers.shared(),
+                face.remote.subscribers(),
                 PublisherCriterion::any_locality("demo/held").expect("a short key"),
                 false,
                 BoxedMatchingSink::new(|_| {}),
@@ -1183,7 +1167,7 @@ mod tests {
                 "one listener of two is held"
             );
             app.remote_queryables.declare_matching_listener_seeded(
-                face.remote_queryables.shared(),
+                face.remote.queryables(),
                 QuerierCriterion::new("demo/held", crate::locality::Locality::Any, false)
                     .expect("a short key"),
                 false,
@@ -1519,7 +1503,7 @@ mod tests {
                 let log = Arc::clone(&log);
                 kept.with_parts(|app, face| {
                     app.remote_subscribers.declare_matching_listener(
-                        face.remote_subscribers.shared(),
+                        face.remote.subscribers(),
                         key,
                         BoxedMatchingSink::new(move |matching| {
                             log.lock().unwrap().push((key, matching));
@@ -2022,7 +2006,7 @@ mod tests {
                 .tables
                 .liveliness_subscribers
                 .register(
-                    crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                    observer.peers.tokens(),
                     SUB_INTEREST,
                     "k/**",
                     history,
@@ -2647,7 +2631,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                observer.peers.tokens(),
                 9,
                 "live/**",
                 true, // history: the replay fires inside `register`
@@ -2676,7 +2660,7 @@ mod history_replay_is_peer_scoped {
         let mut observer = ApplicationLayerObserver::new();
         // Same shape as the local token above, but arriving over the wire.
         observer.app.tables.liveliness_subscribers.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut observer.peers.tokens, &observer.peers.keys),
+            observer.peers.tokens_mut(),
             &crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
                 decl_token_nonlocal(41, 0, Some("live/theirs")),
             ),
@@ -2690,7 +2674,7 @@ mod history_replay_is_peer_scoped {
             .tables
             .liveliness_subscribers
             .register(
-                crate::table_view::TableView::new(&observer.peers.tokens, &observer.peers.keys),
+                observer.peers.tokens(),
                 9,
                 "live/**",
                 true,
@@ -3187,7 +3171,7 @@ mod shared_half_tests {
         first
             .with_parts(|app, face| {
                 app.liveliness_subscribers.register(
-                    face.tokens.shared(),
+                    face.remote.tokens(),
                     9,
                     "t/a",
                     false,

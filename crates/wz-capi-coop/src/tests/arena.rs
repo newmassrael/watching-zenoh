@@ -3095,7 +3095,8 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     use crate::engine::heap_refused;
     use crate::{LinkCount, OpenKeyIds};
     use wz_runtime_coop::link_cells::CountKind;
-    use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
+    use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     /// The bytes the heap refuses the ports' book.
     const BOOK_BYTES: usize = 64;

@@ -719,6 +719,8 @@ pub mod endpoint;
 // The endpoint a session joins a multicast group by, read once into fields of fixed size, for
 // every engine that opens group sockets.
 pub mod group_locator;
+// Why a session's transport refused an endpoint, a link or the open. Documented in its own `//!`.
+pub mod transport_refusal;
 // What an open of a configuration asks of the operating system, for every reader of one
 // (docs/target-build-contract.md T9). Pure alloc over the locator parse above.
 #[cfg(feature = "alloc")]

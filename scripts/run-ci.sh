@@ -748,16 +748,18 @@ _runci_unreached_report() {
 # So a lane DECLARES its legs and what each leans on, and the ledger runs them
 # in the order written:
 #
-#   _runci_legs_open <lane> [<part>] || return 1
+#   _runci_legs_open <lane> [<part> <legs>] || return 1
 #   _runci_leg <leg> [--after <leg>[,<leg>...]] -- <command> [<arg>...]
 #   _runci_legs_close
 #
 #   * With a non-empty <part>, the ledger runs that part alone: the legs
-#     `python3 scripts/lib/runci_plan.py --leg-parts <lane> --members <part>`
-#     names (a set of legs joined by `--after`, so it holds what each of them
-#     leans on), and no other leg runs or counts. A part that names no leg, or
-#     a lane the reader cannot part, fails the open. This is how a lane of the
-#     planner's LEG_PARTED runs as one fleet unit a part.
+#     <legs> names, space-separated (a set of legs joined by `--after`, so it
+#     holds what each of them leans on), and no other leg runs or counts. The
+#     planner that cut the lane names them (`runci_plan.py --layer <lane>
+#     --part <part>` sets them in the lane's environment); the lane never runs
+#     the planner itself, whose tables name every lane's programs, so no
+#     lane's key reads them. A part with no legs fails the open. This is how a
+#     lane of the planner's LEG_PARTED runs as one fleet unit a part.
 #
 #   * A leg whose dependency failed, or was itself skipped, does not run; it is
 #     recorded as `skipped: depends on <dep>` and named in the verdict.
@@ -815,15 +817,14 @@ _runci_legs_open() {
     _RUNCI_LEGS_PART="${2:-}"
     _RUNCI_LEGS_MEMBERS=()
     if [[ -n "$_RUNCI_LEGS_PART" ]]; then
-        local _rl_members
-        if ! _rl_members="$(python3 scripts/lib/runci_plan.py --leg-parts "$1" --members "$_RUNCI_LEGS_PART")" \
-            || [[ -z "$_rl_members" ]]; then
-            echo "  $1 FAIL: its legs name no part '${_RUNCI_LEGS_PART}' (runci_plan.py --leg-parts $1)" >&2
-            _RUNCI_LEGS_STRAY+=("$1: no part ${_RUNCI_LEGS_PART}")
+        read -r -a _RUNCI_LEGS_MEMBERS <<<"${3:-}"
+        if (( ${#_RUNCI_LEGS_MEMBERS[@]} == 0 )); then
+            echo "  $1 FAIL: part '${_RUNCI_LEGS_PART}' was given no legs; a part runs" \
+                 "as the unit its planner gives it (--layer $1 --part ${_RUNCI_LEGS_PART})" >&2
+            _RUNCI_LEGS_STRAY+=("$1: part ${_RUNCI_LEGS_PART} given no legs")
             _RUNCI_LEGS_PART=""
             return 1
         fi
-        mapfile -t _RUNCI_LEGS_MEMBERS <<<"$_rl_members"
     fi
     _RUNCI_LEGS_LANE="$1"
     _RUNCI_LEGS_DECLARED=()
@@ -2392,7 +2393,7 @@ layer_c0_test_discipline() {
     # leg leans on another's output and one red must not hide the rest: the
     # lane is a leg ledger. The one dependency is a gate's grade on its own
     # selftest, because a gate that fails its own fixtures grades nothing.
-    _runci_legs_open C0 "${WZ_C0_PART:-}" || return 1
+    _runci_legs_open C0 "${WZ_C0_PART:-}" "${WZ_C0_PART_LEGS:-}" || return 1
     # R2279 (open-debt item 618) — the obligation is PER TEST, not per file.
     #
     # This read the FILE list and held every `#[test]` in a spawn-class file to
@@ -2422,8 +2423,8 @@ layer_c0_test_discipline() {
     _runci_leg crossimpl_corpus.selftest -- python3 scripts/lib/crossimpl_corpus.py --selftest
     # R2585 — the binary-dep, skip-token NAMING and skip-token OWNERSHIP arms,
     # which lived HERE as a bash loop and a Python heredoc until this round. The
-    # push hook's gate 2z runs a population DERIVED from `scripts/lib` modules,
-    # and inline code cannot be in it, so these three were graded on hosted CI
+    # push hook's gate 2z ran a population DERIVED from `scripts/lib` modules,
+    # and inline code could not be in it, so these three were graded on hosted CI
     # only. R2581 added two `zenohd` legs without the token, and the run for
     # dbc20e6f redded C0 and Layer E on them. The module's header carries each
     # arm's history; its populations must all be non-zero or it exits 2.
@@ -3023,8 +3024,23 @@ layer_c0_test_discipline() {
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
+    # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
+    # trace by hand around a change to the flow; its selftest holds the arithmetic on a fixture log.
+    _runci_leg land_flow_stats.selftest -- python3 scripts/lib/land_flow_stats.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
+    # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
+    # 2026-12-05 deleted that sweep as a second copy of hosted CI: four libraries' selftests,
+    # the ledger's own check, the refusals of the all-features clippy plan and the two corpora
+    # of anonymised captures.
+    _runci_leg test_sources.selftest -- python3 scripts/lib/test_sources.py --selftest
+    _runci_leg retarget_test_refs.selftest -- python3 scripts/lib/retarget_test_refs.py --selftest
+    _runci_leg wz_node.selftest -- python3 scripts/lib/wz_node.py --selftest
+    _runci_leg wz_key_set.selftest -- python3 scripts/lib/wz_key_set.py --selftest
+    _runci_leg atomic_ledger -- python3 scripts/lib/atomic_ledger.py --check
+    _runci_leg allfeat_clippy_plan -- python3 scripts/lib/allfeat_clippy_plan.py --check
+    _runci_leg capture_anonymise.corpus --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/corpus
+    _runci_leg capture_anonymise.upstream --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/upstream
     # R311y922 — the GATE TEST-PIN lint, item 232's own round. Several lanes
     # pin a SET of test names that must be PRESENT in a feature build, and
     # that pin goes stale when the test is renamed or moved. It has cost two
@@ -3304,15 +3320,12 @@ layer_c0_test_discipline() {
     # first — a gate that cannot refuse is a header whose gate is elsewhere, and
     # a refusal outside a gate is a gate nobody named — and then the surface,
     # in a vocabulary that is NOT the commit hook's: `pre-commit`'s four values
-    # cannot cover gate 2c, which reads the previous hosted run and no file.
+    # cannot cover a gate that reads no file (gate 0p reads the clone's config).
     _runci_leg hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --selftest
     _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --check
-    # R3150 (open-debt item 897) — the split the two lines above do not look at:
-    # which gates an ORDINARY push runs and which only `WZ_PREPUSH_EXTENDED=1`
-    # does. The hook names ~90 gates and, since 2026-09-23, runs a handful of
-    # them on a plain push; seven hosted runs went red on 2026-10-09 for
-    # tree-only checks the hook named below its policy boundary or not at all.
-    # The table in this gate is what keeps the cheap ones above it.
+    # R3150 (open-debt item 897) — which checks every push runs and which are
+    # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
+    # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
     _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
     _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
     # R3353 -- the receipt store and the plans of scripts/verify-once.sh, which runs
@@ -3337,12 +3350,13 @@ layer_c0_test_discipline() {
     # builds real repositories; the check itself needs a range and a term, so
     # only the selftest can run here.
     _runci_leg home_path_range_gate.selftest -- python3 scripts/lib/home_path_range_gate.py --selftest
-    # R2463 (open-debt item 695) — pre-push gate 2r's own arms, beside its
-    # siblings and for their reason: the gate runs on every push, so the one
-    # place it is never exercised is the case it exists to refuse. Its selftest
+    # R2463 (open-debt item 695) — the gate that was pre-push gate 2r, and its own
+    # arms beside it: a gate that passes on every run is never exercised on the
+    # case it exists to refuse. Its selftest
     # earned this line on its first run by finding a `relative_to` that raises
     # instead of printing, on the very message a real failure would reach.
     _runci_leg doc_revision_consumer_pin.selftest -- python3 scripts/lib/doc_revision_consumer_pin.py --selftest
+    _runci_leg doc_revision_consumer_pin --after doc_revision_consumer_pin.selftest -- python3 scripts/lib/doc_revision_consumer_pin.py
     # R2288 (open-debt item 611) — the four SN-resolution words are upstream's,
     # and only two of them reached any oracle: the zenohd interop lane feeds
     # `"16bit"` and `"32bit"` to a real router, and what tied ANY of them to
@@ -3416,22 +3430,21 @@ layer_c0_test_discipline() {
     # R2177 refuted its other two premises. Run-level `status` covers TWO
     # states with ONE word: MEASURED 2026-08-30, run 33293532416 called itself
     # `queued` while seven of its twenty jobs had already FINISHED, and a run
-    # where not one job has started says exactly the same thing. gate 2c used
-    # to render both into "still running".
+    # where not one job has started says exactly the same thing. The pre-push
+    # hook's previous-run gate rendered both into "still running".
     #
     # Only the SELFTEST runs here: the classifier is a pure function of a
     # `gh run view --json jobs` payload, so its whole surface is offline, and
-    # the network stays in pre-push gate 2c where it belongs. Its fixture
+    # the network stays with the stalled-run watch that reads it. Its fixture
     # carries the two REAL payloads read that day, and both have a top-level
     # `status` that DISAGREES with their jobs — so an implementation that
     # reaches for the word fails here instead of passing quietly.
     _runci_leg hosted_pending_kind.selftest -- python3 scripts/lib/hosted_pending_kind.py --selftest
-    # Open-debt item 944: a run that ended `cancelled` is read by its jobs.
-    # Started and past its `timeout-minutes` is red; never started is a
-    # replacement. Offline for the same reason as the line above: the fixtures
-    # are three real runs, and the network stays in pre-push gate 2c.
+    # Open-debt item 944: a job that ended `cancelled` is read by whether it
+    # started, which its `started_at` does not say. Offline for the same reason
+    # as the line above: the arms are jobs, two of them of a real run, and the
+    # network stays with `soft_job_gate.py --hosted`.
     _runci_leg hosted_cancelled_kind.selftest -- python3 scripts/lib/hosted_cancelled_kind.py --selftest
-    _runci_leg newest_completed_ancestor_run.selftest -- python3 scripts/lib/newest_completed_ancestor_run.py --selftest
     # The stalled-run watch (`.github/workflows/stalled-run-watch.yml`) cancels a run that stands
     # queued with no job past its patience; what it calls a stall is the classifier's NOJOBS
     # above, read from the jobs, so its selftest leans on the classifier's.
@@ -3745,6 +3758,11 @@ layer_c0_test_discipline() {
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
     _runci_leg capi_abi_baseline_gate.selftest --after zig -- python3 scripts/lib/capi_abi_baseline_gate.py --selftest
     _runci_leg capi_abi_baseline_gate --after capi_abi_baseline_gate.selftest -- python3 scripts/lib/capi_abi_baseline_gate.py --check
+    # The numbers those baselines record come from one register (docs/abi/capi-pico/register.toml,
+    # docs/design/abi-revision-at-landing.md): the register, the pending records, the generated
+    # files, the catalog and the token @abi-revision agree. No compiler.
+    _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
+    _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -3976,9 +3994,9 @@ layer_c0_test_discipline() {
     #
     # It belongs here for the same reason the count-guard gate does: BOTH SIDES
     # ARE ON DISK. The key set is a `&[&str]`, the fixture is a `format!`
-    # literal, and comparing them costs ~1s with nothing built. It also runs in
-    # `.githooks/pre-push`, which is what makes it the LOCAL gate item 224 asks
-    # for -- this lane is the hosted half.
+    # literal, and comparing them costs ~1s with nothing built. It ran in
+    # `.githooks/pre-push` too until the owner decision of 2026-12-05 left every
+    # check but the publication, pin and SSOT gates to hosted CI; this lane is it.
     _runci_leg config_key_fixture_gate -- python3 scripts/lib/config_key_fixture_gate.py
     # R2546 — the ATTACHMENT CAPACITY WITNESS gate, closing the last clause of
     # the `attachment-bytes` atom. `sce:max-size="32"` on the ext-zbuf body is
@@ -4023,8 +4041,7 @@ layer_c0_test_discipline() {
     #
     # It belongs beside the gate above for the same reason: BOTH SIDES ARE ON
     # DISK. The population is derived from the store's own inventory and the pin
-    # is a literal, so it costs milliseconds with nothing built, and it runs in
-    # `.githooks/pre-push` too -- a gate the hook cannot see is one nobody reads.
+    # is a literal, so it costs milliseconds with nothing built.
     #
     # A ratchet rather than a red, because turning dozens of atoms red at once
     # stops the tree and a gate that stops the tree gets switched off. Both
@@ -4103,7 +4120,7 @@ layer_c0_test_discipline() {
     # from the spawn sites, and deriving both costs under a second with nothing
     # built. `--selftest` first, because a gate that cannot fail is worth
     # nothing -- and this one could not, twice, before its fixtures were made
-    # decisive. It also runs in `.githooks/pre-push` as gate 2l.
+    # decisive.
     _runci_leg foreign_query_readiness_gate.selftest -- python3 scripts/lib/foreign_query_readiness_gate.py --selftest
     _runci_leg foreign_query_readiness_gate --after foreign_query_readiness_gate.selftest -- python3 scripts/lib/foreign_query_readiness_gate.py
     # R2313 (open-debt item 47) — an inventory REASON may not outlive the code
@@ -4288,8 +4305,8 @@ layer_c0_test_discipline() {
     # named by a test that fires it, and the population is DERIVED from the
     # function body rather than listed.
     #
-    # The hosted half of `.githooks/pre-push` gate 2i. It belongs on both for
-    # the reason item 610 exists: a dead arm survives every lane this repo has,
+    # It was the hosted half of `.githooks/pre-push` gate 2i, and since the owner
+    # decision of 2026-12-05 it is the only half, for the reason item 610 exists: a dead arm survives every lane this repo has,
     # because `cargo test` can only assert what a function does for the inputs
     # a test supplies and so can never notice the arm nobody supplied one for.
     # The selftest runs beside the check because a gate over source text goes
@@ -5332,15 +5349,6 @@ layer_c0i_impact_ref_gate() {
     fi
     if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
         echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
-        return 1
-    fi
-    # THE ACKNOWLEDGEMENT OF A RED RUN is a row the pushed range adds
-    # (`scripts/lib/hosted_red_ack.py`, read by the previous-run gate). Its selftest
-    # holds both directions in a throwaway repository: a row of this push
-    # acknowledges its run, and a row of an earlier push, a run inside a longer id, a
-    # run named outside the `run` cell and a removed row acknowledge nothing.
-    if ! python3 -I scripts/lib/hosted_red_ack.py --selftest >/dev/null; then
-        echo "  Layer C0i FAIL: scripts/lib/hosted_red_ack.py --selftest failed" >&2
         return 1
     fi
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
@@ -6720,10 +6728,8 @@ layer_c1_cargo_test() {
     # Open-debt item 940 — and SHARDS, which are a different kind of exclusion:
     # a member that builds in this graph and whose tests run in a lane of their
     # own, at the features this selection gives it (Layer C1cap). They sit
-    # outside the invocation's own parentheses on purpose: pre-push gate 8
-    # (`workspace-check-gate.sh`) reads the excludes inside them as members
-    # that CANNOT join the workspace build, and a shard must still be checked
-    # there.
+    # outside the invocation's own parentheses on purpose: the excludes inside
+    # them are members that CANNOT join the workspace build, which a shard can.
     local nostd excludes=()
     local -a sharded_out=(--exclude wz-capture)
     nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
@@ -6840,6 +6846,9 @@ layer_c1cap_capture_shard() {
     _runci_leg partition -- _c1cap_partition
     _runci_leg tests --after features -- _c1cap_tests
     _runci_leg message_payload --after features -- _c1cap_message_payload
+    # Each tracked capture's oracles by name (`capture_provenance_gate.sh`): every one must
+    # report ok, which a count of passed tests does not say.
+    _runci_leg capture_provenance -- bash scripts/lib/capture_provenance_gate.sh
     _runci_legs_close
 }
 

@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{LinkOpenError, Locator, OpenedLink, SessionLinks};
+use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 #[cfg(feature = "dial-address-reader")]
@@ -18,6 +18,7 @@ use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
 use wz_session_core::policy::DialInFlight;
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{client_config, host_links, PosixLinks, LOOPBACK};
 use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};

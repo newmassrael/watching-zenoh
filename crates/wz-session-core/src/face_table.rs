@@ -27,6 +27,7 @@ use crate::bounded::{BoundedVec, Lent, PlacedRows, Profile, SeqsGrow, Storage, T
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
+use crate::transport_refusal::{EndpointAt, Refusal, TransportRefusal};
 use crate::WhatAmI;
 
 /// What a place of the face table holds: the dial role's face, a face whose link was taken from a
@@ -45,16 +46,51 @@ pub enum FaceKind {
 }
 
 /// The value one place of the face table holds: the face's row of the session core `R`, what
-/// the face's watchers are still to be told of it `T`, and the record its engine keeps of the
-/// face's link `Rec` (none where the table keeps no record).
+/// the face's watchers are still to be told of it `T`, what the face's life left of its link
+/// ([`FaceUp`]), and the record its engine keeps of the face's link `Rec` (none where the table
+/// keeps no record).
 pub struct FacePlace<R, T, Rec = ()> {
     /// The face's row.
     pub row: R,
     /// The face's arrival and departure its watchers are not told yet.
     pub told: T,
+    /// What the face's life left of its link, written by the look at the life.
+    pub up: FaceUp,
     /// The engine's record of the face's link and its dial: the place's own, so a reach of the
     /// place borrows the record and the row apart.
     pub record: Rec,
+}
+
+/// What a face's life left of its link, kept in the face's place under the session's lock: whether
+/// it brought the link up since the engine last read that, why the last endpoint it tried came to
+/// no link, and the names of the ends of the link its rows name. Nothing of the link's send place
+/// or its dial.
+#[derive(Debug, Default)]
+pub struct FaceUp {
+    /// Whether the life brought the link up since the engine last took this, which owes the
+    /// link's peer the first turn of what the session tells it. Written by the look at the life
+    /// (`SessionState::look`); taken by the engine.
+    pub brought_up: bool,
+    /// Why the last endpoint the life tried came to no link, the endpoint named by its row: what
+    /// the session ends with when the life ends it, handed out once by the look that ends it.
+    pub refusal: Option<TransportRefusal>,
+    /// The names of the ends of the face's link its rows name, the face's table of texts: taken
+    /// from what the link said as it came up, and kept with the place, so a departure untold is
+    /// told with the names its row names.
+    #[cfg(all(
+        feature = "face-departures",
+        feature = "alloc",
+        target_has_atomic = "ptr"
+    ))]
+    pub names: crate::face::EndNames,
+}
+
+impl FaceUp {
+    /// Keep why `endpoint` came to no link, `why`, in place of what was kept before: the last
+    /// endpoint's refusal is the one the session ends with.
+    pub fn keep(&mut self, endpoint: EndpointAt, why: Refusal) {
+        self.refusal = Some(TransportRefusal::unreachable(endpoint, why));
+    }
 }
 
 /// Where the places of a face table lie, each valid for a value `Pl` and aligned for it.

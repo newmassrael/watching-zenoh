@@ -21,7 +21,7 @@ use wz_runtime_coop::faces::{EndpointTextRefused, EndpointTexts};
 use wz_session_core::locator_directory::LocatorText;
 
 use crate::arena::ArenaRefused;
-use crate::engine::{CoopConfig, EndpointAt, EndpointRefusal, OpenError, Refusal};
+use crate::engine::{CoopConfig, EndpointRefusal, OpenError, Refusal};
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 pub use wz_runtime_coop::faces::EndpointRole;
@@ -196,8 +196,7 @@ fn write_text(
 fn unwritten(why: EndpointTextRefused, role: EndpointRole, row: usize) -> OpenError {
     match why {
         EndpointTextRefused::TooLong { .. } => {
-            let refusal =
-                EndpointRefusal::new(EndpointAt::of_role(role, row), Refusal::TextTooLong);
+            let refusal = EndpointRefusal::new(role.at(row), Refusal::TextTooLong);
             match role {
                 EndpointRole::Listen => OpenError::Listen(refusal),
                 EndpointRole::Dial => OpenError::Unreachable(refusal),

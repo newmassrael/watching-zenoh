@@ -92,14 +92,15 @@ use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
+    Dialled, LinkListener, LinkProto, LinkWait, LinkWaits, Locator, NoWaits, OpenedLink,
+    PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
     STREAM_RX_CAPACITY,
 };
 use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket, Received, UDP_RX_CAPACITY};
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
@@ -433,12 +434,15 @@ fn socket_of(locator: &str) -> SocketAddr {
         .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
 }
 
-/// zenoh's text of a locator as the program is handed it, written in place ([`Locator::text`]),
-/// so naming a link to the program takes nothing of the heap. A text past the build's
-/// `MAX_LOCATOR_LEN`, which the transport hands no program, names no link this engine can open
-/// over it, a refusal a retry would meet again.
-fn handed_text(text: &FixedText<LONGEST_LOCATOR_LEN>) -> Result<&str, LinkOpenError> {
-    handed_within(wz_session_core::caps::MAX_LOCATOR_LEN, text)
+/// zenoh's text of a locator as the program is handed it for a link of `kind`, written in place
+/// ([`Locator::text`]), so naming a link to the program takes nothing of the heap. A text past
+/// its kind's bound (`AppLinkKind::longest_locator`), which the transport hands no program, names
+/// no link this engine can open over it, a refusal a retry would meet again.
+fn handed_text(
+    kind: AppLinkKind,
+    text: &FixedText<LONGEST_LOCATOR_LEN>,
+) -> Result<&str, LinkOpenError> {
+    handed_within(kind.longest_locator(), text)
 }
 
 /// [`handed_text`] against `bound` bytes.
@@ -1045,7 +1049,7 @@ impl StreamDial for AppStreamDial {
             &self.transport,
             &self.waits,
             AppLinkKind::StreamDial,
-            handed_text(&text)?,
+            handed_text(AppLinkKind::StreamDial, &text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamSocket {
@@ -1064,7 +1068,7 @@ impl StreamDial for AppStreamDial {
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            handed_text(&text)?,
+            handed_text(AppLinkKind::StreamListen, &text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(Box::new(AppStreamListener {
@@ -1083,7 +1087,7 @@ impl AppStreamDial {
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            handed_text(&text)?,
+            handed_text(AppLinkKind::StreamListen, &text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamListener { port, at })
@@ -1251,7 +1255,7 @@ impl AppDatagramSocket {
             transport,
             waits,
             AppLinkKind::Datagram,
-            handed_text(&text)?,
+            handed_text(AppLinkKind::Datagram, &text)?,
             bound,
         )?;
         Ok(Self {
@@ -1954,7 +1958,7 @@ where
             LinkProto::Tls => return Err(LinkOpenError::Unsupported),
         };
         let text = to.text();
-        let locator = handed_text(&text)?;
+        let locator = handed_text(kind, &text)?;
         let buffers = self.lent.buffers(rx, 0, 0)?;
         let held = begin_link(&self.transport, &self.waits, kind, locator);
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
@@ -1989,7 +1993,7 @@ where
                     &self.transport,
                     &self.waits,
                     AppLinkKind::DatagramListen,
-                    handed_text(&text)?,
+                    handed_text(AppLinkKind::DatagramListen, &text)?,
                     self.open_bound.as_ref(),
                 )?;
                 Ok(Box::new(AppDatagramListener {
@@ -2198,7 +2202,10 @@ mod tests {
             );
         }
         let ipv4 = Locator::tcp(SocketAddr::from(([192, 0, 2, 1], 7447))).text();
-        assert_eq!(handed_text(&ipv4), Ok("tcp/192.0.2.1:7447"));
+        assert_eq!(
+            handed_text(AppLinkKind::StreamDial, &ipv4),
+            Ok("tcp/192.0.2.1:7447")
+        );
     }
 
     /// The group `endpoint` names, read as the transport reads it before it asks the links.

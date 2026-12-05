@@ -42,15 +42,16 @@ use std::rc::Rc;
 
 use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::session_drive::{LinkOpenError, PumpSlots, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
+use wz_runtime_core::error::SpawnRefusal;
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
+use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
 use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipIpStack, LwipPump};
 use wz_session_lwip::session_host::{

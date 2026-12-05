@@ -3959,6 +3959,7 @@ dependencies = [
  "wz-node-time",
  "wz-platform",
  "wz-runtime-coop",
+ "wz-runtime-core",
  "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",

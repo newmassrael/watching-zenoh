@@ -1479,7 +1479,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
 /// whole, owes the link no turn of the replay, and holds no face's send place for one: a droppable
 /// publish on another thread would find that place held and be dropped. CONTROL: the look ran the
 /// bookkeeping. Turned red by a look that holds every face's send place for a replay turn that is
-/// not due (`replays` in `CoopEngine::life_turn`).
+/// not due (`replays` in `CoopEngine::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
@@ -1803,7 +1803,7 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// A callback of a record the read's step hands out finds the link's send place free: the step
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
-/// hands records out (`CoopEngine::pump_turn` lending the place): the try finds it held.
+/// hands records out (`CoopEngine::walk` lending the place): the try finds it held.
 #[test]
 fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     each_seed(|seed| {
@@ -2022,7 +2022,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
 /// no bound (`CoopEngine::arm_pump`), a wait that reads a due other than the bound
 /// (`CoopEngine::wait_due`), or a step that leaves its pump's due unwritten
-/// (`CoopEngine::pump_turn`).
+/// (`CoopEngine::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
     each_seed(|seed| {
@@ -2044,8 +2044,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// A burst of records read on a steady face reads the session's clock only as the reads that hand
 /// it out do, at most once for each read's wait, its quiet pass and its look at the one face's
 /// life: no reading belongs to a record, whose step arms its face's pump through the timers' bound
-/// and reads no clock. Turned red by a step that reads the clock (`CoopEngine::pump_turn`,
-/// `CoopEngine::walk_pump`), or a pass that reads it again for each due it serves. The CONTROLs:
+/// and reads no clock. Turned red by a step that reads the clock (`CoopEngine::walk`), or a pass that reads it again for each due it serves. The CONTROLs:
 /// every record of the burst is handed out, and the burst holds more records than its reads may
 /// read the clock.
 #[test]

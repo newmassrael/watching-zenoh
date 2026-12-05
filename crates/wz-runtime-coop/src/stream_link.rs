@@ -66,8 +66,9 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{LinkOpenError, LinkProto, PostedRead};
+use crate::session_drive::{LinkProto, PostedRead};
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
+use wz_session_core::transport_refusal::LinkOpenError;
 // The traits the docs name: a flow answers them through the link body it is a variant of.
 #[cfg(doc)]
 use crate::session_drive::SessionDatagramLink;

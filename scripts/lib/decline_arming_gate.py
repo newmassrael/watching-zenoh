@@ -46,8 +46,12 @@ is refuted by that count.
     turn a provisioning FACT about that machine into a refused push.
 
 Neither is an exemption table: the context is read off the directory the caller
-lives in, and both directions are RED. An empty population on either side is
-RED too -- a gate whose subject has vanished has lost its subject, not passed.
+lives in, and both directions are RED. An empty HOSTED population is RED too --
+a gate whose subject has vanished has lost its subject, not passed. An empty
+LOCAL one is not: since the owner decision of 2026-12-05 the hooks run no lane
+at all, and the rule for a local caller is that it must not arm, which a hook
+with none keeps; the selftest arms one on a copy of this tree to show the rule
+still reads it.
 
   * ELSEWHERE -- a caller under neither directory MUST at least NAME
     `WZ_DECLINED_EXPECT`, so that whatever it does with the variable is a
@@ -290,11 +294,6 @@ def check(root: Path) -> tuple[list[str], list[str]]:
             )
 
     local = local_callers(root)
-    if not local:
-        bad.append(
-            f"no hook line runs {RUNCI} -- the local side of this gate has lost "
-            "its subject, which is not a pass"
-        )
     for f, n, text, armed in local:
         if armed:
             bad.append(
@@ -349,7 +348,8 @@ jobs:
 
 
 def _fixture(td: Path, *, wf=True, job=False, step=False, hook_armed=False,
-             consumer=True, with_step=True, stray=None, md_executable=False) -> Path:
+             consumer=True, with_step=True, stray=None, md_executable=False,
+             hook_calls=True) -> Path:
     root = td
     (root / WORKFLOW_DIR).mkdir(parents=True, exist_ok=True)
     (root / HOOK_DIR).mkdir(parents=True, exist_ok=True)
@@ -368,7 +368,7 @@ def _fixture(td: Path, *, wf=True, job=False, step=False, hook_armed=False,
     (root / HOOK_DIR / "pre-push").write_text(
         "#!/usr/bin/env bash\n"
         "# a comment naming scripts/run-ci.sh must not count as a call\n"
-        f"if ! {call}; then\n  exit 1\nfi\n"
+        + (f"if ! {call}; then\n  exit 1\nfi\n" if hook_calls else "exit 0\n")
     )
     (root / "scripts" / RUNCI).write_text(
         f'#!/usr/bin/env bash\nif [[ -n "${{{VAR}+set}}" ]]; then :; fi\n'
@@ -455,26 +455,29 @@ def _selftest_live(root: Path) -> list[str]:
         # draft of this probe edited THAT. The text changed, the "changed
         # nothing" guard passed, and the gate stayed green on a mutation that
         # had not touched anything it reads.
+        #
+        # Since the owner decision of 2026-12-05 the hook runs no lane, so with no
+        # call site to arm the probe adds the armed call a change could bring back.
+        hook = mirror / HOOK_DIR / "pre-push"
         sites = [row for row in local_callers(mirror) if row[0].endswith("pre-push")]
-        if not sites:
-            bad.append("M2 has no subject -- no local call site in .githooks/pre-push")
-        else:
-            hook = mirror / sites[0][0]
-            before = hook.read_text()
+        before = hook.read_text()
+        if sites:
             lines = before.split("\n")
             n = sites[0][1] - 1
             lines[n] = re.sub(
                 r"(bash\s+\S*run-ci\.sh)", rf"{VAR}= \1", lines[n], count=1
             )
             after = "\n".join(lines)
-            if after == before:
-                bad.append("M2 changed nothing -- it is not a probe")
-            else:
-                hook.write_text(after)
-                found, _ = check(mirror)
-                if not any("LOCAL caller arms" in f for f in found):
-                    bad.append(f"M2: arming a hook did not go RED (findings={found})")
-                hook.write_text(before)
+        else:
+            after = before + f"{VAR}= bash scripts/{RUNCI} --layer X\n"
+        if after == before:
+            bad.append("M2 changed nothing -- it is not a probe")
+        else:
+            hook.write_text(after)
+            found, _ = check(mirror)
+            if not any("LOCAL caller arms" in f for f in found):
+                bad.append(f"M2: arming a hook did not go RED (findings={found})")
+            hook.write_text(before)
 
         # M3 -- the consumer. An arming nothing reads is decoration.
         runci = mirror / "scripts" / RUNCI
@@ -498,6 +501,7 @@ def selftest(root: Path) -> int:
         ("a LOCAL caller that arms -> RED", {"hook_armed": True}, "LOCAL caller arms"),
         ("consumer gone -> RED", {"consumer": False}, "decoration"),
         ("no hosted call site -> RED", {"with_step": False}, "lost its subject"),
+        ("a hook that runs no lane is clean: it arms nothing", {"hook_calls": False}, None),
         ("a caller outside both dirs that never names it -> RED",
          {"stray": "silent"}, "never names"),
         ("the same caller, having removed it deliberately", {"stray": "aware"}, None),
@@ -539,7 +543,8 @@ def selftest(root: Path) -> int:
     print(
         f"  decline arming: selftest OK ({len(cases)} fixture(s) -- three "
         "arming scopes, all three RED directions, the missing consumer, an "
-        "empty population, a comment that is not a call, and a Markdown file "
+        "empty hosted population, a hook with no call site, a comment that is "
+        "not a call, and a Markdown file "
         "that becomes one when it is made executable -- plus 3 mutation(s) of "
         "this repository's own workflows and hooks)"
     )

@@ -29,14 +29,12 @@ use core::net::SocketAddr;
 #[cfg(feature = "reassembly-router")]
 use super::SessionReassembly;
 use wz_capi_port::group::GroupDeclarations;
-#[cfg(feature = "connectivity")]
-use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{FanoutError, FilterPlane, WireKey};
 use wz_runtime_coop::group_transport::{
     GroupOpen, GroupReceive, GroupSend, GroupTransport, SplitGroup,
 };
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::transport::GroupRecord;
+use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_coop::CoopRuntime;
 #[cfg(not(wz_on_use))]
@@ -170,6 +168,11 @@ pub(super) struct GroupSlot<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     /// The group's share of the replies its session queues while another holder has its row's
     /// send place (`ReplySlots`).
     replies: ReplySlots,
+    /// What each join of the group is opened from, read once at the session's open
+    /// (`Core::plan_group`): the endpoint as written, the session's one copy of its text, which a
+    /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
+    /// group whose endpoint was refused.
+    plan: core::cell::UnsafeCell<Option<GroupPlan>>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupSlot<K, C, G> {
@@ -192,6 +195,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).replies).write(replies);
+            core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
             MemberPlace::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -580,6 +584,25 @@ impl ReplySlots {
 /// (`crate::arena::ArenaPlan::group_replies`), where the read steps each group's session itself.
 pub(super) type ReplyShape = (usize, usize);
 
+/// The endpoints of the session's groups, as written, by the config's row of each: what a member's
+/// row is reported by (`wz_session_core::face::RowTexts::endpoint`), read off the plan each
+/// group's joins are opened from, the session's one copy of the text. A trait so the faces' texts
+/// name the table of groups with no type of its stack. Read by the connectivity reader alone.
+#[cfg(feature = "connectivity")]
+pub(super) trait GroupEndpoints {
+    /// The endpoint of the config's group `row`, as written; empty where none is read.
+    fn endpoint(&self, row: usize) -> &str;
+}
+
+#[cfg(feature = "connectivity")]
+impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupEndpoints
+    for GroupTable<K, C, G>
+{
+    fn endpoint(&self, row: usize) -> &str {
+        self.plan(row).map_or("", |plan| plan.locator().endpoint())
+    }
+}
+
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTable<K, C, G> {
     /// The table of `rows` groups' rows, lent by `arena`, each made where it lies, then the
     /// replies their sessions queue, laid out as `replies` says, in the order the plan lays them
@@ -680,6 +703,24 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(not(feature = "multicast-beside-unicast"))]
     fn keyed(&self, GroupKey: GroupKey) -> Option<&GroupSlot<K, C, G>> {
         self.rows.first()
+    }
+
+    /// What the joins of the config's group `row` are opened from; `None` past the table, or
+    /// before it is read.
+    pub(super) fn plan(&self, row: usize) -> Option<&GroupPlan> {
+        // SAFETY: the plan is written only with the table borrowed unique (`Self::set_plan`), so no
+        // unique borrow of it is live beside this shared one.
+        self.row(row)
+            .and_then(|slot| unsafe { &*slot.plan.get() }.as_ref())
+    }
+
+    /// Keep `plan`, read at the session's open, as what the joins of the config's group `row` are
+    /// opened from.
+    pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
+        if let Some(slot) = self.row(row) {
+            // SAFETY: as in `Self::plan`: the table is borrowed unique.
+            unsafe { *slot.plan.get() = Some(plan) };
+        }
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
@@ -810,14 +851,15 @@ pub(super) struct GroupLabel {
 
 #[cfg(feature = "connectivity")]
 impl GroupLabel {
-    /// The label of the group `join` states in row `row` of the config's list of groups.
-    pub(super) fn of(join: &GroupJoin, row: usize) -> Self {
+    /// The label of the group joined by `endpoint`, as written, in row `row` of the config's list
+    /// of groups, whose transports are shared-memory ones where `is_shm` says so.
+    pub(super) fn of(endpoint: &str, is_shm: bool, row: usize) -> Self {
         Self {
             // The list's rows are fewer than the build's task cells; a row past a handle names no
             // endpoint, and reads as none.
             group: EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX)),
-            kind: member_link_kind(&join.endpoint),
-            is_shm: join.is_shm,
+            kind: member_link_kind(endpoint),
+            is_shm,
         }
     }
 
@@ -2144,140 +2186,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         unsafe { self.slot.members().read() }
     }
 
-    /// Tell the group `change`, a change of the session's declarations as the links are told it
-    /// ([`Delta`]), in the group's own words, as the group's declarations say (the port's rules:
-    /// `GroupDeclarations`, the tokio engine's groups' too): the one body of what a group is told
-    /// of the session's declarations. A key expression's declaration is announced, and its
-    /// retraction told, when the group is told the session's keyexprs (`declares_keyexprs`). An
-    /// entity's declaration is announced by the id the declarations say (`announced_id`) and the
-    /// key a link is told, as the group names it (`names`), the `Declare` built by the session
-    /// core's builder (`multicast_tx_group_announcement`). A liveliness subscriber's Interest is
-    /// asked where the declarations ask liveliness (`asks_for_liveliness`), as zenoh-pico sends the
-    /// subscriber's `Interest` over whatever transport it holds (`liveliness`), and a write
-    /// filter's ask of the members' declarations where they ask filters (`asks_for_filters`), as
-    /// a zenoh-pico peer puts its filter's Interest on its multicast transport
-    /// (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`);
-    /// the end of either is its `Interest(Final)` where the group was asked it. An entity's
-    /// retraction is told where the group's declarations retract (`retracts`), from the facts its
-    /// row handed as it went ([`Gone`]), by the id it was announced under and the key a link's
-    /// retraction names (`0` and the whole key for a literal), or, where a link is told its id
-    /// alone, the key it was announced on; the rest of a change is the links' alone. Best effort,
-    /// as a put on the group is: a key past the codec's bound is told nowhere, and a group whose
-    /// session ended is told nothing. The group keeps no list of what it was asked: a member told
-    /// the end of an Interest it was not asked (one asked before this join of the group) has
-    /// nothing to end.
+    /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
+    /// declarations say. A group whose session ended is told nothing.
     pub(super) fn tell<P: GroupPush + ?Sized>(&self, push: &P, change: &Delta<'_>) {
-        if self.has_ended() {
-            return;
-        }
-        let told = self.declarations;
-        match *change {
-            Delta::Keyexpr(id, keyexpr) => {
-                let Some(declared) = core::num::NonZero::new(id) else {
-                    return;
-                };
-                // A keyexpr the wire cannot carry is not sent.
-                if !told.declares_keyexprs() || declare_kexpr(declared, keyexpr).is_err() {
-                    return;
-                }
-                multicast_tx_declaration(
-                    GroupDeclare::Keyexpr {
-                        mapping_id: declared,
-                        keyexpr,
-                    },
-                    |message| push.push(message),
-                );
-            }
-            Delta::KeyexprGone(id) if told.declares_keyexprs() => {
-                multicast_tx_declaration(
-                    GroupDeclare::UndeclareKeyexpr { mapping_id: id },
-                    |message| push.push(message),
-                );
-            }
-            Delta::Entity {
-                kind,
-                id,
-                key,
-                complete,
-                origin,
-            } => {
-                let what = kind.on_group(complete);
-                let Some(announced) = told.announced_id(what, id, origin) else {
-                    return;
-                };
-                let wire = key.wire();
-                let key = told.names(key.text(), (wire.id(), wire.suffix()));
-                let _ = multicast_tx_group_announcement(what, announced, key, |message| {
-                    push.push(message)
-                });
-            }
-            #[cfg(feature = "liveliness")]
-            Delta::Ask {
-                id,
-                key,
-                form,
-                history,
-            } if told.asks_for_liveliness() => {
-                let key = told.names(key, (form.mapping, Some(form.suffix)));
-                ask(
-                    push,
-                    u64::from(id),
-                    InterestKinds::TOKENS,
-                    history,
-                    true,
-                    key,
-                );
-            }
-            Delta::Filter {
-                groups: Some(filter),
-                ..
-            } if told.asks_for_filters() => {
-                let kinds = match filter.plane {
-                    FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
-                    FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
-                };
-                let key = told.names(filter.keyexpr, filter.wire.names_in(filter.keyexpr));
-                ask(push, filter.id, kinds, true, false, key);
-            }
-            Delta::InterestEnds {
-                id,
-                groups: Some(asked),
-                ..
-            } if asked.asked_on(told) => {
-                multicast_tx_interest(&interest_final(id), |message| push.push(message));
-            }
-            // A member told the retraction of an entity it was not announced (one declared before
-            // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
-            // undeclaration of an id it never heard does not: the group keeps no list of what it
-            // was told.
-            Delta::EntityGone {
-                kind,
-                id,
-                names,
-                groups: Some(gone),
-                ..
-            } if told.retracts() => {
-                // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
-                let what = kind.on_group(false);
-                let Some(announced) = told.announced_id(what, id, gone.origin) else {
-                    return;
-                };
-                // The key a link's retraction names, and the key as it was announced where a link
-                // is told the id alone: a group's retraction always names one.
-                let named = match names {
-                    Some((mapping, rest)) => (mapping, Some(rest)),
-                    None => (
-                        gone.wire.mapping,
-                        Some(gone.wire.suffix).filter(|rest| !rest.is_empty()),
-                    ),
-                };
-                let key = told.names(gone.key, named);
-                let _ = multicast_tx_group_retraction(what, announced, key, |message| {
-                    push.push(message)
-                });
-            }
-            _ => {}
+        if !self.has_ended() {
+            tell_group(self.declarations, push, change);
         }
     }
 
@@ -2417,6 +2330,14 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Whether the group's link is open: a join seated and its session not ended.
     pub(super) fn is_live(&self) -> bool {
         self.link.is_some_and(|link| link.is_open())
+    }
+
+    /// Tell the group `change` in its own words ([`tell_group`]), as its declarations say: what a
+    /// plan's leg to the group's row writes, under the row's send place
+    /// (`CoopEngine::write_group_leg`).
+    #[cfg(wz_plans)]
+    pub(super) fn tell(&self, change: &Delta<'_>) {
+        tell_group(self.declarations, self, change);
     }
 
     /// Let the group's link go, the send half of its transport, which the row's send place owns,
@@ -3781,15 +3702,147 @@ fn ask<P: GroupPush + ?Sized>(
     }
 }
 
+/// Tell a group whose declarations are `told`, through `push`, `change`, a change of the session's declarations as the links are told it
+/// ([`Delta`]), in the group's own words, as the group's declarations say (the port's rules:
+/// `GroupDeclarations`, the tokio engine's groups' too): the one body of what a group is told
+/// of the session's declarations. A key expression's declaration is announced, and its
+/// retraction told, when the group is told the session's keyexprs (`declares_keyexprs`). An
+/// entity's declaration is announced by the id the declarations say (`announced_id`) and the
+/// key a link is told, as the group names it (`names`), the `Declare` built by the session
+/// core's builder (`multicast_tx_group_announcement`). A liveliness subscriber's Interest is
+/// asked where the declarations ask liveliness (`asks_for_liveliness`), as zenoh-pico sends the
+/// subscriber's `Interest` over whatever transport it holds (`liveliness`), and a write
+/// filter's ask of the members' declarations where they ask filters (`asks_for_filters`), as
+/// a zenoh-pico peer puts its filter's Interest on its multicast transport
+/// (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`);
+/// the end of either is its `Interest(Final)` where the group was asked it. An entity's
+/// retraction is told where the group's declarations retract (`retracts`), from the facts its
+/// row handed as it went ([`Gone`]), by the id it was announced under and the key a link's
+/// retraction names (`0` and the whole key for a literal), or, where a link is told its id
+/// alone, the key it was announced on; the rest of a change is the links' alone. Best effort,
+/// as a put on the group is: a key past the codec's bound is told nowhere. The group keeps no list of what it was asked: a member told
+/// the end of an Interest it was not asked (one asked before this join of the group) has
+/// nothing to end.
+fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: &Delta<'_>) {
+    match *change {
+        Delta::Keyexpr(id, keyexpr) => {
+            let Some(declared) = core::num::NonZero::new(id) else {
+                return;
+            };
+            // A keyexpr the wire cannot carry is not sent.
+            if !told.declares_keyexprs() || declare_kexpr(declared, keyexpr).is_err() {
+                return;
+            }
+            multicast_tx_declaration(
+                GroupDeclare::Keyexpr {
+                    mapping_id: declared,
+                    keyexpr,
+                },
+                |message| push.push(message),
+            );
+        }
+        Delta::KeyexprGone(id) if told.declares_keyexprs() => {
+            multicast_tx_declaration(
+                GroupDeclare::UndeclareKeyexpr { mapping_id: id },
+                |message| push.push(message),
+            );
+        }
+        Delta::Entity {
+            kind,
+            id,
+            key,
+            complete,
+            origin,
+        } => {
+            let what = kind.on_group(complete);
+            let Some(announced) = told.announced_id(what, id, origin) else {
+                return;
+            };
+            let wire = key.wire();
+            let key = told.names(key.text(), (wire.id(), wire.suffix()));
+            let _ =
+                multicast_tx_group_announcement(what, announced, key, |message| push.push(message));
+        }
+        #[cfg(feature = "liveliness")]
+        Delta::Ask {
+            id,
+            key,
+            form,
+            history,
+        } if told.asks_for_liveliness() => {
+            let key = told.names(key, (form.mapping, Some(form.suffix)));
+            ask(
+                push,
+                u64::from(id),
+                InterestKinds::TOKENS,
+                history,
+                true,
+                key,
+            );
+        }
+        Delta::Filter {
+            groups: Some(filter),
+            ..
+        } if told.asks_for_filters() => {
+            let kinds = match filter.plane {
+                FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
+                FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
+            };
+            let key = told.names(filter.keyexpr, filter.names);
+            ask(push, filter.id, kinds, true, false, key);
+        }
+        Delta::InterestEnds {
+            id,
+            groups: Some(asked),
+            ..
+        } if asked.asked_on(told) => {
+            multicast_tx_interest(&interest_final(id), |message| push.push(message));
+        }
+        // A member told the retraction of an entity it was not announced (one declared before
+        // this join of the group) has nothing to retract, as a zenoh-pico peer that hears an
+        // undeclaration of an id it never heard does not: the group keeps no list of what it
+        // was told.
+        Delta::EntityGone {
+            kind,
+            id,
+            names,
+            groups: Some(gone),
+            ..
+        } if told.retracts() => {
+            // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
+            let what = kind.on_group(false);
+            let Some(announced) = told.announced_id(what, id, gone.origin) else {
+                return;
+            };
+            // The key a link's retraction names, and the key as it was announced where a link
+            // is told the id alone: a group's retraction always names one.
+            let named = match names {
+                Some((mapping, rest)) => (mapping, Some(rest)),
+                None => (
+                    gone.wire.mapping,
+                    Some(gone.wire.suffix).filter(|rest| !rest.is_empty()),
+                ),
+            };
+            let key = told.names(gone.key, named);
+            let _ =
+                multicast_tx_group_retraction(what, announced, key, |message| push.push(message));
+        }
+        _ => {}
+    }
+}
+
 /// A write filter's ask of each group's members' declarations, as its declaration makes it: the
-/// id the filter spent, what it counts, its key and how the session's peers were told that key.
-/// Its row keeps no part of it, so only the declaration tells it ([`Delta::Filter`]).
+/// id the filter spent, what it counts, its key and how the session's peers were told that key:
+/// the declaration's id and the rest of the key after it, read off the key's wire form against
+/// the key ([`WireKey::names_in`]). Its row keeps no part of it, so only the declaration tells it
+/// ([`Delta::Filter`]).
 #[derive(Clone, Copy)]
 pub(super) struct FilterAsk<'a> {
     pub(super) id: u64,
     pub(super) plane: FilterPlane,
     pub(super) keyexpr: &'a str,
-    pub(super) wire: &'a WireKey,
+    pub(super) names: (wz_session_core::wire_id::ExprId, Option<&'a str>),
 }
 
 /// The ABI's form of a key the session's tables name `form` on the wire, for a group asked again

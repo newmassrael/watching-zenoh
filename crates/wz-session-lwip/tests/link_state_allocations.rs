@@ -327,7 +327,7 @@ fn the_link_state_of_a_session_pair_is_not_on_the_heap() {
 #[cfg(feature = "static-link-storage")]
 #[test]
 fn a_link_opened_with_every_session_socket_taken_is_exhausted_counted_and_reopens_after_a_drop() {
-    use wz_runtime_coop::session_drive::LinkOpenError;
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let links = links_over(Rc::new(link));

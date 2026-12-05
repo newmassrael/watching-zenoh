@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+use super::*;
+
+#[test]
+fn rust_items_strip_a_test_module_and_a_test_only_all() {
+    let text = "pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = '}'; }\n}\n#[cfg(all(test, feature = \"x\"))]\nfn g() {}\npub fn h() {}\n";
+    assert_eq!(
+        without_test_items(text).as_deref(),
+        Some("pub fn f() {}\n\n\npub fn h() {}\n")
+    );
+}
+
+#[test]
+fn rust_items_keep_what_a_build_without_test_compiles() {
+    for text in [
+        "#[cfg(any(test, feature = \"x\"))]\nfn a() {}\n",
+        "#[cfg(not(test))]\nfn a() {}\n",
+        "#[cfg(all(not(test), unix))]\nfn a() {}\n",
+        "#[cfg(all(any(test, unix), feature = \"x\"))]\nfn a() {}\n",
+        "#[cfg(test_utils)]\nfn a() {}\n",
+        "#[cfg(feature = \"test\")]\nfn a() {}\n",
+        "// #[cfg(test)] mod x;\nfn a() {}\n",
+        "/* outer /* #[cfg(test)] */ mod y; */\nfn a() {}\n",
+        "const S: &str = \"#[cfg(test)] mod x;\";\n",
+        "const R: &str = r#\"a \" #[cfg(test)] mod x;\"#;\n",
+        // Red if an attribute inside a macro's tokens is stripped: it expands in its caller.
+        "macro_rules! m { () => { #[cfg(test)] mod t {} } }\n",
+        "m! { #[cfg(test)] fn a() {} }\n",
+    ] {
+        assert_eq!(without_test_items(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn rust_items_end_an_item_where_it_ends() {
+    let cases = [
+        (
+            "struct S { #[cfg(test)] a: [u8; 2], b: u8 }\n",
+            "struct S { , b: u8 }\n",
+        ),
+        (
+            "struct S { a: u8, #[cfg(test)] b: u8 }\n",
+            "struct S { a: u8, }\n",
+        ),
+        (
+            "#[cfg(test)]\nuse a::b;\nfn c<'a>(x: &'a u8) {}\n",
+            "\nfn c<'a>(x: &'a u8) {}\n",
+        ),
+        (
+            "#[cfg(test)]\n#[path = \"t.rs\"]\npub(crate) mod t;\nmod k;\n",
+            "\nmod k;\n",
+        ),
+        (
+            "fn f() { #[cfg(test)] { a(); } b(); }\n",
+            "fn f() {  b(); }\n",
+        ),
+    ];
+    for (text, kept) in cases {
+        assert_eq!(without_test_items(text).as_deref(), Some(kept), "{text:?}");
+    }
+}
+
+#[test]
+fn rust_items_list_modules_and_strings_on_each_side() {
+    let text = "#[cfg(test)]\n#[path = \"t.rs\"]\npub(crate) mod t;\n#[cfg(test)]\nmod unit;\nmod k;\n#[cfg(test)]\nmod inline { const A: &str = \"tests/a\"; }\nconst B: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/b\");\n";
+    let scan = rust_scan(text);
+    assert_eq!(
+        scan.test_mods,
+        vec![
+            ("t".to_string(), Some("t.rs".to_string())),
+            ("unit".to_string(), None)
+        ]
+    );
+    assert_eq!(scan.mods, vec!["k".to_string()]);
+    assert_eq!(
+        scan.kept_strings,
+        vec!["CARGO_MANIFEST_DIR".to_string(), "/tests/b".to_string()]
+    );
+    assert_eq!(scan.strings.len(), 4, "{:?}", scan.strings);
+    let kept = without_test_items(text).expect("a stripped text");
+    assert_eq!(
+        scan.free,
+        Some(crate::digest::hex(&Sha256::digest(kept.as_bytes())))
+    );
+    assert_eq!(rust_scan("fn a() {}\n").free, None);
+}
+
+#[test]
+fn rust_items_read_literals_as_rustc_does() {
+    let text = "const A: char = '\"';\nconst B: u8 = b'\\'';\nconst C: &[u8] = br##\"x\"#y\"##;\nconst D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n";
+    let scan = rust_scan(text);
+    assert_eq!(
+        scan.strings,
+        vec!["x\"#y".to_string(), "q\\\"r".to_string()]
+    );
+}

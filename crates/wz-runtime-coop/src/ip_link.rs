@@ -28,10 +28,10 @@ pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
-    WaitOn,
+    HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::StreamFlow;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
@@ -171,7 +171,7 @@ macro_rules! places_behind_tables {
                     $place,
                     <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
                 >,
-            ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {
+            ) -> Result<Self::Placed, wz_session_core::transport_refusal::LinkOpenError> {
                 $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
                     cells,
                     fits,

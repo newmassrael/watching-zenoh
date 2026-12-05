@@ -840,6 +840,7 @@ dependencies = [
  "wz-host-sync",
  "wz-platform",
  "wz-runtime-coop",
+ "wz-runtime-core",
  "wz-session-core",
  "wz-session-mcu",
 ]

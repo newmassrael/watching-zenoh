@@ -34,13 +34,13 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks,
-    WaitOn, WsLocator,
+    LinkListener, ListenerBeside, Locator, OpenedLink, PendingDial, SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
 use crate::udp_link::SERVICE_WAIT_MS;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The receive buffer of a WebSocket link: the largest batch zenoh's link sends behind the
 /// longest header a frame has.

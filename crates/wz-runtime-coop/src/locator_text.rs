@@ -37,49 +37,7 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
 use wz_session_core::locator_grammar::{read_unixpipe_locator, UnixpipeTextError};
-
-/// Why a dial could not even be attempted. Permanent for this endpoint text in this build, so it
-/// is not retried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DialRefused {
-    /// The endpoint's scheme names a link this build does not carry.
-    Unsupported,
-    /// The address could not be read as one this link can reach.
-    BadAddress,
-    /// One locator of a `{ strategy, locators }` group of several: one session over several
-    /// links, which a session of this runtime cannot hold. Decided by a connection manager from
-    /// the list, before any dial.
-    MultiLinkGroup,
-    /// The node's sessions offer a width of sequence numbers the build's `sn-resolution` domain
-    /// leaves out, so no endpoint can be dialled until the node's parameters change. Decided by
-    /// the dialer before it opens a link.
-    SnResolution,
-    /// The endpoint names a host and the platform the build dials on has no resolver to turn a
-    /// name into an address (`SessionLinks::RESOLVES`): what the platform can do, an image with
-    /// no operating system having no resolver, and not a fault of the endpoint, which a platform
-    /// with one dials. Decided by the reader of a dial's text ([`read_dial_target`]) before any
-    /// dial.
-    NoResolver,
-    /// The endpoint names a host for a link that names its peer by the address it dials: a `ws/`
-    /// request names that address as its host, so a dial of the name would name an address and
-    /// never the host written. Decided by the reader of a dial's text before the name is
-    /// resolved.
-    PeerNamedByAddress,
-}
-
-impl DialRefused {
-    /// The reason in the word a node reports it with, at `status/connect`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            DialRefused::Unsupported => "unsupported",
-            DialRefused::BadAddress => "bad_address",
-            DialRefused::MultiLinkGroup => "multi_link_group",
-            DialRefused::SnResolution => "sn_resolution",
-            DialRefused::NoResolver => "no_resolver",
-            DialRefused::PeerNamedByAddress => "peer_named_by_address",
-        }
-    }
-}
+use wz_session_core::transport_refusal::DialRefused;
 
 /// The longest host name a dial reads, as written (RFC 1035 section 2.3.4's name without its
 /// final dot): a resolver of the network is handed it in a buffer of this many bytes and its

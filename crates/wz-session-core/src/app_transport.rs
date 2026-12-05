@@ -51,8 +51,8 @@ use crate::limits::SessionLimits;
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
 /// is bound to one.
 pub trait AppPort: Send + Sync {
-    /// Open `link`, a link of `kind`, for `locator`, which is at most the build's
-    /// [`MAX_LOCATOR_LEN`](crate::caps::MAX_LOCATOR_LEN) bytes ([`AppTransport::begin_open`]).
+    /// Open `link`, a link of `kind`, for `locator`, which is at most the
+    /// [`AppLinkKind::longest_locator`] of `kind` bytes ([`AppTransport::begin_open`]).
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
     /// Send `bytes` on `link`.
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend;
@@ -360,12 +360,12 @@ impl AppTransport {
     /// direction ([`AppLinkTable::reserve`]), and ask the program to open it, the lock let go
     /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads. On a
     /// thread that may not call the program the open is not asked and the link is refused, and so
-    /// is one for a locator past the build's [`MAX_LOCATOR_LEN`](crate::caps::MAX_LOCATOR_LEN),
-    /// whichever engine names it: a port then holds every locator it is handed in a row of that
-    /// bound.
+    /// is one for a locator past its kind's bound ([`AppLinkKind::longest_locator`]), whichever
+    /// engine names it: a port then holds every locator it is handed in a row of
+    /// [`AppLinkKind::LONGEST_LOCATOR`] bytes.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
         let handle = self.with(|table| table.reserve_open(kind, queue));
-        let answer = if locator.len() > crate::caps::MAX_LOCATOR_LEN {
+        let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {
             self.call(|port| port.open(handle, kind, locator))
@@ -423,6 +423,7 @@ impl SessionTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::String;
     use alloc::sync::Arc;
     use alloc::vec::Vec;
     use std::sync::Mutex;
@@ -438,6 +439,8 @@ mod tests {
     #[derive(Default)]
     struct Calls {
         opens: Mutex<Vec<LinkHandle>>,
+        /// The locator of each open asked, in order.
+        locators: Mutex<Vec<String>>,
         closes: Mutex<Vec<LinkHandle>>,
         drained: Mutex<Vec<LinkHandle>>,
     }
@@ -445,8 +448,9 @@ mod tests {
     struct Port(Arc<Calls>);
 
     impl AppPort for Port {
-        fn open(&self, link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+        fn open(&self, link: LinkHandle, _kind: AppLinkKind, locator: &str) -> ProgramOpen {
             self.0.opens.lock().unwrap().push(link);
+            self.0.locators.lock().unwrap().push(locator.into());
             ProgramOpen::Up
         }
         fn send(&self, _link: LinkHandle, bytes: &[u8]) -> ProgramSend {
@@ -520,6 +524,53 @@ mod tests {
             transport.with(|table| table.poll_open(refused, None)),
             OpenProgress::Closed
         );
+    }
+
+    /// A group's endpoint is held to the group's bound and not to a locator's: one of
+    /// `MAX_GROUP_ENDPOINT_LEN` bytes reaches the port as written, and one a byte longer is refused
+    /// without asking it. The CONTROL is a stream locator of that same length, past a locator's
+    /// bound, which is refused. Turned red by a bound read off the locator's for every kind (the
+    /// group's endpoint refused) or off the group's for every kind (the stream locator asked for).
+    #[test]
+    fn a_group_endpoint_is_handed_to_its_own_bound_and_refused_past_it() {
+        use crate::app_link_table::OpenProgress;
+        use crate::caps::{MAX_GROUP_ENDPOINT_LEN, MAX_LOCATOR_LEN};
+        let (calls, transport) = transport();
+        let head = "udp/239.7.7.7:7447#iface=lan7;pad=";
+        let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
+        assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
+        assert!(
+            MAX_GROUP_ENDPOINT_LEN > MAX_LOCATOR_LEN,
+            "the bounds this test tells apart"
+        );
+        assert_eq!(
+            AppLinkKind::LONGEST_LOCATOR,
+            MAX_GROUP_ENDPOINT_LEN,
+            "a port's row holds the longest kind's locator"
+        );
+        let asked = transport.begin_open(AppLinkKind::Group, &at_bound, Quota::at_most(64));
+        assert_eq!(calls.opens.lock().unwrap().as_slice(), [asked]);
+        assert_eq!(
+            calls.locators.lock().unwrap().as_slice(),
+            [at_bound.clone()],
+            "the endpoint reaches the port as written"
+        );
+
+        let past = alloc::format!("{at_bound}1");
+        let refused = transport.begin_open(AppLinkKind::Group, &past, Quota::at_most(64));
+        let stream = "t".repeat(MAX_GROUP_ENDPOINT_LEN);
+        let control = transport.begin_open(AppLinkKind::StreamDial, &stream, Quota::at_most(64));
+        assert_eq!(
+            calls.opens.lock().unwrap().as_slice(),
+            [asked],
+            "neither a group endpoint past its bound nor a stream locator past its own is asked"
+        );
+        for handle in [refused, control] {
+            assert_eq!(
+                transport.with(|table| table.poll_open(handle, None)),
+                OpenProgress::Closed
+            );
+        }
     }
 
     /// On a bound transport a close another thread makes due is not made there: it waits for the

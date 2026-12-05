@@ -67,7 +67,8 @@ One-time per clone: `git config core.hooksPath .githooks`. Requires
 - **pre-commit** — Cargo.toml ↔ Cargo.lock pairing, `cargo fmt --check`,
   schema pin (store `schema_version` ≤ `MNEMOSYNE_MAX_SCHEMA`; bump
   `MNEMOSYNE_REV` and `MNEMOSYNE_MAX_SCHEMA` together in their own commit),
-  `mnemosyne-cli validate-workspace` (no new T1 orphan).
+  `mnemosyne-cli validate-workspace` (no new T1 orphan), and the identity,
+  home paths and shell syntax the commit would publish.
 - **commit-msg** — enforces `COMMIT_FORMAT.md`: subject and body ≤72 bytes per
   line, no multi-line bullet wraps, no Co-Authored-By / "Generated with Claude
   Code" / emoji.
@@ -75,29 +76,32 @@ One-time per clone: `git config core.hooksPath .githooks`. Requires
   submits HEAD to the landing queue (`bx --land`, `[land]` in `bx.toml`) and
   waits; the queue's one integrator merges it, files its ledger round with the
   number the store gives it there, judges it with the pre-push hook and pushes.
-  It runs no lane first: the lanes a landing moved run once, by digest, with
-  `bash scripts/verify-once.sh` (receipts; `--plan` shows them), and a red
-  re-runs only that lane (`--only-red`). Never chain the whole gate by hand.
+  Neither it nor the queue runs a lane (owner, 2026-12-05: local verification
+  and a landing each within five minutes): hosted CI runs every lane on each
+  push to main, and a red there is paid as a round of its own.
+  `bash scripts/verify-once.sh` is the on-demand tool to re-run a lane by
+  digest (`--only-red`, `--plan`), not a landing step. Never chain the whole
+  gate by hand.
   Append-round arguments after `--` (no `--entry-id`) become a round
   descriptor committed under `docs/rounds/pending/` (`scripts/file-round.sh`).
   Pre-push gate 0p refuses a push to main from any clone but the integrator's
-  (`wz.land-integrator`). Acknowledging a red hosted run is a row in
-  `docs/hosted-red-acks.md` in a commit of the item, not an option.
-- **pre-push** — publication, SSOT and the few checks that refuse often; the
-  rest belongs to hosted CI (owner, 2026-09-23 and 2026-10-27). Deferral is
-  printed and is not a local pass. Verify the change's focused behavior while
-  developing; do not repeat a broad sweep because a push is near.
-  `WZ_PREPUSH_EXTENDED=1 bash scripts/land.sh` requests the extended sweep;
-  `bash scripts/run-ci.sh` is the full local CI.
-  Gate list, timings and opt-ins: `docs/agent-reference.md` § Local CI gates.
-- **Verification is batched** (owner, 2026-10-09). A
-  worker on one item verifies only that item: its build, its tests, and clippy
-  of the crates it touched (per crate; never two crates with `--all-features`
-  in one command) — not the full gate array, Layer C0 family or count-guard
-  oracle. Finished work merges into ONE integration branch; the preflight runs
-  ONCE there and the branch is pushed ONCE with one acknowledgement row. Do not
-  hold work waiting for a hosted run; read its result when it arrives. Never
-  skip a failing gate and never bypass the hooks.
+  (`wz.land-integrator`).
+- **pre-push** — the publication gates, main's one writer, the schema pin, no
+  pending ABI record on main, and the SSOT; everything else belongs to hosted
+  CI (owner, 2026-09-23, 2026-10-27 and 2026-12-05). Deferral is printed and is
+  not a local pass. Before `land.sh` an author checks the crates it touched
+  (`cargo check`) and runs the tests it wrote or changed, by name; do not
+  repeat a broad sweep because a push is near.
+  The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a lane on
+  demand and `bash scripts/run-ci.sh` is the full local CI.
+  Gate list and timings: `docs/agent-reference.md` § Local CI gates.
+- **Verification is batched** (owner, 2026-10-09 and 2026-12-05). A
+  worker on one item verifies only that item: `cargo check` of the crates it
+  touched and the tests it wrote or changed, by name — not clippy, the full
+  gate array, the Layer C0 family or the count-guard oracle, which hosted CI
+  runs on each push to main. Finished work merges into ONE integration branch
+  and lands ONCE. Do not hold work waiting for a hosted run; read its result
+  when it arrives. Never skip a failing gate and never bypass the hooks.
 
 ## A change keeps its name
 

@@ -705,12 +705,11 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
     });
 }
 
-/// One token cancels each get registered on it, each fan naming its own get's row, and no get of
+/// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a fan that names a row other than its own get's
-/// (`CoopEngine::attach_after_issue`), which leaves one of the token's gets open or ends the other
-/// token's.
+/// Turned red by a link that names a row other than its own get's (`CoopEngine::hold_leg`),
+/// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
     each_seed(|seed| {
@@ -779,10 +778,10 @@ fn a_get_under_a_cancelled_token_is_refused_cancelled_with_nothing_asked() {
     });
 }
 
-/// A get asked under a token is registered on it by the engine, its fan in the get's row, so the
+/// A get asked under a token is registered on it by the engine, its link in the get's row, so the
 /// token's cancel ends it with no step, and returns only once its callback is dropped: nothing is
 /// handed after. Turned red by an engine that drops the get's token (the get stands past the
-/// cancel, or the token counts no fan while the get stands).
+/// cancel, or the token counts no link while the get stands).
 #[test]
 fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
     each_seed(|seed| {
@@ -794,7 +793,7 @@ fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
         assert_eq!(
             token.active(),
             1,
-            "the get's fan is registered while it stands"
+            "the get's link is registered while it stands"
         );
         assert!(!ended(&leg), "CONTROL: open before the cancel");
         token.cancel();
@@ -805,12 +804,12 @@ fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
     });
 }
 
-/// A get under a token that its answer ended takes its fan off the token as its row is retired,
+/// A get under a token that its answer ended takes its link off the token as its row is retired,
 /// before the row leaves its slot: the token counts it until the row is let go of, and a later
 /// get under the same token, whose row may take the same slot, is the one its cancel ends. Turned
-/// red by a retirement that leaves the fan listed where the row lay (the later cancel walks a
+/// red by a retirement that leaves the link listed where the row lay (the later cancel walks a
 /// list through the slot the later get's row took and never ends, or reaches what is no longer
-/// a fan).
+/// a link).
 #[test]
 fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone() {
     each_seed(|seed| {
@@ -827,19 +826,62 @@ fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone
         assert_eq!(
             token.active(),
             0,
-            "the fan went with the answered get's row"
+            "the link went with the answered get's row"
         );
         let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), under(&token));
         assert_eq!(issued, Ok(1));
         assert_eq!(
             token.active(),
             1,
-            "CONTROL: the later get's fan is registered"
+            "CONTROL: the later get's link is registered"
         );
         token.cancel();
         assert!(ended(&later), "the cancel ended the later get");
         assert!(later.lock().unwrap().replies.is_empty());
         assert_eq!(token.active(), 0);
+    });
+}
+
+/// A cancel told again for a get its token cancelled already, as a cancel that took the get's link
+/// off its token as the row was retired tells it, ends nothing: not the get, twice, and not a later
+/// get that took the same row, whose generation tells the two apart; the later get's own row word
+/// ends it. The CONTROL is the later get's request id, the first's row at its next generation.
+/// Turned red by an engine cancel that ends a row by its slot alone (the later get ends at the
+/// stale cancel), or that ends a retired get again.
+#[test]
+fn a_cancel_told_again_ends_no_later_get_of_the_same_row() {
+    use wz_capi_port::cancellation::{FanCanceller, FanKey};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), under(&token));
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let first_rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the first get's query");
+        token.cancel();
+        token.cancel();
+        assert!(ended(&first), "the first cancel ended the get");
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let later_rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the later get's query");
+        assert_eq!(
+            (later_rid & 0xffff, later_rid >> 16),
+            (first_rid & 0xffff, (first_rid >> 16) + 1),
+            "CONTROL: the later get took the first's row at its next generation"
+        );
+        let canceller: &dyn FanCanceller = &*engine;
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        canceller.cancel_fan(FanKey::of_row(u64::from(first_rid)));
+        assert!(!ended(&later), "the later get of the same row stands");
+        canceller.cancel_fan(FanKey::of_row(u64::from(later_rid)));
+        assert!(ended(&later), "its own row word ends it");
+        assert!(later.lock().unwrap().replies.is_empty());
     });
 }
 
@@ -985,11 +1027,12 @@ fn a_get_ends_with_its_link_where_the_session_dials_again() {
     });
 }
 
-/// A get cancelled before its deadline bounds a read's wait no longer, with no step between: the
-/// index of the gets' deadlines reads the table its earliest key names when a read asks, so the
-/// end it was not told of is read then. The CONTROL is the wait while the sooner get is open,
-/// which its deadline bounds. Turned red by a wait read off a bound that an end does not raise
-/// (the read wakes at a deadline no get holds), or by a root answered without its table read.
+/// A get cancelled before its deadline bounds a read's wait no longer once that deadline passes:
+/// the gets' due time is a lower bound an end leaves where it was, so the read may wake once at the
+/// deadline no get holds, and the sweep that wake runs finds no get expired and settles the due
+/// time on the later get. The CONTROL is the wait while the sooner get is open, which its deadline
+/// bounds. Turned red by a sweep whose miss settles nothing (the wait stays at the passed
+/// deadline), or by an end that drops the due time below the later get's (the read waits past it).
 #[test]
 fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
     each_seed(|seed| {
@@ -1011,11 +1054,22 @@ fn a_get_cancelled_before_its_deadline_bounds_the_wait_no_longer() {
         );
         token.cancel();
         assert!(ended(&leg), "cancel returns once the leg is over");
+        let early = engine
+            .get_wait_ms()
+            .expect("the later get still bounds a read's wait");
+        assert!(
+            early <= 4_001,
+            "the wait left is past the later get's deadline: {early} ms"
+        );
+        sim.advance_ms(200);
+        for _ in 0..8 {
+            let _ = SessionDrive::read(&*engine, false);
+        }
         let left = engine
             .get_wait_ms()
             .expect("the later get still bounds a read's wait");
         assert!(
-            left > 1_000 && left <= 4_001,
+            left > 1_000 && left <= 3_801,
             "the cancelled get's deadline still bounds the wait: {left} ms"
         );
         assert!(!ended(&later_leg), "the later get is open");
@@ -1047,7 +1101,7 @@ fn take_the_gets_rows(sim: &Sim, router: &StandIn, engine: &EngineHold<SimEngine
 }
 
 /// A get asked under a token lying in its owner's place, as a querier's is, is asked with no
-/// allocation: its fan, the token's registration, lies in the get's row, and the engine tags the
+/// allocation: its link, the token's registration, lies in the get's row, and the engine tags the
 /// leg with the row's key, keeping no undo of it. Where the tables take their memory on use, the get keeps
 /// the key its replies must match as an allocation of its own, counted against the session's key
 /// budget as a block of the key arena is elsewhere (`HeapKey`), and that one allocation is all it
@@ -1076,7 +1130,7 @@ fn a_cancellable_get_allocates_nothing_and_its_fan_ends_it() {
                     wire: &WireKey::literal(),
                     of: wz_capi_port::GetOf::Query(&opts),
                 },
-                // SAFETY: the token outlives the get, whose fan its cancel waits for below.
+                // SAFETY: the token outlives the get, whose link its cancel waits for below.
                 Some(unsafe { TokenRef::placed(&token) }),
                 // SAFETY: the counter outlives the get: the test reads its end below.
                 unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
@@ -1383,11 +1437,11 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
     });
 }
 
-/// A get under a token, whose asker's own leg ends after its legs are issued, and whose one leg
-/// its link refused, is refused and told so in the hold that ends that leg: its callback is told it
-/// was refused and handed nothing. The CONTROL is the first get, issued and open. Turned red by
-/// the asker's end after the issue not refusing a get the call answers an error for
-/// (`CoopEngine::get_on`, `refuses`): the hand-out after it tells the get answered.
+/// A get under a token, whose one leg its link refused, is refused and told so in the hold that
+/// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
+/// The CONTROL is the first get, issued and open. Turned red by a refusal not marked in the hold
+/// whose forget ended the get (`refuse_get_in` in `CoopEngine::ask_legs`): the hand-out after it
+/// tells the get answered.
 #[test]
 fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
     each_seed(|seed| {

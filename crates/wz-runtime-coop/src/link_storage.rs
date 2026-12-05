@@ -22,7 +22,7 @@ use wz_session_core::reliability::Reliability;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::CountKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::LinkOpenError;
+use wz_session_core::transport_refusal::LinkOpenError;
 
 /// The buffers a session's links take from the memory the session reserved when it opened: a pool
 /// of receive buffers the links share, and outbound storage, either a buffer for every link the
@@ -981,7 +981,7 @@ pub(crate) mod tests {
         });
         assert!(matches!(
             refused,
-            Err(crate::session_drive::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ));
         let (mut rx, tx) =
             heap_link_buffers::<Cell<bool>>(None, 48, TxAsk::default()).expect("allocated");
@@ -1012,7 +1012,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 lent.buffers(48, 0, 0),
-                Err(crate::session_drive::LinkOpenError::Exhausted)
+                Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
             ),
             "none past the tables, and none allocated"
         );
@@ -1036,7 +1036,7 @@ pub(crate) mod tests {
             crate::table_tests::refused(|| {
                 <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&heap, 48, 0, 0)
             }),
-            Err(crate::session_drive::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ));
 
         // Sized by a session, a link holds its batch and its slots, not the stack's ask.
@@ -1049,7 +1049,7 @@ pub(crate) mod tests {
             crate::table_tests::refused(|| {
                 <HeapBuffers as BufferSource<Cell<bool>>>::buffers(&sized, 48, 4, 64)
             }),
-            Err(crate::session_drive::LinkOpenError::Exhausted)
+            Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
         ));
     }
 
@@ -1065,7 +1065,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 unlent.buffers(48, 0, 0),
-                Err(crate::session_drive::LinkOpenError::Exhausted)
+                Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
             ),
             "lent no tables, a link is refused"
         );
@@ -1076,7 +1076,7 @@ pub(crate) mod tests {
         assert!(
             matches!(
                 lent.buffers(48, 0, 0),
-                Err(crate::session_drive::LinkOpenError::Exhausted)
+                Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted)
             ),
             "none past the tables, and none allocated"
         );

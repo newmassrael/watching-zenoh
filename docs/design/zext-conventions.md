@@ -25,7 +25,7 @@ extra `-I` (H2).
 |---|---|
 | `zext/api.h` | `ZEXT_API` and `ZEXT_CALL`, the marks of every door (H7); `zext.h` includes it first |
 | `zext/errors.h` | every result code a door answers, by name (E1, E3); unconditional |
-| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1) |
+| `zext/version.h` | `ZEXT_ABI_REVISION`, `zext_version_info`, `ZEXT_CAP_*` and `zext_capability_present` (V1, V2, V4, D1); the numbers in the `zext/revision.h` it includes, generated from the register `docs/abi/capi-pico/register.toml` |
 | `zext/handles.h` | the generic `zext_loan` / `zext_loan_mut` / `zext_move` / `zext_drop`, the closure types, and `zext_time_base`'s types (L3, C1, C2) |
 | `zext/config.h` | config policy, profile and document doors |
 | `zext/session.h` | the drive and the step of a session, open and close with declarations |
@@ -62,14 +62,15 @@ costs. Within one ABI major a release has shipped the surface only grows:
 each addition moves the revision (V1). A break, anything
 `capi_abi_baseline_gate.py --write` calls one, is allowed at any time and
 moves the revision with a reason recorded in each baseline's changes; within a
-shipped major (`WZ_CAPI_PICO_RELEASED_MAJORS` in `revision.rs`, the one
-record, which the package's `--release` holds) it moves the ABI major in the
-same commit too. Before a major ships no program can be built against it, so
-its breaks move the revision alone. The major is
-one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
-`crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
-(V5), the gate reads it with the package script's reader, `zext_version_info`
-answers it (V4), and `zext/version.h` states it as `ZEXT_ABI_MAJOR`. Each
+shipped major (the released majors of the register
+`docs/abi/capi-pico/register.toml`, the one record, which the package's
+`--release` holds) its landing moves the ABI major too. Before a major ships
+no program can be built against it, so its breaks move the revision alone. The
+major is one number of the register, generated as `WZ_CAPI_PICO_ABI_MAJOR`
+beside the revision in `crates/wz-capi-pico/src/revision_generated.rs`: the
+package names the DLL with it (V5), the gate reads it with the package script's
+reader, `zext_version_info` answers it (V4), and `zext/version.h` states it as
+`ZEXT_ABI_MAJOR` through the generated `zext/revision.h` it includes. Each
 baseline records the major it belongs to, and the major never moves back.
 The gate's form of the rule is `docs/design/capi-abi-baseline.md` section 10.
 
@@ -97,6 +98,17 @@ note says "since revision N". It does not restart when the ABI major moves
 (R0): "since revision N" then names one surface under every major, and a
 program's `#if ZEXT_ABI_REVISION >= N` keeps its meaning when the program is
 rebuilt against a later major.
+
+**Where the number comes from.** No change writes the revision. A change
+declares itself in a pending record (`docs/abi/pending/<name>.toml`: an
+addition, or a break with its reason), and its "since revision N" notes are
+written `@abi-revision`. The landing queue numbers the records of one landing
+as one revision, the register's last + 1, in the register
+`docs/abi/capi-pico/register.toml`, replaces each `@abi-revision` with it and
+generates `zext/revision.h` and `revision_generated.rs` from the register
+(`docs/design/abi-revision-at-landing.md`). The order of landings is the
+order of the revisions, which only the queue knows, so two changes made at once
+never take one number.
 
 **Rationale.** A single total order answers "does this library have what my
 header declares" with one comparison. A pair such as (minor, patch) needs a
@@ -183,8 +195,8 @@ layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
 numbers.
 
 **As built.** `zext/version.h` states `ZEXT_ABI_MAJOR`, `ZEXT_ABI_REVISION`
-(held equal to `crates/wz-capi-pico/src/revision.rs` by a unit test of the
-ABI crate), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
+(through `zext/revision.h`, generated from the register with the crate's
+`revision_generated.rs`, so the two cannot disagree), the layout bits `ZEXT_LAYOUT_*` in the stamp's order with the
 pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
 compiled with), and the check written out in `zext_version_info`'s note. The
 build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
@@ -250,6 +262,14 @@ answers at run time. It is behind the capability `capability-query`: off in
 the MCU presets, on in the host profiles. Every door `zext_X` has a pointer
 typedef `zext_pfn_X_t`, so a program that loads the library dynamically can
 type what it looks up. Within a major the export set never shrinks.
+
+**Where the ids come from.** No change writes an id. A change that adds a
+capability names it in its pending record's `adds` (and one it retires in
+`retires`), and the landing gives it the largest id ever given + 1 in the
+register `docs/abi/capi-pico/register.toml`; a retired id stays taken and is
+never given again. `ZEXT_CAP_*` in `zext/revision.h` and the table of the
+crate's `capabilities_generated.rs` are generated from the register
+(`docs/design/abi-revision-at-landing.md`).
 
 **Rationale.** A host program shipped once runs against libraries built with
 different features. It needs to ask, not crash on a missing symbol. An MCU

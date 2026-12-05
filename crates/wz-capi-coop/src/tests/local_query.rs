@@ -970,21 +970,28 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
 
 /// A token cancelled while its get is issued (here by the session's own queryable, as the get's
 /// query is handed to it inside the call, with no wait, as a cancel from inside a call of the get
-/// must) is ended by the issue itself: the engine is attached to the get's fan only once the issue
-/// is over, and finding it cancelled then, it ends the get, so the get's callback is let go of
-/// before the call returns and the router's Final is not waited for.
-/// Turned red by an issue that does not end what a cancel it was not attached for tagged
-/// (`CoopEngine::attach_after_issue`), which leaves the get to its deadline.
+/// must) ends the get at once, through the engine its link names from the get's first hold: the
+/// get's callback is let go of before the call returns, the router's Final is not waited for, and
+/// the reply the queryable makes after its cancel reaches nothing.
+/// Turned red by a cancel that ends nothing while the get is being issued (`CoopEngine::cancel_get`
+/// not reached through the link in the get's row), which leaves the get to its deadline, or by a
+/// get that takes a reply after its cancel.
 #[test]
-fn a_token_cancelled_inside_its_issue_is_ended_by_the_issue() {
+fn a_token_cancelled_inside_its_issue_is_ended_at_once() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let token: Strong<CancellationToken> = CancellationToken::new().expect("a token place is free");
     let cancels = token.clone();
-    let _ = declare(&engine, "demo/lq/**", Locality::Any, move |_, _, _| {
-        cancels.cancel_without_waiting()
-    });
+    let _ = declare(
+        &engine,
+        "demo/lq/**",
+        Locality::Any,
+        move |engine, query, row| {
+            cancels.cancel_without_waiting();
+            let _ = reply_own(engine, query, row, b"after");
+        },
+    );
 
     let (issued, leg) = ask(
         &engine,
@@ -1001,8 +1008,14 @@ fn a_token_cancelled_inside_its_issue_is_ended_by_the_issue() {
         token.is_cancelled(),
         "CONTROL: the queryable cancelled the token"
     );
+    let leg = leg.lock().unwrap();
     assert!(
-        leg.lock().unwrap().ended,
-        "the issue ended the get it found cancelled, the peer's Final not waited for"
+        leg.ended,
+        "the cancel ended the get, the peer's Final not waited for"
+    );
+    assert!(
+        leg.replies.is_empty(),
+        "nothing after the cancel: {:?}",
+        leg.replies
     );
 }
