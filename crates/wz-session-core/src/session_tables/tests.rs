@@ -10195,3 +10195,56 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
     tables.count_stale_answer();
     assert_eq!(tables.stale_answers(), 1, "a dropped answer is counted");
 }
+
+/// The tables' one-call reads (`keyexpr`, `subscriber`, `write_filter`, `matching_listener`)
+/// find, in place, the row a read through each table's lend finds, and nothing once it is
+/// undeclared. Turned red by a read that takes another table's lend, or finds a row gone.
+#[test]
+fn the_tables_one_call_reads_find_what_their_lends_find() {
+    let mut tables = latched_tables();
+    let key = tables.declare_keyexpr("one/key").unwrap();
+    let sub = tables
+        .declare_subscriber("one/sub", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "one/filter", false)
+        .unwrap();
+    let listener = tables
+        .declare_matching_listener(filter.handle, latched(2))
+        .unwrap();
+    assert!(core::ptr::eq(
+        tables.keyexpr(key.handle).unwrap(),
+        tables.keyexprs().get(key.handle).unwrap()
+    ));
+    assert!(core::ptr::eq(
+        tables.subscriber(sub.handle).unwrap(),
+        tables.subscribers().get(sub.handle).unwrap()
+    ));
+    assert!(core::ptr::eq(
+        tables.write_filter(filter.handle).unwrap(),
+        tables.write_filters().get(filter.handle).unwrap()
+    ));
+    assert!(core::ptr::eq(
+        tables.matching_listener(listener).unwrap(),
+        tables.matching_listeners().get(listener).unwrap()
+    ));
+    assert_eq!(
+        tables.subscriber(sub.handle).unwrap().key().as_str(),
+        "one/sub"
+    );
+    assert_eq!(
+        tables.matching_listener(listener).unwrap().filter(),
+        filter.handle
+    );
+
+    assert!(tables.undeclare_matching_listener(listener).is_some());
+    assert!(tables
+        .undeclare_write_filter(filter.handle, |_, _| {})
+        .is_some());
+    assert!(tables.undeclare_subscriber(sub.handle).is_some());
+    assert_eq!(tables.undeclare_keyexpr(key.handle), Some(key.id));
+    assert!(tables.matching_listener(listener).is_none());
+    assert!(tables.write_filter(filter.handle).is_none());
+    assert!(tables.subscriber(sub.handle).is_none());
+    assert!(tables.keyexpr(key.handle).is_none());
+}

@@ -1350,7 +1350,7 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     let bits = declared.row;
     let (kind, id, key, complete, origin) = match declared.table {
         DeclaredTable::Keyexprs => {
-            let row = tables.keyexprs().get(Handle::from_bits(bits)?)?;
+            let row = tables.keyexpr(Handle::from_bits(bits)?)?;
             return Some(Delta::Keyexpr(row.id(), row.key()));
         }
         // One table holds every kind of entity, whichever of their names the word gives: the row's
@@ -1360,7 +1360,7 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         | DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
         | DeclaredTable::Queryables => {
-            let row = tables.subscribers().get(Handle::from_bits(bits)?)?;
+            let row = tables.subscriber(Handle::from_bits(bits)?)?;
             let kind = match row.callback().kind() {
                 ListenerKind::Samples => DeclaredKind::Subscriber,
                 #[cfg(feature = "liveliness")]
@@ -1388,7 +1388,7 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         // A write filter is told as the Interest it holds, with its ask of the groups where its
         // declaration asks them; one that holds and asks neither has nothing to send.
         DeclaredTable::Interests => {
-            let row = tables.write_filters().get(Handle::from_bits(bits)?)?;
+            let row = tables.write_filter(Handle::from_bits(bits)?)?;
             let links = row.interest();
             #[cfg(feature = "group")]
             return (links.is_some() || ask.is_some())

@@ -8331,8 +8331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
         let prefix = prefix?;
         let row = tables(&self.session.app)
-            .keyexprs()
-            .get(prefix)
+            .keyexpr(prefix)
             .filter(|row| row.holds() <= 1)?;
         Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
     }
@@ -11423,8 +11422,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
         let core = self.core.lock();
-        let Some(row) = row_of(filter)
-            .and_then(|handle| tables(&core.0.session.app).write_filters().get(handle))
+        let Some(row) =
+            row_of(filter).and_then(|handle| tables(&core.0.session.app).write_filter(handle))
         else {
             return (false, false, None);
         };
@@ -12974,7 +12973,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keyexpr: &'p str = unsafe { &*core::ptr::from_ref::<str>(row.key()) };
         let declared = row
             .own()
-            .and_then(|own| Some((own, tables(&core.session.app).keyexprs().get(own)?.id())));
+            .and_then(|own| Some((own, tables(&core.session.app).keyexpr(own)?.id())));
         let wire = match declared {
             Some((own, id)) => WireKey::aliased_tail(id, 0).at_row(Some(own)),
             None => WireKey::literal(),
@@ -13010,7 +13009,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .filter_rows
             .set(core.engine.filter_rows.get() + 1);
-        tables(&core.session.app).write_filters().get(handle)
+        tables(&core.session.app).write_filter(handle)
     }
 
     /// What a leg of `put` answers when the put was dropped before anything of the session was
@@ -16268,7 +16267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         published: Published<'_>,
         id: FilterId,
     ) -> Option<wz_capi_port::FilterLinks> {
-        let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
+        let row = tables(&core.session.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
         let declared = FilterMatch::counting(plane, keyexpr);
         let reach = Reach::new(
@@ -16704,7 +16703,7 @@ fn lent_key<Abi: EngineCallbacks>(tables: &CoopTables<Abi>, key: RowKey) -> KeyV
     // may name the key on any link, is lent the text alone.
     match key
         .held
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| link_sets::states_no_set(row.links()))
     {
         // SAFETY: the session's rows lie in its region, in the span lent at its open, or in the
@@ -16753,7 +16752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.holds.fetch_add(1, Ordering::Relaxed);
             Ok(())
-        } else if tables.keyexprs().get(row).is_some() {
+        } else if tables.keyexpr(row).is_some() {
             Err(HoldRefused::Full)
         } else {
             Err(HoldRefused::Gone)
@@ -17325,8 +17324,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.key_loan())
     }
 
@@ -17340,8 +17338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.facts())
     }
 
@@ -17352,8 +17349,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .and_then(|row| row.schema())
             .map(wz_capi_port::BytesView::of)
     }
@@ -17434,8 +17430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // a key it refuses is not declared, as no face would take it.
                 let gate = core.engine.outbound_gate();
                 let refused = tables(&core.session.app)
-                    .keyexprs()
-                    .get(declared.handle)
+                    .keyexpr(declared.handle)
                     .is_some_and(|row| gate.judge(row.key()).is_err());
                 if refused {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
@@ -17657,9 +17652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "set-reads")]
     fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
         let core = self.live()?;
-        let row = tables(&core.0.session.app)
-            .write_filters()
-            .get(row_of(id)?)?;
+        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
         Some(row.links().restriction())
     }
 
@@ -17913,8 +17906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or(Declined::NotBuilt)?;
         let guard = self.live().ok_or(Declined::Closed)?;
         let subscriber = tables(&guard.0.session.app)
-            .subscribers()
-            .get(handle)
+            .subscriber(handle)
             .and_then(|entity| entity.callback().samples())
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
@@ -17944,8 +17936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             tables(&core.0.session.app)
-                .subscribers()
-                .get(handle)
+                .subscriber(handle)
                 .and_then(|entity| entity.callback().samples())
                 .and_then(RowCallback::begin)
                 .map(SubscriberCall::new)
