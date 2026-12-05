@@ -8119,7 +8119,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The link of face `id` while it is up, which a send to that face's peer goes over.
+    // Out of line: a get's walk of the faces looks for the link before its leg is held and again
+    // after, each look a copy of the walk inlined.
     #[cfg(feature = "query")]
+    #[inline(never)]
     fn up_wire(&self, id: FaceId) -> Option<&FaceLink<C, L, Abi>> {
         self.session
             .faces
