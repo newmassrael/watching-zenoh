@@ -257,19 +257,21 @@ pub(crate) fn next_interest_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Watch whether anything of `plane` matches `key` as the session of `node`, and tell `sink` now
-/// and each time that changes. The id answered ends the watch.
+/// Watch whether anything of `plane` matches `key` as the session of `node`, counting the
+/// declarations `locality` admits, and tell `sink` now and each time that changes. The id
+/// answered ends the watch.
 #[cfg(feature = "router-node")]
 fn watch_on_node(
     node: &wz_capi_core::drive::RouterState,
     plane: wz_runtime_tokio::router_forward::MatchPlane,
     key: &str,
+    locality: wz_session_core::locality::Locality,
     sink: Arc<dyn Fn(bool) + Send + Sync>,
 ) -> u64 {
     node.watch_matching(
         plane,
         key,
-        wz_session_core::locality::Locality::Any,
+        locality,
         Box::new(move |matching| sink(matching)),
     )
 }
@@ -374,6 +376,7 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
                     node.node(),
                     wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                     node.key(),
+                    node.destination(),
                     sink,
                 );
                 node.attach_matching(MatchingHold::node(Arc::clone(node.node()), id));
@@ -463,16 +466,18 @@ pub(crate) fn registry_sink(sink: Arc<dyn Fn(bool) + Send + Sync>) -> wz_capi_po
 }
 
 /// The matching listener of a publisher of the registry, declared through the session's engine:
-/// told whether a subscriber a peer declared matches the publisher's key.
+/// told whether a subscriber matches the publisher's key where the publisher sends, as zenoh's
+/// listener counts by its publisher's destination (`zenoh/src/api/session.rs` @
+/// `fn declare_matches_listener_inner`).
 fn publisher_matching_listener(
     state: &crate::publisher::PublisherState,
     sink: Arc<dyn Fn(bool) + Send + Sync>,
 ) -> Result<MatchId, wz_capi_port::Refusal> {
-    state.engine.declare_matching_listener(
+    state.engine.declare_matching_listener_in(
         wz_capi_port::FilterPlane::Subscribers,
         &state.keyexpr.keyexpr,
         registry_sink(sink),
-        false,
+        state.destination(),
     )
 }
 
@@ -534,6 +539,7 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
                     node.node(),
                     wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                     node.key(),
+                    node.destination(),
                     matching_sink(closure),
                 ),
             },
@@ -604,6 +610,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
                     &node,
                     wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                     &keyexpr,
+                    wz_session_core::locality::Locality::Any,
                     matching_sink(closure),
                 );
                 MatchTarget::Node { node, id }
@@ -723,6 +730,7 @@ pub unsafe extern "C" fn z_querier_declare_matching_listener(
                     node.node(),
                     node.plane(),
                     node.key(),
+                    node.destination(),
                     matching_sink(closure),
                 ),
             },
@@ -774,7 +782,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
             crate::publisher::PublisherHandle::Node(node) => node.node().matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 node.key(),
-                wz_session_core::locality::Locality::Any,
+                node.destination(),
             ),
         };
         // SAFETY: as above.
@@ -812,11 +820,10 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
                 .matching_status(state.plane(), state.keyexpr.literal(), state.destination())
                 .unwrap_or(false),
             #[cfg(feature = "router-node")]
-            crate::querier::QuerierHandle::Node(node) => node.node().matching_status(
-                node.plane(),
-                node.key(),
-                wz_session_core::locality::Locality::Any,
-            ),
+            crate::querier::QuerierHandle::Node(node) => {
+                node.node()
+                    .matching_status(node.plane(), node.key(), node.destination())
+            }
         };
         // SAFETY: as above.
         unsafe { (*matching_status).matching = matching };

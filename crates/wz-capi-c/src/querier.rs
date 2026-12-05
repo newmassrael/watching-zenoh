@@ -260,16 +260,17 @@ impl QuerierState {
     }
 
     /// A matching listener of the querier, declared through the session's engine: told whether a
-    /// queryable a peer declared matches the querier's key.
+    /// queryable matches the querier's key where the querier asks, as zenoh's listener counts by
+    /// its querier's destination.
     pub(crate) fn declare_matching_listener(
         &self,
         sink: Arc<dyn Fn(bool) + Send + Sync>,
     ) -> Result<wz_capi_port::MatchId, wz_capi_port::Refusal> {
-        self.engine.declare_matching_listener(
+        self.engine.declare_matching_listener_in(
             self.plane(),
             self.keyexpr.literal(),
             crate::matching::registry_sink(sink),
-            false,
+            self.destination(),
         )
     }
 
@@ -321,6 +322,11 @@ impl NodeQuerier {
     /// The key the querier asks on.
     pub(crate) fn key(&self) -> &str {
         self.keyexpr.literal()
+    }
+
+    /// Where the querier's gets go: its peers, its own session, or both.
+    pub(crate) fn destination(&self) -> wz_session_core::locality::Locality {
+        self.base.allowed_destination
     }
 
     /// What the querier's matching counts: the queryables, only the complete ones when its
@@ -888,7 +894,7 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
                 let id = node.node().watch_matching(
                     node.plane(),
                     node.key(),
-                    wz_session_core::locality::Locality::Any,
+                    node.destination(),
                     Box::new(move |matching| sink(matching)),
                 );
                 node.attach_matching(MatchingHold::node(Arc::clone(node.node()), id));

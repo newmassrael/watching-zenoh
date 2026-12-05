@@ -651,6 +651,11 @@ impl NodePublisher {
         &self.keyexpr.keyexpr
     }
 
+    /// Where the publisher's puts go: its peers, its own session, or both.
+    pub(crate) fn destination(&self) -> Locality {
+        self.base.allowed_destination
+    }
+
     /// Record a background matching listener, retiring any previous one.
     pub(crate) fn attach_matching(&self, hold: crate::matching::MatchingHold) {
         let previous = match self.matching.lock() {
@@ -1828,6 +1833,114 @@ mod engine_tests {
                 );
             }
             engine.undeclare_entity(row);
+            close(session);
+        }
+    }
+
+    /// A publisher's matching listener counts the subscribers where the publisher sends, as its
+    /// status does: the session's own subscriber turns the listener of a publisher to both or to
+    /// the session alone true while it stands and false once it goes, and the listener of a
+    /// publisher to the peers alone never hears a match.
+    #[test]
+    fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
+        use std::sync::Mutex;
+
+        use crate::matching::{
+            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+            z_owned_closure_matching_status_t, z_publisher_declare_background_matching_listener,
+        };
+        use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::sink::SampleRef;
+
+        unsafe extern "C" fn record(status: *const z_matching_status_t, context: *mut c_void) {
+            // SAFETY: the context is the test's log, which outlives the listener.
+            let log = unsafe { &*(context as *const Mutex<Vec<bool>>) };
+            // SAFETY: the status is valid for the call.
+            log.lock()
+                .expect("test mutex")
+                .push(unsafe { (*status).matching });
+        }
+
+        // SAFETY: a session, publishers, their listeners and a subscription this test declares,
+        // loaned for each call; each listener goes with its publisher, before its log does.
+        unsafe {
+            let session = open();
+            let engine = session_handle(z_session_loan(&session))
+                .expect("an open session")
+                .engine();
+            for (destination, heard) in [
+                (ZC_LOCALITY_ANY, true),
+                (ZC_LOCALITY_SESSION_LOCAL, true),
+                (ZC_LOCALITY_REMOTE, false),
+            ] {
+                let log = Mutex::new(Vec::<bool>::new());
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+                z_closure_matching_status(
+                    &mut closure,
+                    Some(record),
+                    None,
+                    (&log as *const Mutex<Vec<bool>>)
+                        .cast_mut()
+                        .cast::<c_void>(),
+                );
+                assert_eq!(
+                    z_publisher_declare_background_matching_listener(
+                        z_publisher_loan(&publisher),
+                        (&mut closure as *mut z_owned_closure_matching_status_t)
+                            .cast::<z_moved_closure_matching_status_t>(),
+                    ),
+                    Z_OK
+                );
+                let row = engine
+                    .declare_entity_on_link_set(
+                        KEY,
+                        WireKey::literal(),
+                        LinkRestriction::Any,
+                        None,
+                        EntityOrder::Subscriber {
+                            allowed_origin: Locality::Any,
+                            sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        },
+                    )
+                    .expect("an open session with ids left declares")
+                    .id;
+                let told = |matching: bool| {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                    while std::time::Instant::now() < deadline {
+                        if log.lock().expect("test mutex").last() == Some(&matching) {
+                            return true;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    false
+                };
+                assert_eq!(
+                    told(true),
+                    heard,
+                    "destination {destination}: the subscriber came"
+                );
+                engine.undeclare_entity(row);
+                if heard {
+                    assert!(
+                        told(false),
+                        "destination {destination}: the subscriber went"
+                    );
+                }
+                assert_eq!(
+                    log.lock().expect("test mutex").contains(&true),
+                    heard,
+                    "destination {destination}"
+                );
+                assert_eq!(
+                    z_undeclare_publisher(
+                        (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
             close(session);
         }
     }
