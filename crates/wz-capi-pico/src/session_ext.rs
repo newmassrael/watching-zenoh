@@ -25,8 +25,6 @@
 
 #[cfg(feature = "admin-space")]
 use crate::prelude::String;
-#[cfg(feature = "connectivity")]
-use wz_capi_port::SessionEngine;
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
 use wz_node_time::node_clock::NodeHlcRef;
 #[cfg(all(
@@ -212,7 +210,7 @@ impl PicoSessionExt {
         )))]
         let _ = limits;
         #[cfg(feature = "connectivity")]
-        let watch_id = SessionEngine::watch_face_rows(
+        let watch_id = wz_capi_port::SessionApi::watch_face_rows(
             crate::session::EngineHold::as_ref(engine),
             hub_watch(Connectivity::keep_in(engine, &limits)?),
         );
@@ -405,7 +403,7 @@ pub(crate) const fn held_hub(
 
 /// The watch of the session's faces its connectivity hub is told through: the hub, borrowed with
 /// nothing counted, since the engine that keeps it lets no copy of its sinks outlive it
-/// (`SessionEngine::keep_abi_value`).
+/// (`wz_capi_port::SessionApi::keep_abi_value`).
 #[cfg(feature = "connectivity")]
 fn hub_watch(hub: &Connectivity) -> FaceRowSink {
     // SAFETY: the hub is reached from any thread through its own locks, and stands while the
@@ -447,7 +445,10 @@ impl Drop for PicoSessionExt {
     fn drop(&mut self) {
         let (engine, id) = &self.watch;
         if let Ok(id) = id {
-            SessionEngine::unwatch_faces(crate::session::EngineHold::as_ref(engine), *id);
+            wz_capi_port::SessionApi::unwatch_faces(
+                crate::session::EngineHold::as_ref(engine),
+                *id,
+            );
         }
         self.close_listeners();
     }

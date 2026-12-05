@@ -51,26 +51,10 @@ mod posix_host {
     }
 
     /// The links `S` with links over the host's ttys beside them, which `serial/` locators are
-    /// dialled and listened on with.
+    /// dialled and listened on with, the line each holds, and the composer, set as zenoh-pico's
+    /// POSIX tty sets a line: the engine's, as every ABI composes them.
     #[cfg(feature = "transport-link-serial")]
-    pub(crate) type WithSerial<S> =
-        wz_runtime_posix::serial::PosixSerialLinks<S, wz_capi_coop::LinkCount>;
-
-    /// The line a `serial/` link of [`WithSerial`] holds, in the place of the links it wraps.
-    #[cfg(feature = "transport-link-serial")]
-    pub(crate) type SerialStream =
-        wz_runtime_posix::serial::PosixSerialStream<wz_capi_coop::LinkCount>;
-
-    /// `links`, and links over the host's ttys beside them, set as zenoh-pico's POSIX tty sets a
-    /// line.
-    #[cfg(feature = "transport-link-serial")]
-    pub(crate) fn with_serial<S>(links: S) -> WithSerial<S> {
-        wz_runtime_posix::serial::PosixSerialLinks::<()>::new(
-            (),
-            wz_runtime_posix::serial::PosixSerialOpen,
-        )
-        .counted_by::<wz_capi_coop::LinkCount, S>(links)
-    }
+    pub(crate) use wz_capi_coop::host_serial::{with_serial, SerialStream, WithSerial};
 
     /// The links `S` with WebSocket links over the host's TCP beside them, which `ws/` locators
     /// are dialled and listened on with.

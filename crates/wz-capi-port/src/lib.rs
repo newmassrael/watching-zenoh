@@ -21,8 +21,8 @@
 //! a declaration is a [`Refusal`], which no id stands for. The multicast groups
 //! an ABI asks a session to join, and what it tells them, are [`group`]'s, read by either engine.
 //!
-//! The operations an engine implements are [`SessionEngine`]: what a zenoh-pico client asks of a
-//! session, which an ABI reaches through `Arc<dyn SessionEngine>` and nothing else; and
+//! The operations an engine implements are [`SessionApi`]: what a zenoh-pico client asks of a
+//! session, which an ABI reaches through `Arc<dyn SessionApi>` and nothing else; and
 //! [`SessionDrive`], the session as a C handle holds it (its close, and how it is driven).
 //!
 //! A queryable's callback is handed the row of the query it answers ([`QueryRow`]), so a query a
@@ -121,7 +121,7 @@ pub use drive::{
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionEngine, Tickers, TokenState,
+    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use link_facts::{LinkFacts, LinkRole};
@@ -142,8 +142,8 @@ pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 
 /// The entity id a subscription is declared under on the wire, of upstream's width (`EntityId`,
 /// `u32`): an engine that has handed out every one refuses the declaration
-/// ([`SessionEngine::next_entity_id`]). What an ABI's object of the subscription keeps is its row
-/// ([`EntityRow`]), the id being read off it ([`SessionEngine::entity_id_of`]).
+/// ([`crate::SessionApi::next_entity_id`]). What an ABI's object of the subscription keeps is its row
+/// ([`EntityRow`]), the id being read off it ([`crate::SessionApi::entity_id_of`]).
 pub type SubId = wz_session_core::wire_id::EntityId;
 
 /// A C-level matching-listener id, keying what an engine holds for one C declaration. Every value
@@ -597,7 +597,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
 /// behind a pointer names.
-pub type PortEngine = dyn SessionEngine<Callbacks = PortCallbacks>;
+pub type PortEngine = dyn SessionApi<Callbacks = PortCallbacks>;
 
 /// The entity id a liveliness token is declared under on the wire, of the width [`SubId`] has for
 /// the same reason; what an ABI's object of the token keeps is its row ([`EntityRow`]).
@@ -684,7 +684,7 @@ impl Tick {
     }
 
     /// A job of `owner`'s: `call` with `owner` each time it is due, and nothing as it is let go
-    /// of. An engine that holds a column at `owner` ([`crate::SessionEngine::attach_column`])
+    /// of. An engine that holds a column at `owner` ([`crate::SessionApi::attach_column`])
     /// holds the column's place for the job until it lets the job go.
     ///
     /// # Safety
@@ -1383,7 +1383,7 @@ impl core::fmt::Display for LinksNotHonoured {
 impl core::error::Error for LinksNotHonoured {}
 
 /// What a `zp_batch_*` call asks of every batch window of a session
-/// ([`SessionEngine::batch_all`]).
+/// ([`crate::SessionApi::batch_all`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatchStep {
     /// Open a window (zenoh-pico `zp_batch_start`).
@@ -1394,13 +1394,13 @@ pub enum BatchStep {
     Stop,
 }
 
-/// What a write of a declared entity brings of its own ([`SessionEngine::publish_filtered`]).
+/// What a write of a declared entity brings of its own ([`crate::SessionApi::publish_filtered`]).
 #[derive(Clone, Copy)]
 pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
     /// Nothing of its own: the write goes the plain way its filter's row keeps
-    /// ([`SessionEngine::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
+    /// ([`crate::SessionApi::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
     Bare(BareWrite),
 }
 
@@ -1617,7 +1617,7 @@ pub struct KeyHold {
 
 impl KeyHold {
     /// The hold on `mapping_id` an engine took in `row` of its tables
-    /// ([`SessionEngine::acquire_keyexpr`]), kept by this from here on.
+    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on.
     pub fn taken(
         mapping_id: wz_session_core::wire_id::ExprId,
         row: wz_session_core::session_tables::KeyexprHandle,
@@ -1866,7 +1866,7 @@ impl KeyView {
 
 /// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
 /// length because they are lent past the engine's lock, the record keeping them at one address
-/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+/// while the entity stands (a publisher's schema, [`crate::SessionApi::filter_schema`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BytesView {
     /// The first byte.
@@ -1942,7 +1942,7 @@ impl Declared<wz_session_core::wire_id::EntityId> {
 /// named by the first one's, and a row of one table names nothing in another. An engine that keeps
 /// no rows names an entity by the id the wire names it by ([`Self::by_id`]). The id is read off
 /// the engine where the wire or an ABI's identity of the entity names it
-/// ([`SessionEngine::entity_id_of`]), not kept beside the row.
+/// ([`crate::SessionApi::entity_id_of`]), not kept beside the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntityRow(u64);
 
@@ -1984,7 +1984,7 @@ impl EntityRow {
 
     /// The row of the declaration watch `id` names: the id under the word's tag of a watch, which
     /// no entity's row and no matching listener's sets, on either engine, so the one
-    /// undeclaration of every entity retracts it ([`SessionEngine::undeclare_entity`]). An id's
+    /// undeclaration of every entity retracts it ([`crate::SessionApi::undeclare_entity`]). An id's
     /// own two top bits are not kept; an engine numbers its watches from one up and never reaches
     /// them.
     pub const fn of_decl_watch(id: DeclWatchId) -> Self {

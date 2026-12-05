@@ -46,6 +46,10 @@ use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
 use wz_capi_port::{FilterPlane, GetsOwner};
+// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
+// tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionApi as _;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 
 use crate::abi::{impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -59,9 +63,6 @@ use crate::matching::{
 };
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
-// A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
-use crate::prelude::*;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
@@ -361,7 +362,7 @@ pub struct z_moved_querier_t {
 /// querier's pending queries by its id (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`), and the
 /// release returns once no call of them runs and their closures were dropped, unless it is made
-/// from inside a callback of the session (`SessionEngine::cancel_gets_of`); then its write filter
+/// from inside a callback of the session (`wz_capi_port::SessionApi::cancel_gets_of`); then its write filter
 /// is retracted, its matching listeners with it, and the row lets the querier's key and
 /// declaration go with it; then the block's count of the engine is given back, and the encoding it
 /// was declared with. A get's closure the engine drops after the release, as one made from inside

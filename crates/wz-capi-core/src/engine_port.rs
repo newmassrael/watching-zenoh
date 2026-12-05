@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! This engine as the port's [`SessionEngine`]: every operation is the face registry's own, so
-//! an ABI that holds `Arc<dyn SessionEngine>` gets exactly what it got by naming
+//! This engine as the port's [`SessionApi`]: every operation is the face registry's own, so
+//! an ABI that holds `Arc<dyn SessionApi>` gets exactly what it got by naming
 //! [`SharedSession`] (`docs/capi-pico-on-coop-engine.md`, step 2).
 
 use std::any::Any;
@@ -10,7 +10,7 @@ use std::any::Any;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
     MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
-    SessionDrive, SessionEngine, WireKey,
+    SessionDrive, WireKey,
 };
 use wz_capi_port::{Declared, EntityOrder, EntityRow};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -27,7 +27,7 @@ use crate::faces::SharedSession;
 
 /// This registry as the port's engine, made HERE and handed out.
 ///
-/// Turning an `Arc<SharedSession>` into an `Arc<dyn SessionEngine>` instantiates the trait
+/// Turning an `Arc<SharedSession>` into an `Arc<dyn SessionApi>` instantiates the trait
 /// object's vtable, and with it the registry's whole drop glue, in the crate where the turning
 /// happens. Done in an ABI crate, that is a second copy of code this crate already holds:
 /// measured on the pico client build, 27 KB of text, every byte of it a duplicate of a function
@@ -56,7 +56,7 @@ impl SharedSession {
 /// describes, which the cooperative engine removes.
 impl SessionDrive for SessionState {
     fn zid(&self) -> [u8; 16] {
-        SessionEngine::zid(self.shared.engine_ref())
+        wz_capi_port::SessionApi::zid(self.shared.engine_ref())
     }
 
     fn close(&self) {
@@ -209,11 +209,11 @@ impl wz_capi_port::face_record::FaceFeed for SharedSession {
     }
 
     fn standing_faces(&self) -> Vec<wz_session_core::face::FaceSnapshot> {
-        SessionEngine::face_snapshots(self)
+        wz_capi_port::SessionApi::face_snapshots(self)
     }
 }
 
-/// The one value of a C ABI's the session keeps for its life ([`SessionEngine::keep_abi_value`]):
+/// The one value of a C ABI's the session keeps for its life ([`wz_capi_port::SessionApi::keep_abi_value`]):
 /// a block of the heap of the value's layout, and the drop the ABI handed with it, run once as the
 /// session goes, after its other fields, the record of its faces' watchers among them.
 pub(crate) struct AbiValue(std::sync::Mutex<Option<KeptValue>>);
@@ -296,11 +296,634 @@ impl wz_capi_port::EngineDeliveries for SharedSession {
     }
 }
 
-impl SessionEngine for SharedSession {
+impl wz_capi_port::SessionApi for SharedSession {
+    // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
+    // operation that states one, so none of the link-set operations refuses.
     type Callbacks = wz_capi_port::PortCallbacks;
+
+    fn declare_entity_on_wire(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        retraction: Option<RetractionKey>,
+        order: EntityOrder,
+    ) -> Result<Declared<EntityRow>, Refusal> {
+        wz_capi_port::SessionApi::declare_entity_on_link_set(
+            self,
+            keyexpr,
+            wire,
+            LinkRestriction::Any,
+            retraction,
+            order,
+        )
+    }
+
+    fn declare_entity_on_link_set(
+        &self,
+        keyexpr: &str,
+        wire: WireKey,
+        links: LinkRestriction,
+        retraction: Option<RetractionKey>,
+        order: EntityOrder,
+    ) -> Result<Declared<EntityRow>, Refusal> {
+        match order {
+            EntityOrder::Subscriber {
+                allowed_origin,
+                sink,
+            } => {
+                #[cfg(feature = "advanced")]
+                let sink = self.router().subscriber_sink(sink);
+                let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
+                let declared = self.declared_on_wire(wire, |wire| {
+                    SharedSession::declare_subscriber_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        allowed_origin,
+                        links,
+                        retraction,
+                        sink,
+                    )
+                })?;
+                self.keep_sink_release(declared.id, release);
+                Ok(declared.by_id())
+            }
+            #[cfg(feature = "queryable")]
+            // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
+            EntityOrder::Queryable {
+                history: _,
+                complete,
+                allowed_origin,
+                sink,
+            } => self
+                .declared_on_wire(wire, |wire| {
+                    self.declare_port_queryable_on_links(
+                        keyexpr.to_owned(),
+                        wire,
+                        complete,
+                        allowed_origin,
+                        links,
+                        retraction,
+                        sink,
+                    )
+                })
+                .map(Declared::by_id),
+            // The runtime's token names in its retraction the key it was declared on, which is the
+            // key `retraction` names: so whether it names one is all it needs. No door lends a
+            // token's key.
+            #[cfg(feature = "liveliness")]
+            EntityOrder::Token => self
+                .declared_on_wire(wire, |wire| {
+                    SharedSession::declare_liveliness_token_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        crate::runtime::session::LivelinessOptions::new()
+                            .with_retraction_naming_the_key(retraction.is_some()),
+                        links,
+                    )
+                })
+                .map(|id| Declared {
+                    id: EntityRow::by_id(id),
+                    key: wz_capi_port::KeyView::ABSENT,
+                }),
+            #[cfg(feature = "liveliness")]
+            EntityOrder::LivelinessSubscriber { history, sink } => {
+                // `#[non_exhaustive]`: built from its default and narrowed.
+                let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
+                options.history = history;
+                #[cfg(feature = "advanced")]
+                let sink = self.router().liveliness_sink(sink);
+                let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
+                let declared = self.declared_on_wire(wire, |wire| {
+                    SharedSession::declare_liveliness_subscriber_on_links(
+                        self,
+                        keyexpr.to_owned(),
+                        wire,
+                        options,
+                        links,
+                        sink,
+                    )
+                })?;
+                self.keep_sink_release(declared.id, release);
+                Ok(declared.by_id())
+            }
+            // A kind this build keeps no entry of, which another crate of the build turned on in the
+            // port (a router node hosts every kind): what the order handed goes with the refusal.
+            _ => Err(Refusal::NotBuilt),
+        }
+    }
+
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        count_local: bool,
+    ) -> Result<MatchId, Refusal> {
+        Ok(SharedSession::declare_plane_matching_listener(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            sink,
+            count_local,
+        ))
+    }
+
+    fn declare_matching_listener_in(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        locality: Locality,
+    ) -> Result<MatchId, Refusal> {
+        Ok(SharedSession::declare_matching_listener_in(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            sink,
+            locality,
+        ))
+    }
+
+    fn matching_status(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Option<bool> {
+        Some(SharedSession::matching_verdict(
+            self, plane, keyexpr, locality,
+        ))
+    }
+
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: MatchingSink,
+    ) -> Result<EntityRow, Refusal> {
+        SharedSession::declare_filter_matching_listener(self, filter, sink)
+            .map(EntityRow::of_matching)
+    }
+
+    fn undeclare_matching_listener(&self, id: MatchId) {
+        SharedSession::undeclare_matching_listener(self, id)
+    }
+
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
+        // A closed session declares nothing: a filter on it would hold every write back for good.
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        let declared = SharedSession::declare_write_filter(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            wire,
+            ask,
+            count_local,
+        )?;
+        // Stated before the filter's id is handed out, so nothing reads the entry without it.
+        SharedSession::keep_write_filter_schema(self, declared.id, schema);
+        Ok(declared)
+    }
+
+    // The entry's box holds the words, which stay where they are while the entries move.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::filter_key_loan(self, id)
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        SharedSession::filter_facts(self, id)
+    }
+
+    // The entry's boxed bytes stay where they are while the entries move.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        SharedSession::filter_schema(self, id)
+    }
+
+    fn write_filter_active(&self, id: FilterId) -> bool {
+        SharedSession::write_filter_active(self, id)
+    }
+
+    fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        SharedSession::write_filter_holds_back(self, id)
+    }
+
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        SharedSession::write_filter_links(self, id)
+    }
+
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        SharedSession::write_filter_link_set(self, id)
+    }
+
+    fn undeclare_write_filter(&self, id: FilterId) {
+        SharedSession::undeclare_write_filter(self, id)
+    }
+
+    // A publisher's set, which each write of it that states none of its own is sent on
+    // (`SharedSession::publish_through_filter`); the policy is its door's to apply.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Refusal> {
+        if !links.is_restricted() || SharedSession::limit_write_filter_links(self, filter, links) {
+            Ok(())
+        } else {
+            Err(Refusal::Closed)
+        }
+    }
+
+    fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        SharedSession::keep_write_filter_plain(
+            self,
+            filter,
+            plain.map(|(params, key)| (params, key.id)),
+        )
+    }
 
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
+    }
+
+    fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
+        SharedSession::next_entity_id(self)
+    }
+
+    // Read off the entry the id names, whose text stays where it is while the entry does.
+    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
+        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
+            SharedSession::entity_key(self, id)
+        })
+    }
+
+    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
+    fn entity_key_loan(
+        &self,
+        row: EntityRow,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::entity_key_loan(self, row.as_id()?)
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are. An entity no
+    // list holds is one a close let go of, on a closed session.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        if let Some(listener) = row.as_matching() {
+            let held = SharedSession::retract_matching_listener(self, listener, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            let held = SharedSession::undeclare_decl_watch(self, watch, true);
+            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
+        }
+        let held = row
+            .as_id()
+            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
+        // A subscriber's column goes with its row.
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
+    }
+
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        if let Some(listener) = row.as_matching() {
+            SharedSession::retract_matching_listener(self, listener, false);
+            return;
+        }
+        #[cfg(any(
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        if let Some(watch) = row.as_decl_watch() {
+            SharedSession::undeclare_decl_watch(self, watch, false);
+            return;
+        }
+        if let Some(id) = row.as_id() {
+            SharedSession::undeclare_entity_detached(self, id);
+        }
+        #[cfg(feature = "advanced")]
+        crate::column::detach(core::ptr::from_ref(self).cast(), row);
+    }
+
+    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
+    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
+    // joined by the undeclaration that makes it.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
+    }
+
+    // The registry names its entities by their ids, which the rows it answers are.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        SharedSession::entity_link_set(self, row.as_id()?)
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
+        SharedSession::token_state(self, row.as_id()?)
+    }
+
+    fn publish_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        SharedSession::publish_on_wire_all(self, keyexpr, wire, payload, opts)
+    }
+
+    fn put_plain_declared(
+        &self,
+        keyexpr: &str,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        SharedSession::put_plain_declared(self, keyexpr, mapping_id, payload, params)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn has_shm_peer(&self) -> bool {
+        SharedSession::has_shm_peer(self)
+    }
+
+    #[cfg(feature = "transport-shm")]
+    fn publish_shm_on_wire_all(
+        &self,
+        keyexpr: &str,
+        wire: &WireKey,
+        payload: wz_session_core::extshm::ShmSendHandle,
+        opts: &PublishOptions,
+    ) -> Result<usize, FanoutError> {
+        SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
+    }
+
+    fn put_plain_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> FilteredPut {
+        // This engine names a plain put's key on each face from that face's own record of the
+        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
+        // writes name the whole key by.
+        SharedSession::put_plain_filtered(self, filter, payload, params)
+    }
+
+    fn publish_filtered(
+        &self,
+        filter: FilterId,
+        payload: &[u8],
+        write: FilteredWrite<'_>,
+    ) -> FilteredPut {
+        // A bare write rides as the plain way the session's filter entry keeps, which its send
+        // reads where it decides how it waits.
+        match write {
+            // A link that names keys its own way is sent a bare write the general way.
+            #[cfg(feature = "shared-key-ids")]
+            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
+                if SharedSession::write_filter_holds_back(self, filter) {
+                    FilteredPut::Suppressed
+                } else {
+                    FilteredPut::NotPlain
+                }
+            }
+            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
+            // On the key the filter's entry keeps, named as it names it, to the links the session's
+            // `write-filter-scope` sends it to.
+            FilteredWrite::Options(opts) => {
+                SharedSession::publish_through_filter(self, filter, payload, opts)
+            }
+        }
+    }
+
+    fn has_transport(&self) -> bool {
+        !self.face_set().is_empty() || !SharedSession::listen_locators(self).is_empty()
+    }
+
+    fn batch_all(&self, step: BatchStep) -> usize {
+        match step {
+            BatchStep::Start => SharedSession::batch_start_all(self),
+            BatchStep::Flush => SharedSession::batch_flush_all(self),
+            BatchStep::Stop => SharedSession::batch_stop_all(self),
+        }
+    }
+
+    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
+    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
+    // `wire` form.
+    #[cfg(feature = "query")]
+    fn get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        self.get_reaching(ask, None, token, callback)
+    }
+
+    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
+    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
+    #[cfg(feature = "query")]
+    fn get_through_filter(
+        &self,
+        filter: FilterId,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        let reach = SharedSession::filter_reach(self, filter);
+        let matching = reach
+            .as_ref()
+            .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
+        self.get_reaching(ask, matching, token, callback)
+    }
+
+    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
+    #[cfg(feature = "query")]
+    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
+        crate::fan_undo::cancel_owned(owner, wait, self);
+    }
+
+    #[cfg(all(feature = "transport-shm", feature = "query"))]
+    fn get_shm_on_wire(
+        &self,
+        keyexpr: &str,
+        _wire: &WireKey,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        value: wz_session_core::extshm::ShmSendHandle,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        // Refused past the session's pending gets, as `get`'s is.
+        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
+        // Registered on its token, as `get`'s is.
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
+        let fan = token_fan.as_deref();
+        // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
+        // `get`'s is.
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+        let fan = own.as_deref().or(fan);
+        // Each leg keeps its options past the call: the slots the caller lent are copied.
+        let opts = &opts.to_owned_options();
+        // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
+        let callback = Arc::new(crate::pending_gets::PlacedGet {
+            callback,
+            _fan: token_fan.clone(),
+            _place: place,
+        });
+        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
+        // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
+        // whose value is a chunk names its key literally, as the registry's own getter does, so
+        // `wire` is not used.
+        let mut issued = 0;
+        self.fan_query(
+            opts.allowed_destination,
+            crate::faces::QueryReach::of(opts),
+            fan,
+            |query_leg| {
+                let rid = query_leg
+                    .query_shm(keyexpr, opts.clone(), &value, self.face_leg(&callback))
+                    .ok()
+                    .map(|handle| handle.rid());
+                issued += usize::from(rid.is_some());
+                rid
+            },
+        );
+        Ok(issued)
+    }
+
+    // The liveliness tokens on the links of `links`; a query states its links in its options, so
+    // one asked with a set here is refused as the provided answer refuses it.
+    #[cfg(feature = "liveliness-get")]
+    fn get_on_link_set(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        links: LinkRestriction,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, Refusal> {
+        match ask.of {
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
+                ask.keyexpr,
+                ask.wire,
+                (timeout_ms, told),
+                links,
+                token,
+                callback,
+            ),
+            wz_capi_port::GetOf::Query(_) => {
+                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
+                wz_capi_port::SessionApi::get(self, ask, token, callback)
+            }
+        }
+    }
+
+    // A reply by the row of a call goes into the responder the face lent the call; one by a kept
+    // row holds the keep's value while it runs, so a release from another thread meanwhile sends
+    // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
+    // itself, so the caller's is not read.
+    #[cfg(feature = "queryable")]
+    fn answer_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+        if SharedSession::is_closed(self) {
+            return Ok(());
+        }
+        let engine = Arc::as_ptr(&self.kept_queries) as usize;
+        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
+            return Ok(());
+        }
+        let kept = self
+            .kept_queries
+            .get(row)
+            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
+        kept.held.reply(|out| write(out));
+        Ok(())
+    }
+
+    #[cfg(feature = "queryable")]
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        wz_capi_port::answering::keep(Arc::as_ptr(&self.kept_queries) as usize, row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.kept_queries.release(row);
+    }
+
+    // A column of the process's table, walked under its own lock and let go of with the
+    // subscriber's callback ([`crate::column`]).
+    #[cfg(feature = "advanced")]
+    unsafe fn attach_column(
+        &self,
+        row: EntityRow,
+        machine: wz_capi_port::column::Column,
+        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
+    ) -> Result<(), Refusal> {
+        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
+        // SAFETY: the caller's.
+        let attached = unsafe {
+            crate::column::attach(
+                core::ptr::from_ref(self).cast(),
+                self.deliveries(),
+                row,
+                machine,
+                life,
+                |held| SharedSession::keep_until_let_go(self, id, held),
+            )
+        };
+        if attached {
+            Ok(())
+        } else {
+            Err(Refusal::NotBuilt)
+        }
+    }
+
+    #[cfg(feature = "advanced")]
+    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
+        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
+            SharedSession::now_ms(self)
+        });
     }
 
     // A block of the heap the session keeps for its life (`AbiValue`).
@@ -322,10 +945,6 @@ impl SessionEngine for SharedSession {
 
     fn now_ms(&self) -> u64 {
         SharedSession::now_ms(self)
-    }
-
-    fn next_entity_id(&self) -> Option<wz_session_core::wire_id::EntityId> {
-        SharedSession::next_entity_id(self)
     }
 
     /// A peer's key is its place among the faces, in the order of their ids.
@@ -523,66 +1142,6 @@ impl SessionEngine for SharedSession {
         SharedSession::linkstate_regions(self)
     }
 
-    fn publish_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: &[u8],
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        SharedSession::publish_on_wire_all(self, keyexpr, wire, payload, opts)
-    }
-
-    fn put_plain_declared(
-        &self,
-        keyexpr: &str,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> Option<Result<usize, FanoutError>> {
-        SharedSession::put_plain_declared(self, keyexpr, mapping_id, payload, params)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn has_shm_peer(&self) -> bool {
-        SharedSession::has_shm_peer(self)
-    }
-
-    #[cfg(feature = "transport-shm")]
-    fn publish_shm_on_wire_all(
-        &self,
-        keyexpr: &str,
-        wire: &WireKey,
-        payload: wz_session_core::extshm::ShmSendHandle,
-        opts: &PublishOptions,
-    ) -> Result<usize, FanoutError> {
-        SharedSession::publish_shm_handle_on_wire_all(self, keyexpr, wire, payload, opts)
-    }
-
-    fn declare_entity_on_wire(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        retraction: Option<RetractionKey>,
-        order: EntityOrder,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        SessionEngine::declare_entity_on_link_set(
-            self,
-            keyexpr,
-            wire,
-            LinkRestriction::Any,
-            retraction,
-            order,
-        )
-    }
-
-    // Read off the entry the id names, whose text stays where it is while the entry does.
-    fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
-        row.as_id().map_or(wz_capi_port::KeyView::ABSENT, |id| {
-            SharedSession::entity_key(self, id)
-        })
-    }
-
     // The entry is the one the id its box keeps names.
     unsafe fn key_of_loan(
         &self,
@@ -590,66 +1149,6 @@ impl SessionEngine for SharedSession {
     ) -> wz_capi_port::KeyView {
         // SAFETY: the caller's.
         unsafe { SharedSession::key_of_loan(self, words) }
-    }
-
-    // Each entry of the registry keeps the words in a box of its own, found by the entity's id.
-    fn entity_key_loan(
-        &self,
-        row: EntityRow,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        SharedSession::entity_key_loan(self, row.as_id()?)
-    }
-
-    // The registry names its entities by their ids, which the rows it answers are. An entity no
-    // list holds is one a close let go of, on a closed session.
-    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
-        if let Some(listener) = row.as_matching() {
-            let held = SharedSession::retract_matching_listener(self, listener, true);
-            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        if let Some(watch) = row.as_decl_watch() {
-            let held = SharedSession::undeclare_decl_watch(self, watch, true);
-            return wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self));
-        }
-        let held = row
-            .as_id()
-            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
-        // A subscriber's column goes with its row.
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
-    }
-
-    fn undeclare_entity_detached(&self, row: EntityRow) {
-        if let Some(listener) = row.as_matching() {
-            SharedSession::retract_matching_listener(self, listener, false);
-            return;
-        }
-        #[cfg(any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ))]
-        if let Some(watch) = row.as_decl_watch() {
-            SharedSession::undeclare_decl_watch(self, watch, false);
-            return;
-        }
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_entity_detached(self, id);
-        }
-        #[cfg(feature = "advanced")]
-        crate::column::detach(core::ptr::from_ref(self).cast(), row);
-    }
-
-    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
-    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
-    // joined by the undeclaration that makes it.
-    fn join_let_gos(&self) {
-        #[cfg(feature = "advanced")]
-        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -678,505 +1177,6 @@ impl SessionEngine for SharedSession {
         links: LinkRestriction,
     ) -> Result<wz_capi_port::KeyHold, Refusal> {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
-    }
-
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        count_local: bool,
-    ) -> Result<MatchId, Refusal> {
-        Ok(SharedSession::declare_plane_matching_listener(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            sink,
-            count_local,
-        ))
-    }
-
-    fn declare_matching_listener_in(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        locality: Locality,
-    ) -> Result<MatchId, Refusal> {
-        Ok(SharedSession::declare_matching_listener_in(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            sink,
-            locality,
-        ))
-    }
-
-    fn matching_status(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        locality: Locality,
-    ) -> Option<bool> {
-        Some(SharedSession::matching_verdict(
-            self, plane, keyexpr, locality,
-        ))
-    }
-
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: MatchingSink,
-    ) -> Result<EntityRow, Refusal> {
-        SharedSession::declare_filter_matching_listener(self, filter, sink)
-            .map(EntityRow::of_matching)
-    }
-
-    fn undeclare_matching_listener(&self, id: MatchId) {
-        SharedSession::undeclare_matching_listener(self, id)
-    }
-
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        ask: Option<InterestAsk<'_>>,
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
-        // A closed session declares nothing: a filter on it would hold every write back for good.
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        let declared = SharedSession::declare_write_filter(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            wire,
-            ask,
-            count_local,
-        )?;
-        // Stated before the filter's id is handed out, so nothing reads the entry without it.
-        SharedSession::keep_write_filter_schema(self, declared.id, schema);
-        Ok(declared)
-    }
-
-    // The entry's box holds the words, which stay where they are while the entries move.
-    fn filter_key_loan(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        SharedSession::filter_key_loan(self, id)
-    }
-
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        SharedSession::filter_facts(self, id)
-    }
-
-    // The entry's boxed bytes stay where they are while the entries move.
-    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
-        SharedSession::filter_schema(self, id)
-    }
-
-    fn write_filter_active(&self, id: FilterId) -> bool {
-        SharedSession::write_filter_active(self, id)
-    }
-
-    fn write_filter_holds_back(&self, id: FilterId) -> bool {
-        SharedSession::write_filter_holds_back(self, id)
-    }
-
-    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
-        SharedSession::write_filter_links(self, id)
-    }
-
-    // The registry names its entities by their ids, which the rows it answers are.
-    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
-        SharedSession::entity_link_set(self, row.as_id()?)
-    }
-
-    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
-        SharedSession::write_filter_link_set(self, id)
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
-        SharedSession::token_state(self, row.as_id()?)
-    }
-
-    fn undeclare_write_filter(&self, id: FilterId) {
-        SharedSession::undeclare_write_filter(self, id)
-    }
-
-    fn put_plain_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        params: &PlainPutParams,
-    ) -> FilteredPut {
-        // This engine names a plain put's key on each face from that face's own record of the
-        // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
-        // writes name the whole key by.
-        SharedSession::put_plain_filtered(self, filter, payload, params)
-    }
-
-    // A publisher's set, which each write of it that states none of its own is sent on
-    // (`SharedSession::publish_through_filter`); the policy is its door's to apply.
-    fn limit_write_filter_links(
-        &self,
-        filter: FilterId,
-        links: LinkRestriction,
-    ) -> Result<(), Refusal> {
-        if !links.is_restricted() || SharedSession::limit_write_filter_links(self, filter, links) {
-            Ok(())
-        } else {
-            Err(Refusal::Closed)
-        }
-    }
-
-    fn keep_write_filter_plain(
-        &self,
-        filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
-    ) {
-        SharedSession::keep_write_filter_plain(
-            self,
-            filter,
-            plain.map(|(params, key)| (params, key.id)),
-        )
-    }
-
-    fn publish_filtered(
-        &self,
-        filter: FilterId,
-        payload: &[u8],
-        write: FilteredWrite<'_>,
-    ) -> FilteredPut {
-        // A bare write rides as the plain way the session's filter entry keeps, which its send
-        // reads where it decides how it waits.
-        match write {
-            // A link that names keys its own way is sent a bare write the general way.
-            #[cfg(feature = "shared-key-ids")]
-            FilteredWrite::Bare(_) if SharedSession::names_keys_by_link(self) => {
-                if SharedSession::write_filter_holds_back(self, filter) {
-                    FilteredPut::Suppressed
-                } else {
-                    FilteredPut::NotPlain
-                }
-            }
-            FilteredWrite::Bare(_) => SharedSession::put_kept_plain(self, filter, payload),
-            // On the key the filter's entry keeps, named as it names it, to the links the session's
-            // `write-filter-scope` sends it to.
-            FilteredWrite::Options(opts) => {
-                SharedSession::publish_through_filter(self, filter, payload, opts)
-            }
-        }
-    }
-
-    fn has_transport(&self) -> bool {
-        !self.face_set().is_empty() || !SharedSession::listen_locators(self).is_empty()
-    }
-
-    fn batch_all(&self, step: BatchStep) -> usize {
-        match step {
-            BatchStep::Start => SharedSession::batch_start_all(self),
-            BatchStep::Flush => SharedSession::batch_flush_all(self),
-            BatchStep::Stop => SharedSession::batch_stop_all(self),
-        }
-    }
-
-    // A reply by the row of a call goes into the responder the face lent the call; one by a kept
-    // row holds the keep's value while it runs, so a release from another thread meanwhile sends
-    // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
-    // itself, so the caller's is not read.
-    #[cfg(feature = "queryable")]
-    fn answer_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-        _query_key: &str,
-        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-        if SharedSession::is_closed(self) {
-            return Ok(());
-        }
-        let engine = Arc::as_ptr(&self.kept_queries) as usize;
-        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
-            return Ok(());
-        }
-        let kept = self
-            .kept_queries
-            .get(row)
-            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
-        kept.held.reply(|out| write(out));
-        Ok(())
-    }
-
-    #[cfg(feature = "queryable")]
-    fn keep_query(
-        &self,
-        row: wz_capi_port::QueryRow,
-    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        wz_capi_port::answering::keep(Arc::as_ptr(&self.kept_queries) as usize, row)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn release_query(&self, row: wz_capi_port::QueryRow) {
-        self.kept_queries.release(row);
-    }
-    // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
-    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
-    // `wire` form.
-    #[cfg(feature = "query")]
-    fn get(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        self.get_reaching(ask, None, token, callback)
-    }
-
-    // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
-    // queryable its filter counts; under the other scopes, and for a filter gone, as `get` is.
-    #[cfg(feature = "query")]
-    fn get_through_filter(
-        &self,
-        filter: FilterId,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        let reach = SharedSession::filter_reach(self, filter);
-        let matching = reach
-            .as_ref()
-            .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
-        self.get_reaching(ask, matching, token, callback)
-    }
-
-    // A column of the process's table, walked under its own lock and let go of with the
-    // subscriber's callback ([`crate::column`]).
-    #[cfg(feature = "advanced")]
-    unsafe fn attach_column(
-        &self,
-        row: EntityRow,
-        machine: wz_capi_port::column::Column,
-        life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
-    ) -> Result<(), Refusal> {
-        let id = row.as_id().ok_or(Refusal::NotBuilt)?;
-        // SAFETY: the caller's.
-        let attached = unsafe {
-            crate::column::attach(
-                core::ptr::from_ref(self).cast(),
-                self.deliveries(),
-                row,
-                machine,
-                life,
-                |held| SharedSession::keep_until_let_go(self, id, held),
-            )
-        };
-        if attached {
-            Ok(())
-        } else {
-            Err(Refusal::NotBuilt)
-        }
-    }
-
-    #[cfg(feature = "advanced")]
-    fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        crate::column::walk(core::ptr::from_ref(self).cast(), row, entry, || {
-            SharedSession::now_ms(self)
-        });
-    }
-
-    // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
-    #[cfg(feature = "query")]
-    fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait, self);
-    }
-
-    #[cfg(all(feature = "transport-shm", feature = "query"))]
-    fn get_shm_on_wire(
-        &self,
-        keyexpr: &str,
-        _wire: &WireKey,
-        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
-        value: wz_session_core::extshm::ShmSendHandle,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        // Refused past the session's pending gets, as `get`'s is.
-        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
-        // Registered on its token, as `get`'s is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
-        let fan = token_fan.as_deref();
-        // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
-        // `get`'s is.
-        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let fan = own.as_deref().or(fan);
-        // Each leg keeps its options past the call: the slots the caller lent are copied.
-        let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
-        let callback = Arc::new(crate::pending_gets::PlacedGet {
-            callback,
-            _fan: token_fan.clone(),
-            _place: place,
-        });
-        // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
-        // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
-        // whose value is a chunk names its key literally, as the registry's own getter does, so
-        // `wire` is not used.
-        let mut issued = 0;
-        self.fan_query(
-            opts.allowed_destination,
-            crate::faces::QueryReach::of(opts),
-            fan,
-            |query_leg| {
-                let rid = query_leg
-                    .query_shm(keyexpr, opts.clone(), &value, self.face_leg(&callback))
-                    .ok()
-                    .map(|handle| handle.rid());
-                issued += usize::from(rid.is_some());
-                rid
-            },
-        );
-        Ok(issued)
-    }
-
-    // The registry numbers its links (`faces::link_slot_of_face`) and honours a set on every
-    // operation that states one, so none of these refuses.
-
-    fn declare_entity_on_link_set(
-        &self,
-        keyexpr: &str,
-        wire: WireKey,
-        links: LinkRestriction,
-        retraction: Option<RetractionKey>,
-        order: EntityOrder,
-    ) -> Result<Declared<EntityRow>, Refusal> {
-        match order {
-            EntityOrder::Subscriber {
-                allowed_origin,
-                sink,
-            } => {
-                #[cfg(feature = "advanced")]
-                let sink = self.router().subscriber_sink(sink);
-                let (sink, release) = crate::faces::face_sink(sink, self.deliveries());
-                let declared = self.declared_on_wire(wire, |wire| {
-                    SharedSession::declare_subscriber_on_links(
-                        self,
-                        keyexpr.to_owned(),
-                        wire,
-                        allowed_origin,
-                        links,
-                        retraction,
-                        sink,
-                    )
-                })?;
-                self.keep_sink_release(declared.id, release);
-                Ok(declared.by_id())
-            }
-            #[cfg(feature = "queryable")]
-            // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
-            EntityOrder::Queryable {
-                history: _,
-                complete,
-                allowed_origin,
-                sink,
-            } => self
-                .declared_on_wire(wire, |wire| {
-                    self.declare_port_queryable_on_links(
-                        keyexpr.to_owned(),
-                        wire,
-                        complete,
-                        allowed_origin,
-                        links,
-                        retraction,
-                        sink,
-                    )
-                })
-                .map(Declared::by_id),
-            // The runtime's token names in its retraction the key it was declared on, which is the
-            // key `retraction` names: so whether it names one is all it needs. No door lends a
-            // token's key.
-            #[cfg(feature = "liveliness")]
-            EntityOrder::Token => self
-                .declared_on_wire(wire, |wire| {
-                    SharedSession::declare_liveliness_token_on_links(
-                        self,
-                        keyexpr.to_owned(),
-                        wire,
-                        crate::runtime::session::LivelinessOptions::new()
-                            .with_retraction_naming_the_key(retraction.is_some()),
-                        links,
-                    )
-                })
-                .map(|id| Declared {
-                    id: EntityRow::by_id(id),
-                    key: wz_capi_port::KeyView::ABSENT,
-                }),
-            #[cfg(feature = "liveliness")]
-            EntityOrder::LivelinessSubscriber { history, sink } => {
-                // `#[non_exhaustive]`: built from its default and narrowed.
-                let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
-                options.history = history;
-                #[cfg(feature = "advanced")]
-                let sink = self.router().liveliness_sink(sink);
-                let (sink, release) = crate::faces::face_liveliness_sink(sink, self.deliveries());
-                let declared = self.declared_on_wire(wire, |wire| {
-                    SharedSession::declare_liveliness_subscriber_on_links(
-                        self,
-                        keyexpr.to_owned(),
-                        wire,
-                        options,
-                        links,
-                        sink,
-                    )
-                })?;
-                self.keep_sink_release(declared.id, release);
-                Ok(declared.by_id())
-            }
-            // A kind this build keeps no entry of, which another crate of the build turned on in the
-            // port (a router node hosts every kind): what the order handed goes with the refusal.
-            _ => Err(Refusal::NotBuilt),
-        }
-    }
-
-    // The liveliness tokens on the links of `links`; a query states its links in its options, so
-    // one asked with a set here is refused as the provided answer refuses it.
-    #[cfg(feature = "liveliness-get")]
-    fn get_on_link_set(
-        &self,
-        ask: wz_capi_port::GetAsk<'_, '_>,
-        links: LinkRestriction,
-        token: Option<wz_capi_port::cancellation::TokenRef>,
-        callback: wz_capi_port::ReplyCallback,
-    ) -> Result<usize, Refusal> {
-        match ask.of {
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
-                ask.keyexpr,
-                ask.wire,
-                (timeout_ms, told),
-                links,
-                token,
-                callback,
-            ),
-            wz_capi_port::GetOf::Query(_) => {
-                wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-                SessionEngine::get(self, ask, token, callback)
-            }
-        }
     }
 }
 
@@ -1367,7 +1367,7 @@ impl FaceHolder {
 
 #[cfg(feature = "queryable")]
 impl SharedSession {
-    /// The queryable the port declares ([`SessionEngine::declare_entity_on_link_set`]), limited
+    /// The queryable the port declares ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]), limited
     /// to the links of `links` (policy `entity-link-restriction`, see
     /// [`Self::declare_queryable_on_links`]).
     #[allow(clippy::too_many_arguments)]

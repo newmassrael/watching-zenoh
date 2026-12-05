@@ -59,10 +59,14 @@ use crate::result::{
 };
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
-// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
-// tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
-use wz_capi_port::SessionEngine as _;
+// The cooperative engine is its own type, so the operations it does not name itself are the
+// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
+// read by the unstable API. The tokio engine is a trait object, whose methods need no import.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "advanced", feature = "unstable-api")
+))]
+use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -5673,7 +5677,7 @@ mod tests {
             .expect("the block holds its handle")
             .row();
         let shared = crate::session::EngineHold::as_ref(&engine);
-        let record = wz_capi_port::SessionEngine::entity_key(shared, row);
+        let record = wz_capi_port::SessionApi::entity_key(shared, row);
         let own = record.own.expect("the record holds the own declaration");
         assert_eq!(
             wz_capi_port::KeyHolds::declared_prefix(shared, own.row, key),
@@ -5691,7 +5695,7 @@ mod tests {
             let lent = crate::session::z_subscriber_keyexpr(loaned);
             assert_eq!(
                 lent.cast::<usize>(),
-                wz_capi_port::SessionEngine::entity_key_loan(shared, row)
+                wz_capi_port::SessionApi::entity_key_loan(shared, row)
                     .expect("the row's words")
                     .as_ptr()
                     .cast::<usize>()
@@ -5809,7 +5813,7 @@ mod tests {
                 words.as_ptr().cast::<usize>().cast_const(),
                 "the loan lies in the filter's row"
             );
-            let own = wz_capi_port::SessionEngine::key_of_loan(shared, words)
+            let own = wz_capi_port::SessionApi::key_of_loan(shared, words)
                 .own
                 .expect("the loan names the declaration's row");
             let wire = crate::keyexpr::wire_key_of(lent, shared);

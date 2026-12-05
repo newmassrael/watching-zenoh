@@ -384,9 +384,10 @@ object-pool-region = ["object-pool"]
 # links themselves are the runtime's (`wz_runtime_tokio::app_link`).
 app-transport = ["wz-runtime-tokio/transport-link-app"]
 # A subscriber whose callback runs off the receive path. The model has nothing behind it: the lane
-# is the runtime's (`wz_runtime_tokio::session::DetachedOffload`), fed through the subscriber
-# factory every face already takes, and the doors are the zenoh-c ABI's own
-# (`wz-capi-c/rx-callback-offload`), so this feature only carries the capability's name.
+# is the session core's (`wz_session_core::delivery_lane::copied`), fed through the subscriber
+# factory every face already takes, and the doors and the thread that runs the callback are the
+# zenoh-c ABI's own (`wz-capi-c/rx-callback-offload`), so this feature only carries the
+# capability's name.
 rx-callback-offload = []
 # The statements of a call that the zenoh-c ABI's `wz_capi_c_*_ext` doors make (the links an entity
 # may use, a publish's retry and all-or-none form, a query's target node). The model has them

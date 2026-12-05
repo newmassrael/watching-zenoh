@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::lodge::Kept;
-use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{EntityRow, LivelinessSink, SessionApi, SessionDrive, WireKey};
 use wz_platform::sync::SessionHeld;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::RetractionKey;

@@ -10,7 +10,7 @@
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D8). There is no runtime thread and no
 //! async executor of its own: between two calls the session does not move.
 //!
-//! The engine implements the port's [`SessionEngine`](wz_capi_port::SessionEngine) and
+//! The engine implements the port's [`SessionApi`](wz_capi_port::SessionApi) and
 //! [`SessionDrive`](wz_capi_port::SessionDrive), so the ABI over it names neither this crate's
 //! types nor the tokio engine's. What it does on a session is session-core's: the application
 //! layer's observer keeps the subscribers, what the peer declared and the matching watches, and
@@ -33,6 +33,9 @@
 //! its own, whose session is the session shell's group session hosted as a task of the session's
 //! local set, over the group the network stack joins. With `group-host` the host's own sockets
 //! join it (`host_group`), as the tokio engine's group link does, without `std`.
+//!
+//! With `serial-host` an ABI composes `serial/` links over the host's ttys beside the links of its
+//! sockets (`host_serial`), one way for every ABI.
 //!
 //! With `remote-declaration-watch` or `declarations-synced-event` it tells a program's watch what
 //! the peers of its links declare and retract (`decl_watch`), as the tokio engine does.
@@ -109,6 +112,17 @@ compile_error!(
     "wz-capi-coop: `scout` and `group-host` open a host's multicast sockets, which \
      `wz-runtime-posix` has on Linux, Android, QNX Neutrino, macOS and Windows; an image scouts \
      with `scout-datagram` over its own stack"
+);
+
+// The host's ttys are `wz-runtime-posix`'s on Linux and Android, and the module is empty on another
+// system: a build for one is refused here by name, rather than by the paths it lacks.
+#[cfg(all(
+    feature = "serial-host",
+    not(any(target_os = "linux", target_os = "android"))
+))]
+compile_error!(
+    "wz-capi-coop: `serial-host` opens the host's ttys, which `wz-runtime-posix` opens on Linux \
+     and Android only"
 );
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
@@ -263,6 +277,8 @@ pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_c
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;
+#[cfg(feature = "serial-host")]
+pub mod host_serial;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
@@ -307,6 +323,9 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// A time base the program supplies as a session's clock and the word its reads wait on.
+#[cfg(feature = "time-base")]
+pub mod time_base;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -317,8 +336,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionTransport,
-    SessionUsrPwd, StepReport,
+    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm,
+    SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

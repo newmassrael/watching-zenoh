@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The periodic jobs of a session: what [`wz_capi_port::SessionEngine::start_ticker`] hands the
+//! The periodic jobs of a session: what [`wz_capi_port::SessionApi::start_ticker`] hands the
 //! cooperative engine.
 //!
 //! The engine has no task to run them in. A job is due when the session is stepped after its

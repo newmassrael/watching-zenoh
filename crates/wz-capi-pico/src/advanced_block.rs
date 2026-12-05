@@ -48,14 +48,11 @@ use wz_session_core::session_init_params::OutboundKeyGate;
 use crate::advanced::AdvPubState;
 use crate::history_storage::{GiveBack, HistoryStorage};
 use crate::last_timestamp::SessionTime;
-use crate::session_ext::NodeClockHold;
-// The engine's operations, which the cooperative engine's own type reaches through the trait.
-#[cfg(not(feature = "engine-tokio"))]
-use crate::prelude::*;
 use crate::pubsub::{
     z_publisher_options_default, z_publisher_options_t, PlainPublisher, PublisherQos,
 };
 use crate::query::PlainQueryable;
+use crate::session_ext::NodeClockHold;
 // A cache's room in the session's ring is the cooperative engine's alone.
 #[cfg(not(feature = "engine-tokio"))]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
@@ -87,7 +84,7 @@ pub(crate) unsafe fn part_sets(
 ) -> [Option<LinkRestriction>; 3] {
     let entity = |row: Option<EntityRow>| {
         row.and_then(|row| {
-            wz_capi_port::SessionEngine::entity_link_set(EngineHold::as_ref(engine), row)
+            wz_capi_port::SessionApi::entity_link_set(EngineHold::as_ref(engine), row)
         })
     };
     // SAFETY: the caller's: the kept part lies in the place, read through a shared borrow.
@@ -447,7 +444,7 @@ fn cache_of(
         });
     }
     let ring =
-        wz_capi_port::SessionEngine::cache_bytes(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        wz_capi_port::SessionApi::cache_bytes(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut rows = None;
     ring.with_cache_bytes(&mut |span| rows = CacheRows::register(config, span));
     Ok(MadeCache {
@@ -552,7 +549,7 @@ fn keep_in(
             return;
         }
     };
-    let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
+    let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
         return;
     };
     let mut body = Some(body);
@@ -620,7 +617,7 @@ impl SampleKeep for KeepIn<'_> {
 fn let_go_of(cache: CacheOf, engine: &EngineHold) {
     match cache {
         CacheOf::Rows(rows) => {
-            if let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) {
+            if let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) {
                 ring.with_cache_bytes(&mut |span| rows.forget(span));
             }
         }
@@ -789,19 +786,18 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     };
     let now = wz_node_time::timestamp_source::wall_clock_ntp64();
     if let Some(lent) = lent {
-        let _ =
-            wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-                lent.answer(view, &mut *out, now, filter);
-            });
+        let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+            lent.answer(view, &mut *out, now, filter);
+        });
         return;
     }
     let Some(cache) = cache else {
         return;
     };
-    let Some(ring) = wz_capi_port::SessionEngine::cache_bytes(&**engine) else {
+    let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
         return;
     };
-    let _ = wz_capi_port::SessionEngine::answer_query(&**engine, row, view.keyexpr, &mut |out| {
+    let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
         ring.with_cache_bytes(&mut |span| cache.answer(span, view, &mut *out, now, filter));
     });
 }
