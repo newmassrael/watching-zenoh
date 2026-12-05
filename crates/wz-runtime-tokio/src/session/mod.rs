@@ -88,9 +88,10 @@
 //! query's Final, held by the session's Finals and the job's hold, still leaves when the job ends.
 //!
 //! Upstream zenoh takes the same order: `Session::handle_query` clones each matching queryable's
-//! callback under the state lock (`zenoh/src/api/session.rs:2989-2999`), lets the lock go
-//! (`:3001`) and only then calls them (`:3035-3037`), each reply leaving as it is made and the
-//! Final when the last clone of the query drops.
+//! callback under the state lock (`zenoh/src/api/session.rs` @
+//! `.map(|(id, qable)| (*id, qable.callback.clone()))`), lets the lock go (`drop(state);`, the
+//! next statement) and only then calls them (`for (eid, cb) in queryables {`), each reply
+//! leaving as it is made and the Final when the last clone of the query drops.
 //!
 //! ## Wire / loopback symmetry today (R228) vs zenoh-pico
 //!
