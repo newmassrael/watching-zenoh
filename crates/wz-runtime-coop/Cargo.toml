@@ -137,6 +137,12 @@ alloc = [
 # that holds no such session (an engine whose faces' rows hold their links) carries none of it,
 # so its runtime's state and its drop have no table.
 held-sessions = ["alloc", "session-unicast"]
+# Reads a socket posts into its link's buffer that complete there after the call, as a socket on
+# a completion port does (`StreamSocket::COMPLETES_INTO_BUFFER`,
+# `DatagramSocket::COMPLETES_INTO_BUFFER`): what a stack whose sockets say so names. A build
+# without it carries none of a posted read's table entries or paths, and refuses such a socket
+# where its table is made.
+posted-reads = []
 # R311ih — static scouting mode on the MCU profile. The MCU session
 # runtime reaches the runtime-agnostic core (wz-session-core) the same way
 # the AP runtime (wz-runtime-tokio) does: facade -> runtime -> core. This

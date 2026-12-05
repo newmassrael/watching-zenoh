@@ -236,6 +236,10 @@ unsafe impl crate::sized_in::SizedIn for zext_close_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
+/// The defaults [`zext_open_options_default`] writes.
+static OPEN_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_open_options_t>(&[]);
+
 /// Fill `options` with no declaration, no further than its `struct_size`, which is kept; nothing
 /// for a null one or a `struct_size` short of the struct.
 ///
@@ -243,8 +247,13 @@ unsafe impl crate::sized_in::SizedIn for zext_close_options_t {
 /// `options` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_open_options_default(options: *mut zext_open_options_t) {
-    crate::sized_options::write_default(options, &zext_open_options_t::DEFAULT);
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &OPEN_DEFAULTS) };
 }
+
+/// The defaults [`zext_close_options_default`] writes.
+static CLOSE_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_close_options_t>(&[]);
 
 /// Fill `options` with no declaration, as [`zext_open_options_default`] does.
 ///
@@ -252,7 +261,8 @@ pub unsafe extern "C" fn zext_open_options_default(options: *mut zext_open_optio
 /// `options` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_close_options_default(options: *mut zext_close_options_t) {
-    crate::sized_options::write_default(options, &zext_close_options_t::DEFAULT);
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &CLOSE_DEFAULTS) };
 }
 
 /// The kinds of entity, as an element names them.
@@ -1133,12 +1143,14 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &OPEN_DEFAULTS,
             &zext_open_options_t::DEFAULT,
             |a, b| a.declarations == b.declarations && a.count == b.count,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
             |at| unsafe { zext_open_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &CLOSE_DEFAULTS,
             &zext_close_options_t::DEFAULT,
             |a, b| a.declarations == b.declarations && a.count == b.count,
             // SAFETY: as above.

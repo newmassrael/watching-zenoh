@@ -73,7 +73,7 @@
     )
 ))]
 
-use wz_session_core::link::{LinkEndpoints, LinkEndsText, LinkSendOutcome};
+use wz_session_core::link::{LinkEndpoints, LinkEndsText};
 use wz_session_core::locator::{parse_any_locator, AnyLocator};
 
 /// Assert both halves of `pair` parse back through wz's own dial-side parser.
@@ -139,6 +139,7 @@ async fn udp_dial_and_demux_faces_report_mirrored_endpoints() {
         bind_endpoint, dial_locator, wire_dialed_link_with_rx, DialConfig,
     };
     use wz_runtime_tokio::Reliability;
+    use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::session_init_params::LinkRxConf;
 
     // Both faces wire as a session of this runtime would, opened as zenoh's: the test is about

@@ -307,14 +307,19 @@ pub unsafe extern "C" fn zext_segment_sender_new(
     })
 }
 
+/// The defaults [`zext_segment_put_options_default`] writes.
+static SEGMENT_PUT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::Defaults::sized::<zext_segment_put_options_t>(&[]);
+
 /// Fill in the default put options, no timestamp, no further than the program's `struct_size`
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_segment_put_options_default(this_: *mut zext_segment_put_options_t) {
-    crate::sized_options::write_default(this_, &zext_segment_put_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), &SEGMENT_PUT_DEFAULTS) };
 }
 
 /// Split one message with the sender behind `this_`, handing each piece to `emit`, and report it
@@ -678,6 +683,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &SEGMENT_PUT_DEFAULTS,
             &zext_segment_put_options_t::default(),
             |a, b| a.struct_size == b.struct_size && a.timestamp == b.timestamp,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

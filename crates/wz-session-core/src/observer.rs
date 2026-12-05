@@ -433,9 +433,6 @@ pub struct ObserverFace<'a> {
     /// What the peer declared, of every kind: its subscribers, queryables and tokens, one kind's
     /// view at a time.
     pub remote: TableViewMut<'a, crate::declare::remote::RemoteDeclPeer>,
-    /// What answers the peer's liveliness interests.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a mut crate::declare::local_token::TokenAnswers,
     /// The session's gets pending on the peer.
     pub replies: &'a mut ReplyRegistry<
         crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>,
@@ -453,9 +450,6 @@ pub struct ObserverFaceRef<'a> {
     pub queries: &'a crate::query::QueryPeer,
     /// What the peer declared, of every kind: its subscribers, queryables and tokens.
     pub remote: TableView<'a, crate::declare::remote::RemoteDeclPeer>,
-    /// What answers the peer's liveliness interests.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a crate::declare::local_token::TokenAnswers,
     /// The session's gets pending on the peer.
     pub replies:
         &'a ReplyRegistry<crate::reply_sink::ConsolidatingSink<crate::reply_sink::BoxedReplySink>>,
@@ -479,16 +473,12 @@ fn face_of<'a>(
         subscribers,
         remote,
         queries,
-        #[cfg(feature = "liveliness-token")]
-        token_answers,
         ..
     } = peers.views_mut();
     ObserverFace {
         subscribers,
         queries,
         remote,
-        #[cfg(feature = "liveliness-token")]
-        token_answers,
         replies: &mut requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &mut requesters.liveliness_gets,
@@ -504,8 +494,6 @@ fn face_ref_of<'a>(
         subscribers: peers.subscribers(),
         queries: &peers.queries,
         remote: peers.remote(),
-        #[cfg(feature = "liveliness-token")]
-        token_answers: &peers.token_answers,
         replies: &requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &requesters.liveliness_gets,

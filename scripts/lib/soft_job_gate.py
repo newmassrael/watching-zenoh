@@ -6,7 +6,7 @@
 ## The defect this closes
 
 A job or step with `continue-on-error` reads as a pass whatever it did: the run
-concludes `success`, so the previous-run gate (pre-push gate 2c) never sees it. The
+concludes `success`, so a reader of run verdicts never sees it. The
 Windows package jobs of `platform.yml` failed on every hosted run from the day they
 were added (the packager decoded `cargo metadata` in the runner's ANSI code page),
 and every one of those runs concluded `success`. Each soft site's own comment

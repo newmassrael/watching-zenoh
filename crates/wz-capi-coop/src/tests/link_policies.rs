@@ -112,7 +112,7 @@ fn told_under(policy: SessionPolicy) -> Heard {
         inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         heard: heard.clone(),
     };
-    let refused = CoopEngine::open_with_policy(
+    let refused = CoopEngine::<_, _>::open_with_policy(
         links,
         PosixClock,
         PosixEntropy,

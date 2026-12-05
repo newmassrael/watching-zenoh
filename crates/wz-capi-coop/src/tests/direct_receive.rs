@@ -1665,16 +1665,12 @@ fn a_redeclare_inside_the_reads_step_is_told() {
     });
 }
 
-/// An operation reaches each face that is up through the wire its hold of that face's place
-/// holds, and none by a try: each face's record names its face by the flags its link's end shares
-/// with the read. Turned red by a hold whose faces answer a wire for another mark than their own
-/// (`KeptSend::wire_for`), a `FacesMark::wire_of` that compares anything but those flags, a
-/// walk that holds no place (`CoopEngine::hold_faces`), or, where the dial role's face is the
-/// only face, a hold that hands the operation no wire (`DialHeld::parts`). A build whose faces
-/// share the session's lock as their one send place, or that keeps every value under that lock
-/// (`wz_one_lock`), holds none (its twin is
+/// Where the dial role's face is the only face, an operation reaches it through the wire its hold
+/// of that face's place holds, and not by a try. Turned red by a hold that hands the operation no
+/// wire (`DialHeld::parts`). A build that takes more faces, or that keeps every value under the
+/// session's lock (`wz_one_lock`), holds none (its twin is
 /// `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
-#[cfg(not(any(wz_one_send_place, wz_one_lock)))]
+#[cfg(not(any(wz_one_send_place, wz_one_lock, wz_face_places)))]
 #[test]
 fn an_operation_reaches_each_face_through_the_wire_it_holds() {
     each_seed(|seed| {
@@ -1689,15 +1685,13 @@ fn an_operation_reaches_each_face_through_the_wire_it_holds() {
     });
 }
 
-/// Inside an operation, the place of every face that holds a link is held, so a send to any
-/// face under the session's lock is made through a held wire and never finds a place another
-/// holder has. Turned red by a walk that takes the session's lock before the faces' places, or
-/// that skips a face whose place holds a link (`CoopEngine::hold_faces`), or by a hold of
-/// the dial role's face alone that takes no place (`CoopEngine::hold_dial`) or keeps it past
-/// the operation (`DialHeld`'s drop). A build whose faces share the session's lock as their one
-/// send place, or that keeps every value under that lock (`wz_one_lock`), holds none (its twin
-/// is `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
-#[cfg(not(any(wz_one_send_place, wz_one_lock)))]
+/// Where the dial role's face is the only face, its place is held inside an operation, so a send
+/// to it under the session's lock is made through a held wire and never finds the place another
+/// holder has. Turned red by a hold of the dial role's face that takes no place
+/// (`CoopEngine::hold_dial`) or keeps it past the operation (`DialHeld`'s drop). A build that
+/// takes more faces, or that keeps every value under the session's lock (`wz_one_lock`), holds
+/// none (its twin is `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
+#[cfg(not(any(wz_one_send_place, wz_one_lock, wz_face_places)))]
 #[test]
 fn an_operation_holds_the_place_of_every_face_with_a_link() {
     each_seed(|seed| {
@@ -1716,17 +1710,20 @@ fn an_operation_holds_the_place_of_every_face_with_a_link() {
     });
 }
 
-/// Where the faces share the session's lock as their one send place (`wz_one_send_place`: a
-/// build of one thread without `face-send-places`, as the zenoh-pico preset's peer), or the
-/// session's lock keeps every value a link is lent (`wz_one_lock`), an operation
-/// holds no face's place: the dial role's face, which holds the session's one link, is reached by
-/// a try of its place, which is free inside the operation and after it. Twin of
+/// Where the build takes more faces than the dial role's, whether they share the session's lock
+/// as their one send place (`wz_one_send_place`: a build of one thread without
+/// `face-send-places`, as the zenoh-pico preset's peer) or each keeps its own (`wz_face_places`:
+/// tried one at a time on one thread, or decided into a plan), or where the session's lock keeps
+/// every value a link is lent (`wz_one_lock`), an operation holds no face's place: the dial
+/// role's face, which holds the session's one link, is reached by a try of its place, which is
+/// free inside the operation and after it. Twin of
 /// `an_operation_reaches_each_face_through_the_wire_it_holds` and
 /// `an_operation_holds_the_place_of_every_face_with_a_link`. Turned red by an operation of that
-/// form that holds a face's place before the session's lock (`CoopEngine::live_on_link` taking
-/// the dial role's or every face's), which a send then reaches through its held wire and a try
-/// finds held, or by a `FaceTx::held_wire` of that form that answers a held wire.
-#[cfg(any(wz_one_send_place, wz_one_lock))]
+/// form that holds a face's place before the session's lock (`CoopEngine::live_on_link` or
+/// `CoopEngine::begin_plan` taking the dial role's or every face's), which a send then reaches
+/// through its held wire and a try finds held, or by a `FaceTx::held_wire` of that form that
+/// answers a held wire.
+#[cfg(any(wz_one_send_place, wz_one_lock, wz_face_places))]
 #[test]
 fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
     each_seed(|seed| {

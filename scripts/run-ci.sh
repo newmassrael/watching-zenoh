@@ -3024,6 +3024,9 @@ layer_c0_test_discipline() {
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     _runci_leg changed_crate_packages.selftest -- python3 scripts/lib/changed_crate_packages.py --selftest
     _runci_leg merge_tests.selftest -- python3 scripts/lib/merge_tests.py --selftest
+    # The landing flow's phases and the hooks' sections, read from the queue's log and from bash's
+    # trace by hand around a change to the flow; its selftest holds the arithmetic on a fixture log.
+    _runci_leg land_flow_stats.selftest -- python3 scripts/lib/land_flow_stats.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
@@ -3317,7 +3320,7 @@ layer_c0_test_discipline() {
     # first — a gate that cannot refuse is a header whose gate is elsewhere, and
     # a refusal outside a gate is a gate nobody named — and then the surface,
     # in a vocabulary that is NOT the commit hook's: `pre-commit`'s four values
-    # cannot cover gate 2c, which reads the previous hosted run and no file.
+    # cannot cover a gate that reads no file (gate 0p reads the clone's config).
     _runci_leg hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --selftest
     _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --check
     # R3150 (open-debt item 897) — which checks every push runs and which are
@@ -3427,22 +3430,21 @@ layer_c0_test_discipline() {
     # R2177 refuted its other two premises. Run-level `status` covers TWO
     # states with ONE word: MEASURED 2026-08-30, run 33293532416 called itself
     # `queued` while seven of its twenty jobs had already FINISHED, and a run
-    # where not one job has started says exactly the same thing. gate 2c used
-    # to render both into "still running".
+    # where not one job has started says exactly the same thing. The pre-push
+    # hook's previous-run gate rendered both into "still running".
     #
     # Only the SELFTEST runs here: the classifier is a pure function of a
     # `gh run view --json jobs` payload, so its whole surface is offline, and
-    # the network stays in pre-push gate 2c where it belongs. Its fixture
+    # the network stays with the stalled-run watch that reads it. Its fixture
     # carries the two REAL payloads read that day, and both have a top-level
     # `status` that DISAGREES with their jobs — so an implementation that
     # reaches for the word fails here instead of passing quietly.
     _runci_leg hosted_pending_kind.selftest -- python3 scripts/lib/hosted_pending_kind.py --selftest
-    # Open-debt item 944: a run that ended `cancelled` is read by its jobs.
-    # Started and past its `timeout-minutes` is red; never started is a
-    # replacement. Offline for the same reason as the line above: the fixtures
-    # are three real runs, and the network stays in pre-push gate 2c.
+    # Open-debt item 944: a job that ended `cancelled` is read by whether it
+    # started, which its `started_at` does not say. Offline for the same reason
+    # as the line above: the arms are jobs, two of them of a real run, and the
+    # network stays with `soft_job_gate.py --hosted`.
     _runci_leg hosted_cancelled_kind.selftest -- python3 scripts/lib/hosted_cancelled_kind.py --selftest
-    _runci_leg newest_completed_ancestor_run.selftest -- python3 scripts/lib/newest_completed_ancestor_run.py --selftest
     # The stalled-run watch (`.github/workflows/stalled-run-watch.yml`) cancels a run that stands
     # queued with no job past its patience; what it calls a stall is the classifier's NOJOBS
     # above, read from the jobs, so its selftest leans on the classifier's.
@@ -5347,15 +5349,6 @@ layer_c0i_impact_ref_gate() {
     fi
     if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
         echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
-        return 1
-    fi
-    # THE ACKNOWLEDGEMENT OF A RED RUN is a row the pushed range adds
-    # (`scripts/lib/hosted_red_ack.py`, read by the previous-run gate). Its selftest
-    # holds both directions in a throwaway repository: a row of this push
-    # acknowledges its run, and a row of an earlier push, a run inside a longer id, a
-    # run named outside the `run` cell and a removed row acknowledge nothing.
-    if ! python3 -I scripts/lib/hosted_red_ack.py --selftest >/dev/null; then
-        echo "  Layer C0i FAIL: scripts/lib/hosted_red_ack.py --selftest failed" >&2
         return 1
     fi
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
@@ -13955,8 +13948,8 @@ layer_c1co_pico_client_dials_a_listener() {
 #                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
-#                  the loopback of a 32-bit process. The merged target `it` is built with the
-#                  profile's limits and policies too, as the packager builds the library.
+#                  the loopback of a 32-bit process, each built with the profile's limits
+#                  and policies, as the packager builds the library.
 #   3. pico-coop   the cooperative engine's build of the same planes (it carries no tokio
 #                  engine): its unit tests, over `wz-runtime-posix`'s host at 32 bits.
 #   4. coop-mutual-dial  two cooperative sessions dialling each other over real sockets, the
@@ -14050,13 +14043,14 @@ _c1p32_pico_profile_tests() {
         [[ -n "$line" ]] || continue
         env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
     done
+    # Every test target of the one build, the unit tests and `it` included, at the profile's
+    # limits: built at the host defaults instead, a session listening on the program's transport
+    # takes the rows of a thousand faces and a hundred handshakes at its open, each with two
+    # queues of 256 KiB, 0.6 GB of a 32-bit process's address space for one test. `it` requires
+    # the pools' door (`crates/wz-capi-pico/Cargo.toml`), a door the profile's build may name.
     _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
-        cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
-    # `--tests` leaves out the merged executable `it`, which requires the pools' door
-    # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
-    _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" "${env_config[@]}" \
-        --features object-pool --test it --no-fail-fast
+        --features object-pool --tests --no-fail-fast
 }
 
 # ─── Layer C1nh — what the pico C ABI allocates after a session opens ──────
@@ -20977,7 +20971,7 @@ layer_e_ap_demo_round_trip() {
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
             "$reference_header")" || return 1
         reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
+        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
         # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
         (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
             $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
@@ -22661,19 +22655,20 @@ layer_s_pico_stability() {
     # counts the allocations of the call, and then every point of it fails in a run of its own (a
     # process started from the test, `WZ_ALLOC_FAULT_JOBS` at once); and the allocations of puts
     # and gets between open sessions are counted. A heap build is held to what every build owes
-    # (no run ends but by returning or in the allocation-failure handler, no panic, nothing left
-    # behind by a call that returned) and prints its counts; a build that takes its memory at open
+    # (no run ends but by returning or in the allocation-failure handler, no panic, no block the
+    # call made live once closed after a call that returned) and prints its counts;
+    # a put is held to no allocation on either engine; a build that takes its memory at open
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
     local tokio_args
     tokio_args="$(pico_tokio_args "$features")" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test "S allocation faults, tokio engine" 8 \
+    _runci_guarded_test "S allocation faults, tokio engine" 10 \
         cargo test -p wz-capi-pico $tokio_args \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 8 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1

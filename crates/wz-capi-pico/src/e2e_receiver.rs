@@ -23,6 +23,7 @@ use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -354,16 +355,23 @@ unsafe fn sender_keying(_options: &zext_e2e_receiver_options_t) -> Result<Keying
     Err(crate::result::ZEXT_ERR_UNSUPPORTED)
 }
 
+/// The defaults [`zext_e2e_receiver_options_default`] writes.
+static RECEIVER_DEFAULTS: Defaults = Defaults::sized::<zext_e2e_receiver_options_t>(&[
+    preset!(zext_e2e_receiver_options_t, streams: usize = 1),
+    preset!(zext_e2e_receiver_options_t, keying: zext_e2e_keying_t = ZEXT_E2E_KEYING_INDEXED),
+]);
+
 /// Fill in the default receiver options: one stream named by the caller, the profile's gap.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_receiver_options_default(
     this_: *mut zext_e2e_receiver_options_t,
 ) {
-    crate::sized_options::write_default(this_, &zext_e2e_receiver_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &RECEIVER_DEFAULTS) };
 }
 
 /// A receiver of the frames the profile `profile_json` describes, made as `options` says (null:
@@ -690,6 +698,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &RECEIVER_DEFAULTS,
             &zext_e2e_receiver_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

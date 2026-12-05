@@ -139,7 +139,7 @@ pub trait LockKind: 'static {
     /// time reaches every place. A send on a face waits for a send on the same face whatever the
     /// kind's values are held by, so the place has a lock of its own.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
+    type PlaceLock: PlaceNext + Send + Sync + 'static;
 
     /// How the handles on the parts of one link of a session of this kind are counted (its pump,
     /// its actions, its sink): each such handle is held by its face alone, so they are counted for
@@ -496,6 +496,129 @@ macro_rules! holders_of {
     };
 }
 
+/// How a face's place locked by this lock keeps the change left to it for its next holder
+/// (`crate::faces::FaceSite`): where a take of the lock can wait for another thread's hold, a word
+/// another thread writes beside the holder; where it is a flag, which one holder at a time takes,
+/// a plain byte, read and written by whichever holder reaches the place, the change left there by
+/// the holder's own thread inside its hold.
+#[cfg(feature = "session-unicast")]
+pub trait PlaceNext: wz_host_sync::ConstRawMutex {
+    /// The word the change is kept in.
+    type Next: NextWord;
+}
+
+/// The host's lock: other threads leave a change while one holds the place.
+#[cfg(all(feature = "session-unicast", any(unix, windows)))]
+impl PlaceNext for wz_host_sync::RawLock {
+    type Next = crate::atomic::AtomicU8;
+}
+
+/// One holder at a time: the change is left by the thread that holds the place.
+#[cfg(feature = "session-unicast")]
+impl PlaceNext for wz_host_sync::Flag {
+    type Next = OneHolderByte;
+}
+
+/// The word a face's place keeps its next change in ([`PlaceNext`]): bits a holder carries out as
+/// it takes the place and as it lets go.
+#[cfg(feature = "session-unicast")]
+pub trait NextWord: Send + Sync + 'static {
+    /// A word with no change in it.
+    fn new() -> Self;
+
+    /// The word as a holder reads it, ordered by its hold of the place alone.
+    fn get(&self) -> u8;
+
+    /// The word read after a fence of the reader's (`FaceSite`'s look as a holder lets go).
+    fn get_ordered(&self) -> u8;
+
+    /// Write `word` over the word.
+    fn set(&self, word: u8);
+
+    /// Add `bits` to the word.
+    fn add(&self, bits: u8);
+
+    /// The word, left with no change in it.
+    fn take(&self) -> u8;
+}
+
+#[cfg(all(feature = "session-unicast", any(unix, windows)))]
+impl NextWord for crate::atomic::AtomicU8 {
+    #[inline]
+    fn new() -> Self {
+        crate::atomic::AtomicU8::new(0)
+    }
+
+    #[inline]
+    fn get(&self) -> u8 {
+        self.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn get_ordered(&self) -> u8 {
+        self.load(core::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[inline]
+    fn set(&self, word: u8) {
+        self.store(word, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn add(&self, bits: u8) {
+        self.fetch_or(bits, core::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn take(&self) -> u8 {
+        self.swap(0, core::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The next change of a place a flag locks ([`PlaceNext`]): a byte with no atomics, reached by one
+/// holder of the place at a time.
+#[cfg(feature = "session-unicast")]
+pub struct OneHolderByte(core::cell::Cell<u8>);
+
+// SAFETY: the byte is reached only by a holder of the place a flag locks, or by the thread that
+// holds it leaving a change inside its hold, and a flag's build makes no two holders at once (its
+// contract, `wz_host_sync::Flag`): whatever orders the flag's takes orders every access of the byte.
+#[cfg(feature = "session-unicast")]
+unsafe impl Sync for OneHolderByte {}
+
+#[cfg(feature = "session-unicast")]
+impl NextWord for OneHolderByte {
+    #[inline]
+    fn new() -> Self {
+        Self(core::cell::Cell::new(0))
+    }
+
+    #[inline]
+    fn get(&self) -> u8 {
+        self.0.get()
+    }
+
+    #[inline]
+    fn get_ordered(&self) -> u8 {
+        self.0.get()
+    }
+
+    #[inline]
+    fn set(&self, word: u8) {
+        self.0.set(word);
+    }
+
+    #[inline]
+    fn add(&self, bits: u8) {
+        self.0.set(self.0.get() | bits);
+    }
+
+    #[inline]
+    fn take(&self) -> u8 {
+        self.0.replace(0)
+    }
+}
+
 /// The profile's lock ([`Mutex`]): a critical section, or on a host (a POSIX or Windows target)
 /// the value's own lock. What every runtime that is not told otherwise lends.
 #[cfg(feature = "runtime")]
@@ -620,7 +743,7 @@ pub unsafe trait ConfinedOwner: 'static {
     /// where the owner's lock keeps every send to one thread at a time, the host's lock where a
     /// send on a face is made beside that lock.
     #[cfg(feature = "session-unicast")]
-    type PlaceLock: wz_host_sync::ConstRawMutex + Send + Sync + 'static;
+    type PlaceLock: PlaceNext + Send + Sync + 'static;
 
     /// How the owner's sessions hold what their holders write without a lock: one task's cells
     /// where one thread at a time reaches every value, atomics where several threads each reach
@@ -1096,36 +1219,29 @@ impl<K: LockKind, X: Send + 'static> FacePlace<K, X> {
         self.with_place(|place| place.as_mut().map(f))
     }
 
-    /// [`Self::lend`] as a value: the transport, held until the hold drops, waiting for
-    /// whatever holds the face now; `None`, let go of at once, while the place holds none. A
-    /// debug build fails a wait made under a lock that bars one, as [`Self::lend`] does.
+    /// [`Self::with_place`] as a value: the place itself, a transport or none, held until the
+    /// hold drops, waiting for whatever holds the face now. A debug build fails a wait made under
+    /// a lock that bars one, as [`Self::lend`] does.
     #[inline]
-    pub fn hold_lent(&self) -> Option<PlaceHold<'_, K, X>> {
+    pub fn hold_place(&self) -> PlaceHold<'_, K, X> {
         let rank = place_waited::<K, _>(&self.place);
-        let hold = self.place.lock();
-        if hold.is_none() {
-            return None;
+        PlaceHold {
+            hold: self.place.lock(),
+            _rank: rank,
         }
-        Some(PlaceHold { hold, _rank: rank })
     }
 
-    /// [`Self::hold_lent`] that waits for nothing, as [`Self::try_lend`] finds the place: the
-    /// hold, [`Lend::Empty`] while the place holds no transport, and [`Lend::Held`] while another
-    /// thread holds it or the calling thread is inside a hold of it.
+    /// [`Self::hold_place`] that waits for nothing, as [`Self::try_with_place`] finds the place:
+    /// `None` while another thread holds it or the calling thread is inside a hold of it.
     #[inline]
-    pub fn try_hold_lent(&self) -> Lend<PlaceHold<'_, K, X>> {
-        let Some(hold) = self.place.try_lock() else {
-            return Lend::Held;
-        };
-        if hold.is_none() {
-            return Lend::Empty;
-        }
+    pub fn try_hold_place(&self) -> Option<PlaceHold<'_, K, X>> {
+        let hold = self.place.try_lock()?;
         let rank = place_tried::<K, _>(&self.place);
-        Lend::Lent(PlaceHold { hold, _rank: rank })
+        Some(PlaceHold { hold, _rank: rank })
     }
 }
 
-/// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_lent`]): the
+/// A hold of a [`FacePlace`]'s values as a value of its own ([`FacePlace::hold_place`]): the
 /// place's lock, let go of as it drops.
 #[cfg(all(
     feature = "session-unicast",
@@ -2149,7 +2265,7 @@ mod face_place_tests {
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(5));
     }
 
-    /// A try on a confined face inside a hold of its values (`FacePlace::hold_lent`) finds it
+    /// A try on a confined face inside a hold of its values (`FacePlace::hold_place`) finds it
     /// held and runs nothing, and lends it again once the hold drops, as once a lend that unwound
     /// is gone; what the hold wrote stays. Turned red by a hold that does not keep the place's
     /// lock (`PlaceHold`), a lock that a dropped hold or an unwound lend leaves held, or a try
@@ -2160,7 +2276,7 @@ mod face_place_tests {
         let place = Place::empty();
         place.hold(6);
         {
-            let mut held = place.hold_lent().expect("the place holds a value");
+            let mut held = place.hold_place();
             if let Some(value) = held.as_mut() {
                 *value += 1;
             }
@@ -2182,14 +2298,18 @@ mod face_place_tests {
         );
     }
 
-    /// A place that holds nothing is held by no hold: a try after it lends the value put in the
-    /// place then. Turned red by a hold of an empty place that keeps the place's lock
-    /// (`FacePlace::hold_lent`).
+    /// A place that holds nothing is held by a hold all the same, so a value put in under the hold
+    /// is reached by no try until the hold drops, and then by the next. Turned red by a hold of an
+    /// empty place that keeps no lock of it (`FacePlace::hold_place`), or one that leaves it held.
     #[test]
-    fn a_hold_of_an_empty_confined_face_marks_nothing() {
+    fn a_hold_of_an_empty_confined_face_holds_it_for_what_is_put_in() {
         let place = Place::empty();
-        assert!(place.hold_lent().is_none());
-        place.hold(2);
+        {
+            let mut held = place.hold_place();
+            assert!(held.is_none(), "CONTROL: the place held nothing");
+            *held = Some(2);
+            assert_eq!(place.try_lend(|transport| *transport), Lend::Held);
+        }
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(2));
     }
 
@@ -2237,23 +2357,23 @@ mod face_place_tests {
         assert_eq!(place.try_lend(|transport| *transport), Lend::Lent(3));
     }
 
-    /// A hold that does not wait finds an empty place empty, a confined face inside its own lend
-    /// held, and a free one lent, which a try then finds held until the hold drops. Turned red by a
-    /// try of the place's lock that is answered while the lock is held (a second `&mut` of the
-    /// values), or a hold that keeps no lock of the place (`FacePlace::try_hold_lent`).
+    /// A hold that does not wait holds an empty place empty, finds a confined face inside its own
+    /// lend held, and holds a free one, which a try then finds held until the hold drops. Turned
+    /// red by a try of the place's lock that is answered while the lock is held (a second `&mut`
+    /// of the values), or a hold that keeps no lock of the place (`FacePlace::try_hold_place`).
     #[test]
     fn a_hold_that_does_not_wait_finds_a_confined_face_as_a_try_does() {
         let place = Place::empty();
-        assert!(matches!(place.try_hold_lent(), Lend::Empty));
+        assert!(place.try_hold_place().is_some_and(|held| held.is_none()));
         place.hold(4);
-        let inside = place.lend(|_| matches!(place.try_hold_lent(), Lend::Held));
+        let inside = place.lend(|_| place.try_hold_place().is_none());
         assert_eq!(
             inside,
             Some(true),
             "a hold inside the face's own lend is refused"
         );
         {
-            let Lend::Lent(mut held) = place.try_hold_lent() else {
+            let Some(mut held) = place.try_hold_place() else {
                 panic!("a free face is held");
             };
             if let Some(value) = held.as_mut() {
@@ -2266,7 +2386,7 @@ mod face_place_tests {
 
     /// A hold that does not wait finds a face another thread holds and takes nothing, finds it
     /// again once that thread lets go, and holds it then against that thread's try. Turned red by
-    /// a hold that waits (`FacePlace::try_hold_lent`), or one that takes a held face.
+    /// a hold that waits (`FacePlace::try_hold_place`), or one that takes a held face.
     #[cfg(any(unix, windows))]
     #[test]
     fn a_hold_that_does_not_wait_finds_a_face_another_thread_holds() {
@@ -2284,10 +2404,10 @@ mod face_place_tests {
                 });
             });
             held_rx.recv().ok();
-            assert!(matches!(place.try_hold_lent(), Lend::Held));
+            assert!(place.try_hold_place().is_none());
             go_tx.send(()).ok();
         });
-        let Lend::Lent(held) = place.try_hold_lent() else {
+        let Some(held) = place.try_hold_place() else {
             panic!("the face is free once the other thread let go");
         };
         let tried = std::thread::scope(|scope| {

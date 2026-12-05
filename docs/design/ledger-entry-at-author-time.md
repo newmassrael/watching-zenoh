@@ -125,7 +125,7 @@ citation, which can only name the content id.
 | `.githooks/pre-push` gate 2 and header | validate-workspace; prose on file-round | — | add the no-pending check; prose | C |
 | mnemosyne `validate-code-refs` (through validate-workspace) | `Round N` in comments | resolves through `seq` (Round 1349); `E-` ids resolve as keys | none | — |
 | mnemosyne commit-ledger gate (default severity, not configured here) | `(R<n>)` in commit subjects vs filed rounds | reads `seq` (Round 1349) | none; an author's subject cannot cite its own number, as today | — |
-| `depth_axis_census.py`, `grading_pin_ratchet.py`, `hosted_red_ack.py` | prose mentions only | — | none | — |
+| `depth_axis_census.py`, `grading_pin_ratchet.py` | prose mentions only | — | none | — |
 
 ## 6. Open items
 

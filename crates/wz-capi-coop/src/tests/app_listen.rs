@@ -66,7 +66,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
             Box::new(Taking),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        if let Err(refused) = CoopEngine::open(links, sim.clock(), sim.entropy(), config) {
+        if let Err(refused) = CoopEngine::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
             panic!("a listener at the build's limits is refused: {refused:?}");
         }
     });

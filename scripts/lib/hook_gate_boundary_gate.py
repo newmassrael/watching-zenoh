@@ -54,8 +54,8 @@ stopped scanning, not the hook having no gates.
 
 With the boundaries true, each gate carries `# grades: <surface>`. The vocabulary
 is NOT `pre-commit`'s -- item 622's own starting point is that four values built
-for a commit hook cannot cover gate 2c, which reads the previous HOSTED run and
-no file at all. Three, derived from what each gate's VERDICT reads:
+for a commit hook could not cover the previous-run gate (2c, deleted on
+2026-12-05), which read the previous HOSTED run and no file at all. Three, derived from what each gate's VERDICT reads:
 
   pushed-range  the verdict reads the commits being pushed. gate 0 hands
                 `"$nda_base..$local_sha"` to a scan that runs `git diff -U0` and
@@ -64,8 +64,8 @@ no file at all. Three, derived from what each gate's VERDICT reads:
                 the schema gate, which resolves it with `git show`.
   worktree      the verdict runs a command that can only read the checkout --
                 cargo, run-ci.sh, a scripts/ program, mnemosyne-cli.
-  not-a-file    the verdict reads no file surface. gate 2c only: `gh run list`
-                and `gh run view --json jobs`.
+  not-a-file    the verdict reads no file surface. gate 0p: the clone's own
+                git config (`wz.land-integrator`) and the ref a push names.
 
 ⚠ Item 622 asked whether "select by range, then grade the checkout" is ONE value
 or TWO. It is one, and the rule that settles it is: the surface is where the

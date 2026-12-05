@@ -1694,8 +1694,20 @@ impl Digester {
         reader: Option<EnvReader>,
         tables: &Tables,
     ) -> Result<Vec<String>, Error> {
+        Ok(self.select_counted(base, head, reader, tables)?.0)
+    }
+
+    /// `select`, with the number of units of `head`.
+    fn select_counted(
+        &mut self,
+        base: &str,
+        head: &str,
+        reader: Option<EnvReader>,
+        tables: &Tables,
+    ) -> Result<(Vec<String>, usize), Error> {
+        let units = self.lanes(head, tables, None, true)?;
         let mut out = Vec::new();
-        for u in self.lanes(head, tables, None, true)? {
+        for u in &units {
             let id = u.get("id").and_then(J::as_str).unwrap_or("").to_string();
             let before = match self.digest(base, &id, reader, Some(head)) {
                 Ok(d) => d,
@@ -1709,7 +1721,157 @@ impl Digester {
                 out.push(id);
             }
         }
-        Ok(out)
+        Ok((out, units.len()))
+    }
+
+    /// `plan_for_paths`: Sel between the tree of `rev` and that tree with `paths` changed and
+    /// nothing else, each path holding its content at `source`, or no file where `source` has
+    /// none; without `source`, its content with a line added (a path `rev` does not have is added
+    /// holding one). Both trees are read on one machine (`_one_machine`). (the unit ids it
+    /// selects, the number of units of the changed tree).
+    pub fn plan_for_paths(
+        &mut self,
+        rev: &str,
+        paths: &[String],
+        source: Option<&str>,
+        tables: &Tables,
+    ) -> Result<(Vec<String>, usize), Error> {
+        let (base, changed) = self.paths_commit(rev, paths, source)?;
+        let one = |_: Option<&str>| -> Machine {
+            ["rustc", "cargo", "cc", "python", "machine"]
+                .iter()
+                .map(|k| (k.to_string(), "one".to_string()))
+                .collect()
+        };
+        let reader: EnvReader = &one;
+        self.select_counted(&base, &changed, Some(reader), tables)
+    }
+
+    /// The commit `rev` names and a commit, which no ref names, of its tree with `paths`
+    /// changed as `plan_for_paths` says. The same change of the same commit is the same commit.
+    pub fn paths_commit(
+        &self,
+        rev: &str,
+        paths: &[String],
+        source: Option<&str>,
+    ) -> Result<(String, String), Error> {
+        let base = git_line(
+            &self.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )?;
+        let tree = Corpus::commit(&self.root, &base)?;
+        let origin = source.map(|s| Corpus::commit(&self.root, s)).transpose()?;
+        let index = ScratchIndex::new(&self.root)?;
+        index.run(&["read-tree", &base], None)?;
+        for path in paths {
+            let now = tree.entries().get(path.as_str());
+            let (content, mode) = match &origin {
+                Some(origin) => match origin.entries().get(path.as_str()) {
+                    None => {
+                        index.run(&["update-index", "--force-remove", "--", path], None)?;
+                        continue;
+                    }
+                    Some(Entry::Gitlink { commit }) => {
+                        let info = format!("160000,{commit},{path}");
+                        index.run(&["update-index", "--add", "--cacheinfo", &info], None)?;
+                        continue;
+                    }
+                    Some(entry) => (
+                        origin.read(path)?.unwrap_or_default().to_vec(),
+                        entry.mode().to_string(),
+                    ),
+                },
+                None => {
+                    if matches!(now, Some(Entry::Gitlink { .. })) {
+                        return Err(digest_error(format!(
+                            "{path} is a submodule: give --from to say what its pin moves to"
+                        )));
+                    }
+                    let mut content = tree.read(path)?.unwrap_or_default().to_vec();
+                    content.push(b'\n');
+                    (content, now.map_or("100644", |e| e.mode()).to_string())
+                }
+            };
+            let oid = index.run(&["hash-object", "-w", "--stdin"], Some(&content))?;
+            let info = format!("{mode},{oid},{path}");
+            index.run(&["update-index", "--add", "--cacheinfo", &info], None)?;
+        }
+        let written = index.run(&["write-tree"], None)?;
+        let changed = index.run(
+            &[
+                "commit-tree",
+                &written,
+                "-p",
+                &base,
+                "-m",
+                "lane_digest --plan-for-paths",
+            ],
+            None,
+        )?;
+        Ok((base, changed))
+    }
+}
+
+/// `_changed_commit`'s git: an index of its own, removed with it, and a fixed name and time, so
+/// the same change on the same commit is the same commit and an analysis made for one run is
+/// found by the next.
+struct ScratchIndex {
+    root: PathBuf,
+    dir: TempDir,
+}
+
+impl ScratchIndex {
+    fn new(root: &Path) -> Result<ScratchIndex, Error> {
+        let dir = TempDir::new("wz-plan-for-paths-")
+            .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+        Ok(ScratchIndex {
+            root: root.to_path_buf(),
+            dir,
+        })
+    }
+
+    /// `git args...` over this index, `data` on its stdin: its stdout, stripped.
+    fn run(&self, args: &[&str], data: Option<&[u8]>) -> Result<String, Error> {
+        let mut cmd = wz_corpus::git::command(&self.root, args);
+        cmd.env("GIT_INDEX_FILE", self.dir.path.join("index"))
+            .env("GIT_AUTHOR_NAME", "lane_digest")
+            .env("GIT_AUTHOR_EMAIL", "lane_digest@invalid")
+            .env("GIT_COMMITTER_NAME", "lane_digest")
+            .env("GIT_COMMITTER_EMAIL", "lane_digest@invalid")
+            .env("GIT_AUTHOR_DATE", "@0 +0000")
+            .env("GIT_COMMITTER_DATE", "@0 +0000")
+            .stdin(if data.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+        if let (Some(data), Some(mut stdin)) = (data, child.stdin.take()) {
+            stdin
+                .write_all(data)
+                .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+        }
+        let done = child
+            .wait_with_output()
+            .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+        if !done.status.success() {
+            return Err(Error::Git(format!(
+                "git {} in {}: {}",
+                args.join(" "),
+                self.root.display(),
+                py::strip(&py::decode_replace(&done.stderr))
+            )));
+        }
+        Ok(py::strip(&py::decode_replace(&done.stdout)).to_string())
     }
 }
 
@@ -1828,6 +1990,7 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         eprintln!("lane_digest: FAIL -- {finding}");
         failed += 1;
     }
+    failed += guard_selection(&mut d, &ctx, GUARD_TESTS, GUARD_UNMOVED, &Tables::default())?;
     if failed > 0 {
         return Ok(1);
     }
@@ -1842,4 +2005,65 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         opaque.len()
     );
     Ok(0)
+}
+
+/// The change `check` plans at HEAD to guard the selection: a line added to each integration
+/// test of one crate, which builds nothing but that crate's tests. A lint that reads python alone
+/// is never moved by it.
+pub const GUARD_TESTS: &str = "crates/wz-session-mcu/tests";
+pub const GUARD_UNMOVED: &str = "C0:python_floor_lint";
+
+/// `_guard_selection`: plans a line added to each Rust source under `tests_dir` at ctx's commit
+/// and prints what it moves and how long the plan took; the number of findings: no source to
+/// change, nothing moved, or `unmoved` moved.
+pub fn guard_selection(
+    d: &mut Digester,
+    ctx: &Ctx,
+    tests_dir: &str,
+    unmoved: &str,
+    tables: &Tables,
+) -> Result<usize, Error> {
+    let tree = &ctx.base.tree;
+    let tests: Vec<String> = tree
+        .under(tests_dir)
+        .into_iter()
+        .filter(|p| p.ends_with(".rs"))
+        .collect();
+    if tests.is_empty() {
+        eprintln!(
+            "lane_digest: FAIL -- the selection guard changes the integration tests under \
+             {tests_dir}, and the tree has none: name another crate's"
+        );
+        return Ok(1);
+    }
+    let start = Instant::now();
+    let (moved, total) = match d.plan_for_paths(commit_of(tree), &tests, None, tables) {
+        Ok(got) => got,
+        Err(Error::Digest(err) | Error::Graph(err) | Error::Git(err)) => {
+            eprintln!("lane_digest: FAIL -- the selection guard could not plan: {err}");
+            return Ok(1);
+        }
+        Err(err) => return Err(err),
+    };
+    let seconds = start.elapsed().as_secs_f64();
+    let mut findings: Vec<String> = Vec::new();
+    if moved.is_empty() {
+        findings.push("it moves no unit, so no lane builds those tests".into());
+    }
+    if moved.iter().any(|id| id == unmoved) {
+        findings.push(format!("it moves {unmoved}, which reads no Rust source"));
+    }
+    for finding in &findings {
+        eprintln!(
+            "lane_digest: FAIL -- a line added to {} test file(s) under {tests_dir}: {finding}",
+            tests.len()
+        );
+    }
+    eprintln!(
+        "lane_digest: a line added to {} test file(s) under {tests_dir} moves {} of {total} \
+         unit(s), planned in {seconds:.1} s",
+        tests.len(),
+        moved.len()
+    );
+    Ok(findings.len())
 }
