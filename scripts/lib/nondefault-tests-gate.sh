@@ -1629,6 +1629,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it, which the session core's defaults hold and this crate takes the core without, so the
     # crate's tests over an acceptor run its stateless form as they did before it was a switch,
     # and the draw an acceptor asks of the session's source before its handshake is compiled.
+    #
+    # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
+    # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
+    # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1643,6 +1647,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         keyexpr-wildcard-double,\
         keyexpr-wildcard-single,\
         listen,\
+        posted-reads,\
         reassembly,\
         reassembly-slots,\
         resource-snapshot,\
