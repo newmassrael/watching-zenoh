@@ -262,6 +262,31 @@ failed open for `ZEXT_ERR_GENERIC` sees another code, a change of meaning, and n
 major 1 has been released, so the major stays.
 '''
 
+[[revision]]
+revision = 21
+major = 1
+records = ["decl-watch-entity-handle", "querier-handle-in-block"]
+summary = '''
+A declaration listener's handle became an entity's, as a subscriber's and a matching listener's
+are: `zext_owned_declaration_listener_t` and `zext_loaned_declaration_listener_t` grew from one
+word to three (`_handle` and `_pad[2]`), holding the session's engine and the listener's row in
+its session's table, and the row holds the program's closure. The listener keeps no place of its
+own any longer, so `ZEXT_OBJECT_POOL_KIND_DECL_WATCH` (18) is gone and
+`zext_object_pool_get_kind` answers 18 as a number no kind has, and the `decl_watches` count of
+`zext_object_pool_counts_t` is accepted with any value and has no effect, as
+`matching_listeners` is. A program built against the revision before allocates a listener of
+one word where the library writes three, and one that names the pool kind no longer compiles, so
+each is rebuilt; no library of major 1 has been released, so the major stays.
+
+A querier keeps no place of its own any longer: its handle, the session's engine, its write filter,
+the loan of its key in the words of the filter's row and what every get through it inherits, is
+written whole into the program's `z_owned_querier_t`, whose size is unchanged. So
+`ZEXT_OBJECT_POOL_KIND_QUERIER` (12) is gone and `zext_object_pool_get_kind` answers 12 as a number
+no kind has, and the `queriers` count of `zext_object_pool_counts_t` is accepted with any value and
+has no effect, as `publishers` is. A program that names the pool kind no longer compiles, so it is
+rebuilt; no library of major 1 has been released, so the major stays.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
