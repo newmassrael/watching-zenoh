@@ -118,7 +118,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                     UntoldChange::Went(row) => Some((FaceEventKind::Down, row)),
                 };
                 let texts = FaceTexts {
-                    names: Some(&face.up.names),
+                    names: Some(&place.up.names),
                     #[cfg(feature = "group")]
                     groups,
                 };
@@ -216,7 +216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some(rest) => at = rest,
                 None => {
                     let texts = FaceTexts {
-                        names: Some(&face.up.names),
+                        names: Some(&place.up.names),
                         #[cfg(feature = "group")]
                         groups,
                     };
@@ -283,7 +283,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 Some(rest) => at = rest,
                 None => {
                     let texts = FaceTexts {
-                        names: Some(&face.up.names),
+                        names: Some(&place.up.names),
                         #[cfg(feature = "group")]
                         groups,
                     };
@@ -335,7 +335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 _ => SnapshotFacts::default(),
             };
             let texts = FaceTexts {
-                names: Some(&face.up.names),
+                names: Some(&place.up.names),
                 #[cfg(feature = "group")]
                 groups,
             };

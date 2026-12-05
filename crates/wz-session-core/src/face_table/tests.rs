@@ -69,6 +69,7 @@ fn put<S: PlaceStore<Place>, const N: usize>(
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                up: FaceUp::default(),
                 record: (),
             });
         })
@@ -228,6 +229,7 @@ fn a_full_table_refuses_a_face_and_leaves_its_parts_with_the_caller() {
                     place.write(FacePlace {
                         row: parts.take().expect("the parts are handed once"),
                         told: 0,
+                        up: FaceUp::default(),
                         record: (),
                     });
                 })
@@ -440,6 +442,7 @@ fn a_take_is_handed_the_tables_maker() {
                         dropped: Rc::clone(&dropped),
                     },
                     told: 0,
+                    up: FaceUp::default(),
                     record: (),
                 });
             })
@@ -477,6 +480,7 @@ fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, const FN: us
                     dropped: Rc::clone(dropped),
                 },
                 told: 0,
+                up: FaceUp::default(),
                 record: (),
             });
         })
