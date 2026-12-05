@@ -39,10 +39,10 @@ scripts/lib/hosted_red_ack.py	pending	process	census 2026-11-28: reached before 
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
-scripts/lib/lane_digest.py	pending	thread,process	census 2026-11-28: reached before the gate
+scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_feature_membership_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_graph.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/lane_input_closure.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lanes_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/newest_completed_ancestor_run.py	pending	process	census 2026-11-28: reached before the gate
