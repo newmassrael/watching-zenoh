@@ -36,8 +36,8 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_runtime_tokio::session::PublishOptions;
 use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl, Priority};
 
 use crate::abi::{
@@ -379,10 +379,10 @@ pub(crate) struct PublisherState {
     /// What a Put on this publisher is sent from when it is plain (no encoding, attachment,
     /// timestamp or source of its own, which `base` has none of), worked out once from `base`:
     /// a put that brings no options of its own is then sent without cloning `base` and reading
-    /// it again ([`wz_runtime_tokio::session::PublishOptions::plain_put_params`]). `None` when
+    /// it again ([`PublishOptions::plain_put_params`]). `None` when
     /// `base` is not plain, or the build has no Push codec; a session whose lane is closed is
     /// asked when the put is sent.
-    plain: Option<wz_runtime_tokio::session::PlainPutParams>,
+    plain: Option<wz_session_core::publish_options::PlainPutParams>,
     /// What the session copies a large put into its provider by, kept from the declaration
     /// because a put on the publisher is made without the session handle; `None` for a session
     /// opened without a provider.
