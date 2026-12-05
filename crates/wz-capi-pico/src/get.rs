@@ -3350,7 +3350,7 @@ mod tests {
     #[test]
     fn each_get_default_is_written_by_its_row() {
         use crate::option_defaults::defaulted;
-        use crate::option_fields::bytes_of;
+        use crate::option_fields::zeroed_with;
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
         use crate::querier::{
             z_querier_get_options_default, z_querier_get_options_t, z_querier_options_default,
@@ -3361,44 +3361,42 @@ mod tests {
         // struct given pico's defaults by name.
         unsafe {
             let get = defaulted(&GET_DEFAULTS, |at| z_get_options_default(at.cast()));
-            let mut want: z_get_options_t = core::mem::zeroed();
-            want.consolidation = z_query_consolidation_t {
-                mode: Z_CONSOLIDATION_MODE_AUTO,
-            };
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            want.target = Z_QUERY_TARGET_BEST_MATCHING;
-            want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
-            #[cfg(feature = "local-queryable")]
-            {
-                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(get, bytes_of(&want), "pico's get defaults");
+            let want = zeroed_with(|want: &mut z_get_options_t| {
+                want.consolidation = z_query_consolidation_t {
+                    mode: Z_CONSOLIDATION_MODE_AUTO,
+                };
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+                want.target = Z_QUERY_TARGET_BEST_MATCHING;
+                want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+                #[cfg(feature = "local-queryable")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(get, want, "pico's get defaults");
 
             let querier = defaulted(&QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
-            let mut want: z_querier_options_t = core::mem::zeroed();
-            want.consolidation = z_query_consolidation_t {
-                mode: Z_CONSOLIDATION_MODE_AUTO,
-            };
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            want.target = Z_QUERY_TARGET_BEST_MATCHING;
-            want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
-            #[cfg(feature = "local-queryable")]
-            {
-                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(querier, bytes_of(&want), "pico's querier defaults");
+            let want = zeroed_with(|want: &mut z_querier_options_t| {
+                want.consolidation = z_query_consolidation_t {
+                    mode: Z_CONSOLIDATION_MODE_AUTO,
+                };
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+                want.target = Z_QUERY_TARGET_BEST_MATCHING;
+                want.accept_replies = Z_REPLY_KEYEXPR_MATCHING_QUERY;
+                #[cfg(feature = "local-queryable")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(querier, want, "pico's querier defaults");
 
             let querier_get = defaulted(&QUERIER_GET_DEFAULTS, |at| {
                 z_querier_get_options_default(at.cast());
             });
-            let want: z_querier_get_options_t = core::mem::zeroed();
-            assert_eq!(
-                querier_get,
-                bytes_of(&want),
-                "every querier get option null"
-            );
+            let want = zeroed_with(|_: &mut z_querier_get_options_t| {});
+            assert_eq!(querier_get, want, "every querier get option null");
 
             #[cfg(feature = "liveliness-get")]
             {
@@ -3409,8 +3407,8 @@ mod tests {
                 let liveliness = defaulted(&LIVELINESS_GET_DEFAULTS, |at| {
                     assert_eq!(z_liveliness_get_options_default(at.cast()), Z_OK);
                 });
-                let want: z_liveliness_get_options_t = core::mem::zeroed();
-                assert_eq!(liveliness, bytes_of(&want), "a zero timeout and no token");
+                let want = zeroed_with(|_: &mut z_liveliness_get_options_t| {});
+                assert_eq!(liveliness, want, "a zero timeout and no token");
             }
         }
     }

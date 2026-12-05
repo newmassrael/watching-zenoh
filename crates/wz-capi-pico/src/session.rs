@@ -6410,7 +6410,7 @@ pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lea
 mod option_default_tests {
     use super::*;
     use crate::option_defaults::defaulted;
-    use crate::option_fields::bytes_of;
+    use crate::option_fields::zeroed_with;
 
     /// Each session door's default is written by its own row through the one writer, as pico's
     /// defaults by name: the origin a subscriber hears from, the read task started and the lease
@@ -6422,33 +6422,27 @@ mod option_default_tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            #[allow(unused_mut)]
-            let mut want: z_subscriber_options_t = core::mem::zeroed();
-            #[cfg(feature = "local-subscriber")]
-            {
-                want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
-            }
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_subscriber_options_t| {
+                #[cfg(feature = "local-subscriber")]
+                {
+                    want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
             let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
                 z_subscriber_options_default(at.cast());
             });
-            assert_eq!(
-                subscriber,
-                bytes_of(&want),
-                "a subscriber hears from anywhere"
-            );
+            assert_eq!(subscriber, want, "a subscriber hears from anywhere");
 
-            #[allow(unused_mut)]
-            let mut want: z_open_options_t = core::mem::zeroed();
-            #[cfg(feature = "multi-thread")]
-            {
-                want.auto_start_read_task = true;
-            }
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_open_options_t| {
+                #[cfg(feature = "multi-thread")]
+                {
+                    want.auto_start_read_task = true;
+                }
+            });
             let open = defaulted(&OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
-            assert_eq!(
-                open,
-                bytes_of(&want),
-                "the read task started, the lease task not"
-            );
+            assert_eq!(open, want, "the read task started, the lease task not");
 
             assert!(zero(defaulted(&CLOSE_DEFAULTS, |at| {
                 z_close_options_default(at.cast());

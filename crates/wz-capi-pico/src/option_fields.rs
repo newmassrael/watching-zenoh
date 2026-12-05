@@ -65,16 +65,19 @@ pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: u
     unsafe { options.cast::<u8>().add(offset).cast::<T>().read() }
 }
 
-/// The bytes of `value`, which a test builds from a zeroed struct so its padding is zero. In test
+/// The bytes of a `T` zeroed where it lies and given its fields by `fill`. Its padding stays
+/// zero only if the struct is never moved: a struct of two scalars is moved as the pair, which
+/// leaves the bytes between them as they were, so the struct is built on the heap. In test
 /// builds alone.
+///
+/// # Safety
+/// A `T` of zero bytes is a valid one.
 #[cfg(test)]
-pub(crate) fn bytes_of<T>(value: &T) -> std::vec::Vec<u8> {
-    // SAFETY: `value` is a live `T`, read as its bytes for its size.
-    unsafe {
-        core::slice::from_raw_parts(
-            core::ptr::from_ref(value).cast::<u8>(),
-            core::mem::size_of::<T>(),
-        )
-    }
-    .to_vec()
+pub(crate) unsafe fn zeroed_with<T>(fill: impl FnOnce(&mut T)) -> std::vec::Vec<u8> {
+    let mut held = std::boxed::Box::<T>::new_zeroed();
+    // SAFETY: the caller's: the zeroed `T` is a valid one.
+    fill(unsafe { held.assume_init_mut() });
+    // SAFETY: every byte of `held` was zeroed, then written by `fill` alone.
+    unsafe { core::slice::from_raw_parts(held.as_ptr().cast::<u8>(), core::mem::size_of::<T>()) }
+        .to_vec()
 }

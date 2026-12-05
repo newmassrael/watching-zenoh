@@ -1022,7 +1022,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_options_default(
 mod option_default_tests {
     use super::*;
     use crate::option_defaults::defaulted;
-    use crate::option_fields::bytes_of;
+    use crate::option_fields::zeroed_with;
     use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
 
     /// Each advanced door's default is written by its own row through the one writer, as pico's
@@ -1031,55 +1031,62 @@ mod option_default_tests {
     /// row, an embedded set laid at another block's offset, or an outer set laid before it.
     #[test]
     fn each_advanced_default_is_written_by_its_row() {
+        let cache = |want: &mut ze_advanced_publisher_cache_options_t| {
+            want.is_enabled = true;
+            want.max_samples = 1;
+            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+            want.priority = Z_PRIORITY_DEFAULT;
+        };
+        let miss = |want: &mut ze_advanced_publisher_sample_miss_detection_options_t| {
+            want.is_enabled = true;
+            want.heartbeat_mode = ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE;
+        };
+        let history = |want: &mut ze_advanced_subscriber_history_options_t| {
+            want.is_enabled = true;
+        };
+        let last = |want: &mut ze_advanced_subscriber_last_sample_miss_detection_options_t| {
+            want.is_enabled = true;
+        };
+        let recovery = |want: &mut ze_advanced_subscriber_recovery_options_t| {
+            want.is_enabled = true;
+        };
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let mut cache: ze_advanced_publisher_cache_options_t = core::mem::zeroed();
-            cache.is_enabled = true;
-            cache.max_samples = 1;
-            cache.congestion_control = Z_CONGESTION_CONTROL_DROP;
-            cache.priority = Z_PRIORITY_DEFAULT;
             let got = defaulted(&CACHE_DEFAULTS, |at| {
                 ze_advanced_publisher_cache_options_default(at.cast());
             });
-            assert_eq!(got, bytes_of(&cache), "an enabled cache of one sample");
+            assert_eq!(got, zeroed_with(cache), "an enabled cache of one sample");
 
-            let mut miss: ze_advanced_publisher_sample_miss_detection_options_t =
-                core::mem::zeroed();
-            miss.is_enabled = true;
-            miss.heartbeat_mode = ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE;
             let got = defaulted(&SAMPLE_MISS_DEFAULTS, |at| {
                 ze_advanced_publisher_sample_miss_detection_options_default(at.cast());
             });
             assert_eq!(
                 got,
-                bytes_of(&miss),
+                zeroed_with(miss),
                 "an enabled detection with no heartbeat"
             );
 
-            let mut want: ze_advanced_publisher_options_t = core::mem::zeroed();
-            want.publisher_options.congestion_control = Z_CONGESTION_CONTROL_DROP;
-            want.publisher_options.priority = Z_PRIORITY_DEFAULT;
-            #[cfg(feature = "unstable-api")]
-            {
-                want.publisher_options.reliability = crate::pubsub::Z_RELIABILITY_RELIABLE;
-            }
-            #[cfg(feature = "local-subscriber")]
-            {
-                want.publisher_options.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            want.cache = cache;
-            want.cache.is_enabled = false;
-            want.sample_miss_detection = miss;
-            want.sample_miss_detection.is_enabled = false;
+            let want = zeroed_with(|want: &mut ze_advanced_publisher_options_t| {
+                want.publisher_options.congestion_control = Z_CONGESTION_CONTROL_DROP;
+                want.publisher_options.priority = Z_PRIORITY_DEFAULT;
+                #[cfg(feature = "unstable-api")]
+                {
+                    want.publisher_options.reliability = crate::pubsub::Z_RELIABILITY_RELIABLE;
+                }
+                #[cfg(feature = "local-subscriber")]
+                {
+                    want.publisher_options.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+                cache(&mut want.cache);
+                want.cache.is_enabled = false;
+                miss(&mut want.sample_miss_detection);
+                want.sample_miss_detection.is_enabled = false;
+            });
             let got = defaulted(&PUBLISHER_DEFAULTS, |at| {
                 ze_advanced_publisher_options_default(at.cast());
             });
-            assert_eq!(
-                got,
-                bytes_of(&want),
-                "the blocks as their defaults, disabled"
-            );
+            assert_eq!(got, want, "the blocks as their defaults, disabled");
 
             let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
             assert!(zero(defaulted(&PUT_DEFAULTS, |at| {
@@ -1089,41 +1096,35 @@ mod option_default_tests {
                 ze_advanced_publisher_delete_options_default(at.cast());
             })));
 
-            let mut history: ze_advanced_subscriber_history_options_t = core::mem::zeroed();
-            history.is_enabled = true;
             let got = defaulted(&HISTORY_DEFAULTS, |at| {
                 ze_advanced_subscriber_history_options_default(at.cast());
             });
-            assert_eq!(got, bytes_of(&history), "an enabled history");
+            assert_eq!(got, zeroed_with(history), "an enabled history");
 
-            let mut last: ze_advanced_subscriber_last_sample_miss_detection_options_t =
-                core::mem::zeroed();
-            last.is_enabled = true;
             let got = defaulted(&LAST_SAMPLE_MISS_DEFAULTS, |at| {
                 ze_advanced_subscriber_last_sample_miss_detection_options_default(at.cast());
             });
-            assert_eq!(got, bytes_of(&last), "an enabled last-sample detection");
+            assert_eq!(got, zeroed_with(last), "an enabled last-sample detection");
 
-            let mut recovery: ze_advanced_subscriber_recovery_options_t = core::mem::zeroed();
-            recovery.is_enabled = true;
             let got = defaulted(&RECOVERY_DEFAULTS, |at| {
                 ze_advanced_subscriber_recovery_options_default(at.cast());
             });
             assert_eq!(
                 got,
-                bytes_of(&recovery),
+                zeroed_with(recovery),
                 "enabled, its last-sample block cleared"
             );
 
-            let mut want: ze_advanced_subscriber_options_t = core::mem::zeroed();
-            want.history = history;
-            want.history.is_enabled = false;
-            want.recovery = recovery;
-            want.recovery.is_enabled = false;
+            let want = zeroed_with(|want: &mut ze_advanced_subscriber_options_t| {
+                history(&mut want.history);
+                want.history.is_enabled = false;
+                recovery(&mut want.recovery);
+                want.recovery.is_enabled = false;
+            });
             let got = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
                 ze_advanced_subscriber_options_default(at.cast());
             });
-            assert_eq!(got, bytes_of(&want), "every block disabled");
+            assert_eq!(got, want, "every block disabled");
         }
     }
 }

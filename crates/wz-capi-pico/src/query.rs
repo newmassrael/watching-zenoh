@@ -3106,7 +3106,7 @@ mod tests {
     #[test]
     fn each_reply_default_is_written_by_its_row() {
         use crate::option_defaults::defaulted;
-        use crate::option_fields::bytes_of;
+        use crate::option_fields::zeroed_with;
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
@@ -3114,39 +3114,38 @@ mod tests {
             let put = defaulted(&REPLY_DEFAULTS, |at| {
                 z_query_reply_options_default(at.cast());
             });
-            let mut want: z_query_reply_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            assert_eq!(put, bytes_of(&want), "pico's reply defaults");
+            let want = zeroed_with(|want: &mut z_query_reply_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(put, want, "pico's reply defaults");
 
             let del = defaulted(&REPLY_DEL_DEFAULTS, |at| {
                 z_query_reply_del_options_default(at.cast());
             });
-            let mut want: z_query_reply_del_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
-            want.priority = Z_PRIORITY_DEFAULT;
-            assert_eq!(del, bytes_of(&want), "pico's Del reply defaults");
+            let want = zeroed_with(|want: &mut z_query_reply_del_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_BLOCK;
+                want.priority = Z_PRIORITY_DEFAULT;
+            });
+            assert_eq!(del, want, "pico's Del reply defaults");
 
             let err = defaulted(&REPLY_ERR_DEFAULTS, |at| {
                 z_query_reply_err_options_default(at.cast());
             });
-            let want: z_query_reply_err_options_t = core::mem::zeroed();
-            assert_eq!(err, bytes_of(&want), "the Err reply's encoding null");
+            let want = zeroed_with(|_: &mut z_query_reply_err_options_t| {});
+            assert_eq!(err, want, "the Err reply's encoding null");
 
             let queryable = defaulted(&QUERYABLE_DEFAULTS, |at| {
                 z_queryable_options_default(at.cast());
             });
-            #[allow(unused_mut)]
-            let mut want: z_queryable_options_t = core::mem::zeroed();
-            #[cfg(feature = "local-queryable")]
-            {
-                want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(
-                queryable,
-                bytes_of(&want),
-                "an incomplete queryable from anywhere"
-            );
+            #[allow(unused_variables)]
+            let want = zeroed_with(|want: &mut z_queryable_options_t| {
+                #[cfg(feature = "local-queryable")]
+                {
+                    want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(queryable, want, "an incomplete queryable from anywhere");
 
             let mut put: z_query_reply_options_t = core::mem::zeroed();
             z_query_reply_options_default(&mut put);

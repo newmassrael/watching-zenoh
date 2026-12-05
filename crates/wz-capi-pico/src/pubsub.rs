@@ -2958,70 +2958,69 @@ mod put_options_tests {
     #[test]
     fn each_write_default_is_written_by_its_row() {
         use crate::option_defaults::defaulted;
-        use crate::option_fields::bytes_of;
+        use crate::option_fields::zeroed_with;
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
             let put = defaulted(&PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
-            let mut want: z_put_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
-            want.priority = Z_PRIORITY_DEFAULT;
-            #[cfg(feature = "unstable-api")]
-            {
-                want.reliability = super::Z_RELIABILITY_RELIABLE;
-            }
-            #[cfg(feature = "local-subscriber")]
-            {
-                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(put, bytes_of(&want), "pico's put defaults");
+            let want = zeroed_with(|want: &mut z_put_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+                want.priority = Z_PRIORITY_DEFAULT;
+                #[cfg(feature = "unstable-api")]
+                {
+                    want.reliability = super::Z_RELIABILITY_RELIABLE;
+                }
+                #[cfg(feature = "local-subscriber")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(put, want, "pico's put defaults");
 
             let del = defaulted(&DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
-            let mut want: z_delete_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
-            want.priority = Z_PRIORITY_DEFAULT;
-            #[cfg(feature = "unstable-api")]
-            {
-                want.reliability = super::Z_RELIABILITY_RELIABLE;
-            }
-            #[cfg(feature = "local-subscriber")]
-            {
-                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(del, bytes_of(&want), "pico's delete defaults");
+            let want = zeroed_with(|want: &mut z_delete_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+                want.priority = Z_PRIORITY_DEFAULT;
+                #[cfg(feature = "unstable-api")]
+                {
+                    want.reliability = super::Z_RELIABILITY_RELIABLE;
+                }
+                #[cfg(feature = "local-subscriber")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(del, want, "pico's delete defaults");
 
             let publisher = defaulted(&PUBLISHER_DEFAULTS, |at| {
                 z_publisher_options_default(at.cast());
             });
-            let mut want: z_publisher_options_t = core::mem::zeroed();
-            want.congestion_control = Z_CONGESTION_CONTROL_DROP;
-            want.priority = Z_PRIORITY_DEFAULT;
-            #[cfg(feature = "unstable-api")]
-            {
-                want.reliability = super::Z_RELIABILITY_RELIABLE;
-            }
-            #[cfg(feature = "local-subscriber")]
-            {
-                want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
-            }
-            assert_eq!(publisher, bytes_of(&want), "pico's publisher defaults");
+            let want = zeroed_with(|want: &mut z_publisher_options_t| {
+                want.congestion_control = Z_CONGESTION_CONTROL_DROP;
+                want.priority = Z_PRIORITY_DEFAULT;
+                #[cfg(feature = "unstable-api")]
+                {
+                    want.reliability = super::Z_RELIABILITY_RELIABLE;
+                }
+                #[cfg(feature = "local-subscriber")]
+                {
+                    want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
+                }
+            });
+            assert_eq!(publisher, want, "pico's publisher defaults");
 
             let options = defaulted(&PUBLISHER_PUT_DEFAULTS, |at| {
                 z_publisher_put_options_default(at.cast());
             });
-            let want: z_publisher_put_options_t = core::mem::zeroed();
-            assert_eq!(options, bytes_of(&want), "every publisher put option null");
+            let want = zeroed_with(|_: &mut z_publisher_put_options_t| {});
+            assert_eq!(options, want, "every publisher put option null");
 
             let options = defaulted(&PUBLISHER_DELETE_DEFAULTS, |at| {
                 z_publisher_delete_options_default(at.cast());
             });
-            let want: z_publisher_delete_options_t = core::mem::zeroed();
-            assert_eq!(
-                options,
-                bytes_of(&want),
-                "every publisher delete option null"
-            );
+            let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
+            assert_eq!(options, want, "every publisher delete option null");
         }
     }
 
