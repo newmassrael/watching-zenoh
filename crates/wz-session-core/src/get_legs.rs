@@ -11,7 +11,7 @@
 //! leg while that face's bit is set. How a face reads its peer's Responses (its key gate and shared
 //! memory) is the face's, not a leg's ([`crate::reply::ReplyReceive`]).
 
-use crate::bounded::room;
+use crate::bounded::{rows_of, rows_of_mut};
 
 /// The faces a pending get's legs are owed a Final by, a column of the get's row
 /// (`crate::session_tables::PendingGetRow`): a bit for each place of the session's face table,
@@ -26,7 +26,7 @@ use crate::bounded::room;
 /// count alone. A place past the words, or a group past `GROUPS`, is never owed, and a leg asked
 /// there is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// Every walk of the words and the groups reads their count as data (`rows_of`), so a get's legs
+// Every walk of the words and the groups reads their count as data (`bounded::rows_of`), so a get's legs
 // are one body whatever the width of the engine's face table: a capacity is data, not code.
 pub struct OwedLegs<const WORDS: usize, const GROUPS: usize> {
     owed: [u64; WORDS],
@@ -52,20 +52,6 @@ fn owed_bit(at: usize) -> Option<(usize, u64)> {
     let word = at.checked_shr(u64::BITS.trailing_zeros())?;
     let shift = u32::try_from(at & (u64::BITS as usize).wrapping_sub(1)).ok()?;
     Some((word, 1u64.checked_shl(shift)?))
-}
-
-/// The rows of `rows`, as many as the build sized it, their count read as data
-/// ([`room`]): a walk of them is one body whatever the width of the face table, where a walk of
-/// the array is compiled to its length, unrolled or dropped for a column of one word.
-fn rows_of<T, const N: usize>(rows: &[T; N]) -> &[T] {
-    // SAFETY: `room::<N>()` is `N`, the array's length.
-    unsafe { core::slice::from_raw_parts(rows.as_ptr(), room::<N>()) }
-}
-
-/// [`rows_of`], borrowed alone.
-fn rows_of_mut<T, const N: usize>(rows: &mut [T; N]) -> &mut [T] {
-    // SAFETY: `room::<N>()` is `N`, the array's length, and the array is borrowed alone.
-    unsafe { core::slice::from_raw_parts_mut(rows.as_mut_ptr(), room::<N>()) }
 }
 
 impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {

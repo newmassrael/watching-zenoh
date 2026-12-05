@@ -17,7 +17,7 @@
 
 use wz_codecs::whatami::WhatAmI;
 
-use crate::bounded::room;
+use crate::bounded::{rows_of, rows_of_mut};
 use crate::caps;
 use crate::ext_admit::{ChainRules, ScoutingExtRule};
 use crate::limits::RuntimeLimits;
@@ -153,19 +153,15 @@ impl HelloTable {
         self.refused = 0;
     }
 
-    /// The ends of the rows, their count read as data (`room`): every walk and lookup of them is
+    /// The ends of the rows, their count read as data (`bounded::rows_of`): every walk and lookup of them is
     /// one body whatever the build's `MAX_SCOUT_HELLOS`, where the array's own is compiled to it.
     fn ends(&self) -> &[usize] {
-        // SAFETY: `room::<N>()` is `N`, the array's length.
-        unsafe {
-            core::slice::from_raw_parts(self.ends.as_ptr(), room::<{ caps::MAX_SCOUT_HELLOS }>())
-        }
+        rows_of(&self.ends)
     }
 
     /// The arena of the rows' bytes, its length read as data, as [`Self::ends`].
     fn bytes(&self) -> &[u8] {
-        // SAFETY: `room::<N>()` is `N`, the array's length.
-        unsafe { core::slice::from_raw_parts(self.bytes.as_ptr(), room::<ARENA_BYTES>()) }
+        rows_of(&self.bytes)
     }
 
     /// Where the recorded Hellos end, and the next one begins.
@@ -255,11 +251,8 @@ impl HelloRecord for HelloTable {
         // Copied after the Hellos recorded when there is a row and room for it; one that has
         // neither still advances the window, and is counted when the machine takes it.
         let start = self.recorded_end();
-        let rows = room::<{ caps::MAX_SCOUT_HELLOS }>();
-        // SAFETY: `room::<N>()` is `N`, the arena's length, and the table is borrowed alone.
-        let arena = unsafe {
-            core::slice::from_raw_parts_mut(self.bytes.as_mut_ptr(), room::<ARENA_BYTES>())
-        };
+        let rows = self.ends().len();
+        let arena = rows_of_mut(&mut self.bytes);
         let room = (self.held < rows)
             .then(|| start.checked_add(bytes.len()))
             .flatten()
@@ -273,14 +266,7 @@ impl HelloRecord for HelloTable {
 
     fn commit(&mut self) {
         let end = self.recorded_end().saturating_add(self.staged);
-        // SAFETY: `room::<N>()` is `N`, the array's length, and the table is borrowed alone.
-        let ends = unsafe {
-            core::slice::from_raw_parts_mut(
-                self.ends.as_mut_ptr(),
-                room::<{ caps::MAX_SCOUT_HELLOS }>(),
-            )
-        };
-        match ends.get_mut(self.held) {
+        match rows_of_mut(&mut self.ends).get_mut(self.held) {
             Some(slot) if self.staged != 0 => {
                 *slot = end;
                 self.held = self.held.saturating_add(1);
