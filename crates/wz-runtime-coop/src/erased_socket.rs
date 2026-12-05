@@ -245,7 +245,12 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             Some(len) => len,
             None => 0,
         },
-        lend_recv: datagram_lend_recv::<S>,
+        // Named only for a socket that lends: the table is a constant, so a socket that does not
+        // compiles no lend of its own.
+        lend_recv: match S::LENT_CAPACITY {
+            Some(_) => datagram_lend_recv::<S>,
+            None => no_lend,
+        },
     };
 }
 

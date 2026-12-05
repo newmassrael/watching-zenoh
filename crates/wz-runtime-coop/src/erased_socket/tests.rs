@@ -296,6 +296,22 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert!(journal.borrow().is_empty(), "no socket was asked");
 }
 
+/// A datagram socket that does not lend its datagrams where it queued them is asked no lend: its
+/// table refuses the lend as it refuses a call of the other flow's, and the socket's provided lend,
+/// which would answer that nothing is queued, is not reached. Turned red by a table that names the
+/// socket's own lend whatever the socket says of lending.
+#[test]
+fn a_datagram_socket_that_does_not_lend_is_asked_no_lend() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
+    assert!(!datagram.lends_in_place());
+    assert_eq!(
+        datagram.lend_recv(&mut |_, _| true),
+        Err(SocketFault::WRONG_FLOW)
+    );
+}
+
 /// A serial line that writes down every call, takes at most `room` bytes a write and fails a
 /// write of nothing.
 #[cfg(feature = "serial")]
