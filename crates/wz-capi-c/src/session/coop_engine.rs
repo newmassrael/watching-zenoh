@@ -814,4 +814,130 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
+
+    /// A key declared on the client is published by its id and reaches the peer's subscriber,
+    /// and its undeclaration answers as zenoh-c's: `Z_OK` on the session that declared it and on
+    /// a key that holds no declaration, `Z_EGENERIC` on another session, `Z_ENULL` with no key or
+    /// no session, the moved key gravestoned on every path. Turned red by a declaration that binds
+    /// no id, an alias the peer cannot read, or a hold given back to an engine that never took it.
+    #[test]
+    fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_keyexpr_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{
+            keyexpr_mapping, z_declare_keyexpr, z_internal_keyexpr_check, z_keyexpr_from_str,
+            z_keyexpr_loan, z_undeclare_keyexpr, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        };
+
+        let moved = |key: &mut z_owned_keyexpr_t| {
+            (key as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
+        };
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let text = CString::new("wz/coop/declared").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+            let mut subscriber = subscribe(&peer, z_view_keyexpr_loan(&view), heard);
+
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut declared,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_OK
+            );
+            assert!(
+                keyexpr_mapping(z_keyexpr_loan(&declared)).is_some(),
+                "the declaration binds an id"
+            );
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(7);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        z_keyexpr_loan(&declared),
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "a put by the declared key reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+
+            let mut elsewhere: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&client),
+                    &mut elsewhere,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&peer), moved(&mut elsewhere)),
+                crate::result::Z_EGENERIC,
+                "a key another session declared"
+            );
+            assert!(!z_internal_keyexpr_check(&elsewhere), "a gravestone");
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut declared)),
+                Z_OK
+            );
+            assert!(!z_internal_keyexpr_check(&declared), "a gravestone");
+
+            let mut plain: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_keyexpr_from_str(&mut plain, text.as_ptr()), Z_OK);
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), moved(&mut plain)),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_keyexpr(z_session_loan(&client), std::ptr::null_mut()),
+                Z_ENULL
+            );
+
+            let missing: z_owned_session_t = std::mem::zeroed();
+            let mut refused: z_owned_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_keyexpr(
+                    z_session_loan(&missing),
+                    &mut refused,
+                    z_view_keyexpr_loan(&view)
+                ),
+                Z_ENULL
+            );
+            assert!(!z_internal_keyexpr_check(&refused), "a gravestone");
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
 }
