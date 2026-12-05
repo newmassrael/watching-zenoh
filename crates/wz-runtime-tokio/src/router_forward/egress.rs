@@ -113,6 +113,7 @@ use crate::accept_loop::FaceId;
 use crate::counter::{Counter, Gauge};
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::RouterLocks;
 use wz_router_core::tables_hold::TablesHold;
 
@@ -345,7 +346,7 @@ impl Lane {
 /// chain being sent to it there, whatever room its link has now: a message that went past its
 /// predecessors would put one source's messages out of order. The lane is read without its lock
 /// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
-fn behind_held<F: FaceIo, L: RouterLocks>(face: SendFace<'_, F, L>, lane: Lane) -> bool {
+fn behind_held<F: FaceIo, L: RouterEngine>(face: SendFace<'_, F, L>, lane: Lane) -> bool {
     !face.runtime.held.lane(lane).holds_nothing()
         || face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst)
 }
@@ -452,7 +453,7 @@ impl<L: RouterLocks> Queues<L> {
 /// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
 /// reading a moment old costs one message.
-pub(super) struct Credit<L: RouterLocks> {
+pub(super) struct Credit<L: RouterEngine> {
     /// For each gated face, what it is gated on: the destinations it fed that are at their
     /// budget, and the pool when the router is at its.
     gated: GatedFaces<L>,
@@ -474,7 +475,7 @@ pub(super) struct Credit<L: RouterLocks> {
     closed: Counter,
     /// Told, with a stored permit, when a link the router holds messages for has room, so that
     /// the loop sends them then and not at its next tick ([`FaceForwarder::wake_signal`]).
-    loop_wake: Arc<tokio::sync::Notify>,
+    loop_wake: Arc<L::Wake>,
     /// What a link calls when it makes room, set on a destination while it holds messages and
     /// cleared when it holds none: it wakes the loop, which offers what is held the room and
     /// releases the faces whose destinations drained ([`OnTables::release_gates`]). A gated face
@@ -495,12 +496,12 @@ type BetweenHoldAndGate<L> = <L as wz_session_core::plane_lock::LockFamily>::Loc
     Option<Box<dyn FnOnce(&dyn std::any::Any) + Send>>,
 >;
 
-impl<L: RouterLocks> Default for Credit<L> {
+impl<L: RouterEngine> Default for Credit<L> {
     fn default() -> Self {
-        let loop_wake = Arc::new(tokio::sync::Notify::new());
+        let loop_wake = Arc::new(L::wake_new());
         let room_waker: Arc<dyn Fn() + Send + Sync> = {
             let loop_wake = Arc::clone(&loop_wake);
-            Arc::new(move || loop_wake.notify_one())
+            Arc::new(move || L::wake(&loop_wake))
         };
         Self {
             gated: GatedFaces::default(),
@@ -546,7 +547,7 @@ impl Drop for Routing {
     }
 }
 
-impl<L: RouterLocks> Credit<L> {
+impl<L: RouterEngine> Credit<L> {
     /// The frame of face `id` is being routed, on this thread, until the guard drops.
     pub(super) fn routing_from(&self, id: FaceId) -> Routing {
         let previous = ROUTING.with(|routing| routing.replace(Some((self.identity(), id))));
@@ -600,7 +601,7 @@ pub(super) enum Credited {
     Refused,
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The lane a message is held in when it goes through the credit stage, or `None` when it
     /// keeps its send:
     ///
@@ -712,7 +713,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
@@ -857,7 +858,7 @@ impl<
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Send a chain of fragments to the destination whose runtime is `runtime` off the router's
     /// threads.
     ///
@@ -918,21 +919,11 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
                 );
             }
         };
-        match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => {
-                runtime.spawn_blocking(send);
-            }
-            Err(_) => {
-                if let Err(e) = std::thread::Builder::new()
-                    .name(String::from("wz-chain-send"))
-                    .spawn(send)
-                {
-                    log::warn!(
-                        "router: node={own_zid} could not start the thread that sends a {kind} \
-                         chain ({e}); it is dropped"
-                    );
-                }
-            }
+        if let Err(e) = L::offload(send) {
+            log::warn!(
+                "router: node={own_zid} could not start the send of a {kind} chain off the \
+                 router's threads ({e}); it is dropped"
+            );
         }
     }
 
@@ -980,7 +971,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
                 face.runtime
                     .actions
                     .watch_link_room(Some(Arc::clone(&self.credit.room_waker)));
-                self.credit.loop_wake.notify_one();
+                L::wake(&self.credit.loop_wake);
             }
             L::with(&self.credit.holding, |holding| holding.insert(dest));
             (queue.bytes(), pool_bytes)
@@ -1045,7 +1036,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
@@ -1279,7 +1270,7 @@ impl<
     fn wake_released(&self, released: &[FaceId]) {
         for face in released {
             if let Some(state) = self.tables.faces.get(face) {
-                state.runtime.gate_wake.notify_one();
+                L::wake(&state.runtime.gate_wake);
             }
         }
     }
@@ -1290,7 +1281,7 @@ impl<
     /// the pass that releases a face wakes it. A face that drained them itself here, as every
     /// gated face did when one task drove them all, would repeat that pass once for each gated face
     /// on every notice, each under the queues' locks.
-    pub(super) fn gate_of(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
+    pub(super) fn gate_of(&self, id: FaceId) -> Option<Arc<L::Wake>> {
         if self.credit.gated.none() || !self.credit.gated.guard().contains_key(&id) {
             return None;
         }
@@ -1308,7 +1299,7 @@ impl<
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Run `between` once, in the window of the next hold of a face's data message, after its queue
     /// is let go and before its gate is asserted (see [`Credit::between_hold_and_gate`]).
     #[cfg(test)]
@@ -1328,7 +1319,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
     }
 
     /// The signal a link's room raises on the loop ([`FaceForwarder::wake_signal`]).
-    pub(super) fn wake_signal_of(&self) -> Arc<tokio::sync::Notify> {
+    pub(super) fn wake_signal_of(&self) -> Arc<L::Wake> {
         Arc::clone(&self.credit.loop_wake)
     }
 
