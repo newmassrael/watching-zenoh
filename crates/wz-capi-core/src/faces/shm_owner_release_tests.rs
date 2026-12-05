@@ -238,10 +238,10 @@ async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane
     let sink_log = Arc::clone(&heard);
     let sink: SubscriberSink = Arc::new(move || {
         let log = Arc::clone(&sink_log);
-        Box::new(move |sample: &dyn SampleView| {
+        Box::new(move |sample: &SampleRef<'_>| {
             log.lock()
                 .expect("test mutex")
-                .push(sample.payload().to_vec());
+                .push(sample.payload.to_vec());
         })
     });
     shared
