@@ -2910,7 +2910,7 @@ mod tests {
         // SAFETY: the block is a zeroed region this test alone reaches, which stands until after
         // the state, whose handles let go of what lies in it first (`Held`).
         let state = unsafe {
-            let keys = crate::region::StateRegion::place(block.0, &limits);
+            let keys = crate::region::StateRegion::place(block.0, &limits, arena.arena_mut())?;
             let registry = crate::region::StateRegion::registry_at(block.0);
             lend_peer_pools(arena.arena_mut(), keys, peers.pools)?;
             let sets = Sets::reserved(

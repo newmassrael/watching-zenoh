@@ -100,14 +100,17 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     static OPENED: Counted = Counted::new();
     let config = client_config();
     let region = region_of(&config);
-    let plan = plan_of(&region, &config).expect("the region admits its own");
+    let mut plan = plan_of(&region, &config).expect("the region admits its own");
+    // The open lays the application's half's rows out with its engine's holds; this lays them alone.
+    plan.lay_app_rows(crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>());
     let bytes = plan.reserved_bytes().expect("within the address space");
     let (Taken { state, engine }, tail) =
         crate::image::take_with_arena::<Region, ()>(bytes, &OPENED).expect("the host has it");
-    let arena = SessionArena::over(tail);
+    let mut arena = SessionArena::over(tail);
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches; no key or table of the
-    // region outlives the block.
-    let _keys = unsafe { Region::place(state.as_ptr(), region.limits()) };
+    // region outlives the block, which the arena holds until it is dropped below.
+    let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), arena.arena_mut()) }
+        .expect("the arena holds the half's rows");
     assert_eq!(
         OPENED.counts(),
         (1, 0),

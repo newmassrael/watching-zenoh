@@ -303,7 +303,7 @@ use crate::region::RegionField;
 use crate::region::StateRegion;
 use filter_scope::{FilterMatch, Reach};
 #[cfg(not(wz_on_use))]
-pub(crate) use registry::placed::RegistryRegion;
+pub(crate) use registry::placed::{app_row_bytes, RegistryRegion};
 // The values the state owns and its tasks reach by handles, as fields of the region.
 mod state_places;
 #[cfg(wz_face_spans)]
@@ -1516,7 +1516,15 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
-    // by what this hands back and then by the session's state.
+    // by what this hands back and then by the session's state; the arena's memory, which lends the
+    // application's half its rows where the build fixes the session's shape, stands as long.
+    #[cfg(not(wz_on_use))]
+    let keys = unsafe {
+        StateLayout::place(state.as_ptr(), resolve_limits(config), arena.arena_mut())
+            .map_err(ArenaRefused::Lend)?
+    };
+    // SAFETY: as above.
+    #[cfg(wz_on_use)]
     let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config)) };
     // The plane, the round, the queryables' plane and the plain tables' rows lie
     // in the region where the build fixes the session's shape, each in a field of it no other owner
@@ -7188,6 +7196,11 @@ pub(crate) struct OpenHolds<'h> {
     /// place's first face.
     #[cfg(not(wz_on_use))]
     pub(crate) direct_face: usize,
+    /// The rows of the application's half, laid out from its own description
+    /// (`registry::placed::app_row_bytes`), where the arena lends them: a session whose tables
+    /// take their memory on use counts the half's rows apart.
+    #[cfg(not(wz_on_use))]
+    pub(crate) app_rows: usize,
     /// The row of one group the session joins (`group`), a row of the table of groups where the
     /// arena holds it: a session whose tables take their memory on use takes the table of the
     /// allocator at its open.
@@ -7273,6 +7286,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(not(wz_on_use))]
     plan.lay_direct_faces(holds.direct_face);
+    #[cfg(not(wz_on_use))]
+    plan.lay_app_rows(holds.app_rows);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "group", not(wz_on_use)))]
@@ -9885,6 +9900,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             admission: core::mem::size_of::<Admission<C>>(),
             #[cfg(not(wz_on_use))]
             direct_face: Self::DIRECT_FACE_BYTES,
+            #[cfg(not(wz_on_use))]
+            app_rows: app_row_bytes::<Abi>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]

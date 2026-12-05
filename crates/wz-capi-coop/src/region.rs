@@ -7,7 +7,8 @@
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
 //! (`ZeroEmpty`), and `StateRegion::place` opens its key arena, lends the application's half its
-//! rows by one walk of its description and hands its tables the key arena
+//! rows, a span of the session's arena its plan reserved from the half's own description, by the
+//! writes that description folds to, and hands its tables the key arena
 //! (`RegistryRegion::open`); a face's set lends its tables their rows where the region keeps them
 //! as it is built (the face sets' build), so nothing is planned for the state at the open.
 //!
@@ -23,13 +24,13 @@ use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
-use wz_session_core::bounded::ZeroEmpty;
+use wz_session_core::bounded::{Arena, LendRefused, ZeroEmpty};
 use wz_session_core::caps;
 use wz_session_core::key_arena::{KeyArena, KeySpace};
 use wz_session_core::limits::SessionLimits;
 
-use crate::engine::RegistryRegion;
 use crate::engine::StatePlaces;
+use crate::engine::{app_row_bytes, RegistryRegion};
 
 /// A value that lies in a field of a region and that this handle owns: reached through the
 /// pointer to the field, never through a reference to the whole region, and dropped in place by
@@ -100,14 +101,21 @@ impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
     /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
     /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
     /// arena it lends from is held), hand it to the registry's application's tables and hand it
-    /// back. Every table is empty at its zero bytes; the application's half is lent its rows here
-    /// (`RegistryRegion::open`) and held to the session's limits as it is bound
-    /// (`RegistryRegion::bind`).
+    /// back. Every table is empty at its zero bytes; the application's half is lent its rows here,
+    /// the next span of `arena` (`RegistryRegion::open`), and held to the session's limits as it
+    /// is bound (`RegistryRegion::bind`). Refused, taking nothing, where `arena` has not the
+    /// span its plan reserves for them (`crate::arena::ArenaPlan::lay_app_rows`).
     ///
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,
-    /// and which neither moves nor is given back while a table or a key of it lives.
-    pub(crate) unsafe fn place(region: NonNull<Self>, limits: &SessionLimits) -> KeySpace {
+    /// and which neither moves nor is given back while a table or a key of it lives; `arena`'s
+    /// memory stands, unmoved, as long.
+    pub(crate) unsafe fn place(
+        region: NonNull<Self>,
+        limits: &SessionLimits,
+        arena: &mut Arena,
+    ) -> Result<KeySpace, LendRefused> {
+        let rows = arena.lend_zeroed_span(Some(app_row_bytes::<Abi>()))?;
         let at = region.as_ptr();
         // SAFETY: the key arena field, projected from the region's pointer, aligned and of zero
         // bytes, before any key exists; no reference to it is made, so the space keeps the block's
@@ -121,9 +129,10 @@ impl<Rec: 'static, Abi: EngineCallbacks> StateRegion<Rec, Abi> {
         };
         // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches and which
         // neither moves nor is given back while its half stands; the key arena stays in the region
-        // for as long as the tables do.
-        unsafe { RegistryRegion::open(Self::registry_at(region), keys) };
-        keys
+        // for as long as the tables do; the rows are the arena's span lent above, zero, aligned,
+        // of the arena's memory, which stands as long, and reached by the half alone.
+        unsafe { RegistryRegion::open(Self::registry_at(region), keys, rows) };
+        Ok(keys)
     }
 
     /// Where the registry of the region at `region` lies.

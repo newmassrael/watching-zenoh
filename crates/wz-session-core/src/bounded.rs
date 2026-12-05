@@ -2777,6 +2777,42 @@ pub const fn laid_out<const L: usize>(lines: &[SeqPlace]) -> [LaidLine; L] {
     out
 }
 
+/// The writes of a region's open for the sets `lines` describes, at most `L` of them
+/// ([`fold_laid_out`]): a constant of a build whose description's length is not one of its own,
+/// as a description generic over a type is, `L` the room its lines have
+/// ([`RegionLines`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaidLines<const L: usize> {
+    lines: [LaidLine; L],
+    len: usize,
+}
+
+impl<const L: usize> LaidLines<L> {
+    /// The writes `lines` fold to. Stops where the fold stops, and at more than `L` lines: in a
+    /// `const`, the build.
+    pub const fn of(lines: &[SeqPlace]) -> Self {
+        let mut laid = Self {
+            lines: [LaidLine::EMPTY; L],
+            len: lines.len(),
+        };
+        match laid.lines.split_at_mut_checked(lines.len()) {
+            Some((out, _)) => {
+                fold_laid_out(lines, out);
+            }
+            None => panic!("a description's writes fit their room"),
+        }
+        laid
+    }
+
+    /// The writes, one for each line.
+    pub fn as_slice(&self) -> &[LaidLine] {
+        match self.lines.split_at_checked(self.len) {
+            Some((lines, _)) => lines,
+            None => &self.lines,
+        }
+    }
+}
+
 /// Write `laid` over the sets at `base`: each column's span and each set's handle, `rows`, the
 /// first byte of the rows the build laid out for them. The one body every region's open runs,
 /// whatever its sets: a span is written as the line states it, never computed.
@@ -6615,6 +6651,24 @@ mod tests {
             std::alloc::dealloc(one.as_ptr(), layout);
             std::alloc::dealloc(two.as_ptr(), layout);
         }
+    }
+
+    /// The writes of a description in a room of more lines than it has are the fold's, and no
+    /// more: the room's other lines are written by nothing. Turned red by a room whose writes
+    /// keep a line past the description's.
+    #[test]
+    fn a_rooms_writes_are_the_descriptions_alone() {
+        let laid = LaidLines::<5>::of(&SPANNED_SET);
+        assert_eq!(laid.as_slice(), &laid_out::<3>(&SPANNED_SET)[..]);
+        assert!(LaidLines::<5>::of(&[]).as_slice().is_empty());
+    }
+
+    /// A description of more lines than its room stops its fold (in a `const`, the build). Turned
+    /// red by a room that drops the lines past it.
+    #[test]
+    #[should_panic(expected = "a description's writes fit their room")]
+    fn a_description_past_its_room_stops_its_fold() {
+        let _ = LaidLines::<2>::of(&SPANNED_SET);
     }
 
     /// A region's set holds no table's own sequence, so a description with one is no region's:
