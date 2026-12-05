@@ -901,18 +901,104 @@ pub mod common {
     /// shaped library at link time.
     ///
     /// The library is the C library's crate, `wz-capi-pico-lib` (the ABI crate is an rlib), built
-    /// over the cooperative engine into [`PICO_COOP_TARGET_DIR`], a directory of its own because
-    /// each build is `libwz_capi_pico.so` and a shared directory would hold whichever ran last;
-    /// where it lands is [`pico_cdylib_candidates`].
+    /// over the cooperative engine in the form the lane running the leg states it built
+    /// ([`PicoLibraryForm::stated`]), each form in a directory of its own because each build is
+    /// `libwz_capi_pico.so` and a shared directory would hold whichever ran last; where it lands
+    /// is [`pico_cdylib_candidates`].
     pub fn wz_capi_pico_cdylib() -> PathBuf {
-        let target = artifact("crates").join(PICO_COOP_TARGET_DIR);
-        let features = "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)";
-        find_pico_cdylib(&target, || {
-            format!(
-                "from crates/, run `{}`",
-                pico_cdylib_build_words(features, &target)
-            )
-        })
+        wz_capi_pico_cdylib_of(PicoLibraryForm::stated())
+    }
+
+    /// [`wz_capi_pico_cdylib`] of the form `form`, in its own directory, with a panic that names
+    /// how that form is built when it is not there.
+    pub fn wz_capi_pico_cdylib_of(form: PicoLibraryForm) -> PathBuf {
+        let target = artifact("crates").join(form.target_dir());
+        find_pico_cdylib(&target, || form.build_hint(&target))
+    }
+
+    /// Which build of the pico C library a lane made for the legs it runs, stated to them by
+    /// [`PicoLibraryForm::STATED_BY`] (`scripts/run-ci.sh`, `pico_library_dir`). The two are
+    /// different libraries, so a leg that read one where its lane built the other would judge a
+    /// library the lane did not build; each has a directory of its own and a leg reads the one
+    /// its lane names.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PicoLibraryForm {
+        /// The build of the reference header arm (`pico_build_coop_reference`): the features its
+        /// config.h states, with the host's secure channel, under the policies zenoh-pico built
+        /// from that header runs. The drop-in legs of Layers E, E5, M and Z link it.
+        Reference,
+        /// The C library's crate with its default features, the library a program that names no
+        /// feature gets (`pico_build_default`). Layers Epico, S and C1cc link it.
+        Default,
+    }
+
+    impl PicoLibraryForm {
+        /// The variable a lane states the form it built in, by its [`Self::word`].
+        pub const STATED_BY: &'static str = "WZ_PICO_LIBRARY_FORM";
+
+        /// Every form, in the order a refusal names them.
+        pub const ALL: [Self; 2] = [Self::Reference, Self::Default];
+
+        /// The word a lane states this form by.
+        pub fn word(self) -> &'static str {
+            match self {
+                Self::Reference => "reference",
+                Self::Default => "default",
+            }
+        }
+
+        /// The form `word` states, or `None` for a word that names none.
+        pub fn of_word(word: &str) -> Option<Self> {
+            Self::ALL.into_iter().find(|form| form.word() == word)
+        }
+
+        /// The form the lane running this leg states ([`Self::STATED_BY`]). A lane that states
+        /// none, or a word that names none, is refused with each form's build named: a default
+        /// here would read a directory the lane may not have built.
+        pub fn stated() -> Self {
+            let stated = std::env::var(Self::STATED_BY).ok();
+            if let Some(form) = stated.as_deref().and_then(Self::of_word) {
+                return form;
+            }
+            let builds: Vec<String> = Self::ALL
+                .into_iter()
+                .map(|form| {
+                    let target = artifact("crates").join(form.target_dir());
+                    format!("`{}`: {}", form.word(), form.build_hint(&target))
+                })
+                .collect();
+            panic!(
+                "{} is {stated:?}, which names no build of the pico C library; state the form the                  library was built in, one of {}",
+                Self::STATED_BY,
+                builds.join("; ")
+            );
+        }
+
+        /// The target directory, under `crates/`, this form lands in. A tree path: read it through
+        /// [`artifact`], which moves it under the artifact root.
+        pub fn target_dir(self) -> &'static str {
+            match self {
+                Self::Reference => "target/wz-capi-pico-coop",
+                Self::Default => "target/wz-capi-pico-default-nostd",
+            }
+        }
+
+        /// How this form is built into `target`, from `crates/`.
+        pub(crate) fn build_hint(self, target: &Path) -> String {
+            match self {
+                Self::Reference => format!(
+                    "from crates/, run `{}` under the policies of                      `python3 ../scripts/lib/wz_config.py --env pico <the reference config.h>`                      (`pico_build_coop_reference` in scripts/run-ci.sh)",
+                    pico_cdylib_build_words(
+                        "$(python3 ../scripts/lib/wz_config.py --build-cargo-args coop)",
+                        target
+                    )
+                ),
+                Self::Default => format!(
+                    "from crates/, run `{}` (`pico_build_default` in scripts/run-ci.sh)",
+                    pico_cdylib_build_words("", target)
+                ),
+            }
+        }
     }
 
     /// What the pico C library [`wz_capi_pico_cdylib`] finds does beyond the zenoh-pico preset,
@@ -1022,10 +1108,6 @@ pub mod common {
         }
     }
 
-    /// The target directory, under `crates/`, the pico C library lands in.
-    /// A tree path: read it through [`artifact`], which moves it under the artifact root.
-    pub const PICO_COOP_TARGET_DIR: &str = "target/wz-capi-pico-coop";
-
     /// One of the zenoh-pico header arms `scripts/build-zenoh-pico-cli.sh`
     /// configures, and the wz build a program compiled against it links. The pair
     /// is one value so a leg cannot take the headers of one arm and the library of
@@ -1040,7 +1122,8 @@ pub mod common {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum PicoHeaderArm {
         /// The reference CMake arm (unstable API, advanced, TLS, serial and
-        /// connectivity on, `Z_FEATURE_MULTI_THREAD 1`) and wz's default build.
+        /// connectivity on, `Z_FEATURE_MULTI_THREAD 1`), whose programs link the build of the
+        /// pico C library their lane states ([`PicoLibraryForm::stated`]).
         MultiThreaded,
         /// The reference arm with `Z_FEATURE_MULTI_THREAD 0` (`-st`): wz without
         /// `multi-thread`. `z_open_options_t` is 1 B against 16, `_z_fifo_mt_t`
@@ -1089,7 +1172,7 @@ pub mod common {
         /// [`artifact`].
         pub fn wz_target_dir(self) -> &'static str {
             match self {
-                Self::MultiThreaded => PICO_COOP_TARGET_DIR,
+                Self::MultiThreaded => PicoLibraryForm::stated().target_dir(),
                 Self::SingleThreaded => "target/wz-capi-pico-st-coop",
                 Self::UpstreamDefault => "target/wz-capi-pico-default-coop",
                 Self::Local => "target/wz-capi-pico-local-coop",
@@ -8289,6 +8372,41 @@ mod tests {
             "an empty engine list"
         );
         assert!(pico_engine_refusal(Some(both)).is_some(), "two engines");
+    }
+
+    /// Each form of the pico C library a lane states is read by its own word and lies in a
+    /// directory of its own, the reference build where the drop-in legs have always read it; a
+    /// word that names no form names none. Each form's build names its own directory, and only
+    /// the reference build names the reference header's features. Turned red by two forms that
+    /// share a directory, which a leg could read the wrong build from, or a word read as a form it
+    /// does not name.
+    #[test]
+    fn each_form_of_the_pico_library_is_stated_by_its_word_and_kept_apart() {
+        use super::common::PicoLibraryForm;
+        for form in PicoLibraryForm::ALL {
+            assert_eq!(PicoLibraryForm::of_word(form.word()), Some(form));
+        }
+        assert_eq!(PicoLibraryForm::of_word(""), None);
+        assert_eq!(PicoLibraryForm::of_word("coop"), None);
+        assert_eq!(
+            PicoLibraryForm::Reference.target_dir(),
+            "target/wz-capi-pico-coop"
+        );
+        assert_ne!(
+            PicoLibraryForm::Reference.target_dir(),
+            PicoLibraryForm::Default.target_dir()
+        );
+        let target = Path::new("/t");
+        let reference = PicoLibraryForm::Reference.build_hint(target);
+        assert!(
+            reference.contains("--build-cargo-args coop") && reference.contains("--target-dir /t"),
+            "{reference}"
+        );
+        let default = PicoLibraryForm::Default.build_hint(target);
+        assert!(
+            !default.contains("wz_config.py") && default.contains("--target-dir /t"),
+            "{default}"
+        );
     }
 
     /// The command a missing library names builds the C library's crate into the directory the

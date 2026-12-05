@@ -11370,11 +11370,12 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# M and Z link (`PICO_COOP_TARGET_DIR` in wz-integration-tests): its features with the host's
-# secure channel (`pico_coop_reference_features`), the policies zenoh-pico built from the header
-# runs (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes
-# build one artifact path from this one line, so none replaces the build another links with one
-# at another feature set. Run from the checkout's root.
+# M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# (`pico_library_dir reference`): its features with the host's secure channel
+# (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
+# (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
+# one artifact path from this one line, so none replaces the build another links with one at
+# another feature set. Run from the checkout's root.
 pico_build_coop_reference() {
     local reference_header coop_features reference_env nostd_args
     local -a coop_lib_args
@@ -11385,7 +11386,34 @@ pico_build_coop_reference() {
     read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
     (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet)
+        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet)
+}
+
+# The directory under the artifact root a form of the pico C library is built into, by the word a
+# lane states it with (`WZ_PICO_LIBRARY_FORM`, `PicoLibraryForm` in wz-integration-tests, which
+# reads the same directories): `reference`, the build of the reference header
+# (`pico_build_coop_reference`), and `default`, the C library's crate with its default features
+# (`pico_build_default`). Each its own, so a leg never reads one where its lane built the other.
+pico_library_dir() {
+    case "$1" in
+        reference) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" ;;
+        default) echo "$WZ_ARTIFACTS/crates/target/wz-capi-pico-default-nostd" ;;
+        *)
+            echo "pico_library_dir: '$1' names no form of the pico C library" >&2
+            return 1
+            ;;
+    esac
+}
+
+# The pico C library with its default features, the build a program that names no feature gets,
+# into its own directory (`pico_library_dir default`). It has no `std` form: the C library's crate
+# without `std` (`pico_nostd_args`). Run from the checkout's root.
+pico_build_default() {
+    local nostd_args target
+    nostd_args="$(pico_nostd_args)" || return 1
+    target="$(pico_library_dir default)" || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet)
 }
 
 # The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
@@ -20208,6 +20236,8 @@ _pico_cli_unavailable() {
 # lane — the register recorded that as §11.9 and it stayed true. A proof that
 # only ever runs when someone remembers is a proof the tree cannot depend on.
 layer_epico_library_oracles() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=default
     # The two forms of wz's own pico library (docs/capi-pico-additional-library.md): the one
     # library, and the core with the doors' library beside it, built from one feature list by
     # scripts/pico-additional-forms.sh, and one C scenario compiled against each form and held to
@@ -20240,13 +20270,8 @@ layer_epico_library_oracles() {
     # binary a machine may legitimately lack, never on a wz one we can produce.
     # A lane that skipped here would go green having compared nothing, and
     # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
-    # The library is the default build, which has no `std` form: the C library's crate without
-    # `std` (`pico_nostd_args`) in the directory the legs below read.
-    local nostd_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args \
-        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
+    # The library is the default build, in the directory the legs below read.
+    pico_build_default || return 1
     # R311y630 — 2 -> 5. The triage of the 27 divergences added the MECHANISM
     # WITNESS for the surviving sixteen (pico's CLOSE verdict is independent of
     # the extension chain, measured rather than read off transport.c); the
@@ -20644,6 +20669,8 @@ layer_ewirez_zenohd_wire_dissection() {
 }
 
 layer_e_ap_demo_round_trip() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     # R311y478 — z_pong joins the guarded set. It is the counterparty for the
     # §5.27 drop-in round-trip leg, and it arrived AFTER the other four, so a
     # tree whose CLIs were built by the previous script would have z_put and
@@ -22609,6 +22636,8 @@ layer_p_throughput_differential() {
 # The seed is printed; `WZ_STABILITY_SEED` set to it runs the same mix again. With none set the lane
 # takes one from the clock, so successive runs explore different mixes.
 layer_s_pico_stability() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=default
     local s_required=0
     [[ "${WZ_S_REQUIRE:-0}" == "1" ]] && s_required=1
     if (( ! s_required )) && [[ "$ONLY_LAYER" != "S" && "${WZ_RUN_LAYER_S:-0}" -ne 1 ]]; then
@@ -22656,13 +22685,8 @@ layer_s_pico_stability() {
     # headers. One test at a time, since the timing of a stall is what is measured and the
     # group legs join groups of their own. Count-guarded: the legs are `#[ignore]`, so a rename
     # would select nothing and pass.
-    # The default build has no `std` form: the C library's crate without `std`
-    # (`pico_nostd_args`) in the directory the legs read.
-    local nostd_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args \
-        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
+    # The default build, in the directory the legs read.
+    pico_build_default || return 1
     bash scripts/build-zenoh-pico-cli.sh || return 1
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_guarded_test "S link qos against the real zenoh-pico" 4 \
@@ -22675,7 +22699,7 @@ layer_s_pico_stability() {
     # holds the control only; the table is the script's.
     wz_test_args wz-integration-tests pico_link_policy_effects
     _runci_guarded_test "S link policy measurement, the control and the default build" 1 \
-        env WZ_LINK_POLICY_CDYLIB="$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+        env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir default)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
         WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
         WZ_LINK_POLICY_SCENARIOS=S0 \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
@@ -22745,6 +22769,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
 # with transport-fragmentation for the oversize-put e2e (publisher
 # fragments at the group batch budget, subscriber reassembles).
 layer_m_scouting_multicast() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     # R311y421 — WZ_M_REQUIRE arms this lane the way WZ_QZ_REQUIRE / WZ_A3_REQUIRE
     # arm theirs: every SKIP path below becomes a hard FAIL, and the opt-in gate
     # itself no longer applies. Hosted CI sets it.
@@ -23714,6 +23740,8 @@ _z_unavailable() {
 }
 
 layer_z_zenohd_interop() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     # Default gate (R311pt — opt-in axis retired). The "external binary,
     # never gates the default sweep" boundary is now expressed purely by
     # the zenohd / pico-CLI presence checks below: a machine that has not
@@ -26276,6 +26304,8 @@ layer_e4i_demo_inert_flags() {
 # `routing-routes` binary is a superset of the `routing-router` one, so building
 # it here does not invalidate E3's assertions.
 layer_e5_router_forward() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     (cd crates && cargo build -p wz-ap-demo --features routing-routes --quiet) || return 1
     # Count-guarded: the file's three ignored legs, the two Push forwards and the
     # wz querier reaching a wz queryable across the router (the query plane's leg
@@ -28012,6 +28042,8 @@ _runci_build_capi_c_for_oracle() {
 # the provider's state); every build host grants GiB. Raised here, so the lane carries its own
 # precondition wherever it runs.
 layer_c1cc_api_compat_c() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=default
     uring_raise_memlock $((64 * 1024 * 1024))
     echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
     _runci_build_capi_c_for_oracle C1cc || return 1
@@ -29010,13 +29042,9 @@ layer_c1cc_api_compat_c() {
     # oracle its job never had (run 37737894987, job 113186640039). This job
     # provisions the oracle and the precheck above turns an absent one into a
     # failure. The pico cdylib is built here under the rule the demo is: never
-    # SKIP (or crash) on a wz artifact we can just build. It is the default build, so the C
-    # library's crate without `std` (`pico_nostd_args`) in the directory the test reads.
-    local nostd_args
-    nostd_args="$(pico_nostd_args)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args \
-        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
+    # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
+    # directory the test reads.
+    pico_build_default || return 1
     wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
     _runci_guarded_test "C1cc a pico listener ends what it replays" 1 \
         cargo test -p wz-integration-tests \
