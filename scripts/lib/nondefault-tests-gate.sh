@@ -1364,6 +1364,10 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # compiled with `time-base`): a wait for the next dial ends at the word, and the word joins a
     # wait on links and makes none where there was none.
     "wz-capi-coop|hook|time-base|clock_moves_tests::"
+    # The session's clock and word over a time base the program supplies (`time_base::tests::`,
+    # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
+    # hold of it, and the word wakes the one watch the session keeps.
+    "wz-capi-coop|hook|time-base|time_base::tests::"
     # The session's node clock the open builds from its config's ask and keeps in the engine's place
     # (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
     # the session's zid and one clock, a config that asks for none leaves a clock that stamps

@@ -903,9 +903,11 @@ runtime-plan = []
 tables-on-use = []
 # A clock the program moves (a time base it supplies, `wz-capi-pico`'s `time-base`): the word that
 # tells a read the clock moved on (`CoopConfig::clock_moves`), which ends the read's wait beside
-# its links. Off, which is pico's build, no program moves the clock, the config's field holds no
-# value and the text has none of the wait it would end (the capability-cost gate measures it).
-time-base = []
+# its links, and the session's clock and word over `wz-node-time`'s time base (`time_base`), which
+# every C ABI over this engine opens such a session with. Off, which is pico's build, no program
+# moves the clock, the config's field holds no value and the text has none of the wait it would end
+# (the capability-cost gate measures it).
+time-base = ["dep:wz-node-time", "wz-node-time/time-base"]
 # The session's node clock (`CoopConfig::node_clock`): built by the open from the session's zid
 # and policy and kept in the engine's place, so whatever stamps for the session (the pico ABI's
 # advanced publisher and `z_timestamp_new`) borrows it through the engine's hold and counts no
