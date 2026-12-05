@@ -6555,8 +6555,9 @@ impl SharedSession {
     /// Ask a liveliness get on `keyexpr`, limited to the links of `links` (policy
     /// `entity-link-restriction`): one leg for the tokens of this session itself, which is
     /// behind no link and is always asked, and one for each face whose slot the restriction
-    /// names. A multicast group is a link no slot names, and the liveliness get has never been
-    /// asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
+    /// names. Each face's Interest names the key as that face's link names it in `wire`'s form,
+    /// by a declaration where the key was declared, as a query's leg does. A multicast group is
+    /// a link no slot names, and the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
     /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
     /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
     /// on a face.
@@ -6567,6 +6568,7 @@ impl SharedSession {
     pub fn liveliness_get_on_links(
         &self,
         keyexpr: &str,
+        wire: &WireKey,
         timeout_ms: u32,
         told: wz_session_core::reply_sink::DeadlineTold,
         links: LinkRestriction,
@@ -6595,14 +6597,21 @@ impl SharedSession {
                 continue;
             }
             let mut reply = leg();
+            let on_reply = move |view: &wz_session_core::reply_sink::ReplyRef<'_>| reply(view);
+            let linked = on_link(&session, keyexpr, wire);
             // Completion is the pending entry's sink being DROPPED, which covers a real final,
             // a timeout sweep and a face death alike, so the final needs no body.
-            let got = session.liveliness_get(
-                keyexpr.to_owned(),
-                opts,
-                move |view: &wz_session_core::reply_sink::ReplyRef<'_>| reply(view),
-                |_id| {},
-            );
+            let got = match linked.names_in(keyexpr) {
+                (mapping_id, suffix) if mapping_id != 0 => session.liveliness_get_aliased(
+                    mapping_id,
+                    suffix,
+                    keyexpr,
+                    opts,
+                    on_reply,
+                    |_id| {},
+                ),
+                _ => session.liveliness_get(keyexpr, opts, on_reply, |_id| {}),
+            };
             // The interest id this face registered under, recorded so a later cancel can
             // unregister it. `record` answers `false` when the token cancelled while the fan was
             // running; it has already undone THIS registration, so only the issuing stops.
@@ -13252,6 +13261,7 @@ mod face_up_order_tests {
             };
             let faces = shared.liveliness_get_on_links(
                 "wz/link/live",
+                &WireKey::literal(),
                 1000,
                 wz_session_core::reply_sink::DeadlineTold::Reply,
                 links,
@@ -13280,6 +13290,81 @@ mod face_up_order_tests {
             (0, 1),
             "limited to a slot no link has: no link, and the session's own token still answers"
         );
+    }
+
+    /// The keys of the Interests a link was sent after its `before`-th send, each as the wire
+    /// names it: the id of a declaration, 0 for none, and the text after it.
+    #[cfg(feature = "liveliness-get")]
+    fn interest_keys_sent_since(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> Vec<(wz_session_core::wire_id::ExprId, Option<String>)> {
+        let mut keys = Vec::new();
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                let NetworkMessage::Interest(interest) = message else {
+                    continue;
+                };
+                let body = wz_session_core::interest_build::interest_body(&interest.header_c_or_f);
+                if let Some(key) = body.and_then(|body| body.keyexpr.as_option()) {
+                    let (id, rest) = wz_session_core::wireexpr_resolve::id_and_suffix(&key.body);
+                    keys.push((id, rest.map(str::to_owned)));
+                }
+            }
+        }
+        keys
+    }
+
+    /// A liveliness get asked by a declaration of the session's names its key on a face's link
+    /// by that declaration and the rest of the key, as zenoh-pico's get names a declared key; one
+    /// asked by the literal names it whole. Turned red by a face leg that sends the literal for a
+    /// declared key, as the leg did before it read the ask's wire form.
+    #[cfg(feature = "liveliness-get")]
+    #[tokio::test]
+    async fn a_liveliness_gets_face_leg_names_its_key_as_the_ask_does() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        let pair = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &pair.resp_actions, false), "slot 1");
+        let hold = shared
+            .acquire_keyexpr("wz/alias".to_owned())
+            .expect("a session with room declares");
+        let mapping = hold.mapping_id();
+        let ask = |wire: &WireKey| {
+            let before = pair.resp_driver.snapshot().sends.len();
+            let mut mint = || -> ReplyCallback { Box::new(|_view: &ReplyRef<'_>| {}) };
+            let legs = shared.liveliness_get_on_links(
+                "wz/alias/x",
+                wire,
+                1000,
+                wz_session_core::reply_sink::DeadlineTold::Reply,
+                LinkRestriction::Any,
+                None,
+                &mut mint,
+            );
+            assert_eq!(legs, 1, "the get is asked on the one face");
+            interest_keys_sent_since(&pair, before)
+        };
+        assert_eq!(
+            ask(&WireKey::aliased_tail(mapping, "/x".len())),
+            [(mapping, Some("/x".to_owned()))],
+            "by the declaration and the rest of the key"
+        );
+        assert_eq!(
+            ask(&WireKey::literal()),
+            [(0, Some("wz/alias/x".to_owned()))],
+            "CONTROL: a literal ask names the key whole"
+        );
+        hold.release(&shared);
     }
 
     /// Through the port, the registry decides a set of links by honouring it: the liveliness get
@@ -15997,6 +16082,7 @@ mod dispatch_wake_tests {
             let mut leg = || leg_reply(ends);
             let asked = shared.liveliness_get_on_links(
                 "wz/wake/steady",
+                &WireKey::literal(),
                 STEADY_DEADLINE_MS,
                 wz_session_core::reply_sink::DeadlineTold::Reply,
                 LinkRestriction::Any,

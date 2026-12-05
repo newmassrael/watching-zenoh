@@ -169,7 +169,7 @@ async fn wz_put_attachment_decoded_by_pico_zsub_attachment() {
         None,
         &opened.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
 
     // The two kv-pairs wz serializes into the attachment; pico prints them as

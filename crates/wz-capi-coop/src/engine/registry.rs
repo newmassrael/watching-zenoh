@@ -54,9 +54,9 @@ use wz_session_core::driver_loop::InPlaceRecord;
 
 use crate::RowPolicy;
 use wz_session_core::driver_loop::IterationEvent;
-#[cfg(wz_face_spans)]
+#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::key_arena::KeySpace;
-#[cfg(wz_face_spans)]
+#[cfg(any(wz_face_spans, not(wz_on_use)))]
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::peer_tables::lend_peer_pools;
@@ -251,6 +251,13 @@ impl Sets {
         let members = wz_session_core::face_table::NoPeers;
         // SAFETY: the caller's contract.
         unsafe { FaceTable::write_in(at, places, self, members) };
+    }
+
+    /// The sets of a session's region, whose faces' places the region keeps: each set's keys in
+    /// `keys`, the region's key arena's space, held to `limits`.
+    #[cfg(not(any(wz_face_spans, wz_on_use)))]
+    pub(in crate::engine) fn region(keys: KeySpace, limits: SessionLimits) -> Self {
+        Self::of(sets::SetSource::region(keys, limits))
     }
 
     /// The sets' part that builds each face's set from `source`.
@@ -1645,14 +1652,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 
     /// Ask the session's own queryables `query`, a get of the session's own on `keyexpr`: each
     /// that matches begins a call and holds the get's Final (`QueryPlane::arrive`), so none
-    /// stages a reply into `replies`. How many matched.
+    /// writes a reply into `replies`. How many matched.
     #[cfg(feature = "local-queryable")]
-    pub(super) fn ask_own_queryables<S: wz_session_core::bounded::Storage>(
+    pub(super) fn ask_own_queryables(
         &mut self,
         envelope: wz_session_core::query::QueryEnvelope,
         keyexpr: &str,
         query: &wz_session_core::wire::parts::QueryOwned,
-        replies: &mut wz_session_core::reply_stage::ReplyStage<S>,
+        replies: &mut dyn wz_session_core::reply_stage::StagesReplies,
     ) -> usize {
         let (_, mut queryables) = self.state.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(
@@ -2906,16 +2913,10 @@ mod tests {
     }
 
     /// The rows of the tables of each of `faces` faces a test's registry is lent, and its pools:
-    /// one of each table, and no reply staged, as the engine's plan lends none
-    /// (`arena::peer_rows`).
+    /// one of each table.
     fn test_peers(faces: usize, pools: PeerPoolRows, dial: bool) -> FacePeers {
         FacePeers {
-            rows: PeerRows {
-                pending_declares: 1,
-                replies: 0,
-                reply_bytes: 0,
-                finals: 1,
-            },
+            rows: PeerRows { finals: 1 },
             tables: faces,
             pools,
             dial,

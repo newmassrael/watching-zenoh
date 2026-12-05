@@ -9,7 +9,7 @@
 //! backing `Q` — the TX-staging twin of the
 //! [`multicast_rx`](crate::multicast_rx) (RX dispatch) and
 //! [`multicast_tx`](crate::multicast_tx) (TX emit) SSOTs. Both multicast drive
-//! loops drain their observer's staged replies through the same
+//! loops write their observer's replies through the same
 //! [`MulticastReplySink<Q>`]; the only per-profile difference is `Q` — the AP
 //! loop backs it with a `tokio::sync::mpsc` sender, the MCU loop with an
 //! `Rc<RefCell<VecDeque>>` (single-task).
@@ -187,13 +187,14 @@ pub trait MulticastReplyEnqueue {
     fn enqueue_reply(&self, reply: MulticastReply<'_>);
 }
 
-/// The shared observer-drain reply sink: the SSOT for the staged-reply ->
+/// The shared observer reply sink: the SSOT for the reply ->
 /// [`OwnedSend`] construction, generic over the enqueue backing `Q`. An
-/// application's observer drains its staged replies through this —
-/// `flush_query_replies` (the queryable `Response` + `ResponseFinal` chain, via
-/// [`ResponseSink`](crate::response_sink::ResponseSink)) and
-/// `flush_declare_replies` (the liveliness `Declare` reply, via
-/// [`DeclareReplySink`](crate::response_sink::DeclareReplySink)) — and `Q`
+/// application's observer writes each queryable's replies into this as the queryable
+/// makes them, and each query's `Final` after them (the `Response` + `ResponseFinal`
+/// chain, via [`ResponseSink`](crate::response_sink::ResponseSink),
+/// `ApplicationLayerObserver::dispatch_event_replying`), and the answers to a member's
+/// Interests where they are read (the `Declare` replies, via
+/// [`DeclareReplySink`](crate::response_sink::DeclareReplySink)); `Q`
 /// decides only HOW each constructed item is queued for the loop.
 ///
 /// Per the R311lq interface segregation it implements exactly those two
@@ -229,12 +230,12 @@ impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
     }
 }
 
-// The queryable-reply drain (R311lq): the observer hands the sink each staged reply as
-// its parts and the terminal rid; the sink hands the backing the reply as its parts
-// (`MulticastReply::Parts`) and the terminal rid as its two numbers
-// (`MulticastReply::ResponseFinal`). Every method is gated by its own codec, so a build with neither
-// reply codec has a sink with nothing to send: a host that drains a group's whole
-// observer through one sink (`SlotObserver::flush_pending`) names it in every build.
+// The queryable replies: the observer hands the sink each reply as its parts where its
+// queryable makes it, and the terminal rid after them; the sink hands the backing the reply as
+// its parts (`MulticastReply::Parts`) and the terminal rid as its two numbers
+// (`MulticastReply::ResponseFinal`). Every method is gated by its own codec, so a build with
+// neither reply codec has a sink with nothing to send: a host that answers a group's whole
+// observer through one sink (`SlotObserver::dispatch`) names it in every build.
 impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastReplySink<Q> {
     // A staged reply goes to the backing as its parts, so that a backing that writes its replies
     // where they wait builds no owned record of it.
@@ -341,7 +342,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::DeclareReplySink for Multic
 // A group keeps no cache of the interests a session asks again after it reconnects: a group has
 // no reconnect (a member that joins again is a new member), so a liveliness get that ended has
 // nothing to prune here, which is the trait's own body where no cache exists. With it a host that
-// drains its observer through one sink, the shape `SlotObserver::flush_pending` takes, drains a
+// answers its observer through one sink, the shape `SlotObserver::dispatch` takes, answers a
 // group's through this one.
 impl<Q> crate::response_sink::LivelinessGetPrune for MulticastReplySink<Q> {
     #[cfg(feature = "liveliness-get")]

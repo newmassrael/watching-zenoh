@@ -381,33 +381,22 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
 
 #[test]
 fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
-    use super::local_token::{DeclResponseItem, LocalTokenRegistry, TokenAnswers};
+    use super::local_token::{LocalTokenRegistry, TokenAnswers};
+    use crate::declare_reply_sink::Recorder;
     use crate::interest_build::{build_interest_final, build_interest_liveliness_get};
 
     let mut registry = LocalTokenRegistry::new();
     registry.register(1, "live/a").expect("register");
     registry.register(2, "other/b").expect("register");
     let table: HashMap<u64, String> = HashMap::new();
-    let tokens_and_finals = |staged: &[DeclResponseItem]| {
-        staged
-            .iter()
-            .map(|item| match item {
-                DeclResponseItem::Token {
-                    token_id,
-                    interest_id,
-                } => format!("token {token_id} for {interest_id}"),
-                DeclResponseItem::Final { interest_id } => format!("final for {interest_id}"),
-            })
-            .collect::<Vec<_>>()
-    };
+    let answers = TokenAnswers::default();
     for interest in [
         build_interest_liveliness_get(5, 0, Some("live/**")).expect("build"),
         build_interest_liveliness_get(6, 0, None).expect("build"),
         // A FINAL solicits nothing.
         build_interest_final(5),
     ] {
-        let mut owned_pending: TokenAnswers = TokenAnswers::default();
-        let mut lent_pending: TokenAnswers = TokenAnswers::default();
+        let (owned_written, lent_written) = (Recorder::default(), Recorder::default());
         let owned_messages = vec![NetworkMessage::Interest(interest.clone())];
         let wire = interest
             .try_as_borrowed()
@@ -415,28 +404,22 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             .encode_to_vec();
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
+        answers.answer_messages(&registry, &owned_messages, &table, &owned_written);
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
         );
-        owned_pending.answer_messages(&registry, &owned_messages, &table);
-        lent_pending.answer_record(&registry, &record, &table);
+        answers.answer_record(&registry, &record, &table, &lent_written);
         assert_eq!(
-            owned_pending.refusals(),
-            lent_pending.refusals(),
-            "refused chains"
-        );
-        assert_eq!(
-            tokens_and_finals(&lent_pending),
-            tokens_and_finals(&owned_pending),
-            "interest {}: the same chain is staged",
+            lent_written.take(),
+            owned_written.take(),
+            "interest {}: the same chain is written",
             interest.interest_id
         );
     }
-    // And the lent one staged something: the first interest matched one token.
-    let mut pending: TokenAnswers = TokenAnswers::default();
+    // And the lent one wrote something: the first interest matched one token.
     let first = build_interest_liveliness_get(5, 0, Some("live/**")).expect("build");
     let wire = first
         .try_as_borrowed()
@@ -444,7 +427,8 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
         .encode_to_vec();
     let view =
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
-    pending.answer_record(
+    let written = Recorder::default();
+    answers.answer_record(
         &registry,
         &InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
@@ -453,11 +437,9 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             Priority::DEFAULT,
         ),
         &table,
+        &written,
     );
-    assert_eq!(
-        tokens_and_finals(&pending),
-        vec!["token 1 for 5", "final for 5"]
-    );
+    assert_eq!(written.take(), vec!["token 1 live/a 5", "final 5"]);
 }
 
 // A ResponseFinal is read off the wire, and so lent, only by a build that reads responses.
@@ -566,7 +548,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     );
 
     // A CURRENT and FUTURE subscriber interest: the row is kept and the answer is
-    // staged; its FINAL retires the row.
+    // written; its FINAL retires the row.
     let interest = build_interest_subscribers(11, true, true, 0, Some("i/**")).expect("build");
     let owned_messages = vec![NetworkMessage::Interest(interest.clone())];
     let wire = interest
@@ -581,20 +563,26 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         0,
         Priority::DEFAULT,
     );
+    let (owned_written, lent_written) = (
+        crate::declare_reply_sink::Recorder::default(),
+        crate::declare_reply_sink::Recorder::default(),
+    );
     for message in &owned_messages {
-        owned.dispatch(message, crate::reliability::Reliability::Reliable);
+        owned.dispatch_answering(
+            message,
+            crate::reliability::Reliability::Reliable,
+            &owned_written,
+        );
     }
-    lent.dispatch_record(&record);
+    lent.dispatch_record_answering(&record, &lent_written);
     assert_eq!(
         (owned.peer().interest_count(), lent.peer().interest_count()),
         (1, 1),
         "the interest is kept"
     );
-    assert_eq!(
-        owned.take_staged_sub_interest_replies().len(),
-        lent.take_staged_sub_interest_replies().len(),
-        "and answered alike"
-    );
+    let owned_answer = owned_written.take();
+    assert_eq!(owned_answer.last().map(String::as_str), Some("final 11"));
+    assert_eq!(owned_answer, lent_written.take(), "and answered alike");
     let done = build_interest_final(11);
     let owned_messages = vec![NetworkMessage::Interest(done.clone())];
     let wire = done

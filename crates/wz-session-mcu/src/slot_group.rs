@@ -372,7 +372,17 @@ where
         // dispatch; the one task never makes either, and the event then has no observer.
         if let Some(mut observer) = observer.try_borrow_mut() {
             let mut peers = state.peers.borrow_mut();
-            let untaken = observer.dispatch_event(&mut (), &mut peers, &mut requesters, event);
+            // A member's Interest and query are read and answered with nothing: the group's task
+            // has no writer of declarations or replies onto the group, so an answer has nowhere
+            // to go.
+            let untaken = observer.dispatch_event(
+                &mut (),
+                &mut peers,
+                &mut requesters,
+                event,
+                &wz_session_core::declare_reply_sink::Unanswered,
+                &wz_session_core::declare_reply_sink::Unanswered,
+            );
             state.pushes_left(untaken);
         }
     };

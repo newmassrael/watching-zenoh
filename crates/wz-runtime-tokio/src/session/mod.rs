@@ -64,6 +64,34 @@
 //! TimeSource>` reparam (R311at+) lifts to `Arc<R::Mutex<...>>`
 //! mechanically; the underlying type on the AP profile is unchanged.
 //!
+//! ## A callback runs with no lock held, and a reply is written where it is made
+//!
+//! A dispatch of what the link carried runs under the declaration order
+//! (`SessionInner::declaration_order`) and, inside it, the observer. Under the observer it
+//! decides and sends nothing:
+//!
+//! - a queryable that matches is not called there. Its sink pins what its call needs and queues
+//!   one job on the session's queue: a copy of the query, a clone of the cell that holds the
+//!   handler, the route its replies leave by and, for this session's own query, a hold that keeps
+//!   the query's Final behind the job. A reply made under the observer has no route: the dispatch
+//!   lends `NoReplyUnderLock`, which refuses it.
+//! - a peer's Interest is answered into the declaration order's `OwedReplies`, and so is what the
+//!   subscription table owes the peer since it last looked.
+//!
+//! With the observer let go, the declarations owed are sent, still under the declaration order,
+//! so one decided before a retraction leaves before it. Then the queued jobs run with no lock of
+//! the session held: each handler is called and writes each reply to its route as it makes it
+//! (`ReplyPass`). A send that waits for room on a full link stops no thread that needs the
+//! observer, so a subscribe, a publish or the drive thread go on meanwhile.
+//!
+//! An undeclaration kills the handler's cell: a job queued before it runs nothing, and the
+//! query's Final, held by the session's Finals and the job's hold, still leaves when the job ends.
+//!
+//! Upstream zenoh takes the same order: `Session::handle_query` clones each matching queryable's
+//! callback under the state lock (`zenoh/src/api/session.rs:2989-2999`), lets the lock go
+//! (`:3001`) and only then calls them (`:3035-3037`), each reply leaving as it is made and the
+//! Final when the last clone of the query drops.
+//!
 //! ## Wire / loopback symmetry today (R228) vs zenoh-pico
 //!
 //! zenoh-pico's `_z_write` constructs the same [`crate::sample::Sample`]-
@@ -3755,7 +3783,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             any(feature = "liveliness-token", feature = "declare-subscriber")
         ))]
         {
-            let observer = observer.clone();
             let declaration_order = declaration_order.clone();
             let keyexprs = keyexprs.clone();
             let producer = tx.downgrade();
@@ -3774,12 +3801,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                 #[cfg(not(feature = "access-acl-multicast"))]
                 let backing = crate::multicast_glue::TokioReplyBacking::new(producer);
                 let sink = wz_session_core::multicast_reply_sink::MulticastReplySink::new(backing);
-                // Decided under the observer, sent with it let go: a push onto the group waits
-                // for room on its lane ([`SessionInner::declaration_order`]).
-                R::with_mutex_mut(&*declaration_order, |owed| {
-                    R::with_mutex_mut(&observer, |obs| obs.take_owed_declarations(owed));
-                    owed.send_declarations(&sink);
-                });
+                // Written by the dispatch that read the member's Interest, sent with the observer let
+                // go: a push onto the group waits for room on its lane
+                // ([`SessionInner::declaration_order`]).
+                R::with_mutex_mut(&*declaration_order, |owed| owed.send_declarations(&sink));
             }));
         }
         Self::from_inner(SessionInner {
@@ -4334,9 +4359,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             self.transport.keyexprs.asked(&event);
             self.transport.tx.request_join();
         }
-        // The replies the dispatch staged are taken under the observer and pushed onto the group
-        // with it let go, as the unicast dispatch sends them: a push waits for room on its lane
-        // ([`SessionInner::declaration_order`]).
+        // Nothing leaves the group from under the observer: a push waits for room on its lane
+        // ([`SessionInner::declaration_order`]). A queryable answers from its job, once the
+        // observer is let go, and a reply made under it is refused (`NoReplyUnderLock`). The
+        // answers to a member's Interests are written into `owed` by the dispatch and wait there
+        // for the JOIN it asked (the hook `Self::new_multicast` installs).
         R::with_mutex_mut(&self.declaration_order, |owed| {
             R::with_mutex_mut(&self.observer, |obs| {
                 // The group's own answer to a query it cannot resolve, as the unicast dispatch
@@ -4348,7 +4375,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                     feature = "codec-push",
                     feature = "codec-response-final"
                 )))]
-                obs.dispatch_event(event);
+                obs.dispatch_event(event, &*owed);
                 // The finals are staged in the dispatch's hold of the application half, one
                 // window with the handler jobs before them, which a half shared by several faces
                 // needs of its one queue.
@@ -4364,24 +4391,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                         fires: &self.fires,
                         send: move |rid, qos| route.send_final(rid, qos),
                     };
-                    obs.dispatch_event_with_finals(event, &mut arriving);
-                    obs.take_owed_reply_bodies(owed);
+                    obs.dispatch_event_with_finals(
+                        event,
+                        &mut arriving,
+                        &*owed,
+                        &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                    );
                 }
             });
-            #[cfg(all(
-                feature = "query-queryable",
-                feature = "codec-push",
-                feature = "codec-response-final"
-            ))]
-            owed.send_replies(&<Multicast as TransportState<R, T>>::reply_route(
-                &self.transport,
-            ));
-            #[cfg(not(all(
-                feature = "query-queryable",
-                feature = "codec-push",
-                feature = "codec-response-final"
-            )))]
-            let _ = owed;
         });
         self.drain_deferred_fires();
     }
@@ -5328,12 +5345,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // this span ends, after the locks below are let go and before what the dispatch staged on
         // the queue runs, which is what the rows staged behind ([`sample_round`]).
         let round = sample_round::RoundScope::enter();
-        // What the dispatch owes the peer (the replies its queryables staged, the declarations
-        // that answer the peer's interests) is decided under the observer and sent once the
-        // observer is let go, all under the declaration order ([`SessionInner::declaration_order`]).
+        // What the dispatch owes the peer (the declarations that answer the peer's interests) is
+        // decided under the observer and sent once the observer is let go, all under the
+        // declaration order ([`SessionInner::declaration_order`]).
         R::with_mutex_mut(&self.declaration_order, |owed| {
             self.arriving(|| self.dispatch_under_observer(event, under_lock, owed));
-            owed.send(self.actions().as_ref());
+            owed.send_declarations(self.actions().as_ref());
         });
         drop(round);
         self.drain_deferred_fires();
@@ -5433,10 +5450,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     fires: &self.fires,
                     send: move |rid, qos| actions.send_response_final(rid, qos),
                 };
-                obs.dispatch_event_with_finals(event, &mut arriving);
+                obs.dispatch_event_with_finals(
+                    event,
+                    &mut arriving,
+                    &*owed,
+                    &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                );
             }
             #[cfg(not(feature = "query-queryable"))]
-            obs.dispatch_event(event);
+            obs.dispatch_event(event, &*owed);
             #[cfg(feature = "declarations-synced-event")]
             if !was_final
                 && obs
@@ -5460,17 +5482,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 feature = "adminspace-core"
             ))]
             self.refresh_admin_declarations(obs);
-            // R311nf — the unicast reply flush + ResponseFinal staging run
-            // UNCONDITIONALLY now: this method lives on `Session<R, T, Unicast>`,
-            // so `actions()` is the infallible unicast bundle borrow. The
-            // R311nd `if let Ok(actions)` guard (which silently skipped these
-            // legs on a multicast session — the illegal-state-representable the
-            // review flagged) is gone: a multicast session is a distinct type
-            // that does not have this method, and is driven by
-            // `dispatch_multicast_iteration_event` instead. Taken, not sent: the caller sends
-            // what is owed once it has let go of the observer, before the finals the dispatch
-            // staged leave with the deferred fires.
-            obs.take_owed_replies(owed, self.actions().as_ref());
+            // The liveliness gets that ended are pruned here, which sends nothing: the queryables
+            // answer from their jobs and the answers to the peer's interests wait in `owed`, both
+            // with the observer let go.
+            obs.prune_ended_gets(self.actions().as_ref());
             under_lock(obs);
         });
     }
@@ -6861,8 +6876,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     wz_session_core::link::RxBytes,
                 )> = None;
                 R::with_mutex_mut(&self.observer, |observer| {
-                    let mut replies =
-                        wz_session_core::reply_stage::ReplyStage::held_to(observer.reply_bounds());
+                    let bounds = observer.reply_bounds();
                     // R311y321 residual closed: the GET's `target` is a
                     // Request-level slot the loopback body does not carry, so
                     // it rides the call. Use the GATED `effective_target()` —
@@ -6887,38 +6901,37 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                             .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
                         reply_keys: self.reply_keys,
                     };
-                    // The stack of the loopback leg is the query's own, not the wire's:
-                    // the session's own queryables are not reached through a route.
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    observer.with_app(|app| {
+                    // Each reply the session's own queryable makes is handed to the get where
+                    // it is made, as a reply to a remote query is written onto the wire there.
+                    observer.with_parts(|app, face| {
+                        let mut pass = wz_session_core::reply_pass::ReplyPass::new(
+                            bounds,
+                            |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
+                                let inbound: InboundReply =
+                                    wz_session_core::query::QueryReply::from_parts(&parts).into();
+                                face.replies.deliver_local_reply(&inbound.record());
+                            },
+                        );
+                        // The stack of the loopback leg is the query's own, not the wire's:
+                        // the session's own queryables are not reached through a route.
+                        #[cfg(feature = "pubsub-ts-stack")]
                         app.queryables.local_query_with_stack(
                             envelope,
                             selector.loopback_keyexpr,
                             &query,
                             local_value,
                             opts.ts_stack.as_ref(),
-                            &mut replies,
-                        )
-                    });
-                    #[cfg(not(feature = "pubsub-ts-stack"))]
-                    observer.with_app(|app| {
+                            &mut pass,
+                        );
+                        #[cfg(not(feature = "pubsub-ts-stack"))]
                         app.queryables.local_query_with_value(
                             envelope,
                             selector.loopback_keyexpr,
                             &query,
                             local_value,
-                            &mut replies,
-                        )
+                            &mut pass,
+                        );
                     });
-                    for reply in
-                        wz_session_core::reply_stage::ReplyStaging::drain_staged(&mut replies)
-                    {
-                        let inbound: InboundReply = reply.into();
-                        observer
-                            .face()
-                            .replies
-                            .deliver_local_reply(&inbound.record());
-                    }
                 });
             }
 
@@ -10471,6 +10484,43 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<u64, LivelinessGetError> {
+        self.liveliness_get_on_wire(None, keyexpr.into(), options, on_reply, on_final)
+    }
+
+    /// [`Self::liveliness_get`] whose Interest names the key by the declaration `mapping_id`
+    /// this session sent the peer, and `inline_suffix` after it, as zenoh-pico's liveliness get
+    /// names a declared key (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`).
+    /// `keyexpr` is the literal the pair names, which the tokens the snapshot hands on are
+    /// read against; the caller states it, as [`Self::query_aliased`]'s does.
+    pub fn liveliness_get_aliased(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        keyexpr: impl Into<String>,
+        options: LivelinessGetOptions,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
+        on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+    ) -> Result<u64, LivelinessGetError> {
+        self.liveliness_get_on_wire(
+            Some((mapping_id, inline_suffix)),
+            keyexpr.into(),
+            options,
+            on_reply,
+            on_final,
+        )
+    }
+
+    /// The one issue of a liveliness get: its Interest names `keyexpr` whole, or by `aliased`,
+    /// a declaration of this session's and the suffix after it.
+    fn liveliness_get_on_wire(
+        &self,
+        aliased: Option<(wz_session_core::wire_id::ExprId, Option<&str>)>,
+        keyexpr_string: String,
+        options: LivelinessGetOptions,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
+        on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+    ) -> Result<u64, LivelinessGetError> {
         #[cfg(feature = "liveliness-get")]
         {
             // R311nf — `liveliness_get` lives on `impl Session<R, T, Unicast>`,
@@ -10485,7 +10535,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !actions.is_established() {
                 return Err(LivelinessGetError::NotEstablished);
             }
-            let keyexpr_string = keyexpr.into();
             let interest_id = u64::from(
                 actions
                     .alloc_next_interest_id()
@@ -10562,15 +10611,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // the seam emits the wire Interest only.
             // A4 — record for post-reconnect replay and send through the seam, as one step (reuses
             // the `actions` bound above).
-            let emit = actions.declare_get_interest_recorded(
-                interest_id,
-                /*keyexpr_mapping_id=*/ 0,
-                Some(&keyexpr_string),
-                || {
+            let (mapping_id, suffix) = aliased.unwrap_or((0, Some(keyexpr_string.as_str())));
+            let emit =
+                actions.declare_get_interest_recorded(interest_id, mapping_id, suffix, || {
                     wz_session_core::interest_build::build_interest_liveliness_get(
                         interest_id,
-                        /*keyexpr_mapping_id=*/ 0,
-                        Some(&keyexpr_string),
+                        mapping_id,
+                        suffix,
                     )
                     .map_err(SendWireError::Codec)
                     .and_then(|interest| {
@@ -10580,8 +10627,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             /*express=*/ false,
                         )
                     })
-                },
-            );
+                });
             if let Err(e) = emit {
                 R::with_mutex_mut(&self.observer, |observer| {
                     observer.face().liveliness_gets.unregister(interest_id);
@@ -10600,7 +10646,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
-            let _ = (keyexpr, options, on_reply, on_final);
+            let _ = (aliased, keyexpr_string, options, on_reply, on_final);
             Err(LivelinessGetError::FeatureDisabled)
         }
     }

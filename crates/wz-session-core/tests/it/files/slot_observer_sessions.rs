@@ -94,7 +94,14 @@ fn dispatch(
         0,
         wz_session_core::qos::Priority::DEFAULT,
         &mut |event: IterationEvent<'_, '_>| {
-            observer.dispatch_event(&mut (), peers, requesters, event);
+            observer.dispatch_event(
+                &mut (),
+                peers,
+                requesters,
+                event,
+                &wz_session_core::declare_reply_sink::Unanswered,
+                &wz_session_core::declare_reply_sink::Unanswered,
+            );
         },
     )
     .expect("the frame walks");

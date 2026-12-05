@@ -439,45 +439,6 @@ const _: () = assert!(
 /// the default mirrors [`MAX_LIVELINESS_SUBSCRIPTIONS`].
 pub const MAX_PENDING_LIVELINESS_GETS: usize = generated::MAX_PENDING_LIVELINESS_GETS;
 
-/// Maximum number of `crate::declare::local_token::DeclResponseItem`
-/// records one peer's staging holds for one drain cycle
-/// (the declarer-side liveliness interest-response buffer,
-/// `TokenAnswers`). One inbound
-/// CURRENT Interest stages up to [`MAX_LOCAL_TOKENS`] `DeclToken` items
-/// plus one `DeclFinal` — 9 items per chain. R311hn (Track 2) — replaces
-/// the prior unbounded `Vec<DeclareOwned>` staging.
-///
-/// R311y341 — this said "the buffer accumulates across the Interests in a
-/// single poll batch, so the bound is sized generously", and that sentence
-/// straddles two profiles that never meet. Read per backing
-/// ([`crate::bounded::BoundedVec`]):
-///
-/// - **AP (`alloc`)** — the backing is a `Vec` and `N` is ADVISORY; `push`
-///   cannot fail. Batching is real here (`answer_messages` threads one
-///   buffer across every Interest in a frame, and it is `alloc`-gated), so
-///   chains do accumulate — but nothing can be dropped, and this constant
-///   does not bound anything. It is a footprint declaration, not a limit.
-/// - **MCU (no-alloc)** — `N` is the HARD limit `push` enforces, but the
-///   `alloc`-gated batching does not exist: the consumer drives
-///   `TokenAnswers::stage` per Interest, so one 9-item chain meets
-///   32 with room to spare.
-///
-/// The batching and the hard bound therefore sat on OPPOSITE sides of the
-/// `alloc` cfg, which is why the swallowed `let _ = push(Final)` in the
-/// token staging was unreachable as shipped. That was a
-/// property of the cfg split, NOT a guarantee this constant provides.
-///
-/// `bounded-heapless` (a fixed backing WITH `alloc`) is exactly the
-/// consumer that sentence warned about: the batching path and the hard
-/// bound meet. So the stagers no longer push best-effort. Each reply chain
-/// is sized first and staged WHOLE -- its items and its terminating `Final`
-/// -- or refused and counted
-/// (`crate::pubsub::SubInterestRefusals`, the observer's
-/// `token_interest_chains_refused`); a chain is never truncated and never
-/// loses its `Final`. What this number still decides is how many chains
-/// one frame can be answered with before the next drain.
-pub const MAX_PENDING_DECLARES: usize = generated::MAX_PENDING_DECLARES;
-
 /// Maximum number of inbound SUBSCRIBER `Interest`s one
 /// [`crate::pubsub::SubscriberRegistry`] remembers — zenoh's per-face
 /// `remote-interests` table, session-local half.
@@ -528,15 +489,13 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// is not announced to the application, as one whose keyexpr does not resolve never was.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
-/// Maximum number of data replies a dispatch that calls a session's queryables under
-/// the session's lock may have staged for ONE session between two drains (the deploy
-/// `limits` key `pending_replies`). On the fixed backing a reply past it is refused
-/// with [`crate::query_sink::ReplyError::StagingFull`] and counted; the handler that
-/// made it is told, and nothing is built on the heap in its place. A queryable whose
-/// callback runs with no lock held hands each reply on as it makes it
-/// (`crate::reply_pass::ReplyPass`), and this count bounds none of its replies. The
-/// same count sizes the rows a consolidating get holds back
-/// (`crate::reply_hold::HeldReplies`).
+/// Maximum number of replies ONE session's consolidating gets hold back, the latest
+/// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
+/// the rows of the session's one table of held replies
+/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// get's callback at once, unconsolidated, and counted. A queryable writes each reply
+/// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
+/// replies.
 pub const MAX_PENDING_REPLIES: usize = generated::MAX_PENDING_REPLIES;
 
 /// Maximum number of `ResponseFinal`s ONE session may owe between two drains (the
@@ -546,64 +505,28 @@ pub const MAX_PENDING_REPLIES: usize = generated::MAX_PENDING_REPLIES;
 /// after it leaves the peer's `get` open until its own timeout.
 pub const MAX_PENDING_FINALS: usize = generated::MAX_PENDING_FINALS;
 
-/// Maximum byte length of the payload of ONE staged reply, and the bytes of an
+/// Maximum byte length of the payload of ONE reply, and the bytes of an
 /// attachment it carries beside it (the deploy `limits` key
 /// `reply_payload_bytes`). A reply that does not fit is refused with
 /// [`crate::query_sink::ReplyError::PayloadTooLarge`], never truncated.
 pub const MAX_REPLY_PAYLOAD_BYTES: usize = generated::MAX_REPLY_PAYLOAD_BYTES;
 
-/// The bytes ONE session's reply stage holds for what its queryables have staged
-/// between two drains: the room for [`MAX_PENDING_REPLIES`] replies of
-/// [`MAX_REPLY_PAYLOAD_BYTES`] of payload and a keyexpr of [`MAX_KEYEXPR_BYTES`]
-/// each, derived from those three limits and so from the deploy keys that state
-/// them (`pending_replies`, `reply_payload_bytes`, `keyexpr_bytes`). On the fixed
-/// backing a staged reply's keyexpr, payload, attachment and encoding schema are
-/// bytes of this one arena (`crate::reply_stage::ReplyStage`); a reply that does
-/// not fit what is left is refused and counted.
-pub const REPLY_STAGE_BYTES: usize =
-    MAX_PENDING_REPLIES * (MAX_REPLY_PAYLOAD_BYTES + MAX_KEYEXPR_BYTES);
-
 /// Maximum byte length of ONE admin reply body (the deploy
 /// `session_pool.process.admin_reply_bytes` key): the buffer every admin leg is
-/// written into before it is handed to the session's reply stage
+/// written into before it is handed to the session's writer of replies
 /// (the wz-admin crate's `admin_reply::AdminReplyArena`). A body that does not
 /// fit is refused, counted, and answered to the querier as a typed error; it is
 /// never cut short.
 ///
-/// An admin reply is STAGED as an ordinary reply, so it is also bound by
+/// An admin reply is WRITTEN as an ordinary reply, so it is also bound by
 /// [`MAX_REPLY_PAYLOAD_BYTES`]: a number above that one would be a buffer that
-/// builds replies the stage then refuses. The deploy validator holds the two in
+/// builds replies the writer then refuses. The deploy validator holds the two in
 /// that order, and this crate asserts it at compile time.
 pub const MAX_ADMIN_REPLY_BYTES: usize = generated::MAX_ADMIN_REPLY_BYTES;
 
 const _: () = assert!(
     MAX_ADMIN_REPLY_BYTES <= MAX_REPLY_PAYLOAD_BYTES,
-    "an admin reply is staged as a reply, so its bound cannot exceed the reply payload bound"
-);
-
-// A CURRENT interest is answered by one chain, a declaration for each match and a final, staged
-// in the session's declare stage whole or refused. A match-all interest matches every row of the
-// table it asks about, so where capacity is enforced a stage shorter than the longest chain that
-// table can make refuses that interest every time it is asked.
-//
-// The assertions hold the build's capacities, and so the build's own quotas, which are those
-// capacities. A later stage may state a `MAX_PENDING_DECLARES` quota under them (or any quota on
-// a growable build, where nothing is asserted). It is neither refused nor raised: a snapshot holds
-// each limit to its own domain, and raising one would replace a value a stage stated. What the
-// stated quota does is the refusal it states: a chain longer than the quota is refused whole and
-// counted, never cut short, as a full fixed stage refuses it (`SubInterestRefusals::chains`, the
-// observers' `token_interest_chains_refused`).
-#[cfg(feature = "declare-subscriber")]
-const _: () = assert!(
-    !crate::bounded::ENFORCES_CAPACITY || MAX_PENDING_DECLARES > MAX_SUBSCRIPTIONS,
-    "MAX_PENDING_DECLARES is at least MAX_SUBSCRIPTIONS + 1 on a fixed-capacity build: a \
-     match-all subscriber interest is answered by every subscription and a final, staged whole"
-);
-#[cfg(feature = "liveliness-token")]
-const _: () = assert!(
-    !crate::bounded::ENFORCES_CAPACITY || MAX_PENDING_DECLARES > MAX_LOCAL_TOKENS,
-    "MAX_PENDING_DECLARES is at least MAX_LOCAL_TOKENS + 1 on a fixed-capacity build: a \
-     match-all token interest is answered by every local token and a final, staged whole"
+    "an admin reply is written as a reply, so its bound cannot exceed the reply payload bound"
 );
 
 /// Maximum number of listening locators a node with no allocator reports in its

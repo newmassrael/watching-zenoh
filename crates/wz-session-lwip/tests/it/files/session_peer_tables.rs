@@ -115,11 +115,14 @@ fn interest(table: &mut SubscriberTable<BoxedSink>, peers: &mut PeerTables, id: 
     let ke = format!("peer/{id}");
     table.respond_to_subscriber_interest_borrowed(
         peers.subscribers_mut(),
-        id,
-        Some(&ke),
-        false,
-        false,
-        true,
+        wz_session_core::pubsub::SubInterestAsk {
+            interest_id: id,
+            pattern: Some(&ke),
+            aggregate: false,
+            current: false,
+            future: true,
+        },
+        &wz_session_core::declare_reply_sink::Unanswered,
     );
 }
 
@@ -200,10 +203,10 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
     assert_eq!(
         (
             a_peers.subscribers().interest_count(),
-            a_peers.subscribers().interest_staging_refusals().future_interests,
+            a_peers.subscribers().interest_refusals().future_interests,
             a_peers.finals.refused(),
             b_peers.subscribers().interest_count(),
-            b_peers.subscribers().interest_staging_refusals().future_interests,
+            b_peers.subscribers().interest_refusals().future_interests,
             b_peers.finals.refused(),
             b_peers.finals.len(),
         ),
@@ -252,11 +255,10 @@ fn a_slot_comes_back_with_empty_peer_tables() {
         (
             peers.subscribers().interest_count(),
             peers.subscribers().alias_count(),
-            peers.finals.len(),
-            peers.replies.len()
+            peers.finals.len()
         ),
-        (0, 0, 0, 0),
-        "(interests, aliases, finals, replies) of the session that took the slot over"
+        (0, 0, 0),
+        "(interests, aliases, finals) of the session that took the slot over"
     );
 }
 

@@ -449,7 +449,7 @@ async fn wz_to_wz_handshakes_and_delivers_push_over(
         let trace = acc_trace.clone();
         move |event| {
             trace.note(&event);
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
         }
     });
     let mut drive_init = drive_on_own_task(opened_init, {
@@ -607,7 +607,7 @@ async fn wz_to_wz_fragments_and_reassembles_an_oversize_put_over(
         let trace = acc_trace.clone();
         move |event| {
             trace.note(&event);
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
         }
     });
     let mut drive_init = drive_on_own_task(opened_init, {
@@ -1552,7 +1552,7 @@ async fn wz_acceptor_binds_a_serial_listen_string_and_delivers_a_push() {
             let (trace, observer) = (acc_trace.clone(), &mut observer);
             move |event| {
                 trace.note(&event);
-                observer.dispatch_event(event)
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
             }
         },
     );

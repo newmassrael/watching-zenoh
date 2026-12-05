@@ -203,7 +203,7 @@ async fn unicast_oversize_put_fragments_on_tx_and_reassembles_on_rx() {
                 if let IterationEvent::InPlaceFragment(_) = &event {
                     frag_chunks.fetch_add(1, Ordering::SeqCst);
                 }
-                observer.dispatch_event(event)
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
             },
         )
     };
@@ -401,7 +401,7 @@ async fn an_exhausted_fragment_budget_abandons_the_chain_and_says_so_on_the_wire
                         drop_marked.fetch_add(1, Ordering::SeqCst);
                     }
                 }
-                observer.dispatch_event(event)
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
             },
         )
     };
@@ -773,7 +773,8 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
                     }
                     _ => {}
                 }
-                small_observer.dispatch_event(event)
+                small_observer
+                    .dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
             },
         )
     };
@@ -784,7 +785,9 @@ async fn two_nodes_with_different_rx_bounds_answer_one_message_apart() {
         None,
         &large.clock,
         &timeouts,
-        move |event| large_observer.dispatch_event(event),
+        move |event| {
+            large_observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+        },
     );
 
     let (small_probe, large_probe) = (small_got.clone(), large_got.clone());

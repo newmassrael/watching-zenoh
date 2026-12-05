@@ -128,7 +128,7 @@ impl NodeStamp {
 /// the `crate::query` module are all type-ungated. The only remaining
 /// feature gates are the BODY of the two declare entry points, the
 /// dispatch fan-out in `ApplicationLayerObserver`, and the wire-emit
-/// drain in `flush_pending` (where `QueryReply::into_response` lives).
+/// writer the replying dispatch hands each reply to.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub struct QueryableOptions {
@@ -469,11 +469,12 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         // How the session reads which reply keys a query accepts, read as the bound is.
         let reply_keys = self.reply_keys;
         let sink = move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-            // The registry-provided responder (`_out`, bound to the
-            // observer's pending_replies) is deliberately unused: the
-            // deferred handler's replies leave from its job, each as it
-            // is made, and the registry's Final trigger keys on the MATCH
-            // count (R311li), not on staged replies.
+            // The responder the dispatch hands (`_out`), written under the
+            // observer, is deliberately unused: no reply leaves from under it
+            // (a wire dispatch lends `NoReplyUnderLock`, which refuses one), the
+            // deferred handler's replies leave from its job, each as it is
+            // made, and the registry's Final trigger keys on the MATCH count
+            // (R311li), not on staged replies.
             let owned = OwnedQueryEvent::of(view);
             let cell = cell_for_sink.clone();
             let observer = observer.clone();

@@ -149,7 +149,7 @@ async fn wz_to_wz_over_unixpipe_reaches_established_and_delivers_put() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,
@@ -329,7 +329,7 @@ async fn wz_accepts_a_session_over_unixpipe_via_the_bind_endpoint_seam() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,

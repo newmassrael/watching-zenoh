@@ -1,6 +1,7 @@
 use super::*;
 use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError};
-use wz_session_core::reply_stage::ReplyStage;
+use wz_session_core::reply_pass::ReplyPass;
+use wz_session_core::reply_stage::{ReplyBounds, ReplyParts};
 
 /// A recorded source identity `(zid_prefix, eid, sn)`, or `None` when the
 /// reply carried none.
@@ -663,8 +664,9 @@ fn the_query_handler_reads_now_from_the_host_and_from_nothing_else() {
 #[test]
 fn the_cache_replies_on_its_own_qos_not_the_querys() {
     use wz_session_core::qos::{CongestionControl, Priority};
-    use wz_session_core::query::{QueryReply, QueryResponder};
+    use wz_session_core::query::QueryResponder;
     use wz_session_core::reply_acceptance::ReplyKeyExpr;
+    use wz_session_core::reply_stage::PartsKind;
 
     let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Drop, true);
     let configured = RepliesConfig::default();
@@ -695,14 +697,22 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
         ..QueryRef::new(7, "demo/k", asked)
     };
 
-    let mut replies = ReplyStage::new();
+    // The QoS each reply is written with, and whether it is a data reply.
+    let mut staged: Vec<QosLevel> = Vec::new();
     {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            assert!(
+                matches!(parts.kind, PartsKind::Reply { .. }),
+                "the cache writes only data replies"
+            );
+            staged.push(parts.qos);
+        });
         let mut responder = QueryResponder::new(
             7,
             "demo/k".to_string(),
             ReplyKeyExpr::MatchingQuery,
             asked,
-            &mut replies,
+            &mut pass,
         );
         answer_from_ring(
             &ring,
@@ -712,20 +722,12 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             configured,
             &TimeGrammar(wz_session_core::time_range::core_float),
         );
-        // The anti-vacuity leg, staged through the SAME responder.
+        // The anti-vacuity leg, written through the SAME responder.
         responder
             .send(AnswerParts::put(b"not-from-the-cache"))
-            .expect("the growable stage refuses nothing");
+            .expect("a pass refuses nothing by count");
     }
 
-    let staged: Vec<QosLevel> = replies
-        .iter()
-        .map(|r| match &r {
-            QueryReply::Reply { qos, .. } => *qos,
-            #[allow(unreachable_patterns)]
-            _ => panic!("the cache stages only Reply records"),
-        })
-        .collect();
     assert_eq!(staged.len(), 3, "one Put, one Del, one ordinary reply");
     assert_eq!(
         &staged[..2],
@@ -744,14 +746,17 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
         congestion_control: CongestionControl::Drop,
         is_express: true,
     };
-    let mut replies = ReplyStage::new();
+    let mut written: Vec<QosLevel> = Vec::new();
     {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            written.push(parts.qos)
+        });
         let mut responder = QueryResponder::new(
             7,
             "demo/k".to_string(),
             ReplyKeyExpr::MatchingQuery,
             asked,
-            &mut replies,
+            &mut pass,
         );
         answer_from_ring(
             &ring,
@@ -762,15 +767,9 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
             &TimeGrammar(wz_session_core::time_range::core_float),
         );
     }
-    for reply in replies.iter() {
-        // With the reply kinds this build has, `Reply` may be the only one, and the pattern then
-        // always matches; a build with more of them is why the `else` is written.
-        #[allow(irrefutable_let_patterns)]
-        let QueryReply::Reply { qos, .. } = &reply
-        else {
-            panic!("the cache stages only Reply records");
-        };
-        assert_eq!(*qos, custom.qos(), "a configured QoS reaches every reply");
+    assert_eq!(written.len(), 2, "one Put, one Del");
+    for qos in written {
+        assert_eq!(qos, custom.qos(), "a configured QoS reaches every reply");
     }
 }
 

@@ -41,42 +41,38 @@
 //!    keyexpr a [`crate::bounded::BoundedString`]; scanned linearly
 //!    (`caps::MAX_LOCAL_TOKENS` is small). Mirror of
 //!    [`crate::declare::liveliness_subscriber`]'s slot table.
-//! 2. **Borrowed no-heap response** — [`TokenAnswers::stage`] stages
-//!    [`DeclResponseItem`] records (a `Token` per match, id-only — the
-//!    keyexpr stays with the holder of the tokens and is resolved at drain
-//!    via [`HeldTokens::keyexpr_for`] — then one `Final`) into the peer's
-//!    bounded staging. No codec, no heap; the caller supplies the
+//! 2. **Borrowed no-heap response** — [`TokenAnswers::answer_to`] writes
+//!    a `DeclToken` per match, then one `Final`, into the writer it is
+//!    handed ([`crate::declare_reply_sink::DeclareReplySink`]) where the
+//!    Interest is read. No codec, no heap; the caller supplies the
 //!    already-resolved Interest pattern.
 //! 3. **Owned inbound parse (alloc)** — `TokenAnswers::answer` /
 //!    `TokenAnswers::answer_messages` consume an owned `InterestOwned` +
 //!    resolve its keyexpr through the peer table (`alloc`), then funnel
 //!    through the no-heap borrowed SSOT.
 //!
-//! The staging and its bound are the peer's ([`TokenAnswers`], held in
-//! [`crate::peer_tables::PeerTables`]), apart from the tokens: the answers are
-//! staged from whichever holder keeps the session's tokens ([`HeldTokens`]).
+//! The answers are the peer's ([`TokenAnswers`], held in
+//! [`crate::peer_tables::PeerTables`]), apart from the tokens: they are
+//! written from whichever holder keeps the session's tokens ([`HeldTokens`]).
 //!
 //! The owned-`DeclareOwned` builders moved to the AP sink
 //! (`wz-runtime-tokio::session_glue`), which implements the borrowed
-//! [`crate::response_sink::ResponseSink`] emit seam
+//! [`crate::declare_reply_sink::DeclareReplySink`] emit seam
 //! (`send_declare_token_reply` / `send_declare_final_reply`): the registry says
 //! WHICH tokens to declare; the sink owns HOW to encode them (a `VecSink`
 //! on AP, a `SliceSink` over a stack buffer on MCU — both via SCE's
 //! `encode<S: SceSink>`).
 //!
-//! ## Two-phase contract (mirror of the queryable registry)
+//! ## Written where it is made
 //!
-//! The inbound Interest is processed during the fan phase (no actions
-//! handle available), staging [`DeclResponseItem`] records; the
-//! observer's drain phase (`crate::observer::ApplicationLayerObserver::flush_pending`)
-//! emits them through the sink. Wire ordering is preserved — every
+//! The inbound Interest is answered during the dispatch that reads it, into
+//! the writer the dispatch is lent: the host's link, or a list the host sends
+//! once it lets go of the observer. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 
-use crate::bounded::{
-    BoundedVec, CapacityFull, KeyMaker, KeyUnkept, Profile, SeqBacking, SeqGrow, SeqsGrow, SetVec,
-    Storage, VecRows,
-};
+use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
+use crate::declare_reply_sink::DeclareReplySink;
 use crate::keyexpr_match::keyexpr_intersects;
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::registry_error::RegisterError;
@@ -107,42 +103,6 @@ use crate::wireexpr_resolve::resolve_wireexpr_in;
 #[cfg(feature = "storage-profile")]
 use crate::wireexpr_resolve::MappingSpaces;
 
-/// One staged declarer-side interest-response record. The no-heap
-/// replacement for the prior owned `DeclareOwned` staging: it carries
-/// exactly the *identity* the [`crate::response_sink::ResponseSink`]
-/// borrowed emit seam needs, so no codec type is constructed during the
-/// fan phase. The observer drains a `BoundedVec<DeclResponseItem>` through
-/// `send_declare_token_reply` / `send_declare_final_reply`.
-///
-/// SSOT note: the matched token's keyexpr is **not** copied into the
-/// staged item — it lives once with the holder of the tokens and is
-/// resolved by `token_id` at drain via [`HeldTokens::keyexpr_for`].
-/// Keeping the item id-only (two `u64`s) avoids duplicating the keyexpr
-/// and keeps the staging buffer small: a `BoundedVec<DeclResponseItem, N>`
-/// is an inline array sized to the largest variant, so a `BoundedString`
-/// per slot would have ballooned the buffer past a small MCU's stack
-/// (the microbit/M0 overflow that surfaced this).
-pub enum DeclResponseItem {
-    /// One matching held token: emit an `interest_id`-tagged
-    /// `Declare(DeclToken)` for the held token `token_id` (the keyexpr is
-    /// resolved from the registry at drain).
-    Token {
-        /// The held token's unique id (the `DeclToken.id` wire field, and
-        /// the registry lookup key for the keyexpr).
-        token_id: u64,
-        /// The peer's `interest_id`, echoed so zenoh-pico routes the
-        /// reply to the matching pending query.
-        interest_id: u64,
-    },
-    /// The terminating `Declare(DeclFinal)` for one interest-response
-    /// chain. Emitted once after the chain's `Token` items (even when no
-    /// token matched, so the peer's pending CURRENT query resolves).
-    Final {
-        /// The peer's `interest_id`, echoed on the terminator.
-        interest_id: u64,
-    },
-}
-
 /// One held-token row. Private to this module; the `BoundedVec` of these
 /// is the no-alloc backing for the token table (was a `HashMap` key/value
 /// pair before R311hn).
@@ -163,17 +123,13 @@ struct LocalToken<P: Storage = Profile> {
 /// of them ([`LocalTokenRegistry`]) the tables of the storage policies keep, or the session's one
 /// table set, whose tokens are rows of it (`crate::session_tables::SessionTables`). The
 /// application's tables answer which (`crate::slot_observer::ObserverTables::held_tokens`); the
-/// peer's staging stages the answer from it (`TokenAnswers::answer_record`), holding
-/// no token itself.
+/// peer's answers are written from it (`TokenAnswers::answer_record`), which holds no token
+/// itself.
 pub trait HeldTokens {
     /// Call `each` with the id and the key of every token held that the face of `to` may be told
     /// of: a token whose links do not admit it is skipped, and tokens that keep no links are told
     /// to every face.
     fn each_token(&self, to: FaceLink, each: &mut dyn FnMut(u64, &str));
-
-    /// The key of the token `token_id`, when it is held: `None` for one let go of between the
-    /// staging of an answer and its drain, whose `DeclToken` is then skipped.
-    fn keyexpr_for(&self, token_id: u64) -> Option<&str>;
 }
 
 impl<P: Storage> HeldTokens for LocalTokenRegistry<P> {
@@ -181,10 +137,6 @@ impl<P: Storage> HeldTokens for LocalTokenRegistry<P> {
         for token in self.tokens.iter().filter(|token| token.links.admits(to)) {
             each(token.token_id, &token.keyexpr);
         }
-    }
-
-    fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
-        LocalTokenRegistry::keyexpr_for(self, token_id)
     }
 }
 
@@ -335,12 +287,7 @@ impl<P: Storage> LocalTokenRegistry<P> {
         self.tokens.is_empty()
     }
 
-    /// Resolve a staged [`DeclResponseItem::Token`]'s `token_id` back to
-    /// the held token's literal keyexpr, for the drain phase's borrowed
-    /// emit (`ResponseSink::send_declare_token_reply`). Returns `None` if
-    /// the token was unregistered between staging and drain (a `DeclToken`
-    /// for a vanished token is silently skipped — the chain's `DeclFinal`
-    /// still resolves the peer's query).
+    /// The literal keyexpr of held token `token_id`, `None` for one not held.
     pub fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
         self.tokens
             .iter()
@@ -349,113 +296,35 @@ impl<P: Storage> LocalTokenRegistry<P> {
     }
 }
 
-/// The answers to a peer's liveliness interests, staged until the next drain: whole chains or
-/// none, each a [`DeclResponseItem::Token`] per matching token and the terminating
-/// [`DeclResponseItem::Final`], up to [`caps::MAX_PENDING_DECLARES`] items on a policy that
-/// enforces the capacity and up to the quota its creator stated ([`Self::limit_to`]) on every
-/// policy. A chain that does not fit whole is refused and counted ([`Self::refusals`]).
+/// The answers to a peer's liveliness interests, each written into the writer it is handed where
+/// the Interest is read: a `DeclToken` for each matching token and the terminating `Final`.
 ///
-/// It is one peer's ([`crate::peer_tables::PeerTables`]), and holds no token: the tokens a chain
-/// is staged from are handed to each answer ([`HeldTokens`]), the session's registry of them
-/// ([`LocalTokenRegistry`]) or its one table set, whichever keeps them.
-pub struct TokenAnswers<P: Storage = Profile> {
-    staged: SetVec<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>,
-    refused_chains: u32,
-    /// The most items staged between two drains (`MAX_PENDING_DECLARES`): what the creator of
-    /// the session resolved ([`Self::limit_to`]), the build's value until it does. A growable
-    /// staging refuses nothing by its storage, so this is what bounds it; where the build fixes the
-    /// bound to the storage's capacity it is held in no byte and the storage refuses alone.
-    quota: crate::limits::MaxPendingDeclaresHeld,
+/// It is one peer's ([`crate::peer_tables::PeerTables`]), and holds neither a token nor an answer:
+/// the tokens are handed to each answer ([`HeldTokens`]), the session's registry of them
+/// ([`LocalTokenRegistry`]) or its one table set, whichever keeps them, and the answer leaves
+/// through the writer, so nothing of it is refused or kept between two Interests.
+#[derive(Debug, Default)]
+pub struct TokenAnswers {
     /// The link of the face whose peer's interests are answered, which a held token's links must
     /// admit for it to be told ([`Self::set_face_link`]). Zero-sized without
     /// `shared-application-half`.
     face: FaceLink,
 }
 
-impl<P: Storage> Default for TokenAnswers<P> {
-    fn default() -> Self {
+// SAFETY: the face's link is unnamed at all zero bytes (`FaceLink`'s zero byte).
+unsafe impl crate::bounded::ZeroEmpty for TokenAnswers {}
+
+impl TokenAnswers {
+    /// Answers to a face not named yet. `const`, so a session slot that holds them can be a
+    /// `static`.
+    pub const fn new() -> Self {
         Self {
-            staged: SetVec::default(),
-            refused_chains: 0,
-            quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
             face: FaceLink::UNNAMED,
         }
     }
-}
 
-impl TokenAnswers<crate::bounded::Static> {
-    /// An empty staging of the static policy. `const`, so a session slot that holds one can be a
-    /// `static` whatever the build's profile is.
-    pub const fn new_static() -> Self {
-        Self {
-            staged: SetVec::new_static(),
-            refused_chains: 0,
-            quota: crate::limits::MaxPendingDeclaresHeld::build_default(),
-            face: FaceLink::UNNAMED,
-        }
-    }
-}
-
-#[cfg(feature = "alloc")]
-impl TokenAnswers<crate::bounded::OnUse> {
-    /// Stage into at most `rows` rows, under the build's bound, taken at the first answer, in place
-    /// of the rows held so far, which are emptied; the quota and the count of refused chains are
-    /// kept.
-    pub fn count_rows(&mut self, rows: usize) {
-        self.staged = SetVec::counted(rows);
-    }
-
-    /// Whether the staging took its rows.
-    pub fn holds_rows(&self) -> bool {
-        self.staged.holds_rows()
-    }
-}
-
-// SAFETY: the staging is a sequence of a policy whose sequences are empty at all zero bytes
-// (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of nothing
-// until the session states it (`Self::limit_to`); the face's link is unnamed (`FaceLink`'s zero
-// byte).
-unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for TokenAnswers<P> {}
-
-impl<P: crate::bounded::LaidOut> TokenAnswers<P> {
-    /// The line of a description that places this staging's rows, the staging at `at` and its
-    /// `MAX_PENDING_DECLARES` rows of [`DeclResponseItem`] at `rows`, the lent policy's. A staging
-    /// that keeps the place of its rows (the region policy's) has none, and stops the build that
-    /// asks for it.
-    pub const fn place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
-        SetVec::<DeclResponseItem, { caps::MAX_PENDING_DECLARES }, P>::place(
-            at.wrapping_add(core::mem::offset_of!(Self, staged)),
-            rows,
-        )
-    }
-}
-
-/// The rows of a [`TokenAnswers`] of the region policy, which its set lays out beside it.
-pub type TokenAnswerRows = VecRows<DeclResponseItem, { caps::MAX_PENDING_DECLARES }>;
-
-impl TokenAnswers<crate::bounded::Region> {
-    /// Lend the staging its rows at `rows`, for good: what its set does once the staging is where
-    /// it stays.
-    ///
-    /// # Safety
-    /// As [`SetVec::lend_rows`]'s.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<TokenAnswerRows>) {
-        // SAFETY: the caller's contract.
-        unsafe { self.staged.lend_rows(rows) }
-    }
-}
-
-impl<P: Storage> core::ops::Deref for TokenAnswers<P> {
-    type Target = [DeclResponseItem];
-
-    fn deref(&self) -> &[DeclResponseItem] {
-        &self.staged
-    }
-}
-
-impl<P: Storage> TokenAnswers<P> {
-    /// Say which link the face whose peer's interests this stages answers to came in on: a held
-    /// token is told only through a face its links admit ([`RowLinks::admits`]).
+    /// Say which link the face whose peer's interests this answers came in on: a held token is
+    /// told only through a face its links admit ([`RowLinks::admits`]).
     #[cfg(feature = "link-sets")]
     pub fn set_face_link(&mut self, face: FaceLink) {
         self.face = face;
@@ -466,163 +335,56 @@ impl<P: Storage> TokenAnswers<P> {
         self.face
     }
 
-    /// Hold the staging to the `MAX_PENDING_DECLARES` its creator resolved: a chain that would leave
-    /// more items staged between two drains than `quota` admits is refused whole, as a full fixed
-    /// buffer refuses it, and what is staged is kept.
-    ///
-    /// A quota under the tokens a match-all interest is answered with, plus its `Final`, refuses
-    /// that interest's chain every time it is asked. The build holds its own capacities clear of
-    /// that (`caps.rs`); a stage that states a lower quota states that refusal.
-    pub fn limit_to(&mut self, quota: crate::limits::MaxPendingDeclaresHeld) {
-        self.quota = quota;
-    }
-
-    /// How many interests' chains were refused whole since the staging was made: kept across
-    /// drains and a forgotten peer, as it says what was asked of the staging over its life.
-    pub fn refusals(&self) -> u32 {
-        self.refused_chains
-    }
-
-    /// Drop every staged answer; the count of refused chains is kept.
-    pub fn clear(&mut self) {
-        self.staged.rows().clear();
-    }
-
-    /// Take the first staged answer out, in the order it was staged: what the drain sends next.
-    /// The rows stay the staging's, as they are the ones its maker lent it.
-    pub fn next_answer(&mut self) -> Option<DeclResponseItem> {
-        if self.staged.is_empty() {
-            None
-        } else {
-            Some(self.staged.rows().remove(0))
-        }
-    }
-
-    /// Whether the staging takes `count` more items: its storage has the slots, and the quota admits
-    /// the items they would leave staged. Inlined so that a build whose quota is its storage's
-    /// capacity, where `admits` compares nothing, compiles each caller to the storage's check alone.
-    #[inline(always)]
-    fn has_room(&self, count: usize) -> bool {
-        self.staged.free_slots() >= count
-            && self.quota.admits(self.staged.len().saturating_add(count))
-    }
-
-    /// A chain refused whole: counted, and nothing of it staged.
-    fn refuse(&mut self) -> CapacityFull<()> {
-        self.refused_chains = self.refused_chains.saturating_add(1);
-        CapacityFull(())
-    }
-
     /// For the already-resolved Interest `pattern` (`None` = match-all, the `ke`-bit-clear tokens
-    /// Interest), stage one [`DeclResponseItem::Token`] per token of `held` whose keyexpr intersects
-    /// the pattern, then one [`DeclResponseItem::Final`] terminator, staged even when no token
-    /// matched. Returns the number of `Token` items staged (the `Final` is not counted). The one
-    /// staging every form of an Interest funnels into, and the no-heap one: the caller resolves the
-    /// pattern.
-    ///
-    /// The chain is staged WHOLE or not at all. `Err(CapacityFull(()))` means the staging could not
-    /// take every matching `Token` plus the terminating `Final`, NOTHING was staged, and the
-    /// refusal is counted ([`Self::refusals`]): a chain truncated under its `Final` would tell the
-    /// peer that the tokens it lacks do not exist, and a chain without its `Final` would leave the
-    /// peer's CURRENT Interest open. The room is the storage's and the quota's
-    /// ([`Self::limit_to`]); on the growable backing with no quota stated it is unbounded and this
-    /// never refuses.
-    pub fn stage(
-        &mut self,
+    /// Interest), write into `answers` one `DeclToken` per token of `held` whose keyexpr
+    /// intersects the pattern, then the terminating `Final`, written even when no token matched.
+    /// Returns the number of tokens written (the `Final` is not counted). The one answer every
+    /// form of an Interest funnels into, and the no-heap one: the caller resolves the pattern.
+    pub fn answer_to(
+        &self,
         held: &dyn HeldTokens,
         pattern: Option<&str>,
         interest_id: u64,
-    ) -> Result<usize, CapacityFull<()>> {
-        let to = self.face;
-        let mut matching = 0usize;
-        held.each_token(to, &mut |_, keyexpr| {
+        answers: &dyn DeclareReplySink,
+    ) -> usize {
+        let mut written = 0usize;
+        held.each_token(self.face, &mut |token_id, keyexpr| {
             if token_matches(keyexpr, pattern) {
-                matching = matching.saturating_add(1);
+                answers.send_declare_token_reply(token_id, keyexpr, interest_id);
+                written = written.saturating_add(1);
             }
         });
-        if !self.has_room(matching.saturating_add(1)) {
-            return Err(self.refuse());
-        }
-        // The room was checked above; a push refused all the same takes back what this chain
-        // staged, so the chain is staged whole or not at all whatever the staging answers.
-        let start = self.staged.len();
-        let taken = {
-            let mut staged = self.staged.rows();
-            let mut refused = false;
-            held.each_token(to, &mut |token_id, keyexpr| {
-                if !refused && token_matches(keyexpr, pattern) {
-                    // Staged by id only: the keyexpr stays with the holder and is read at the drain
-                    // (`HeldTokens::keyexpr_for`).
-                    refused = staged
-                        .push(DeclResponseItem::Token {
-                            token_id,
-                            interest_id,
-                        })
-                        .is_err();
-                }
-            });
-            if refused
-                || staged
-                    .push(DeclResponseItem::Final { interest_id })
-                    .is_err()
-            {
-                // Take back what this chain staged; `truncate` is the byte list's alone.
-                while staged.as_slice().len() > start && staged.pop().is_some() {}
-                false
-            } else {
-                true
-            }
-        };
-        if !taken {
-            return Err(self.refuse());
-        }
-        Ok(matching)
-    }
-
-    /// The terminating `Final` alone, for an Interest no held token can match: a chain of one
-    /// item, refused and counted as [`Self::stage`] refuses one.
-    #[cfg(feature = "storage-profile")]
-    fn stage_final(&mut self, interest_id: u64) -> Result<(), CapacityFull<()>> {
-        if !self.has_room(1)
-            || self
-                .staged
-                .rows()
-                .push(DeclResponseItem::Final { interest_id })
-                .is_err()
-        {
-            return Err(self.refuse());
-        }
-        Ok(())
+        answers.send_declare_final_reply(interest_id);
+        written
     }
 
     /// The inbound-parse path: read an owned `InterestOwned`, resolve its keyexpr against the peer
-    /// table, and stage the answer from the tokens of `held` ([`Self::stage`]).
+    /// table, and write the answer from the tokens of `held` into `answers` ([`Self::answer_to`]).
     ///
-    /// No-op unless the Interest has the CURRENT bit and is a TOKENS-target Interest with a body.
-    /// A tokens Interest that carries no keyexpr (ke bit clear) is treated as match-all; an
-    /// Interest whose keyexpr references an undeclared peer mapping drops silently (same policy as
-    /// the peer-side registries).
-    ///
-    /// `Err` only when the staging refused the whole chain; see [`Self::stage`]. Every no-op above
-    /// is `Ok`.
+    /// Answers nothing unless the Interest has the CURRENT bit and is a TOKENS-target Interest with
+    /// a body. A tokens Interest that carries no keyexpr (ke bit clear) is treated as match-all;
+    /// an Interest whose keyexpr references an undeclared peer mapping drops silently (same policy
+    /// as the peer-side registries).
     #[cfg(feature = "alloc")]
     pub fn answer<'a, PS: Storage, OS: Storage>(
-        &mut self,
+        &self,
         held: &dyn HeldTokens,
         interest: &InterestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) -> Result<(), CapacityFull<()>> {
-        self.answer_in(held, interest, peer_keyexpr_table.into())
+        answers: &dyn DeclareReplySink,
+    ) {
+        self.answer_in(held, interest, peer_keyexpr_table.into(), answers);
     }
 
     /// [`Self::answer`] with the peer's spaces resolved.
     #[cfg(feature = "alloc")]
     fn answer_in<PS: Storage, OS: Storage>(
-        &mut self,
+        &self,
         held: &dyn HeldTokens,
         interest: &InterestOwned,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-    ) -> Result<(), CapacityFull<()>> {
+        answers: &dyn DeclareReplySink,
+    ) {
         if !interest.c() {
             // No CURRENT bit (read via the generated `<sce:flags>` `c()`
             // accessor -- the SSOT for that bit, not a hand-rolled mask):
@@ -630,53 +392,52 @@ impl<P: Storage> TokenAnswers<P> {
             // proactive Declare(DeclToken)) or a FINAL terminator. Neither
             // solicits a current-token replay -- zenoh gates the enumeration
             // on `mode.current()` (hat/client/token.rs).
-            return Ok(());
+            return;
         }
-        let body = match crate::interest_build::interest_body(&interest.header_c_or_f) {
-            Some(b) => b,
+        let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
             // A non-final Interest with no body targets nothing
             // resolvable; the declarer has nothing to reply with.
-            None => return Ok(()),
+            return;
         };
         if !body.to() {
             // Not a tokens Interest (subscriber / queryable interest) —
             // out of scope for the liveliness-token declarer.
-            return Ok(());
+            return;
         }
         let pattern: Option<String> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_in(&w.body, peer_keyexpr_table) {
                 Some(p) => Some(p),
                 // Unresolvable mapping id — drop silently.
-                None => return Ok(()),
+                None => return,
             },
             None => None,
         };
-        self.stage(held, pattern.as_deref(), interest.interest_id)
-            .map(|_staged| ())
+        self.answer_to(held, pattern.as_deref(), interest.interest_id, answers);
     }
 
     /// [`Self::answer`] for an `Interest` the in-place receive path lends
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same reading (a CURRENT bit, a tokens body, an optional
     /// keyexpr, an unresolvable one dropping silently) over the interest as it is decoded where its
-    /// frame lies, then the one staging both forms funnel into. The keyexpr is resolved by
+    /// frame lies, then the one answer both forms funnel into. The keyexpr is resolved by
     /// `resolve_wireexpr_viewed` into a bounded buffer; one past it can match no held token (a held
     /// token's keyexpr fits the same bound), so it is answered with the terminating `Final` alone,
     /// as the subscriber side answers it.
     #[cfg(feature = "storage-profile")]
     fn answer_view<PS: Storage, OS: Storage>(
-        &mut self,
+        &self,
         held: &dyn HeldTokens,
         interest: &wz_codecs::interest::InterestView<'_>,
         peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-    ) -> Result<(), CapacityFull<()>> {
+        answers: &dyn DeclareReplySink,
+    ) {
         if !interest.c() {
-            return Ok(());
+            return;
         }
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            return Ok(());
+            return;
         };
         if !body.to() {
-            return Ok(());
+            return;
         }
         let mut composed = crate::wireexpr_resolve::KeyexprBuf::new();
         let pattern: Option<&str> = match body.keyexpr.as_option() {
@@ -687,67 +448,54 @@ impl<P: Storage> TokenAnswers<P> {
             ) {
                 Ok(Some(p)) => Some(p),
                 // Unresolvable mapping id — drop silently.
-                Ok(None) => return Ok(()),
+                Ok(None) => return,
                 Err(crate::wireexpr_resolve::KeyexprPastBound) => {
-                    return self.stage_final(interest.interest_id);
+                    answers.send_declare_final_reply(interest.interest_id);
+                    return;
                 }
             },
             None => None,
         };
-        self.stage(held, pattern, interest.interest_id)
-            .map(|_staged| ())
+        self.answer_to(held, pattern, interest.interest_id, answers);
     }
 
-    /// Stage an answer for each inbound `Interest` of `messages`, from the tokens of `held`.
-    ///
-    /// Each chain the staging refuses is counted ([`Self::refusals`]). This is the path that
-    /// threads ONE staging across a frame's Interests, so it is where the fixed backing's bound
-    /// meets the batching; a refused chain does not stop the frame, because the next Interest may
-    /// need fewer slots.
+    /// Answer each inbound `Interest` of `messages` into `answers`, from the tokens of `held`.
     #[cfg(feature = "alloc")]
     pub fn answer_messages<'a, PS: Storage, OS: Storage>(
-        &mut self,
+        &self,
         held: &dyn HeldTokens,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        answers: &dyn DeclareReplySink,
     ) {
-        self.answer_messages_in(held, messages, peer_keyexpr_table.into());
-    }
-
-    /// [`Self::answer_messages`] with the peer's spaces resolved.
-    #[cfg(feature = "alloc")]
-    fn answer_messages_in<PS: Storage, OS: Storage>(
-        &mut self,
-        held: &dyn HeldTokens,
-        messages: &[NetworkMessage],
-        peer_keyexpr_table: MappingSpaces<'_, PS, OS>,
-    ) {
+        let peer_keyexpr_table = peer_keyexpr_table.into();
         for message in messages {
             if let NetworkMessage::Interest(interest) = message {
-                // A refused chain is counted by the staging; the next Interest may still fit.
-                let _ = self.answer_in(held, interest, peer_keyexpr_table);
+                self.answer_in(held, interest, peer_keyexpr_table, answers);
             }
         }
     }
 
-    /// One record lent where its frame lies: an Interest answered with the tokens of `held`, a
-    /// refused chain counted by the staging; a record of any other kind is another plane's. What a
-    /// dispatch that tells the record's kind hands an Interest to.
+    /// One record lent where its frame lies: an Interest answered into `answers` with the tokens
+    /// of `held`; a record of any other kind is another plane's. What a dispatch that tells the
+    /// record's kind hands an Interest to.
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
     #[cfg(feature = "storage-profile")]
     pub fn answer_record<'a, PS: Storage, OS: Storage>(
-        &mut self,
+        &self,
         held: &dyn HeldTokens,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
+        answers: &dyn DeclareReplySink,
     ) {
         if let Some(interest) = record.interest() {
-            let _ = self.answer_view(
+            self.answer_view(
                 held,
                 interest,
                 MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                answers,
             );
         }
     }
@@ -827,7 +575,7 @@ pub fn build_final_reply(interest_id: u64) -> Declare<'static> {
 mod tests {
     //! `std` is available under `#[cfg(test)]` per the wz-codecs sibling
     //! convention; production stays no_std + (optionally) alloc. The
-    //! no-heap `TokenAnswers::stage` is exercised directly; the `alloc`
+    //! no-heap `TokenAnswers::answer_to` is exercised directly; the `alloc`
     //! inbound-parse path is exercised through `InterestOwned`, and its
     //! tests carry its gate: the slot profile without `alloc` compiles
     //! neither the owned Interest nor the peer map they hand it.
@@ -835,34 +583,32 @@ mod tests {
     //! A pattern a test expects to match is a literal key or match-all: `*`
     //! and `**` are the matcher's optional dialect (`keyexpr-wildcard-*`,
     //! tested in `keyexpr_match`), and a build without it reads them as
-    //! literal chunks. What these tests hold is the staging, in every build.
+    //! literal chunks. What these tests hold is what is written, in every build.
 
     use super::*;
+    use crate::declare_reply_sink::Recorder;
+    use alloc::string::String;
     #[cfg(feature = "alloc")]
     use hashbrown::HashMap;
 
-    /// Count `(tokens, finals)` staged in `answers`.
-    fn count(staged: &[DeclResponseItem]) -> (usize, usize) {
-        let t = staged
-            .iter()
-            .filter(|i| matches!(i, DeclResponseItem::Token { .. }))
-            .count();
-        let f = staged
-            .iter()
-            .filter(|i| matches!(i, DeclResponseItem::Final { .. }))
-            .count();
-        (t, f)
-    }
-
-    fn new_answers() -> TokenAnswers {
-        TokenAnswers::default()
+    /// Answer `pattern` of interest `interest_id` from `held` through `answers`: how many tokens
+    /// it wrote, and the lines written.
+    fn answered(
+        answers: &TokenAnswers,
+        held: &dyn HeldTokens,
+        pattern: Option<&str>,
+        interest_id: u64,
+    ) -> (usize, alloc::vec::Vec<String>) {
+        let written = Recorder::default();
+        let count = answers.answer_to(held, pattern, interest_id, &written);
+        (count, written.take())
     }
 
     /// A peer's interest is answered with the held tokens its face may be told of: a token
-    /// restricted to slot 1 is staged for the face of slot 1 and not for the face of slot 2 or an
-    /// unnamed one, while the unrestricted token beside it is staged for each, every chain ended by
-    /// its `Final`. Red on the `token.links.admits(to)` filter dropped from
-    /// `LocalTokenRegistry::each_token`, or on `stage` reading a face other than its own.
+    /// restricted to slot 1 is written for the face of slot 1 and not for the face of slot 2 or an
+    /// unnamed one, while the unrestricted token beside it is written for each, every chain ended
+    /// by its `Final`. Red on the `token.links.admits(to)` filter dropped from
+    /// `LocalTokenRegistry::each_token`, or on `answer_to` reading a face other than its own.
     #[cfg(feature = "shared-application-half")]
     #[test]
     fn an_interest_is_answered_with_the_tokens_its_face_may_be_told_of() {
@@ -874,139 +620,94 @@ mod tests {
         let near = FaceLink::of(LinkSlot::new(1));
         let far = FaceLink::of(LinkSlot::new(2));
         for (face, expected) in [
-            (near, [Some(1), Some(2), None].as_slice()),
-            (far, [Some(2), None].as_slice()),
-            (FaceLink::UNNAMED, [Some(2), None].as_slice()),
+            (
+                near,
+                ["token 1 t/a 3", "token 2 t/b 3", "final 3"].as_slice(),
+            ),
+            (far, ["token 2 t/b 3", "final 3"].as_slice()),
+            (FaceLink::UNNAMED, ["token 2 t/b 3", "final 3"].as_slice()),
         ] {
-            let mut answers = new_answers();
+            let mut answers = TokenAnswers::new();
             answers.set_face_link(face);
             assert_eq!(answers.face_link(), face);
-            answers
-                .stage(&reg, None, 3)
-                .expect("an empty buffer takes the chain");
-            let staged: alloc::vec::Vec<Option<u64>> = answers
-                .iter()
-                .map(|item| match item {
-                    DeclResponseItem::Token { token_id, .. } => Some(*token_id),
-                    DeclResponseItem::Final { .. } => None,
-                })
-                .collect();
-            assert_eq!(staged, expected, "{face:?}");
+            assert_eq!(answered(&answers, &reg, None, 3).1, expected, "{face:?}");
         }
     }
 
     #[test]
-    fn empty_registry_stages_only_a_final() {
+    fn empty_registry_writes_only_a_final() {
         let reg = LocalTokenRegistry::new();
-        let mut answers = new_answers();
-        let staged = answers
-            .stage(&reg, Some("group1/**"), 7)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(staged, 0);
-        assert_eq!(count(&answers), (0, 1));
-        assert!(matches!(
-            answers.iter().next(),
-            Some(DeclResponseItem::Final { interest_id: 7 })
-        ));
-    }
-
-    #[test]
-    fn matching_token_stages_token_then_final() {
-        let mut reg = LocalTokenRegistry::new();
-        assert!(reg.register(1, "group1/zenoh-pico").unwrap());
-        let mut answers = new_answers();
-        let staged = answers
-            .stage(&reg, Some("group1/zenoh-pico"), 42)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(staged, 1);
-        assert_eq!(count(&answers), (1, 1));
-        // Wire ordering: the Token precedes the terminating Final.
-        match answers.iter().next() {
-            Some(DeclResponseItem::Token {
-                token_id,
-                interest_id,
-            }) => {
-                assert_eq!(*token_id, 1);
-                assert_eq!(*interest_id, 42);
-                // keyexpr is resolved from the registry (SSOT), not staged.
-                assert_eq!(reg.keyexpr_for(*token_id), Some("group1/zenoh-pico"));
-            }
-            other => panic!("expected Token first, got {:?}", other.is_some()),
-        }
-        assert!(matches!(
-            answers.iter().last(),
-            Some(DeclResponseItem::Final { interest_id: 42 })
-        ));
-    }
-
-    /// R2290 (open-debt item 626) — the NEGATIVE twin of the assertion just
-    /// above, and the reason it is worth writing separately: the population
-    /// this round derived is "every staged interest-reply arm that ANNOUNCES a
-    /// declaration", and each such arm has to resolve to `None` once what it
-    /// announces is gone. The subscriber plane's AGGREGATE arm did not, and
-    /// re-announced a subscription after its `UndeclSubscriber` had already
-    /// gone out. This arm resolves through the token table, so it does — but
-    /// only the positive half was ever asserted, and "resolves correctly while
-    /// the token lives" is exactly the half a broken arm also passes.
-    #[test]
-    fn a_token_unregistered_between_stage_and_drain_resolves_to_none() {
-        let mut reg = LocalTokenRegistry::new();
-        assert!(reg.register(1, "group1/zenoh-pico").unwrap());
-        let mut answers = new_answers();
         assert_eq!(
-            answers.stage(&reg, Some("group1/zenoh-pico"), 42).ok(),
-            Some(1),
-            "a matching token must stage exactly one reply — a fixture that \
-             stages none would make the assertion below vacuous"
+            answered(&TokenAnswers::new(), &reg, Some("group1/**"), 7),
+            (0, std::vec![String::from("final 7")])
         );
+    }
 
-        // The application drops the token inside the stage/drain window.
+    /// The token precedes the terminating `Final`, under the key the registry holds it by.
+    #[test]
+    fn matching_token_writes_token_then_final() {
+        let mut reg = LocalTokenRegistry::new();
+        assert!(reg.register(1, "group1/zenoh-pico").unwrap());
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 42),
+            (
+                1,
+                std::vec![
+                    String::from("token 1 group1/zenoh-pico 42"),
+                    String::from("final 42")
+                ]
+            )
+        );
+    }
+
+    /// A token the application dropped before the Interest is read is not announced: the answer
+    /// is read from the tokens held where it is written, so nothing lies between a read and a
+    /// write for the token to go in. Turned red by an answer read from anything but the held
+    /// tokens at the moment it is written.
+    #[test]
+    fn a_token_unregistered_before_the_interest_is_not_announced() {
+        let mut reg = LocalTokenRegistry::new();
+        assert!(reg.register(1, "group1/zenoh-pico").unwrap());
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 41).0,
+            1,
+            "CONTROL: the held token is announced"
+        );
         assert!(reg.unregister(1));
-
-        match answers.iter().next() {
-            Some(DeclResponseItem::Token { token_id, .. }) => {
-                assert_eq!(
-                    reg.keyexpr_for(*token_id),
-                    None,
-                    "a staged DeclToken must not announce a token this session \
-                     no longer holds"
-                );
-            }
-            other => panic!("expected Token first, got {:?}", other.is_some()),
-        }
-        assert!(
-            matches!(
-                answers.iter().last(),
-                Some(DeclResponseItem::Final { interest_id: 42 })
-            ),
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 42),
+            (0, std::vec![String::from("final 42")]),
             "the chain's Final still terminates the peer's solicitation"
         );
     }
 
     #[test]
-    fn match_all_pattern_stages_every_token() {
+    fn match_all_pattern_writes_every_token() {
         let mut reg = LocalTokenRegistry::new();
         reg.register(1, "a/b").unwrap();
         reg.register(2, "c/d").unwrap();
-        let mut answers = new_answers();
         // `None` pattern = the ke-bit-clear tokens Interest (match-all).
-        let staged = answers
-            .stage(&reg, None, 5)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(staged, 2);
-        assert_eq!(count(&answers), (2, 1));
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, None, 5),
+            (
+                2,
+                std::vec![
+                    String::from("token 1 a/b 5"),
+                    String::from("token 2 c/d 5"),
+                    String::from("final 5")
+                ]
+            )
+        );
     }
 
     #[test]
-    fn non_matching_token_stages_only_final() {
+    fn non_matching_token_writes_only_final() {
         let mut reg = LocalTokenRegistry::new();
         reg.register(1, "home/temp").unwrap();
-        let mut answers = new_answers();
-        let staged = answers
-            .stage(&reg, Some("group1/**"), 9)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(staged, 0);
-        assert_eq!(count(&answers), (0, 1));
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, Some("group1/**"), 9),
+            (0, std::vec![String::from("final 9")])
+        );
     }
 
     #[test]
@@ -1017,77 +718,31 @@ mod tests {
         assert!(reg.unregister(1));
         assert!(reg.is_empty());
         assert!(!reg.unregister(1), "double-unregister is idempotent");
-        let mut answers = new_answers();
-        answers
-            .stage(&reg, Some("group1/zenoh-pico"), 5)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(count(&answers), (0, 1));
+        assert_eq!(
+            answered(&TokenAnswers::new(), &reg, Some("group1/zenoh-pico"), 5),
+            (0, std::vec![String::from("final 5")])
+        );
     }
 
     /// Two tokens held on one key are two tokens, each answered with its own
-    /// `DeclToken`; the token on another key is not.
+    /// `DeclToken`, in table order; the token on another key is not.
     #[test]
-    fn multiple_matching_tokens_each_stage_a_token() {
+    fn multiple_matching_tokens_each_write_a_token() {
         let mut reg = LocalTokenRegistry::new();
         reg.register(1, "group1/a").unwrap();
         reg.register(2, "group1/a").unwrap();
         reg.register(3, "other/c").unwrap();
-        let mut answers = new_answers();
-        let staged = answers
-            .stage(&reg, Some("group1/a"), 11)
-            .expect("an empty buffer takes the chain");
-        assert_eq!(staged, 2);
-        assert_eq!(count(&answers), (2, 1));
-        let ids = answers.iter().filter_map(|item| match item {
-            DeclResponseItem::Token { token_id, .. } => Some(*token_id),
-            DeclResponseItem::Final { .. } => None,
-        });
-        assert!(ids.eq([1, 2]), "each matching token once, in table order");
-        // The Final is last (terminates the batch).
-        assert!(matches!(
-            answers.iter().last(),
-            Some(DeclResponseItem::Final { .. })
-        ));
-    }
-
-    /// A chain is staged whole or not at all. Before `bounded-heapless` this
-    /// was unreachable "by a cfg accident" (see `TokenAnswers::stage`),
-    /// and the code it replaced pushed tokens until the buffer filled and then
-    /// swallowed the `Final`: here that would have staged both tokens and no
-    /// terminator, leaving the peer's CURRENT Interest open on a dump it was
-    /// told nothing about. Fixed backing only: the growable one never refuses.
-    #[cfg(any(not(feature = "alloc"), feature = "bounded-heapless"))]
-    #[test]
-    fn a_chain_that_does_not_fit_whole_is_refused_and_stages_nothing() {
-        let mut reg = LocalTokenRegistry::new();
-        reg.register(1, "group1/a").unwrap();
-        reg.register(2, "group1/b").unwrap();
-        let mut answers = new_answers();
-        // Leave exactly two free slots; the chain needs three (two tokens and
-        // the terminating Final).
-        let none = LocalTokenRegistry::new();
-        while caps::MAX_PENDING_DECLARES - answers.len() > 2 {
-            answers.stage(&none, None, 0).expect("below capacity");
-        }
-        let before = answers.len();
-        // Match-all: both tokens, so the chain is three items.
-        assert!(
-            answers.stage(&reg, None, 9).is_err(),
-            "a chain that does not fit whole is refused"
-        );
         assert_eq!(
-            answers.len(),
-            before,
-            "nothing of the refused chain is staged"
+            answered(&TokenAnswers::new(), &reg, Some("group1/a"), 11),
+            (
+                2,
+                std::vec![
+                    String::from("token 1 group1/a 11"),
+                    String::from("token 2 group1/a 11"),
+                    String::from("final 11")
+                ]
+            )
         );
-        // A chain that fits the same room is still staged whole.
-        assert_eq!(answers.stage(&reg, Some("group1/a"), 10).ok(), Some(1));
-        assert_eq!(answers.len(), caps::MAX_PENDING_DECLARES);
-        assert_eq!(answers.refusals(), 1, "the refused chain is counted");
-        assert!(matches!(
-            answers.iter().last(),
-            Some(DeclResponseItem::Final { interest_id: 10 })
-        ));
     }
 
     #[test]
@@ -1103,7 +758,7 @@ mod tests {
 
     /// `alloc` inbound-parse path: an InterestFinal (C/F both clear) is
     /// the subscriber's own terminator, not a request — the declarer
-    /// stages nothing.
+    /// writes nothing.
     #[cfg(feature = "alloc")]
     #[test]
     fn final_interest_is_noop() {
@@ -1115,11 +770,9 @@ mod tests {
             header_c_or_f: None,
             extensions: Default::default(),
         };
-        let mut answers = new_answers();
-        answers
-            .answer(&reg, &interest, &HashMap::new())
-            .expect("an empty buffer takes the chain");
-        assert!(answers.is_empty());
+        let written = Recorder::default();
+        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        assert!(written.take().is_empty());
     }
 
     /// `alloc` inbound-parse path: a non-final Interest whose body does
@@ -1145,11 +798,9 @@ mod tests {
             ),
             extensions: Default::default(),
         };
-        let mut answers = new_answers();
-        answers
-            .answer(&reg, &interest, &HashMap::new())
-            .expect("an empty buffer takes the chain");
-        assert!(answers.is_empty());
+        let written = Recorder::default();
+        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        assert!(written.take().is_empty());
     }
 
     /// R311xx (diagnose-first) — a FUTURE-only tokens Interest (the
@@ -1164,7 +815,7 @@ mod tests {
     /// CURRENT-only gate.
     #[cfg(feature = "alloc")]
     #[test]
-    fn future_only_interest_stages_nothing() {
+    fn future_only_interest_writes_nothing() {
         use wz_codecs::interest_body::InterestBodyOwned;
         use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
         use wz_codecs::wireexpr_local::WireexprLocalOwned;
@@ -1194,21 +845,19 @@ mod tests {
             ),
             extensions: Default::default(),
         };
-        let mut answers = new_answers();
-        answers
-            .answer(&reg, &interest, &HashMap::new())
-            .expect("an empty buffer takes the chain");
+        let written = Recorder::default();
+        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
         assert!(
-            answers.is_empty(),
-            "FUTURE-only interest must not stage a current-token replay",
+            written.take().is_empty(),
+            "FUTURE-only interest must not write a current-token replay",
         );
     }
 
     /// `alloc` inbound-parse path: a non-final TOKENS Interest funnels
-    /// through to the no-heap staging SSOT.
+    /// through to the no-heap answer.
     #[cfg(feature = "alloc")]
     #[test]
-    fn tokens_interest_stages_matching_response() {
+    fn tokens_interest_writes_matching_response() {
         use wz_codecs::interest_body::InterestBodyOwned;
         use wz_codecs::wireexpr::{WireexprOwned, WireexprOwnedVariant};
         use wz_codecs::wireexpr_local::WireexprLocalOwned;
@@ -1238,17 +887,15 @@ mod tests {
             ),
             extensions: Default::default(),
         };
-        let mut answers = new_answers();
-        answers
-            .answer(&reg, &interest, &HashMap::new())
-            .expect("an empty buffer takes the chain");
-        assert_eq!(count(&answers), (1, 1));
+        let written = Recorder::default();
+        TokenAnswers::new().answer(&reg, &interest, &HashMap::new(), &written);
+        assert_eq!(written.take(), ["token 1 group1/zenoh-pico 42", "final 42"]);
     }
 
     /// Tokens kept elsewhere than this registry (the session's one table set) are answered through
-    /// it: an Interest is answered with the tokens of the holder the registry is handed, and a
-    /// token the registry alone holds is not staged. Turned red by an answer read from the
-    /// registry's own rows whatever holder it is handed.
+    /// it: an Interest is answered with the tokens of the holder it is handed, and a token the
+    /// registry alone holds is not written. Turned red by an answer read from the registry's own
+    /// rows whatever holder it is handed.
     #[cfg(feature = "alloc")]
     #[test]
     fn an_interest_is_answered_with_the_tokens_of_the_holder_it_is_handed() {
@@ -1262,13 +909,6 @@ mod tests {
                 for (id, key) in self.0 {
                     each(*id, key);
                 }
-            }
-
-            fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
-                self.0
-                    .iter()
-                    .find(|(id, _)| *id == token_id)
-                    .map(|(_, key)| *key)
             }
         }
 
@@ -1289,38 +929,22 @@ mod tests {
             extensions: Default::default(),
         })];
         let peers: HashMap<u64, String> = HashMap::new();
-        let mut answers = new_answers();
-        answers.answer_messages(&held, &frame, &peers);
-        assert_eq!(answers.refusals(), 0, "the chain fits");
-        let staged: alloc::vec::Vec<Option<u64>> = answers
-            .iter()
-            .map(|item| match item {
-                DeclResponseItem::Token { token_id, .. } => Some(*token_id),
-                DeclResponseItem::Final { .. } => None,
-            })
-            .collect();
+        let written = Recorder::default();
+        TokenAnswers::new().answer_messages(&held, &frame, &peers, &written);
         assert_eq!(
-            staged,
-            [Some(3), Some(4), None],
+            written.take(),
+            ["token 3 t/a 5", "token 4 t/b 5", "final 5"],
             "the holder's tokens, then the Final"
-        );
-        assert_eq!(
-            held.keyexpr_for(4),
-            Some("t/b"),
-            "drained from the same holder"
         );
     }
 
-    /// The BATCHING path on the fixed backing: the combination `caps.rs`'s
-    /// `MAX_PENDING_DECLARES` note said would lose a chain's `Final`, and the
-    /// one `bounded-heapless` creates. A full token table makes each chain
-    /// `MAX_LOCAL_TOKENS + 1` items; one frame carries one interest more than the
-    /// buffer holds chains of, under the build's own bounds. The chains that fit
-    /// are staged whole, the last is refused whole and reported, and every staged
-    /// chain still ends in its own `Final`.
-    #[cfg(all(feature = "alloc", feature = "bounded-heapless"))]
+    /// Every Interest of a frame is answered whole, however many: with a full token table each
+    /// chain is `MAX_LOCAL_TOKENS + 1` answers, and a frame of more Interests than any stage of
+    /// the build's bounds would hold chains of still ends every chain in its own `Final`. Turned
+    /// red by an answer held to a bound of its own between the read and the write.
+    #[cfg(feature = "alloc")]
     #[test]
-    fn a_frame_of_interests_past_the_buffer_refuses_the_chain_that_does_not_fit() {
+    fn a_frame_of_interests_is_answered_whole() {
         use crate::bounded::BoundedString;
         use wz_codecs::interest_body::InterestBodyOwned;
 
@@ -1346,19 +970,17 @@ mod tests {
             })
         };
         let chain = caps::MAX_LOCAL_TOKENS + 1;
-        let fits = caps::MAX_PENDING_DECLARES / chain;
-        let frame: alloc::vec::Vec<NetworkMessage> = (1..=fits as u64 + 1).map(interest).collect();
-        let mut answers = new_answers();
-        answers.answer_messages(&reg, &frame, &HashMap::new());
-        assert_eq!(
-            (answers.refusals(), count(&answers)),
-            (1, (fits * caps::MAX_LOCAL_TOKENS, fits)),
-            "(chains refused, (tokens staged, finals staged))"
-        );
-        for (n, staged) in answers.chunks(chain).enumerate() {
+        let interests = 4u64;
+        let frame: alloc::vec::Vec<NetworkMessage> = (1..=interests).map(interest).collect();
+        let written = Recorder::default();
+        TokenAnswers::new().answer_messages(&reg, &frame, &HashMap::new(), &written);
+        let lines = written.take();
+        assert_eq!(lines.len(), chain * interests as usize);
+        for (n, answered) in lines.chunks(chain).enumerate() {
             let id = n as u64 + 1;
-            assert!(
-                matches!(staged.last(), Some(DeclResponseItem::Final { interest_id }) if *interest_id == id),
+            assert_eq!(
+                answered.last().map(String::as_str),
+                Some(std::format!("final {id}").as_str()),
                 "chain {id} ends in its own Final"
             );
         }
@@ -1412,33 +1034,24 @@ mod tests {
             extensions: Default::default(),
         };
 
-        let mut answers = new_answers();
-        answers
-            .answer(
-                &reg,
-                &interest,
-                crate::wireexpr_resolve::MappingSpaces::with_own(&peer, &own),
-            )
-            .expect("an empty buffer takes the chain");
+        let written = Recorder::default();
+        TokenAnswers::new().answer(
+            &reg,
+            &interest,
+            crate::wireexpr_resolve::MappingSpaces::with_own(&peer, &own),
+            &written,
+        );
 
         assert_eq!(
-            count(&answers),
-            (1, 1),
-            "exactly one token matches `ours/tok` -- the interest resolved in \
-             OUR space",
-        );
-        assert!(
-            answers
-                .iter()
-                .any(|i| matches!(i, DeclResponseItem::Token { token_id: 1, .. })),
-            "token 1 is the `ours/tok` one; staging token 2 would mean the \
-             interest was resolved out of the peer's space",
+            written.take(),
+            ["token 1 ours/tok 42", "final 42"],
+            "exactly the `ours/tok` token -- the interest resolved in OUR space; \
+             token 2 would mean it was resolved out of the peer's space",
         );
     }
 
     /// ANTI-VACUITY twin: with only the peer's space the same Interest
-    /// resolves nothing, so NO token is replayed (the bare `Final` still
-    /// terminates the chain — an unresolvable interest is not a hang).
+    /// resolves nothing, so NO token is replayed and nothing is written.
     #[cfg(feature = "alloc")]
     #[test]
     fn without_an_own_space_the_local_token_interest_plane_refuses_the_same_alias() {
@@ -1475,14 +1088,11 @@ mod tests {
             extensions: Default::default(),
         };
 
-        let mut answers = new_answers();
-        answers
-            .answer(&reg, &interest, &peer)
-            .expect("an empty buffer takes the chain");
+        let written = Recorder::default();
+        TokenAnswers::new().answer(&reg, &interest, &peer, &written);
 
-        assert_eq!(
-            count(&answers),
-            (0, 0),
+        assert!(
+            written.take().is_empty(),
             "with no own space an M=0 alias must refuse -- never fall back to \
              the peer's table (which would have replayed `theirs/tok`)",
         );

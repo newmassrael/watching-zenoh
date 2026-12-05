@@ -545,6 +545,7 @@ mod peer_tables {
                         wz_session_core::table_view::TableViewMut::inline(&mut peer),
                         m,
                         Reliability::Reliable,
+                        &wz_session_core::declare_reply_sink::Unanswered,
                     );
                 }
             });
@@ -580,6 +581,7 @@ mod peer_tables {
                     wz_session_core::table_view::TableViewMut::inline(&mut flooded),
                     m,
                     Reliability::Reliable,
+                    &wz_session_core::declare_reply_sink::Unanswered,
                 );
             }
             // The same wire id, in the other session, is another keyexpr.
@@ -588,6 +590,7 @@ mod peer_tables {
                 wz_session_core::table_view::TableViewMut::inline(&mut quiet),
                 &one,
                 Reliability::Reliable,
+                &wz_session_core::declare_reply_sink::Unanswered,
             );
             assert_eq!(
                 (
@@ -628,11 +631,14 @@ mod peer_tables {
             let ke = key(&mut buf, id as usize);
             table.respond_to_subscriber_interest_borrowed(
                 wz_session_core::table_view::TableViewMut::inline(peer),
-                id,
-                Some(ke),
-                false,
-                false,
-                true,
+                wz_session_core::pubsub::SubInterestAsk {
+                    interest_id: id,
+                    pattern: Some(ke),
+                    aggregate: false,
+                    current: false,
+                    future: true,
+                },
+                &wz_session_core::declare_reply_sink::Unanswered,
             );
         }
 
@@ -648,7 +654,7 @@ mod peer_tables {
             assert_eq!(
                 (
                     wz_session_core::table_view::TableView::inline(&peer).interest_count(),
-                    peer.interest_staging_refusals().future_interests,
+                    peer.interest_refusals().future_interests,
                     allocations
                 ),
                 (caps::MAX_INBOUND_SUB_INTERESTS, 1, 0),
@@ -667,9 +673,9 @@ mod peer_tables {
             assert_eq!(
                 (
                     wz_session_core::table_view::TableView::inline(&flooded).interest_count(),
-                    flooded.interest_staging_refusals().future_interests,
+                    flooded.interest_refusals().future_interests,
                     wz_session_core::table_view::TableView::inline(&quiet).interest_count(),
-                    quiet.interest_staging_refusals().future_interests
+                    quiet.interest_refusals().future_interests
                 ),
                 (caps::MAX_INBOUND_SUB_INTERESTS, 4, 1, 0)
             );

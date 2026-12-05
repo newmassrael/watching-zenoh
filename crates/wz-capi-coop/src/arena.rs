@@ -21,9 +21,8 @@
 //!   session's own queryables, which no face holds ([`GetTables`]), and with
 //!   `query` a row for the end of each get those tables hold, waiting for its delivery;
 //! - one table of what a face's peer is owed for each face the session may hold at once, taken
-//!   when the face comes and given back when it goes ([`FacePeers`]): the answers staged back to
-//!   its interests and to its liveliness interests (`MAX_PENDING_DECLARES`) and the `Final`s owed to
-//!   its queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
+//!   when the face comes and given back when it goes ([`FacePeers`]): the `Final`s owed to its
+//!   queries (`MAX_PENDING_FINALS`, none in a build without `queryable`). Its reply stage is
 //!   lent no row: the engine's queryable answers into a stage of its own (`peer_rows`);
 //! - one pool of each kind of row a peer writes by its own choice, which every face's tables share
 //!   ([`PeerPoolRows`]): its aliases (`SESSION_MAX_PEER_KEYEXPR_ALIASES`), its subscribers,
@@ -351,7 +350,7 @@ impl ArenaPart {
             Self::HandedLegFlags => ("handed leg flags", "HANDED_LEG_BYTES"),
             Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
             Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
-            Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
+            Self::PeerTables => ("peer tables", ""),
             Self::FaceRows => ("face rows", "MAX_FACES + 1"),
             Self::FacePeers => ("face peers", "MAX_TASKS * MAX_GROUP_MEMBERS"),
             Self::PeerAliasPool => ("peer alias pool", ALIAS_LIMITS.session.name()),
@@ -1254,7 +1253,6 @@ pub enum ArenaLimit {
     MaxInboundSubInterests,
     SessionMaxInboundSubInterests,
     MaxReplyPayloadBytes,
-    MaxPendingDeclares,
     MaxMulticastReplies,
     RxPoolBuffers,
     TxPoolSlots,
@@ -1311,7 +1309,6 @@ impl ArenaLimit {
             Self::MaxInboundSubInterests => "MAX_INBOUND_SUB_INTERESTS",
             Self::SessionMaxInboundSubInterests => "SESSION_MAX_INBOUND_SUB_INTERESTS",
             Self::MaxReplyPayloadBytes => "MAX_REPLY_PAYLOAD_BYTES",
-            Self::MaxPendingDeclares => "MAX_PENDING_DECLARES",
             Self::RxPoolBuffers => "RX_POOL_BUFFERS",
             Self::TxPoolSlots => "TX_POOL_SLOTS",
             Self::ReassemblyChains => "REASSEMBLY_CHAINS",
@@ -3422,30 +3419,18 @@ const fn rows_within(
 
 /// The rows of each table of what one face's peer is owed, under `limits`.
 ///
-/// The face's reply stage is lent no row. This engine's queryable answers outside the session's
-/// lock into a stage of its own, held to the same limits (the engine's `answer`): the sink it
-/// registers copies the query out and leaves the responder the dispatch hands it over the face's
-/// stage unwritten, so rows lent there would be memory nothing reads. A reply staged there anyway
-/// is refused and counted as one past a full stage is. The reply limits are still held to the
-/// build's here, so a value over it refuses the open by its name as before.
+/// A face's tables keep no reply: this engine's queryable answers outside the session's lock and
+/// writes each reply onward as it is made, held to the session's payload bound (the engine's
+/// `answer`). That bound is still held to the build's here, so a value over it refuses the open
+/// by its name as before.
 const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
     if cfg!(feature = "queryable") {
-        tried!(lent::<{ caps::MAX_PENDING_REPLIES }>(
-            ArenaLimit::MaxPendingReplies,
-            limits.max_pending_replies(),
-        ));
         tried!(lent::<{ caps::MAX_REPLY_PAYLOAD_BYTES }>(
             ArenaLimit::MaxReplyPayloadBytes,
             limits.max_reply_payload_bytes(),
         ));
     }
     Ok(PeerRows {
-        pending_declares: tried!(lent::<{ caps::MAX_PENDING_DECLARES }>(
-            ArenaLimit::MaxPendingDeclares,
-            limits.max_pending_declares(),
-        )),
-        replies: 0,
-        reply_bytes: 0,
         // A peer's queries owe their Finals in the rows of the queryables' plane, one table for the
         // session (`query::FinalHolds`): its tables stage none.
         finals: 0,
@@ -3889,12 +3874,7 @@ const UNLAID_ROW: ArenaRow = ArenaRow {
 };
 
 /// What a face's peer is owed, no row of it: a plan's before it is laid out, or after a refusal.
-const NO_PEER_ROWS: PeerRows = PeerRows {
-    pending_declares: 0,
-    replies: 0,
-    reply_bytes: 0,
-    finals: 0,
-};
+const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 
 /// What the peers write, no row of it: a build whose faces keep it inline, or a refused plan.
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {
@@ -5041,7 +5021,6 @@ mod tests {
             MaxInboundSubInterests,
             SessionMaxInboundSubInterests,
             MaxReplyPayloadBytes,
-            MaxPendingDeclares,
             RxPoolBuffers,
             TxPoolSlots,
             ReassemblyChains,

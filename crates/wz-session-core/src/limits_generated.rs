@@ -540,28 +540,6 @@ const _: LimitDomain = MaxPendingLivelinessGets::DOMAIN;
 pub type MaxPendingLivelinessGetsHeld =
     Limited<MaxPendingLivelinessGets, { MaxPendingLivelinessGets::HELD }>;
 
-/// `MAX_PENDING_DECLARES`: The declarations a session can have ready to send in answer to
-/// its peers' interests between two sends: each answer is the session's matching
-/// declarations and a final.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MaxPendingDeclares;
-
-impl LimitSpec for MaxPendingDeclares {
-    type Value = Quota;
-    const LIMIT: &'static str = "MAX_PENDING_DECLARES";
-    const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_PENDING_DECLARES);
-    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
-    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
-}
-
-const _: LimitDomain = MaxPendingDeclares::DOMAIN;
-
-/// How `MAX_PENDING_DECLARES` is held: in no byte when its domain is one value.
-/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
-pub type MaxPendingDeclaresHeld = Limited<MaxPendingDeclares, { MaxPendingDeclares::HELD }>;
-
 /// `MAX_INBOUND_SUB_INTERESTS`: The peers' interests in this session's subscribers that the
 /// session remembers, so that a subscriber declared later is announced to them: one per
 /// publisher a peer holds with a write filter.
@@ -649,8 +627,8 @@ const _: LimitDomain = MaxRemoteDecls::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxRemoteDeclsHeld = Limited<MaxRemoteDecls, { MaxRemoteDecls::HELD }>;
 
-/// `MAX_PENDING_REPLIES`: The replies a dispatch that calls a session's queryables under
-/// the session's lock holds back until the lock is let go and they are sent.
+/// `MAX_PENDING_REPLIES`: The replies the session's consolidating gets hold back, the
+/// latest of each key, until their Final, counted across every get of the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxPendingReplies;
 
@@ -1894,7 +1872,6 @@ impl SessionLimits {
         limits.keep(&MaxLinkEventsListenersHeld::build_default());
         limits.keep(&MaxDeclaredKeyexprsHeld::build_default());
         limits.keep(&MaxPendingLivelinessGetsHeld::build_default());
-        limits.keep(&MaxPendingDeclaresHeld::build_default());
         limits.keep(&MaxInboundSubInterestsHeld::build_default());
         limits.keep(&MaxPeerKeyexprAliasesHeld::build_default());
         limits.keep(&MaxSharedKeyIdsHeld::build_default());
@@ -2375,23 +2352,6 @@ impl SessionLimits {
         value: Quota,
     ) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxPendingLivelinessGetsHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `MAX_PENDING_DECLARES` as this snapshot holds it.
-    pub const fn max_pending_declares(&self) -> Quota {
-        self.max_pending_declares_held().get()
-    }
-
-    /// `MAX_PENDING_DECLARES` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn max_pending_declares_held(&self) -> MaxPendingDeclaresHeld {
-        self.limit()
-    }
-
-    /// Selects `MAX_PENDING_DECLARES`, when the build's domain holds `value`.
-    pub fn select_max_pending_declares(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&MaxPendingDeclaresHeld::select(value)?);
         Ok(())
     }
 
@@ -3453,14 +3413,8 @@ unsafe impl LimitField<SessionLimits> for MaxPendingLivelinessGets {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxPendingDeclares {
-    const WORD: usize = word_after::<MaxPendingLivelinessGets, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for MaxInboundSubInterests {
-    const WORD: usize = word_after::<MaxPendingDeclares, SessionLimits>();
+    const WORD: usize = word_after::<MaxPendingLivelinessGets, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3746,7 +3700,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 72;
+pub const SESSION_LIMIT_COUNT: usize = 71;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3775,7 +3729,6 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "MAX_LINK_EVENTS_LISTENERS",
     "MAX_DECLARED_KEYEXPRS",
     "MAX_PENDING_LIVELINESS_GETS",
-    "MAX_PENDING_DECLARES",
     "MAX_INBOUND_SUB_INTERESTS",
     "MAX_PEER_KEYEXPR_ALIASES",
     "MAX_SHARED_KEY_IDS",
@@ -3852,7 +3805,6 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<MaxLinkEventsListeners>(),
     LimitEntry::of::<MaxDeclaredKeyexprs>(),
     LimitEntry::of::<MaxPendingLivelinessGets>(),
-    LimitEntry::of::<MaxPendingDeclares>(),
     LimitEntry::of::<MaxInboundSubInterests>(),
     LimitEntry::of::<MaxPeerKeyexprAliases>(),
     LimitEntry::of::<MaxSharedKeyIds>(),

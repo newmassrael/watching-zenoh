@@ -3232,12 +3232,12 @@ pub fn default_init_patch_ext_entry() -> ExtEntryOwned {
     crate::extpatch::encode_patch_ext()
 }
 
-// R311dz-pre — bridge the observer's generic reply drain to the action
+// R311dz-pre — bridge the observer's generic reply writer to the action
 // bundle. The inherent `send_response_final` method (below, in the
 // `impl<R: SessionRuntime, T: TimeSource>` block) carries the real encode +
-// enqueue; the trait method delegates to it so the observer's reply drain
-// (`flush_query_replies<S: ResponseSink>` and the composing `flush_pending`)
-// can drive any runtime's actions handle. The delegating call resolves to the
+// enqueue; the trait method delegates to it so the observer's replying
+// dispatch (`dispatch_event_replying<S: ResponseSink>` and the composing
+// `dispatch`) can drive any runtime's actions handle. The delegating call resolves to the
 // inherent method (inherent shadows trait in method-call resolution), so there
 // is no recursion. The owned `send_response` is inherent only: a holder of the
 // bundle as a `ResponseSink` links no encoder of the owned record. The method
@@ -3292,8 +3292,8 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A staged reply is written as the codec's borrowed `Response` from the stage's own
-    // row and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
+    // A reply is written as the codec's borrowed `Response` from the parts it was described
+    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
     // `dispatch_response` routes a response: on the band and with the express bit of the
     // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
     // surface has no error channel, so a transport-down reject drops the emit as the dead
@@ -3307,7 +3307,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
-    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // Out of line: each reply a queryable writes where it is made sends through
     // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]
@@ -3447,6 +3447,13 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
 // encodes the same borrowed value through `SliceSink`. No reply-shape
 // duplication across profiles.
 impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R, T> {
+    // An Interest's answer leaves as one frame, in the window a drain's replies take.
+    fn begin_answer(&self) -> bool {
+        ResponseSink::begin_burst(self)
+    }
+    fn end_answer(&self, opened: bool) {
+        ResponseSink::end_burst(self, opened)
+    }
     // With no allocator the reply is written into the lent slot by the one writer of the
     // declarations a link and a group send (`LentDeclaration::TokenReply`): the bytes of the
     // borrowed reply the heap form converts to its owned mirror (`build_token_reply`), on the
@@ -16492,7 +16499,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Interest must never be collateral). The requester emits no
     /// interest-FINAL for a one-shot get, so this drain — fed by the
     /// registry's staged DeclFinal / timeout terminations through the
-    /// observer's `flush_pending` and the sweep tickers — is the
+    /// observer's `dispatch` / `prune_ended_gets` and the sweep tickers — is the
     /// entry's ONLY prune (zenoh-pico keeps the stale entry and replays
     /// it on reconnect; wz closes the leak). The `ResponseSink` trait
     /// method delegates here (inherent-twin shape). No-op without

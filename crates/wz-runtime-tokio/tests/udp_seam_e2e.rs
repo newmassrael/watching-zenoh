@@ -176,7 +176,7 @@ async fn wz_accepts_a_session_over_udp_via_the_bind_endpoint_seam() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,
@@ -459,7 +459,7 @@ async fn udp_stray_new_src_does_not_tear_down_a_one_shot_session() {
         None,
         &opened_acc.clock,
         &timeouts,
-        |event| observer.dispatch_event(event),
+        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
     );
     let drive_init = drive_session_until_terminal(
         &mut opened_init.inbound,

@@ -269,7 +269,6 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MAX_PENDING_LIVELINESS_GETS",
         8,
     ),
-    ("MAX_PENDING_DECLARES", "WZ_LIMIT_MAX_PENDING_DECLARES", 101),
     (
         "MAX_INBOUND_SUB_INTERESTS",
         "WZ_LIMIT_MAX_INBOUND_SUB_INTERESTS",

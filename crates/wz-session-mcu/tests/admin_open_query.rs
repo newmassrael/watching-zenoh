@@ -31,7 +31,9 @@ use wz_session_core::lifecycle_node::Verb;
 use wz_session_core::lifecycle_wire::{OpenMode, OpenOutcome, RefusedReason};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
-use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
+use wz_session_core::query::{QueryPeer, QueryableRegistry};
+use wz_session_core::reply_pass::ReplyPass;
+use wz_session_core::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_mcu::admin_fixed::{
     host_admin_queryable_fixed_with_open, AdminHost, AdminQuerySink, FixedNodeIdentity,
@@ -154,20 +156,63 @@ fn get(rid: wz_session_core::wire_id::RequestId, keyexpr: &str) -> NetworkMessag
     ))
 }
 
-/// What a session's stage holds, as `(key, Put body as text)`.
-fn staged(peers: &PeerTables) -> Vec<(String, String)> {
-    peers
-        .replies
-        .iter()
-        .map(|reply| match reply {
-            QueryReply::Reply {
-                keyexpr_literal,
-                body: ReplyBody::Put(payload),
+/// What a session was written, each reply as the admin queryable made it, as `(key, Put body as
+/// text)`; an Err reply as `(key, "ERR " + body)`. Kept in room made before the GET, so writing a reply allocates nothing and
+/// the heap counted over the dispatch is the dispatch's own.
+struct Written {
+    bytes: Vec<u8>,
+    /// Each reply's start in `bytes`, its key's length, its body's, and whether it is an Err.
+    replies: Vec<(usize, usize, usize, bool)>,
+}
+
+impl Written {
+    fn with_room() -> Self {
+        Self {
+            bytes: Vec::with_capacity(16 * 1024),
+            replies: Vec::with_capacity(16),
+        }
+    }
+
+    fn keep(&mut self, parts: ReplyParts<'_>) {
+        let (body, err) = match parts.kind {
+            PartsKind::Reply {
+                body: PartsBody::Put(payload),
                 ..
-            } => (keyexpr_literal, String::from_utf8(payload).expect("text")),
-            other => panic!("a reply, got {other:?}"),
-        })
-        .collect()
+            } => (payload, false),
+            PartsKind::Err { payload, .. } => (payload, true),
+            PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
+        };
+        let key = parts.keyexpr.as_bytes();
+        assert!(
+            self.bytes.len() + key.len() + body.len() <= self.bytes.capacity()
+                && self.replies.len() < self.replies.capacity(),
+            "the room made before the GET holds every reply"
+        );
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(key);
+        self.bytes.extend_from_slice(body);
+        self.replies.push((start, key.len(), body.len(), err));
+    }
+
+    fn replies(&self) -> Vec<(String, String)> {
+        self.replies
+            .iter()
+            .map(|&(start, key, body, err)| {
+                let text = |from: usize, len: usize| {
+                    String::from_utf8(self.bytes[from..from + len].to_vec()).expect("text")
+                };
+                let body_text = text(start + key, body);
+                (
+                    text(start, key),
+                    if err {
+                        format!("ERR {body_text}")
+                    } else {
+                        body_text
+                    },
+                )
+            })
+            .collect()
+    }
 }
 
 fn session() -> Box<PeerTables> {
@@ -204,18 +249,20 @@ fn ask<O: InBand>(opener: &'static O, key: &str) -> (Vec<(String, String)>, usiz
     // does.
     let mut asking = QueryPeer::default();
     asking.set_requester(Some(COMMANDER));
+    let mut written = Written::with_room();
+    let bounds = peers.reply_bounds();
     let (_, allocations) = allocations_during(|| {
         let peers = peers.views_mut();
         asking.dispatch_messages(
             &mut registry,
             &messages,
             peers.subscribers.shared().mapping_spaces(),
-            peers.replies,
+            &mut ReplyPass::new(bounds, |parts: ReplyParts<'_>| written.keep(parts)),
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });
     assert_eq!(peers.finals.len(), 1, "a GET is terminated either way");
-    (staged(&peers), allocations)
+    (written.replies(), allocations)
 }
 
 const OPEN_KEY: &str = "@/a1b2/peer/session/open/1f";

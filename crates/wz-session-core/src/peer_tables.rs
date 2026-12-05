@@ -16,14 +16,14 @@
 //!   [`crate::declare::liveliness_subscriber::PeerTokens`], each
 //!   bound by `MAX_REMOTE_DECLS`), each held to the value the creator of the
 //!   session states ([`crate::peer_tables::PeerTables::limit_to`]);
-//! - what it ASKED to be told, and what is staged back to it: its subscriber
-//!   interests ([`crate::caps::MAX_INBOUND_SUB_INTERESTS`]) and the staged
-//!   answers ([`crate::caps::MAX_PENDING_DECLARES`]), the interest answers of the
-//!   liveliness plane (`TokenAnswers`);
-//! - what its queries make us OWE it: the replies staged and the `Final`s that
-//!   follow ([`crate::reply_stage::ReplyStage`],
-//!   [`crate::caps::MAX_PENDING_REPLIES`]; the rows of the queries answered,
-//!   [`crate::query_rows::FinalHolds`], [`crate::caps::MAX_PENDING_FINALS`]).
+//! - what it ASKED to be told: its subscriber interests
+//!   ([`crate::caps::MAX_INBOUND_SUB_INTERESTS`]), whose answers, and those of
+//!   the liveliness plane (`TokenAnswers`), are written where they are made;
+//! - what its queries make us OWE it: the rows of the queries answered, each
+//!   held until its `Final` leaves ([`crate::query_rows::FinalHolds`],
+//!   [`crate::caps::MAX_PENDING_FINALS`]). A reply is written where its
+//!   queryable makes it ([`crate::reply_pass::ReplyPass`]), held to the payload
+//!   bound kept here, so no table keeps one.
 //!
 //! # Why per session
 //!
@@ -52,21 +52,19 @@ use crate::declare::liveliness_subscriber::PeerTokens;
 use crate::declare::queryable::RemoteQueryablePeer;
 use crate::declare::subscriber::RemoteSubscriberPeer;
 use crate::key_arena::{KeySpace, LentKeys};
-use crate::pubsub::{SubscriberPeer, SubscriberPeerRows};
+use crate::pubsub::SubscriberPeer;
 use crate::query::QueryPeer;
 use crate::query_rows::FinalHolds;
-use crate::reply_stage::ReplyStage;
+use crate::reply_stage::{ReplyBounds, ReplyRefusals};
 #[cfg(feature = "peer-row-pools")]
 use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use crate::session_tables::Presence;
 use crate::table_view::{TableView, TableViewMut};
 use core::mem::MaybeUninit;
-use core::ptr::{self, addr_of_mut, NonNull};
+use core::ptr::{self, addr_of_mut};
 
 #[cfg(feature = "liveliness-token")]
-use crate::caps;
-#[cfg(feature = "liveliness-token")]
-use crate::declare::local_token::{DeclResponseItem, TokenAnswers};
+use crate::declare::local_token::TokenAnswers;
 
 /// The tables of one session's peer. See the module documentation.
 ///
@@ -75,8 +73,7 @@ use crate::declare::local_token::{DeclResponseItem, TokenAnswers};
 /// tables and `PeerTables<Static>` / `PeerTables<Heap>` are the two policies side by
 /// side in one build.
 pub struct PeerTables<P: Storage = Profile> {
-    /// The peer's keyexpr aliases, its subscriber interests and what is staged
-    /// back to it ([`Self::subscribers()`]).
+    /// The peer's keyexpr aliases and its subscriber interests ([`Self::subscribers()`]).
     pub(crate) subscribers: SubscriberPeer<P>,
     /// The subscribers the peer declared to us ([`Self::remote_subscribers()`]).
     pub(crate) remote_subscribers: RemoteSubscriberPeer<P>,
@@ -84,9 +81,6 @@ pub struct PeerTables<P: Storage = Profile> {
     pub(crate) remote_queryables: RemoteQueryablePeer<P>,
     /// The liveliness tokens the peer declared to us ([`Self::tokens()`]).
     pub(crate) tokens: PeerTokens<P>,
-    /// The replies a queryable staged for the peer's queries, where the policy keeps a stage of
-    /// them ([`Storage::PeerStages`]).
-    pub replies: PeerReplies<P>,
     /// The rows of the peer's queries, each held from its Request's arrival until the Final it
     /// owes leaves: the session's one table of the queries it answers, as the slot is the
     /// session's; where the policy keeps a stage of them ([`Storage::PeerStages`]).
@@ -94,10 +88,14 @@ pub struct PeerTables<P: Storage = Profile> {
     /// What the peer's queries are judged by: who its link proved it to be, the session's answer
     /// to a key it cannot resolve, the bounds of its queries and the shared memory of their values.
     pub queries: QueryPeer,
-    /// The answers to the peer's liveliness interests, staged until the next
-    /// drain under their own bound, whole chains or none, and the chains refused.
+    /// The bound a reply to the peer's queries is held to as its queryable makes it
+    /// (`MAX_REPLY_PAYLOAD_BYTES`), as the creator of the session stated it ([`Self::limit_to`]).
+    reply_bounds: ReplyBounds,
+    /// What the replies to the peer's queries were refused since the tables were made, by why.
+    reply_refusals: ReplyRefusals,
+    /// The answers to the peer's liveliness interests, written where each Interest is read.
     #[cfg(feature = "liveliness-token")]
-    pub token_answers: TokenAnswers<P>,
+    pub token_answers: TokenAnswers,
     /// Where every table of the peer keeps its keys and the rows the peer writes by its own choice
     /// ([`Storage::Keys`]): the session's key arena on the lent and region policies. The set's one
     /// handle, lent to each table on every call that reaches its rows; it is changed only through
@@ -105,19 +103,12 @@ pub struct PeerTables<P: Storage = Profile> {
     pub(crate) keys: P::Keys,
 }
 
-/// The stage of a peer's tables of the replies its queries are answered with: a [`ReplyStage`]
-/// where the policy keeps one ([`Storage::PeerStages`]), and no byte on the region policy.
-pub type PeerReplies<P> = <<P as Storage>::PeerStages as Presence>::Table<ReplyStage<P>>;
-
 /// The stage of a peer's tables of the Finals its queries owe: a [`FinalHolds`] where the policy
 /// keeps one ([`Storage::PeerStages`]), and no byte on the region policy.
 pub type PeerFinals<P> = <<P as Storage>::PeerStages as Presence>::Table<FinalHolds<P>>;
 
-// The region's face keeps neither stage, in no byte.
-const _: () = assert!(
-    core::mem::size_of::<PeerReplies<Region>>() == 0
-        && core::mem::size_of::<PeerFinals<Region>>() == 0
-);
+// The region's face keeps no stage of the Finals, in no byte.
+const _: () = assert!(core::mem::size_of::<PeerFinals<Region>>() == 0);
 
 /// The link generation a peer's queries are held under in its tables' rows
 /// ([`PeerTables::finals`]): the tables are one session's, whose queries each end in the dispatch
@@ -184,9 +175,10 @@ impl<P: Storage> PeerTables<P> {
                 remote_subscribers: _,
                 remote_queryables: _,
                 tokens: _,
-                replies: _,
                 finals: _,
                 queries: _,
+                reply_bounds: _,
+                reply_refusals: _,
                 #[cfg(feature = "liveliness-token")]
                     token_answers: _,
                 keys: _,
@@ -209,14 +201,12 @@ impl<P: Storage> PeerTables<P> {
             );
             ptr::write(addr_of_mut!((*at).tokens), PeerTokens::default());
             ptr::write(
-                addr_of_mut!((*at).replies),
-                <P::PeerStages as Presence>::empty::<ReplyStage<P>>(),
-            );
-            ptr::write(
                 addr_of_mut!((*at).finals),
                 <P::PeerStages as Presence>::empty::<FinalHolds<P>>(),
             );
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
+            ptr::write(addr_of_mut!((*at).reply_bounds), ReplyBounds::BUILD);
+            ptr::write(addr_of_mut!((*at).reply_refusals), ReplyRefusals::default());
             #[cfg(feature = "liveliness-token")]
             ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
             ptr::write(addr_of_mut!((*at).keys), P::Keys::default());
@@ -228,7 +218,7 @@ impl<P: Storage> PeerTables<P> {
 /// The set's tables lent at once, each that keeps rows with the set's key handle: what a caller
 /// that writes one table while it reads another is lent ([`PeerTables::views_mut`]).
 pub struct PeerTablesMut<'a, P: Storage = Profile> {
-    /// The peer's keyexpr aliases, its subscriber interests and what is staged back to it.
+    /// The peer's keyexpr aliases and its subscriber interests.
     pub subscribers: TableViewMut<'a, SubscriberPeer<P>>,
     /// The subscribers the peer declared to us.
     pub remote_subscribers: TableViewMut<'a, RemoteSubscriberPeer<P>>,
@@ -236,22 +226,19 @@ pub struct PeerTablesMut<'a, P: Storage = Profile> {
     pub remote_queryables: TableViewMut<'a, RemoteQueryablePeer<P>>,
     /// The liveliness tokens the peer declared to us.
     pub tokens: TableViewMut<'a, PeerTokens<P>>,
-    /// The replies staged for the peer's queries ([`PeerTables::replies`]).
-    pub replies: &'a mut PeerReplies<P>,
     /// The rows of the peer's queries ([`PeerTables::finals`]).
     pub finals: &'a mut PeerFinals<P>,
     /// What the peer's queries are judged by ([`PeerTables::queries`]).
     pub queries: &'a mut QueryPeer,
     /// The answers to the peer's liveliness interests ([`PeerTables::token_answers`]).
     #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a mut TokenAnswers<P>,
+    pub token_answers: &'a mut TokenAnswers,
 }
 
 /// A table that keeps rows is reached only through the set, paired with the set's one key handle:
 /// no caller lends it another set's handle, nor moves it out from under its own.
 impl<P: Storage> PeerTables<P> {
-    /// The peer's keyexpr aliases, its subscriber interests and what is staged back to it, lent the
-    /// set's key handle.
+    /// The peer's keyexpr aliases and its subscriber interests, lent the set's key handle.
     ///
     /// ```
     /// use wz_session_core::peer_tables::PeerTables;
@@ -328,6 +315,27 @@ impl<P: Storage> PeerTables<P> {
         TableViewMut::new(&mut self.tokens, &self.keys)
     }
 
+    /// The bound a reply to the peer's queries is held to as its queryable makes it, as the
+    /// creator of the session stated it ([`Self::limit_to`]); the build's until then.
+    pub fn reply_bounds(&self) -> ReplyBounds {
+        self.reply_bounds
+    }
+
+    /// What the replies to the peer's queries were refused since the tables were made: a reply
+    /// past the payload bound ([`Self::reply_bounds`]), refused to the queryable that made it.
+    pub fn reply_refusals(&self) -> ReplyRefusals {
+        self.reply_refusals
+    }
+
+    /// Count what a writer of the replies to the peer's queries refused.
+    #[cfg(all(wz_lent_records, feature = "query-queryable"))]
+    pub(crate) fn count_reply_refusals(&mut self, refused: ReplyRefusals) {
+        let counted = &mut self.reply_refusals;
+        counted.payload_too_large = counted
+            .payload_too_large
+            .saturating_add(refused.payload_too_large);
+    }
+
     /// The set's one key handle, to read what it holds: no table is lent it from here.
     pub fn keys(&self) -> &P::Keys {
         &self.keys
@@ -340,7 +348,6 @@ impl<P: Storage> PeerTables<P> {
             remote_subscribers: TableViewMut::new(&mut self.remote_subscribers, &self.keys),
             remote_queryables: TableViewMut::new(&mut self.remote_queryables, &self.keys),
             tokens: TableViewMut::new(&mut self.tokens, &self.keys),
-            replies: &mut self.replies,
             finals: &mut self.finals,
             queries: &mut self.queries,
             #[cfg(feature = "liveliness-token")]
@@ -388,9 +395,9 @@ impl PeerTables<Static> {
     /// `const`, so a session slot that holds them can be a `static`.
     pub const fn new_static() -> Self {
         Self::static_with(
-            ReplyStage::new_static(),
             FinalHolds::new_static(),
             QueryPeer::new(),
+            ReplyBounds::BUILD,
         )
     }
 
@@ -399,29 +406,32 @@ impl PeerTables<Static> {
     /// `.bss` and not `.data`, and is the value a slot table taken zeroed from a heap holds.
     pub const fn unstated_static() -> Self {
         Self::static_with(
-            ReplyStage::unstated_static(),
             FinalHolds::unstated_static(),
             QueryPeer::unstated(),
+            ReplyBounds::UNSTATED,
         )
     }
 
-    /// Empty tables of the static policy, whose stages and query side are `replies`, `finals`
-    /// and `queries`.
+    /// Empty tables of the static policy, whose rows of the queries answered and query side are
+    /// `finals` and `queries`, a reply to the peer's queries held to `reply_bounds`.
     const fn static_with(
-        replies: ReplyStage<Static>,
         finals: FinalHolds<Static>,
         queries: QueryPeer,
+        reply_bounds: ReplyBounds,
     ) -> Self {
         Self {
             subscribers: SubscriberPeer::new_static(),
             remote_subscribers: RemoteSubscriberPeer::new_static(),
             remote_queryables: RemoteQueryablePeer::new_static(),
             tokens: PeerTokens::new_static(),
-            replies,
             finals,
             queries,
+            reply_bounds,
+            reply_refusals: ReplyRefusals {
+                payload_too_large: 0,
+            },
             #[cfg(feature = "liveliness-token")]
-            token_answers: TokenAnswers::new_static(),
+            token_answers: TokenAnswers::new(),
             keys: crate::bounded::InlineKeys,
         }
     }
@@ -433,103 +443,39 @@ impl PeerTables<Static> {
 /// the session's pools ([`lend_peer_pools`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PeerRows {
-    /// The answers staged back to the peer's interests (`MAX_PENDING_DECLARES`): the subscriber
-    /// plane's staging and, with `liveliness-token`, the liveliness plane's, each this many.
-    pub pending_declares: usize,
-    /// The replies staged for the peer's queries (`MAX_PENDING_REPLIES`).
-    pub replies: usize,
-    /// The bytes the staged replies' keys and payloads lie in (`ReplyStage::area_bytes` of the
-    /// replies, their payload bound and their key bound).
-    pub reply_bytes: usize,
     /// The `Final`s owed to the peer's queries (`MAX_PENDING_FINALS`).
     pub finals: usize,
 }
 
 // SAFETY: every table of a policy whose peer's tables are empty at zero bytes (`ZeroTables`) is
-// `ZeroEmpty` (the peer's side, its remote declarations, its tokens; the reply and final stages,
-// of a `ZeroSeqs` policy, or no byte where the policy keeps none; the query side) and holds no value at all zero bytes; the liveliness
-// staging is `ZeroEmpty` as the final stage is.
+// `ZeroEmpty` (the peer's side, its remote declarations, its tokens; the rows of the queries
+// answered, of a `ZeroSeqs` policy, or no byte where the policy keeps none; the query side; the answers to
+// its liveliness interests) and holds no value at all zero bytes.
 unsafe impl<P: crate::bounded::ZeroTables> ZeroEmpty for PeerTables<P> {}
 
-/// The lines a description holds for one [`PeerTables`] in its own lines ([`PeerTables::places`]),
-/// at most: the side's staging and the liveliness staging; and the tables' one key arena handle.
-pub const PEER_TABLE_LINES: usize = 3;
+/// The lines a description holds for one [`PeerTables`] in its own lines ([`PeerTables::places`]):
+/// the tables' one key arena handle.
+pub const PEER_TABLE_LINES: usize = 1;
 
 /// The lines a plan lends one [`PeerTables`] of the lent policy, at most: its own lines and the
-/// reply and final stages' three ([`PeerTables::replies_places`], [`PeerTables::finals_place`]).
-pub const LENT_PEER_TABLE_LINES: usize = PEER_TABLE_LINES + 3;
-
-/// The rows of a [`PeerTables`] of the region policy every region lays out beside the tables: the
-/// stagings of the answers to the peer's interests, at the build's bound, which the set lends them
-/// ([`PeerTables::lend_rows`]). What the peer writes by
-/// its own choice is inline in the tables, at its bounds. The tables keep no reply or final stage
-/// ([`Storage::PeerStages`]).
-pub struct PeerTableRows {
-    subscribers: SubscriberPeerRows,
-    #[cfg(feature = "liveliness-token")]
-    token_answers: [MaybeUninit<DeclResponseItem>; caps::MAX_PENDING_DECLARES],
-}
-
-// SAFETY: each field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until placed.
-unsafe impl ZeroEmpty for PeerTableRows {}
+/// line of the rows of the queries answered ([`PeerTables::finals_place`]).
+pub const LENT_PEER_TABLE_LINES: usize = PEER_TABLE_LINES + 1;
 
 impl PeerRows {
     /// The counts the lines of the tables' description are lent ([`PeerTables::lend_rows`]).
     pub const fn counts(&self) -> crate::bounded::RowCounts {
-        crate::bounded::RowCounts::NONE
-            .with(
-                crate::bounded::RowCount::PendingDeclares,
-                self.pending_declares,
-            )
-            .with(crate::bounded::RowCount::Replies, self.replies)
-            .with(crate::bounded::RowCount::ReplyBytes, self.reply_bytes)
-            .with(crate::bounded::RowCount::Finals, self.finals)
+        crate::bounded::RowCounts::NONE.with(crate::bounded::RowCount::Finals, self.finals)
     }
 }
 
 impl<P: crate::bounded::LaidOut> PeerTables<P> {
-    /// The description of tables at `at` and their rows, a [`PeerTableRows`], at `rows`: a line
-    /// for each staging of an interest's answers the build keeps, each lent the answers staged for
-    /// a face's peer by a plan (`RowCount::PendingDeclares`), the lent policy's, and the tables'
-    /// handles to the key arena: what a plan walks to lend a peer its tables
-    /// ([`FaceRow::lend_set_at`](crate::face_row::FaceRow::lend_set_at)). On the region policy the
-    /// handles alone, which no open walks: the set lends the stagings their rows and the tables
-    /// the key arena itself ([`PeerTables::lend_rows`], [`PeerTables::keep_keys_in`]). The bounds
-    /// are stated after ([`Self::limit_to`]), zero bounds refusing everything until then.
-    pub const fn places(at: usize, rows: usize) -> RegionLines<PEER_TABLE_LINES> {
-        let lines = RegionLines::EMPTY.with(
-            &SubscriberPeer::<P>::places(
-                at.wrapping_add(core::mem::offset_of!(Self, subscribers)),
-                rows.wrapping_add(core::mem::offset_of!(PeerTableRows, subscribers)),
-            ),
-            0,
-        );
-        let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)));
-        // A staging that keeps the place of its rows (the region policy's) has no line.
-        #[cfg(feature = "liveliness-token")]
-        let lines = if P::ROWS_LENT_BY_SET {
-            lines
-        } else {
-            lines.seq(
-                TokenAnswers::<P>::place(
-                    at.wrapping_add(core::mem::offset_of!(Self, token_answers)),
-                    rows.wrapping_add(core::mem::offset_of!(PeerTableRows, token_answers)),
-                )
-                .counted(crate::bounded::RowCount::PendingDeclares),
-            )
-        };
-        lines
-    }
-
-    /// The lines that place the reply stage's rows and bytes, the tables at `at` and its rows at
-    /// `rows`: for every plan. A policy whose peer's tables keep no stage ([`Storage::PeerStages`],
-    /// the region's) has none, and stops the build that asks for them.
-    pub const fn replies_places(at: usize, rows: usize) -> [crate::bounded::SeqPlace; 2] {
-        assert!(
-            <P::PeerStages as Presence>::KEPT,
-            "a policy whose peer's tables keep no stage has no line of one"
-        );
-        ReplyStage::<P>::places(at.wrapping_add(core::mem::offset_of!(Self, replies)), rows)
+    /// The description of tables at `at`: the tables' handle to the key arena, what a plan walks
+    /// to lend a peer its tables ([`FaceRow::lend_set_at`](crate::face_row::FaceRow::lend_set_at)).
+    /// On the region policy no open walks it: the set hands the tables the key arena itself
+    /// ([`PeerTables::keep_keys_in`]). The bounds are stated after ([`Self::limit_to`]), zero
+    /// bounds refusing everything until then.
+    pub const fn places(at: usize) -> RegionLines<PEER_TABLE_LINES> {
+        RegionLines::EMPTY.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)))
     }
 
     /// The line that places the rows of the queries answered, the tables at `at` and its rows at
@@ -544,36 +490,12 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
     }
 }
 
-impl PeerTables<Region> {
-    /// Lend the tables' stagings their rows at `rows`, the tables' [`PeerTableRows`], for good:
-    /// what the set does once the tables are where they stay.
-    ///
-    /// # Safety
-    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
-    /// the tables or to anything that holds them; the rows are aligned, hold no value the stagings
-    /// count, are reached by nothing but these tables, and neither move nor are given back while
-    /// the tables live.
-    pub unsafe fn lend_rows(&mut self, rows: NonNull<PeerTableRows>) {
-        let at = rows.as_ptr();
-        // SAFETY: the caller's contract; each staging's rows are a field of the tables' rows, so
-        // a pointer to one is not null and keeps the block's provenance.
-        unsafe {
-            self.subscribers
-                .lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).subscribers)));
-            #[cfg(feature = "liveliness-token")]
-            self.token_answers
-                .lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).token_answers)));
-        }
-    }
-}
-
 impl PeerTables<Lent> {
     /// The description of tables of the lent policy, the region's of the same tables and stages:
     /// the lines [`Self::lend_rows`] lends and [`Self::arena_bytes`] counts, from the tables'
     /// start.
     const LINES: RegionLines<LENT_PEER_TABLE_LINES> = RegionLines::EMPTY
-        .with(&Self::places(0, 0), 0)
-        .seqs(&Self::replies_places(0, 0))
+        .with(&Self::places(0), 0)
         .seq(Self::finals_place(0, 0));
 
     /// Empty tables, for a peer that has said nothing yet, the rows of each table `rows` states
@@ -595,9 +517,8 @@ impl PeerTables<Lent> {
     /// Lend tables of no rows ([`PeerTables::init_in`]) the rows `rows` states from `arena`,
     /// where they lie, hand them `keys` to keep their rows' keys in, whose directory names the
     /// pools what the peer writes lies in, and hold them to `limits`: what [`Self::lent`] makes,
-    /// without the tables being a value of their own. The stagings are lent by the tables' description, in its order
-    /// (the side's, the liveliness plane's, the reply and the final stages'), then the row the side
-    /// composes keys in, which a region keeps inline; the arena is laid out as its plan
+    /// without the tables being a value of their own. The rows of the queries answered are lent by
+    /// the tables' description, then the row the side composes keys in, which a region keeps inline; the arena is laid out as its plan
     /// ([`Self::arena_bytes`]) counts it. Refused as `lent` is; the tables stay whole, those lent
     /// before the refusal holding their rows, which go back with the arena.
     pub fn lend_rows(
@@ -609,7 +530,7 @@ impl PeerTables<Lent> {
     ) -> Result<(), LendRefused> {
         self.keep_keys_in(LentKeys::from(keys));
         let mut lend = crate::bounded::TableLender::new(arena);
-        // SAFETY: the description is this type's: each line names a staging of these tables, which
+        // SAFETY: the description is this type's: each line names a stage of these tables, which
         // holds no value (tables of no rows, `init_in`), and states the bytes of its rows
         // (`SeqPlace::of`); the tables are reached by nothing else during the call.
         unsafe {
@@ -661,8 +582,8 @@ impl PeerTables<crate::bounded::OnUse> {
 
     /// Count tables of no rows ([`PeerTables::init_in`]) the rows `rows` states where they lie,
     /// hand them `keys` to count their rows' keys against and hold them to `limits`: what
-    /// [`Self::counted`] makes, without the tables being a value of their own. A staging that held
-    /// answers is emptied.
+    /// [`Self::counted`] makes, without the tables being a value of their own. Rows of queries
+    /// answered that the tables held are let go.
     pub fn count_rows(
         &mut self,
         keys: crate::on_use::BudgetKeys,
@@ -670,11 +591,7 @@ impl PeerTables<crate::bounded::OnUse> {
         limits: &crate::limits::SessionLimits,
     ) {
         self.keep_keys_in(keys);
-        self.subscribers.count_rows(rows.pending_declares);
-        self.replies = ReplyStage::counted(rows.replies, rows.reply_bytes);
         self.finals = FinalHolds::over(crate::bounded::BoundedVec::counted(rows.finals));
-        #[cfg(feature = "liveliness-token")]
-        self.token_answers.count_rows(rows.pending_declares);
         self.limit_to(limits);
     }
 }
@@ -1022,9 +939,7 @@ impl<P: Storage> PeerTables<P> {
     /// [`Self::forget_peer`] keeps the quotas; a session opened in the slot next states its own
     /// here.
     pub fn limit_to(&mut self, limits: &crate::limits::SessionLimits) {
-        if let Some(replies) = <P::PeerStages as Presence>::get_mut(&mut self.replies) {
-            replies.limit_to(crate::reply_stage::ReplyBounds::of(limits));
-        }
+        self.reply_bounds = ReplyBounds::of(limits);
         if let Some(finals) = <P::PeerStages as Presence>::get_mut(&mut self.finals) {
             finals.limit_to(limits.max_pending_finals_held());
         }
@@ -1037,16 +952,10 @@ impl<P: Storage> PeerTables<P> {
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         self.subscribers
             .limit_interests_to(limits.max_inbound_sub_interests_held());
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        self.subscribers
-            .limit_interest_replies_to(limits.max_pending_declares_held());
         let remote_decls = limits.max_remote_decls_held();
         self.remote_subscribers.limit_to(remote_decls);
         self.remote_queryables.limit_to(remote_decls);
         self.tokens.limit_to(remote_decls);
-        #[cfg(feature = "liveliness-token")]
-        self.token_answers
-            .limit_to(limits.max_pending_declares_held());
         let keys = limits.max_keyexpr_bytes_held();
         self.subscribers.limit_keys_to(keys);
         self.remote_subscribers.limit_keys_to(keys);
@@ -1089,14 +998,9 @@ impl<P: Storage> PeerTables<P> {
         self.remote_subscribers.forget(&self.keys);
         self.remote_queryables.forget(&self.keys);
         self.tokens.forget(&self.keys);
-        if let Some(replies) = <P::PeerStages as Presence>::get_mut(&mut self.replies) {
-            replies.clear();
-        }
         if let Some(finals) = <P::PeerStages as Presence>::get_mut(&mut self.finals) {
             finals.clear();
         }
-        #[cfg(feature = "liveliness-token")]
-        self.token_answers.clear();
     }
 }
 
@@ -1308,8 +1212,6 @@ mod lent_tests {
     use crate::bounded::{Region, ARENA_ALIGN};
     use crate::caps;
     use crate::limits::SessionLimits;
-    use crate::query_sink::ReplyError;
-    use crate::reply_stage::{PartsBody, PartsKind, ReplyParts, ReplyStaging, TimestampParts};
     use crate::sample::QosLevel;
     use core::ptr::NonNull;
 
@@ -1327,14 +1229,9 @@ mod lent_tests {
         unsafe { Arena::over(NonNull::from(region).cast::<u8>(), bytes) }
     }
 
-    /// `each` rows of every table, and room for `each` replies of 8 bytes on keys of 8.
+    /// `each` rows of every table: the queries answered, each owing its `Final`.
     pub(super) fn rows(each: usize) -> PeerRows {
-        PeerRows {
-            pending_declares: each,
-            replies: each,
-            reply_bytes: ReplyStage::<Lent>::area_bytes(each, 8, 8).expect("a small area"),
-            finals: each,
-        }
+        PeerRows { finals: each }
     }
 
     /// A key arena of `bytes` bytes of blocks, lent from an arena of its own, so the arena the
@@ -1369,42 +1266,18 @@ mod lent_tests {
             .expect("the arena has the rows")
     }
 
-    /// A one-byte Put on `"k"` for request `rid`, stamped by `responder` and `timestamp`.
-    pub(super) fn reply<'a>(
-        rid: crate::wire_id::RequestId,
-        responder: Option<(&'a [u8], u32)>,
-        timestamp: Option<TimestampParts<'a>>,
-    ) -> ReplyParts<'a> {
-        ReplyParts {
-            rid,
-            keyexpr: "k",
-            responder,
-            qos: QosLevel::DEFAULT,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(b"v"),
-                encoding: None,
-                timestamp,
-                attachment: None,
-                source_info: None,
-            },
-        }
-    }
-
-    /// A peer's tables of the region policy, their stagings' rows and their key arena, as a region of
-    /// the build's shape lays them out.
+    /// A peer's tables of the region policy and their key arena, as a region of the build's shape
+    /// lays them out.
     struct OnePeer {
         tables: PeerTables<Region>,
-        rows: PeerTableRows,
         keys: crate::key_arena::KeyArena<4096>,
     }
 
     // SAFETY: every field is `ZeroEmpty`.
     unsafe impl ZeroEmpty for OnePeer {}
 
-    /// A zeroed `OnePeer` whose tables are lent their stagings' rows and the key arena as a
-    /// region's set lends them, given back by [`free_one_peer`].
+    /// A zeroed `OnePeer` whose tables are handed the key arena as a region's set hands it, given
+    /// back by [`free_one_peer`].
     fn one_peer() -> (*mut OnePeer, std::alloc::Layout) {
         let layout = std::alloc::Layout::new::<OnePeer>();
         // SAFETY: the layout is of a type of some bytes.
@@ -1420,14 +1293,9 @@ mod lent_tests {
                 SessionLimits::BUILD.max_keyexpr_bytes_held(),
             )
         };
-        // SAFETY: the tables field alone, projected from the block; the rows beside them are lent
-        // through the block's pointer, made of no reference, apart from the tables and of zero
-        // bytes, and stay until the tables are dropped.
+        // SAFETY: the tables field alone, projected from the block.
         unsafe {
             let tables = &mut *core::ptr::addr_of_mut!((*block).tables);
-            tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*block).rows
-            )));
             tables.keep_keys_in(LentKeys::from(space));
         }
         (block, layout)
@@ -1443,23 +1311,15 @@ mod lent_tests {
         }
     }
 
-    /// A peer's tables of the region policy of all zero bytes, lent their stagings' rows and the
-    /// key arena by their set, keep no stage of replies or of Finals, in no byte: the region's
-    /// session answers its peer's queries into a stage of its own and owes their Finals in the
-    /// queryables' plane. Bound to the build's limits, a staging holds its build's bound of rows,
-    /// in the rows beside the tables, and refuses the next. Turned red by a stage that comes back
-    /// into the region's tables, by a staging not lent its rows by `PeerTables::lend_rows`, or by
-    /// a zero field that is not an empty one.
+    /// A peer's tables of the region policy of all zero bytes, handed the key arena by their set,
+    /// keep no rows of Finals, in no byte: the region's session owes its peer's queries' Finals in
+    /// the queryables' plane. Turned red by rows that come back into the region's tables, or by a
+    /// zero field that is not an empty one.
     #[test]
-    fn region_peer_tables_of_zero_bytes_keep_no_stage_and_hold_their_build_bounds() {
+    fn region_peer_tables_of_zero_bytes_keep_no_stage() {
         let (peer, layout) = one_peer();
         // SAFETY: the tables field alone, projected from the block.
         let tables = unsafe { &mut *core::ptr::addr_of_mut!((*peer).tables) };
-        assert_eq!(
-            core::mem::size_of_val(&tables.replies),
-            0,
-            "no stage of replies"
-        );
         assert_eq!(
             core::mem::size_of_val(&tables.finals),
             0,
@@ -1467,57 +1327,6 @@ mod lent_tests {
         );
         assert_eq!(tables.queries.requester(), None);
         tables.limit_to(&SessionLimits::BUILD);
-        #[cfg(feature = "liveliness-token")]
-        {
-            // Each chain of an Interest no token matches is its `Final` alone.
-            let none = crate::declare::local_token::LocalTokenRegistry::new();
-            let mut chains = 0;
-            while tables.token_answers.stage(&none, None, chains + 1).is_ok() {
-                chains += 1;
-            }
-            assert_eq!(chains as usize, caps::MAX_PENDING_DECLARES);
-            assert_eq!(tables.token_answers.refusals(), 1);
-            assert_eq!(
-                tables.token_answers.as_ptr() as usize,
-                // SAFETY: a field of the block, read as a place only.
-                unsafe { core::ptr::addr_of!((*peer).rows.token_answers) } as usize,
-                "the staging's rows are the ones beside the tables"
-            );
-        }
-        free_one_peer(peer, layout);
-    }
-
-    /// A staged answer of a peer's tables of the region policy, read where it lies through the
-    /// block's pointer, still reads the chain staged first after the tables, referenced as
-    /// `&mut`, staged the next chain behind it and drained the first: the staging's rows lie apart
-    /// from the tables, their set's place reaches them from the block, and a row does not move
-    /// while the tables change. Turned red, under Miri, by a staging that reaches its rows through
-    /// a reference to itself or to the tables, whose writes end the block's pointer to the row.
-    #[cfg(feature = "liveliness-token")]
-    #[test]
-    fn a_region_peers_staged_answer_read_in_place_stands_while_its_tables_change() {
-        use crate::declare::local_token::{DeclResponseItem, LocalTokenRegistry};
-        let (peer, layout) = one_peer();
-        // SAFETY: the tables field alone, projected from the block.
-        let tables = unsafe { &mut *core::ptr::addr_of_mut!((*peer).tables) };
-        tables.limit_to(&SessionLimits::BUILD);
-        let none = LocalTokenRegistry::new();
-        assert!(tables.token_answers.stage(&none, None, 1).is_ok());
-        // The first row's place, of the block's provenance: no reference to the tables or to
-        // their rows is made of it.
-        // SAFETY: a field of the block, read as a place only.
-        let row =
-            unsafe { core::ptr::addr_of!((*peer).rows.token_answers) }.cast::<DeclResponseItem>();
-        if caps::MAX_PENDING_DECLARES > 1 {
-            assert!(tables.token_answers.stage(&none, None, 2).is_ok());
-        }
-        // SAFETY: the row holds the first chain's `Final`, which nothing changes during the read.
-        let first = unsafe { matches!(*row, DeclResponseItem::Final { interest_id: 1 }) };
-        assert!(first, "the first chain's Final where it was staged");
-        assert!(matches!(
-            tables.token_answers.next_answer(),
-            Some(DeclResponseItem::Final { interest_id: 1 })
-        ));
         free_one_peer(peer, layout);
     }
 
@@ -1536,11 +1345,10 @@ mod lent_tests {
         drop(tables);
     }
 
-    /// A peer's lent tables lie where their description counts them: each staging and stage at
-    /// the offset the plan's count of the lines before it says, none meeting, each holding its
-    /// count, the reply stage's bytes a line of rows of one byte; the lines summed and the side's
-    /// row to compose keys in are what `arena_bytes` counts. Turned red by a line of another count
-    /// (the reply bytes lent the replies' rows), or by a stage left out of the description.
+    /// A peer's lent tables lie where their description counts them: the rows of the queries
+    /// answered at the offset the plan says, holding its count; the lines summed and the side's row
+    /// to compose keys in are what `arena_bytes` counts. Turned red by a line of another count, or
+    /// by the rows left out of the description.
     #[test]
     fn lent_peer_tables_lie_where_their_description_counts_them() {
         use crate::bounded::RowCount;
@@ -1551,19 +1359,11 @@ mod lent_tests {
         let tables = PeerTables::<Lent>::lent(&mut memory, keys, rows, &SessionLimits::defaults())
             .expect("the arena has the rows");
         let lines = PeerTables::<Lent>::LINES;
-        assert_eq!(
-            lines.seq_lines().len(),
-            usize::from(cfg!(all(
-                feature = "declare-subscriber",
-                feature = "interest-answer"
-            ))) + usize::from(cfg!(feature = "liveliness-token"))
-                + 3,
-            "each staging the build keeps, the reply stage's two columns and the Finals"
-        );
+        assert_eq!(lines.seq_lines().len(), 1, "the Finals' one line");
         assert!(lines
             .seq_lines()
             .iter()
-            .any(|line| line.count == RowCount::ReplyBytes && line.stride == 1));
+            .all(|line| line.count == RowCount::Finals));
         // SAFETY: the lines are the lent tables' own description, read and not written.
         let laid = unsafe {
             crate::bounded::assert_lent_as_described(
@@ -1608,20 +1408,9 @@ mod lent_tests {
             "the same tables lent in the same order take the same bytes"
         );
         for tables in [&mut by_value, &mut *in_place] {
-            assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
-            assert_eq!(
-                tables.replies.stage_parts(reply(2, None, None)),
-                Err(ReplyError::StagingFull)
-            );
             assert!(tables.finals.arrive(PEER_LINK, 1, 0));
             tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
             assert!(!tables.finals.has_room(), "one row of Finals");
-            #[cfg(feature = "liveliness-token")]
-            {
-                let none = crate::declare::local_token::LocalTokenRegistry::new();
-                assert!(tables.token_answers.stage(&none, None, 1).is_ok());
-                assert!(tables.token_answers.stage(&none, None, 2).is_err());
-            }
         }
         // SAFETY: `init_in` wrote the whole tables into `place`, and they are dropped once.
         unsafe { place.assume_init_drop() };
@@ -1652,7 +1441,6 @@ mod lent_tests {
         let mut place = MaybeUninit::<PeerTables<Lent>>::zeroed();
         // SAFETY: `PeerTables<Lent>` is `ZeroEmpty`: the zeroed place is whole tables of no rows.
         let zeroed = unsafe { place.assume_init_mut() };
-        assert!(zeroed.replies.is_empty());
         assert_eq!(zeroed.finals.len(), 0);
         #[cfg(feature = "storage-profile")]
         assert_eq!(zeroed.remote_subscribers.declared_count(&zeroed.keys), 0);
@@ -1665,11 +1453,6 @@ mod lent_tests {
             "the same tables lent in the same order take the same bytes"
         );
         for tables in [&mut *written, &mut *zeroed] {
-            assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
-            assert_eq!(
-                tables.replies.stage_parts(reply(2, None, None)),
-                Err(ReplyError::StagingFull)
-            );
             assert!(tables.finals.arrive(PEER_LINK, 1, 0));
             tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
             assert!(!tables.finals.has_room(), "one row of Finals");
@@ -1764,26 +1547,11 @@ mod lent_tests {
         ));
     }
 
-    /// One reply and one `Final` lent: the second of each is refused and counted, and a drain
-    /// leaves the rows it found, so the next of each is taken.
+    /// One `Final` lent: the next query is refused while it is owed, and letting go of it leaves
+    /// the row the arena lent, so the next is taken.
     #[test]
     fn a_lent_peer_refuses_past_its_rows_and_keeps_them_across_a_drain() {
         let mut tables = lent(rows(1));
-        assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
-        assert_eq!(
-            tables.replies.stage_parts(reply(2, None, None)),
-            Err(ReplyError::StagingFull)
-        );
-        assert_eq!(tables.replies.refusals().staging_full, 1);
-        let mut drained = 0;
-        tables.replies.drain_parts(|_| drained += 1);
-        assert_eq!(drained, 1);
-        assert_eq!(
-            tables.replies.stage_parts(reply(3, None, None)),
-            Ok(()),
-            "the drain kept the row the arena lent"
-        );
-
         assert!(tables.finals.has_room());
         assert!(tables.finals.arrive(PEER_LINK, 1, 0));
         tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
@@ -1800,90 +1568,9 @@ mod lent_tests {
         assert_eq!(tables.finals.len(), 1);
     }
 
-    /// The identities a staged reply carries are inline in its row, not tables of their own: a
-    /// lent stage holds the responder's zid and, in a build that keeps a reply's timestamp, the
-    /// timestamp's.
-    #[test]
-    fn a_lent_stage_holds_a_replys_identities() {
-        let mut tables = lent(rows(1));
-        let stamp = TimestampParts {
-            time: 42,
-            zid: &[4, 5],
-        };
-        assert_eq!(
-            tables
-                .replies
-                .stage_parts(reply(1, Some((&[1, 2, 3], 7)), Some(stamp))),
-            Ok(())
-        );
-        let parts = tables.replies.parts(0).expect("one reply staged");
-        assert_eq!(parts.responder, Some((&[1u8, 2, 3][..], 7)));
-        let PartsKind::Reply {
-            body: PartsBody::Put(_),
-            timestamp,
-            ..
-        } = parts.kind
-        else {
-            panic!("a Put was staged");
-        };
-        assert_eq!(
-            timestamp.map(|ts| (ts.time, ts.zid)),
-            cfg!(feature = "pubsub-timestamp").then_some((42, &[4u8, 5][..]))
-        );
-    }
-
-    /// The answers staged to a peer's interest are taken out for the drain and the staging keeps
-    /// its rows: the next interest's answer is staged in them.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "declare-subscriber",
-        feature = "interest-answer"
-    ))]
-    #[test]
-    fn a_lent_peer_side_stages_again_after_a_take() {
-        use crate::pubsub::{SubInterestReply, SubscriberTable};
-        use crate::sink::BoxedSink;
-
-        let mut tables = lent(rows(2));
-        let mut table = SubscriberTable::<BoxedSink>::default();
-        for interest in [7u64, 8] {
-            table.respond_to_subscriber_interest_borrowed(
-                crate::table_view::TableViewMut::new(&mut tables.subscribers, &tables.keys),
-                interest,
-                Some("demo/**"),
-                false,
-                true,
-                false,
-            );
-            let staged = tables.subscribers.take_staged_sub_interest_replies();
-            assert!(
-                staged.iter().any(|item| matches!(
-                    item,
-                    SubInterestReply::Final { interest_id } if *interest_id == interest
-                )),
-                "interest {interest}: its chain was staged in the side's rows"
-            );
-        }
-    }
-
-    /// The liveliness plane's staging is lent too: an answer is held in its row.
-    #[cfg(feature = "liveliness-token")]
-    #[test]
-    fn a_lent_peer_holds_a_liveliness_answer() {
-        let mut tables = lent(rows(1));
-        let none = crate::declare::local_token::LocalTokenRegistry::new();
-        assert!(tables.token_answers.stage(&none, None, 1).is_ok());
-        assert!(tables.token_answers.stage(&none, None, 2).is_err());
-        assert_eq!(
-            tables.token_answers.refusals(),
-            1,
-            "the chain the lent row could not take is counted"
-        );
-    }
-
     /// An interest the peer asks keeps its key in the key arena the tables were handed, though
-    /// the interest side's rows are lent after the arena is handed (`PeerTables::lend_rows`): the
-    /// row is held with its key, and the answer is more than a `Final` alone.
+    /// the tables' rows are lent after the arena is handed (`PeerTables::lend_rows`): the row is
+    /// held with its key.
     #[cfg(all(
         feature = "alloc",
         feature = "declare-subscriber",
@@ -1907,11 +1594,14 @@ mod lent_tests {
         let mut table = SubscriberTable::<BoxedSink>::default();
         table.respond_to_subscriber_interest_borrowed(
             crate::table_view::TableViewMut::new(&mut tables.subscribers, &tables.keys),
-            7,
-            Some("demo/**"),
-            false,
-            true,
-            false,
+            crate::pubsub::SubInterestAsk {
+                interest_id: 7,
+                pattern: Some("demo/**"),
+                aggregate: false,
+                current: true,
+                future: true,
+            },
+            &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
             keys.counts().used,
@@ -2294,11 +1984,14 @@ mod lent_tests {
         let face = &mut faces[0];
         interests.respond_to_subscriber_interest_borrowed(
             crate::table_view::TableViewMut::new(&mut face.subscribers, &face.keys),
-            7,
-            Some("demo/a/**"),
-            false,
-            true,
-            true,
+            crate::pubsub::SubInterestAsk {
+                interest_id: 7,
+                pattern: Some("demo/a/**"),
+                aggregate: false,
+                current: true,
+                future: true,
+            },
+            &crate::declare_reply_sink::Unanswered,
         );
         declare_alias(&mut faces[1], 1, "demo/b/alias");
         declare_subscriber(&mut table, &mut faces[1], 1, "demo/b/1");
@@ -2376,7 +2069,7 @@ mod lent_tests {
     /// Turned red by a table that keeps a handle of its own (a second key line).
     #[test]
     fn a_set_names_one_key_handle_its_tables_share() {
-        let lines = PeerTables::<Lent>::places(0, 0);
+        let lines = PeerTables::<Lent>::places(0);
         assert_eq!(
             lines.key_lines(),
             &[core::mem::offset_of!(PeerTables<Lent>, keys)][..],
@@ -2456,13 +2149,11 @@ mod on_use_tests {
     //! The tables of a peer of the on-use policy: made with their counts and no memory, each takes
     //! its rows at its first value and refuses past its count, and the keys of what the peer
     //! declares are counted against the session's key budget.
-    use super::lent_tests::{reply, rows};
+    use super::lent_tests::rows;
     use super::*;
     use crate::bounded::OnUse;
     use crate::limits::SessionLimits;
     use crate::on_use::KeyBudget;
-    use crate::query_sink::ReplyError;
-    use crate::reply_stage::ReplyStaging;
     use crate::sample::QosLevel;
 
     /// A key budget of `bytes` the test leaks, so it outlives every table and key counted against
@@ -2482,27 +2173,12 @@ mod on_use_tests {
         PeerTables::<OnUse>::counted(keys, rows, &SessionLimits::defaults())
     }
 
-    /// One reply and one `Final` counted: the second of each is refused, a drain keeps the rows the
-    /// first took, and the liveliness staging takes nothing before its first answer and refuses
-    /// past its count. Turned red by tables made with the build's bounds rather than the counts
+    /// One `Final` counted: the next query is refused while it is owed, and letting go of it keeps
+    /// the row it took. Turned red by tables made with the build's bounds rather than the counts
     /// `PeerTables::counted` is handed.
     #[test]
     fn on_use_peer_tables_refuse_past_their_counts_and_keep_their_rows_across_a_drain() {
         let mut tables = counted(rows(1), budget(256));
-        assert_eq!(tables.replies.stage_parts(reply(1, None, None)), Ok(()));
-        assert_eq!(
-            tables.replies.stage_parts(reply(2, None, None)),
-            Err(ReplyError::StagingFull)
-        );
-        let mut drained = 0;
-        tables.replies.drain_parts(|_| drained += 1);
-        assert_eq!(drained, 1);
-        assert_eq!(
-            tables.replies.stage_parts(reply(3, None, None)),
-            Ok(()),
-            "the drain kept the row the first reply took"
-        );
-
         assert!(tables.finals.has_room());
         assert!(tables.finals.arrive(PEER_LINK, 1, 0));
         tables.finals.owe(PEER_LINK, 1, QosLevel::DEFAULT);
@@ -2511,18 +2187,6 @@ mod on_use_tests {
         tables.finals.end_owed(PEER_LINK, |_, _| owed += 1);
         assert_eq!(owed, 1);
         assert!(tables.finals.has_room());
-
-        #[cfg(feature = "liveliness-token")]
-        {
-            let none = crate::declare::local_token::LocalTokenRegistry::new();
-            assert!(
-                !tables.token_answers.holds_rows(),
-                "nothing is taken before the first answer"
-            );
-            assert!(tables.token_answers.stage(&none, None, 1).is_ok());
-            assert!(tables.token_answers.holds_rows());
-            assert!(tables.token_answers.stage(&none, None, 2).is_err());
-        }
     }
 
     /// What a peer declares keeps its key counted against the session's budget, as the key arena

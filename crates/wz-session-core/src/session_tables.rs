@@ -2898,13 +2898,6 @@ impl<F: RowCallbacks, P: Storage> crate::declare::local_token::HeldTokens for Se
             }
         }
     }
-
-    fn keyexpr_for(&self, token_id: u64) -> Option<&str> {
-        self.tokens()
-            .iter()
-            .find(|(_, row)| u64::from(row.id) == token_id)
-            .map(|(_, row)| text(&row.key.key))
-    }
 }
 
 /// The text of a key a row keeps.

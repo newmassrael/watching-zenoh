@@ -206,13 +206,13 @@ the declarations owed it (`id_map.rs`, `declaration_sync.rs`, `peer_table.rs`,
 `declare/subscriber.rs`, `declare/queryable.rs`).
 
 - Bound: `MAX_REMOTE_DECLS`, `MAX_PEER_KEYEXPR_ALIASES`, `MAX_INBOUND_SUB_INTERESTS`,
-  `MAX_PENDING_DECLARES`, `LINK_NOTED_REQUESTS`, each per face; and what the faces together hold
+  `LINK_NOTED_REQUESTS`, each per face; and what the faces together hold
   of the first three, `SESSION_MAX_REMOTE_DECLS`, `SESSION_MAX_PEER_KEYEXPR_ALIASES`,
   `SESSION_MAX_INBOUND_SUB_INTERESTS` (section 9.6).
 - Form: the fixed profile's split already holds them per session (`PeerTables`,
-  `docs/no-heap-multi-session.md` section 2). Here what is owed to a peer (the answers staged to
-  its interests and the `Final`s owed to its queries) is `Lent` tables in the face's part of the
-  arena; its reply stage is lent no row, as this engine's queryable answers into a stage of its
+  `docs/no-heap-multi-session.md` section 2). Here what is owed to a peer (the `Final`s owed to its
+  queries) is `Lent` tables in the face's part of the arena, and the answers to its interests are
+  written where they are read, in no row; its reply stage is lent no row, as this engine's queryable answers into a stage of its
   own. What a peer writes by its own choice (its aliases, its subscribers, queryables and tokens
   and the repeats of them, its interests) is laid out by how many faces the session holds
   (`crates/wz-session-core/src/row_pool.rs`). A session of many faces lends one pool of each row
@@ -487,7 +487,7 @@ face     = batch_rx + PICO_TX_QUEUE_SIZE(all priorities) x PICO_UNICAST_BATCH_BY
          + 2 x PICO_FRAG_MAX_BYTES
          + MAX_REMOTE_DECLS x row(decl) x tables
          + MAX_PEER_KEYEXPR_ALIASES x (row(alias) + MAX_KEYEXPR_BYTES)
-         + MAX_INBOUND_SUB_INTERESTS x row(interest) + MAX_PENDING_DECLARES x row(declare)
+         + MAX_INBOUND_SUB_INTERESTS x row(interest)
          + LINK_NOTED_REQUESTS x row(noted) + HANDSHAKE_COOKIE_BYTES + machine
 entities = sum over each entity table T of count(T) x (row(T) + MAX_KEYEXPR_BYTES)
          + MAX_DECLARED_KEYEXPRS x (row + MAX_KEYEXPR_BYTES)
@@ -864,7 +864,6 @@ its own either way, and the build still refuses a document that raises a value (
 | `MAX_DECLARED_KEYEXPRS` | 80 | 14 | a key for each entity the preset admits, as the default is |
 | `MAX_PENDING_QUERIES` | 16 | 2 | a get and a querier's get pending at once, in pico's cancellation test |
 | `MAX_PENDING_LIVELINESS_GETS` | 8 | 1 | one at a time |
-| `MAX_PENDING_DECLARES` | 32 | 4 | the answer to a match-all interest: each subscriber and a final |
 | `MAX_PENDING_REPLIES` | 8 | 2 | two queries replied to, in pico's queryable API test |
 | `MAX_PENDING_FINALS` | 8 | 2 | two queries held, in the same test |
 | `DELIVERY_LANE_BYTES` | 65,536 | 4,380 | the least lane the build accepts (`holds_a_read`), below |
@@ -1175,7 +1174,7 @@ its row `peer tables` and its row `pending gets`:
 
 | part | where | sized by | build's defaults | pico preset |
 |------|-------|----------|-----------------:|------------:|
-| the answers staged to the peer's interests, and the `Final`s owed | arena | `MAX_PENDING_DECLARES`, `MAX_PENDING_FINALS` | 32 and 8 rows | 4 and 2 |
+| the `Final`s owed to the peer's queries | arena | `MAX_PENDING_FINALS` | 8 rows | 2 |
 | the face's pending gets | arena | `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS` | 16 and 8 rows | 2 and 1 |
 | the heads of the peer's aliases, subscribers, queryables, tokens, the two repeats and interests | registry | none: the rows lie in the pools or the face's spans | 7 heads, 44 bytes on every target | the same |
 

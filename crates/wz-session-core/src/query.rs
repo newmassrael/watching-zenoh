@@ -1223,8 +1223,7 @@ type ShmDescriptorArg = Option<core::convert::Infallible>;
 impl QueryReply {
     /// The owned record of a reply described by borrowed parts
     /// ([`crate::reply_stage::ReplyParts`]): the one place a described reply becomes
-    /// a [`QueryReply`], for the growable stage that holds it so and for the fixed
-    /// stage's drain that rebuilds it from a row.
+    /// a [`QueryReply`], for a caller that keeps it past the call that wrote it.
     pub fn from_parts(parts: &crate::reply_stage::ReplyParts<'_>) -> Self {
         use crate::reply_stage::{PartsBody, PartsKind};
         let keyexpr_literal = String::from(parts.keyexpr);
@@ -1771,9 +1770,9 @@ impl<'a> QueryResponder<'a> {
     /// no timestamp of their own; at the QoS they override, or the query's.
     ///
     /// Fallible: a key the query does not admit is refused with [`ReplyError::KeyExprNotMatch`],
-    /// and on the fixed backing a payload longer than [`caps::MAX_REPLY_PAYLOAD_BYTES`] or a stage
-    /// with no room is refused ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`]) and
-    /// counted. Nothing is staged for a refused answer.
+    /// a payload longer than the session's bound ([`caps::MAX_REPLY_PAYLOAD_BYTES`] on the fixed
+    /// backing) with [`ReplyError::PayloadTooLarge`], counted, and a reply written where none may
+    /// leave with what its writer refuses it by. Nothing is written for a refused answer.
     pub fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
         self.stage(Asked {
             key: parts.key,
@@ -2173,80 +2172,6 @@ pub struct QueryPeer {
     /// registries'.
     #[cfg(feature = "transport-shm")]
     shm: crate::extshm::ShmReceiveState,
-    /// The peer's QUERYABLES `Interest` read on this face and not yet answered: the face's drain
-    /// answers it from the session's queryables as they stand then
-    /// (`Self::take_queryables_answer`).
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    owed_answer: OwedQueryablesAnswer,
-}
-
-/// A peer's QUERYABLES `Interest` read and not yet answered: its id, whether it asked for one
-/// aggregated declaration, and the key it named, resolved where it was read, while the peer's
-/// declarations it may name by id stand. Only the Interest is kept, not its answer, so it costs
-/// one key whatever the queryables it reaches. All zero bytes is none owed.
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-struct OwedQueryablesAnswer {
-    owed: bool,
-    aggregate: bool,
-    /// Whether the Interest named a key: one that names none asks for every key.
-    keyed: bool,
-    /// Whether the key was longer than `key` holds. No queryable's key is, so the answer is the
-    /// `Final` alone.
-    past_bound: bool,
-    interest_id: u64,
-    key: crate::wireexpr_resolve::KeyexprRow,
-}
-
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-impl OwedQueryablesAnswer {
-    const NONE: Self = Self {
-        owed: false,
-        aggregate: false,
-        keyed: false,
-        past_bound: false,
-        interest_id: 0,
-        key: crate::wireexpr_resolve::KeyexprRow::new_static(),
-    };
-}
-
-/// What a face's drain answers a peer's QUERYABLES `Interest` with
-/// (`QueryPeer::take_queryables_answer`).
-#[cfg(all(
-    feature = "alloc",
-    feature = "query-queryable",
-    feature = "declare-queryable",
-    feature = "interest-answer",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-pub(crate) struct QueryablesAnswer<'a> {
-    /// The Interest's id, which every declaration of the answer and its `Final` carry.
-    pub(crate) interest_id: u64,
-    /// The Interest's key, `None` for every key.
-    pub(crate) pattern: Option<&'a str>,
-    /// Whether the Interest asked for one declaration under its own key.
-    pub(crate) aggregate: bool,
-    /// Whether the answer is the `Final` alone: a key past the bound no queryable's reaches.
-    pub(crate) final_only: bool,
-    /// The link of the face, which a queryable's links must admit for it to be told.
-    pub(crate) to: FaceLink,
 }
 
 // SAFETY: no requester is all zero bytes; the face's link is unnamed (`FaceLink`'s zero byte); the size bounds are `Limited` (`ZeroEmpty`, a bound of
@@ -2297,14 +2222,6 @@ impl QueryPeer {
             reply_keys: crate::reply_acceptance::ReplyKeyDialect::Zenoh,
             #[cfg(feature = "transport-shm")]
             shm: crate::extshm::ShmReceiveState::new(),
-            #[cfg(all(
-                feature = "alloc",
-                feature = "query-queryable",
-                feature = "declare-queryable",
-                feature = "interest-answer",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            owed_answer: OwedQueryablesAnswer::NONE,
         }
     }
 
@@ -2365,12 +2282,14 @@ impl QueryPeer {
         self.face
     }
 
-    /// Owe the face's peer the answer to `interest`, an `Interest` lent where its frame lies,
-    /// when it is a CURRENT one for the queryables (the `Q` bit): its key resolved now through
-    /// `spaces`, the peer's and our own, and the answer sent by the next drain of the face
-    /// (`Self::take_queryables_answer`). A FUTURE-only Interest asks for no dump, and the
-    /// queryables declared later reach the peer by the declaration each makes. A key naming a
-    /// mapping the peer never declared is not answered, as every sibling plane drops one.
+    /// Answer `interest`, an `Interest` lent where its frame lies, into `answers` from
+    /// `queryables`, the session's own, when it is a CURRENT one for the queryables (the `Q` bit):
+    /// its key resolved through `spaces`, the peer's and our own, and the answer written where the
+    /// Interest is read ([`answer_queryable_interest`] says what it is). A FUTURE-only Interest
+    /// asks for no dump, and the queryables declared later reach the peer by the declaration each
+    /// makes. A key past the bound reaches no queryable, whose key holds to it, so it is answered
+    /// with its `Final` alone; a key naming a mapping the peer never declared is not answered, as
+    /// every sibling plane drops one.
     #[cfg(all(
         feature = "alloc",
         feature = "query-queryable",
@@ -2378,10 +2297,12 @@ impl QueryPeer {
         feature = "interest-answer",
         any(feature = "liveliness-token", feature = "declare-subscriber")
     ))]
-    pub(crate) fn owe_queryables_answer<PS: Storage, OS: Storage>(
-        &mut self,
+    pub(crate) fn answer_queryables_interest<L: LocalQueryables, PS: Storage, OS: Storage>(
+        &self,
         interest: &wz_codecs::interest::InterestView<'_>,
         spaces: crate::wireexpr_resolve::MappingSpaces<'_, PS, OS>,
+        queryables: &L,
+        answers: &dyn DeclareReplySink,
     ) {
         if !interest.c() {
             return;
@@ -2392,69 +2313,31 @@ impl QueryPeer {
         if !body.qu() {
             return;
         }
-        let owed = &mut self.owed_answer;
-        let (keyed, past_bound) = match body.keyexpr.as_option() {
+        let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
+        let pattern = match body.keyexpr.as_option() {
             Some(w) => {
-                let mut composed = crate::wireexpr_resolve::KeyexprRow::new_static();
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &w.body,
                     spaces,
                     &mut composed,
                 ) {
-                    Ok(Some(key)) => {
-                        owed.key.clear();
-                        (true, owed.key.push_str(key).is_err())
-                    }
+                    Ok(Some(key)) => Some(key),
                     Ok(None) => return,
-                    Err(crate::wireexpr_resolve::KeyexprPastBound) => (true, true),
+                    Err(crate::wireexpr_resolve::KeyexprPastBound) => {
+                        answers.send_declare_final_reply(interest.interest_id);
+                        return;
+                    }
                 }
             }
-            None => (false, false),
+            None => None,
         };
-        owed.owed = true;
-        owed.aggregate = body.ag();
-        owed.keyed = keyed;
-        owed.past_bound = past_bound;
-        owed.interest_id = interest.interest_id;
-    }
-
-    /// Whether a queryables `Interest` of the peer is owed its answer
-    /// (`Self::owe_queryables_answer`).
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pub(crate) const fn owes_queryables_answer(&self) -> bool {
-        self.owed_answer.owed
-    }
-
-    /// The queryables `Interest` the peer is owed an answer to, which this hands over and owes no
-    /// more: what the face's drain sends, `None` when nothing is owed.
-    #[cfg(all(
-        feature = "alloc",
-        feature = "query-queryable",
-        feature = "declare-queryable",
-        feature = "interest-answer",
-        any(feature = "liveliness-token", feature = "declare-subscriber")
-    ))]
-    pub(crate) fn take_queryables_answer(&mut self) -> Option<QueryablesAnswer<'_>> {
-        let to = self.face;
-        let owed = &mut self.owed_answer;
-        if !owed.owed {
-            return None;
-        }
-        owed.owed = false;
-        let owed: &OwedQueryablesAnswer = owed;
-        Some(QueryablesAnswer {
-            interest_id: owed.interest_id,
-            pattern: (owed.keyed && !owed.past_bound).then(|| owed.key.as_str()),
-            aggregate: owed.aggregate,
-            final_only: owed.past_bound,
-            to,
-        })
+        queryables.answer_queryable_interest(
+            interest.interest_id,
+            pattern,
+            body.ag(),
+            self.face,
+            answers,
+        );
     }
 
     /// State the `query-unanswerable-final` value of the session about to be dispatched, from
@@ -3912,7 +3795,8 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 mod tests {
     use super::*;
     use crate::query_sink::ReplyMeta;
-    use crate::reply_stage::{ReplyStage, TimestampParts};
+    use crate::reply_pass::KeptReplies;
+    use crate::reply_stage::TimestampParts;
 
     /// A routed Request's record is what the Request carries, under the key the reader names:
     /// its id and parameters, no value, no lent storage and no requester, since a routed view
@@ -4032,9 +3916,8 @@ mod tests {
         assert_eq!(zero.query_size_bounds(), built.query_size_bounds());
     }
 
-    // The responder stages through `StagesReplies`; the tests read the stage back through the
-    // staging trait's `nth` and `drain_staged`.
-    use crate::reply_stage::ReplyStaging as _;
+    // The responder writes through `StagesReplies`; the tests read what it wrote back from the
+    // keeper they lend it (`KeptReplies`).
     use hashbrown::HashMap;
     /// The Final of a request is the codec's default ResponseFinal, its header and its absent
     /// extension chain, made in the owned form with the request's id.
@@ -4256,7 +4139,7 @@ mod tests {
         own.insert(7, "ours/temp".to_string());
 
         let req = request_query_nonlocal(7, 7, None);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &req,
@@ -4301,7 +4184,7 @@ mod tests {
         peer.insert(7u64, "theirs/temp".to_string());
 
         let req = request_query_nonlocal(7, 7, None);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &peer, &mut replies);
 
         assert_eq!(ours.load(Ordering::SeqCst), 0);
@@ -4318,7 +4201,7 @@ mod tests {
     fn empty_registry_dispatch_is_noop_and_no_replies_emitted() {
         let mut reg = QueryableRegistry::new();
         let req = request_query(42, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
         assert!(reg.is_empty());
         assert_eq!(reg.len(), 0);
@@ -4376,7 +4259,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(7, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(invocations.load(Ordering::SeqCst), 1);
@@ -4446,7 +4329,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         // Three different keyexpr literals should all match `home/**`.
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         for suffix in ["home", "home/temp", "home/zone/1/temp"] {
             QueryPeer::default().dispatch_request(
                 &mut reg,
@@ -4478,7 +4361,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         // A wildcard selector that INTERSECTS the concrete queryable → fires.
         QueryPeer::default().dispatch_request(
             &mut reg,
@@ -4523,7 +4406,7 @@ mod tests {
 
         // mapping_id=11, no suffix → table lookup yields "sensors/temp"
         let req = request_query(1, 11, None);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &peer_table, &mut replies);
         assert_eq!(invocations.load(Ordering::SeqCst), 1);
 
@@ -4557,7 +4440,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_attachment(11, Some("home/temp"), b"hello-att");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         let got = captured.lock().unwrap().clone();
@@ -4583,7 +4466,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(7, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -4643,7 +4526,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_parameters(13, "home/temp", b"key=value");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -4700,7 +4583,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_parameters(21, "home/temp", &params);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut peer = QueryPeer::default();
         let outcome = peer.dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
@@ -4794,7 +4677,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_source_info(21, "home/temp", &[0xAA, 0xBB, 0xCC, 0xDD]);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         let si = captured
@@ -4818,7 +4701,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let put_req = request_put(1, "home/temp");
         QueryPeer::default().dispatch_request(&mut reg, &put_req, &HashMap::new(), &mut replies);
 
@@ -4844,7 +4727,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(1, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
         assert_eq!(
             invocations.load(Ordering::SeqCst),
@@ -4872,7 +4755,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(1, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
         assert_eq!(
             invocations.load(Ordering::SeqCst),
@@ -4894,7 +4777,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/**")),
@@ -4939,7 +4822,7 @@ mod tests {
     }
 
     /// What each staged reply of `stage` carries as its value timestamp, in staging order.
-    fn staged_timestamps(stage: &ReplyStage) -> Vec<Option<(u64, Vec<u8>)>> {
+    fn staged_timestamps(stage: &KeptReplies) -> Vec<Option<(u64, Vec<u8>)>> {
         (0..stage.len())
             .map(|index| match stage.nth(index).expect("a staged reply") {
                 QueryReply::Reply { timestamp, .. } => {
@@ -4950,7 +4833,7 @@ mod tests {
             .collect()
     }
 
-    fn responder_over<'a>(stage: &'a mut ReplyStage) -> QueryResponder<'a> {
+    fn responder_over<'a>(stage: &'a mut KeptReplies) -> QueryResponder<'a> {
         QueryResponder::new(
             7,
             "demo/a".into(),
@@ -4967,7 +4850,7 @@ mod tests {
             next: core::cell::Cell::new(100),
             stamps: true,
         };
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
@@ -4994,7 +4877,7 @@ mod tests {
             next: core::cell::Cell::new(100),
             stamps: false,
         };
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         {
             let mut responder = responder_over(&mut stage);
             responder.send(AnswerParts::put(b"v")).unwrap();
@@ -5018,7 +4901,7 @@ mod tests {
             stamps: true,
         };
         let own = TimestampHint::new(0x1234, &[0x07]).unwrap();
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
@@ -5050,7 +4933,7 @@ mod tests {
             next: core::cell::Cell::new(100),
             stamps: true,
         };
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
@@ -5073,7 +4956,7 @@ mod tests {
             next: core::cell::Cell::new(100),
             stamps: true,
         };
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         {
             let mut responder = responder_over(&mut stage);
             responder.with_reply_clock(&clock);
@@ -5117,7 +5000,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/**")),
@@ -5136,19 +5019,13 @@ mod tests {
             } => {
                 assert_eq!(keyexpr_literal, "demo/a");
                 assert_eq!(payload, b"v1");
-                #[cfg(feature = "pubsub-timestamp")]
-                {
-                    let ts = timestamp
-                        .as_ref()
-                        .expect("the reply carries the value timestamp");
-                    assert_eq!(ts.time, 0x1234);
-                    assert_eq!(ts.zid.as_slice(), &[0x07]);
-                }
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                assert!(
-                    timestamp.is_none(),
-                    "a build that does not send a reply's timestamp does not stage it"
-                );
+                // The reply carries what its queryable made in every build: whether the
+                // timestamp goes on the wire is the writer's gate, not the reply's.
+                let ts = timestamp
+                    .as_ref()
+                    .expect("the reply carries the value timestamp");
+                assert_eq!(ts.time, 0x1234);
+                assert_eq!(ts.zid.as_slice(), &[0x07]);
                 let enc = encoding
                     .as_ref()
                     .expect("the reply carries the value encoding");
@@ -5195,7 +5072,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("@zid/aligner")),
@@ -5259,7 +5136,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(99, 0, Some("clear/me")),
@@ -5291,7 +5168,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(5, 0, Some("error/path")),
@@ -5327,7 +5204,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(123, 0, Some("series/data")),
@@ -5371,7 +5248,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("home/temp")),
@@ -5445,7 +5322,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(9, 0, Some("error/path")),
@@ -5483,7 +5360,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(42, 0, Some("home/temp")),
@@ -5533,7 +5410,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(42, 0, Some("home/temp")),
@@ -5541,7 +5418,7 @@ mod tests {
             &mut replies,
         );
         let responses: Vec<_> = replies
-            .drain_staged()
+            .drain()
             .map(|reply| reply.into_response().unwrap())
             .collect();
         assert_eq!(responses.len(), 3);
@@ -5606,7 +5483,7 @@ mod tests {
         .request_ts_stack(&stack)
         .build()
         .unwrap();
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &request, &HashMap::new(), &mut replies);
         QueryPeer::default().dispatch_request(
             &mut reg,
@@ -5753,7 +5630,7 @@ mod tests {
                 .unwrap();
         })
         .expect("no quota is stated on this table");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/data")),
@@ -5799,7 +5676,7 @@ mod tests {
             let _ = responder.send(AnswerParts::del_sourced(Some(&si_cb)));
         })
         .expect("no quota is stated on this table");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/data")),
@@ -5873,7 +5750,7 @@ mod tests {
                 .unwrap();
         })
         .expect("no quota is stated on this table");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/**")),
@@ -5952,7 +5829,7 @@ mod tests {
                 .unwrap();
         })
         .expect("no quota is stated on this table");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(7, 0, Some("demo/**")),
@@ -5974,16 +5851,10 @@ mod tests {
                     keyexpr_literal, "demo/data",
                     "the CONCRETE key, not the `demo/**` the responder is bound to",
                 );
-                #[cfg(feature = "pubsub-timestamp")]
                 assert_eq!(
                     timestamp.as_ref().map(|t| t.time),
                     Some(0x1234),
                     "the Del reply is timestamped",
-                );
-                #[cfg(not(feature = "pubsub-timestamp"))]
-                assert!(
-                    timestamp.is_none(),
-                    "a build that does not send a reply's timestamp does not stage it"
                 );
                 assert!(source_info.is_some(), "the Del reply carries source_info");
             }
@@ -6056,7 +5927,7 @@ mod tests {
         .query_value(b"the-query-value", encoding)
         .build()
         .unwrap();
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let matched = QueryPeer::default().dispatch_request(
             &mut reg,
             &request,
@@ -6126,7 +5997,7 @@ mod tests {
             });
         })
         .expect("no quota is stated on this table");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome =
             QueryPeer::default().dispatch_request(&mut reg, request, &HashMap::new(), &mut replies);
         assert_eq!(outcome.matched, 1, "the demo/data queryable matched");
@@ -6346,7 +6217,7 @@ mod tests {
             NetworkMessage::Request(Box::new(request_query(11, 0, Some("home/temp")))),
             NetworkMessage::Request(Box::new(request_query(12, 0, Some("garden/temp")))),
         ];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6388,7 +6259,7 @@ mod tests {
             0,
             Some("home/temp"),
         )))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let caught = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
             QueryPeer::default().dispatch_messages(
@@ -6437,7 +6308,7 @@ mod tests {
             0,
             Some("garden/humid"),
         )))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6481,7 +6352,7 @@ mod tests {
             )
             .expect("build AllComplete request"),
         ))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6514,7 +6385,7 @@ mod tests {
         let messages = vec![NetworkMessage::Request(Box::new(request_query(
             99, 99, None,
         )))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6567,7 +6438,7 @@ mod tests {
                 before
             };
             assert_eq!(peer.answers_unresolved_queries(), answers, "{}", value.id());
-            let mut replies = ReplyStage::new();
+            let mut replies = KeptReplies::new();
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             peer.dispatch_messages(
                 &mut reg,
@@ -6648,7 +6519,7 @@ mod tests {
             5,
             "home/temp",
         )))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6683,7 +6554,7 @@ mod tests {
             1,
             "home/temp",
         )))];
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         QueryPeer::default().dispatch_messages(
             &mut reg,
@@ -6726,7 +6597,7 @@ mod tests {
             .expect("no quota is stated on this table");
         assert_ne!(id_a, id_b);
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(1, 0, Some("metrics/cpu")),
@@ -6803,7 +6674,7 @@ mod tests {
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut cx = AskedIds(Vec::new());
         let asked = ask_local_queryables(
             &mut reg,
@@ -6840,7 +6711,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -6896,13 +6767,10 @@ mod tests {
         }
     }
 
-    /// Arm `arm` staged with `key` into a stage of its own, and how many rows
-    /// that stage then holds. One stage per arm, so the verdict is the gate's
-    /// and never the stage's room: the fixed stage holds
-    /// `caps::MAX_PENDING_REPLIES` rows, fewer than the arms, and a ninth row
-    /// in a shared stage was refused as `StagingFull`.
+    /// Arm `arm` written with `key` into a keeper of its own, and how many replies
+    /// that keeper then holds. One keeper per arm, so the count is the arm's alone.
     fn keyed_arm_alone(key: &str, arm: usize) -> (Result<(), ReplyError>, usize) {
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let result = {
             let mut responder = QueryResponder::new(
                 7,
@@ -6970,7 +6838,7 @@ mod tests {
                 ("other/outside", Err(ReplyError::KeyExprNotMatch), 0),
                 ("demo/inside", Ok(()), 1),
             ] {
-                let mut replies = ReplyStage::new();
+                let mut replies = KeptReplies::new();
                 let result = {
                     let mut responder = QueryResponder::new(
                         7,
@@ -7010,7 +6878,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query {
             parameters_len: Some(b"_anyke".len() as u64).into(),
             parameters: Some(sce_forge_runtime::codec::Bytes::try_from(&b"_anyke"[..]).unwrap())
@@ -7057,7 +6925,7 @@ mod tests {
         .try_into_owned_in::<crate::wire::WireStorage>()
         .unwrap();
         for reply_keys in [ReplyKeyDialect::Zenoh, ReplyKeyDialect::Pico] {
-            let mut replies = ReplyStage::new();
+            let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
                     rid: 7,
@@ -7095,7 +6963,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -7145,7 +7013,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -7183,7 +7051,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -7218,7 +7086,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -7273,7 +7141,7 @@ mod tests {
             .unwrap();
 
         // AllComplete: only the complete queryable fires.
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         reg.local_query(
             1,
             "home/temp",
@@ -7295,7 +7163,7 @@ mod tests {
         assert_eq!(replies.len(), 1, "one reply, from the complete queryable");
 
         // All: both fire (proves the AllComplete skip was target-conditional).
-        let mut replies_all = ReplyStage::new();
+        let mut replies_all = KeptReplies::new();
         reg.local_query(
             2,
             "home/temp",
@@ -7314,7 +7182,7 @@ mod tests {
 
         // BestMatching (absent target = None): both fire on the local path,
         // matching zenoh (only AllComplete filters by completeness locally).
-        let mut replies_bm = ReplyStage::new();
+        let mut replies_bm = KeptReplies::new();
         reg.local_query(
             3,
             "home/temp",
@@ -7401,7 +7269,7 @@ mod tests {
         )
         .unwrap();
         let mut ask = |peer: &mut QueryPeer| {
-            let mut replies = ReplyStage::new();
+            let mut replies = KeptReplies::new();
             peer.dispatch_request(
                 &mut reg,
                 &build_request_query_with_target(
@@ -7465,7 +7333,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         // AllComplete ext on the wire -> only the complete queryable matches.
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let matched = QueryPeer::default().dispatch_request(
             &mut reg,
             &build_request_query_with_target(
@@ -7490,7 +7358,7 @@ mod tests {
         assert_eq!(replies.len(), 1);
 
         // Plain Request (no target ext = BestMatching) -> both match.
-        let mut replies_plain = ReplyStage::new();
+        let mut replies_plain = KeptReplies::new();
         let matched_plain = QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(2, 0, Some("metrics/cpu")),
@@ -7521,7 +7389,7 @@ mod tests {
         let ask = |peer: &mut QueryPeer,
                    reg: &mut QueryableRegistry<_>,
                    rid: crate::wire_id::RequestId| {
-            let mut replies = ReplyStage::new();
+            let mut replies = KeptReplies::new();
             peer.dispatch_request(
                 reg,
                 &request_query(rid, 0, Some("metrics/cpu")),
@@ -7570,7 +7438,7 @@ mod tests {
         .expect("the table has room");
         let mut peer = QueryPeer::default();
         peer.set_requester(Some([0x2e; 16]));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome = peer.dispatch_request(
             &mut reg,
             &request_query(4, 0, Some("metrics/cpu")),
@@ -7626,7 +7494,7 @@ mod tests {
             .request_qos(qos.raw)
             .build()
             .unwrap();
-            let mut replies = ReplyStage::new();
+            let mut replies = KeptReplies::new();
             QueryPeer::default().dispatch_request(
                 &mut reg,
                 &request,
@@ -7649,7 +7517,7 @@ mod tests {
             "the handler's view reports the query's QoS"
         );
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(
             &mut reg,
             &request_query(3, 0, Some("metrics/cpu")),
@@ -7667,7 +7535,7 @@ mod tests {
         }
 
         // The loopback leg inherits the requester's QoS the same way.
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
@@ -7704,7 +7572,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(1, 0, Some("home/temp"));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -7734,7 +7602,7 @@ mod tests {
         })
         .expect("no quota is stated on this table");
 
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let mut responder = QueryResponder {
             rid: 7,
             keyexpr_literal: "a/b".into(),
@@ -7882,7 +7750,7 @@ mod tests {
             schema: Some(b"json".to_vec()),
         };
         let req = request_query_with_value(15, Some("home/temp"), b"fixture-value", &encoding);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -7990,7 +7858,7 @@ mod tests {
             schema: Some(b"json".to_vec()),
         };
         let req = request_query_with_value(15, Some("home/temp"), b"fixture-value", &encoding);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -8035,7 +7903,7 @@ mod tests {
 ))]
 mod request_decode_isolation_tests {
     use super::*;
-    use crate::reply_stage::ReplyStage;
+    use crate::reply_pass::KeptReplies;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hashbrown::HashMap;
     use sce_forge_runtime::codec::{Bounded, FrameSlice, FrameText, Maybe};
@@ -8142,7 +8010,7 @@ mod request_decode_isolation_tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_attachment(11, "home/temp", b"hello-att");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -8171,7 +8039,7 @@ mod request_decode_isolation_tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_parameters(12, "home/temp", b"key=value");
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -8247,7 +8115,7 @@ mod request_decode_isolation_tests {
         .expect("no quota is stated on this table");
 
         let req = request_query_with_source_info(14, "home/temp", &[0xAA, 0xBB, 0xCC, 0xDD]);
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -8476,6 +8344,7 @@ mod shm_value_tests {
     use super::*;
     use crate::extshm::test_support::{CountingResolver, RecordingHandoff};
     use crate::extshm::{ShmDescriptor, ShmResolver};
+    use crate::reply_pass::KeptReplies;
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hashbrown::HashMap;
@@ -8598,7 +8467,7 @@ mod shm_value_tests {
         let resolved = Arc::new(AtomicUsize::new(0));
         let mut rig = rig(true, counting(&resolved));
         let request = parse_request(&upstream_shm_get());
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome =
             rig.peer
                 .dispatch_request(&mut rig.registry, &request, &HashMap::new(), &mut replies);
@@ -8669,7 +8538,7 @@ mod shm_value_tests {
         let resolved = Arc::new(AtomicUsize::new(0));
         let mut rig = rig(true, counting(&resolved));
         let request = parse_request(&message(&chain));
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome =
             rig.peer
                 .dispatch_request(&mut rig.registry, &request, &HashMap::new(), &mut replies);
@@ -8714,7 +8583,7 @@ mod shm_value_tests {
         peer.set_shm_negotiated(true);
 
         let request = parse_request(&upstream_shm_get());
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome = peer.dispatch_request(&mut registry, &request, &HashMap::new(), &mut replies);
         assert_eq!(outcome.matched, 1);
 
@@ -8753,7 +8622,7 @@ mod shm_value_tests {
         peer.set_shm_negotiated(true);
 
         let request = parse_request(&upstream_shm_get());
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         peer.dispatch_request(&mut registry, &request, &HashMap::new(), &mut replies);
 
         assert_eq!(
@@ -8772,7 +8641,7 @@ mod shm_value_tests {
         let resolved = Arc::new(AtomicUsize::new(0));
         let mut rig = rig(false, counting(&resolved));
         let request = parse_request(&upstream_shm_get());
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome =
             rig.peer
                 .dispatch_request(&mut rig.registry, &request, &HashMap::new(), &mut replies);
@@ -8794,7 +8663,7 @@ mod shm_value_tests {
     fn a_shm_query_whose_slice_does_not_resolve_is_dropped_whole_and_still_acknowledged() {
         let mut rig = rig(true, Arc::new(Refuses));
         let request = parse_request(&upstream_shm_get());
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         let outcome =
             rig.peer
                 .dispatch_request(&mut rig.registry, &request, &HashMap::new(), &mut replies);
@@ -8848,6 +8717,7 @@ mod shm_reply_tests {
     use crate::extshm::{decode_shm_descriptor, ShmSendHandle};
     use crate::query_sink::AnswerParts;
     use crate::query_sink::ReplyMeta;
+    use crate::reply_pass::KeptReplies;
     use alloc::vec::Vec;
     use std::sync::Arc;
     use wz_codecs::lent::Query;
@@ -8880,7 +8750,7 @@ mod shm_reply_tests {
         let query = Query::default()
             .try_into_owned_in::<crate::wire::WireStorage>()
             .unwrap();
-        let mut replies = ReplyStage::new();
+        let mut replies = KeptReplies::new();
         reg.local_query(7, "demo/x", &query, None, QosLevel::DEFAULT, &mut replies);
         assert_eq!(replies.len(), 1, "the queryable answered once");
         replies.pop().unwrap()
@@ -9129,7 +8999,7 @@ mod storage_policy_tests {
     use crate::keyexpr_canon::{canonize_keyexpr_as, KeyexprCanonError, KeyexprDialect};
     use crate::locality::Locality;
     use crate::reply_acceptance::ReplyKeyExpr;
-    use crate::reply_stage::ReplyStage;
+    use crate::reply_pass::KeptReplies;
     use core::cell::Cell;
 
     /// A sink that does nothing: the table tests only count entries.
@@ -9264,7 +9134,7 @@ mod storage_policy_tests {
                 .expect("within the capacity");
         }
         let view = QueryRef::new(7, "a/b", crate::sample::QosLevel::DEFAULT);
-        let mut stage = ReplyStage::new();
+        let mut stage = KeptReplies::new();
         let mut responder = QueryResponder::new(
             7,
             "a/b".into(),

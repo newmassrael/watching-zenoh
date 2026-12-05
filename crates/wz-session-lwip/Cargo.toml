@@ -246,7 +246,7 @@ session-unicast-accept = [
 # sweeps leases — the same shape the AP loop's RX foundation drives.
 transport-multicast = [
     "wz-session-core/session-multicast",
-    # The loop answers a member's Interest through the observer's staging (`flush_declare_replies`).
+    # The loop answers a member's Interest into the group's writer where it reads it.
     "wz-session-core/interest-answer",
     "wz-session-core/codec-join",
     "wz-session-core/codec-frame",

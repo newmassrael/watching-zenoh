@@ -312,10 +312,10 @@ impl wz_session_core::multicast_reply_sink::MulticastReplyEnqueue for TokioReply
 
 /// R311lq/R311lr/R311md — the AP multicast observer-drain reply sink: the shared
 /// [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
-/// over the AP [`TokioReplyBacking`]. The application's `on_event` closure drains
-/// its observer's staged replies through it — `flush_query_replies` (the
-/// queryable `Response` plus terminating `ResponseFinal` chain) and
-/// `flush_declare_replies` (the declarer-side liveliness interest-response, a held
+/// over the AP [`TokioReplyBacking`]. The application's `on_event` closure hands it
+/// to its observer's dispatch, which writes each queryable `Response` into it as the
+/// queryable makes it and the terminating `ResponseFinal` after them
+/// (`dispatch_event_replying`), and the answers to a member's Interests (a held
 /// token's `Declare(DeclToken)` plus terminating `DeclFinal`) — and each
 /// constructed owned reply rides the outbound channel
 /// [`drive_multicast_session`] frames + multicasts.
@@ -5285,7 +5285,9 @@ mod tests {
             },
             &mut link,
             &clock,
-            |event| observer.dispatch_event(event),
+            |event| {
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+            },
             &MulticastTxProducer::new(),
         )
         .await;
@@ -5617,7 +5619,9 @@ mod tests {
             },
             &mut link,
             &clock,
-            |event| observer.dispatch_event(event),
+            |event| {
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+            },
             &MulticastTxProducer::new(),
         )
         .await;
@@ -5696,11 +5700,11 @@ mod tests {
             &mut link,
             &clock,
             |event| {
-                observer.dispatch_event(event);
-                // Drain only the queryable-reply concern — the multicast loop
-                // does not (yet) carry the liveliness declare / get-prune
-                // planes, so per R311lq it implements only `ResponseSink`.
-                observer.flush_query_replies(&sink);
+                observer.dispatch_event_replying(
+                    event,
+                    &wz_session_core::declare_reply_sink::Unanswered,
+                    &sink,
+                );
             },
             &producer,
         )
@@ -5807,8 +5811,11 @@ mod tests {
             &mut link,
             &clock,
             |event| {
-                observer.dispatch_event(event);
-                observer.flush_query_replies(&sink);
+                observer.dispatch_event_replying(
+                    event,
+                    &wz_session_core::declare_reply_sink::Unanswered,
+                    &sink,
+                );
             },
             &producer,
         )
@@ -5855,15 +5862,14 @@ mod tests {
     /// inside the loop: a peer JOINs, then sends a CURRENT liveliness
     /// `Interest` Frame (at the JOIN-advertised next SN) matching a held local
     /// liveliness token. The observer dispatches the Interest to the
-    /// `LocalTokenRegistry` (which stages a `Declare(DeclToken)` reply + a
-    /// terminating `Declare(DeclFinal)`), the `on_event` closure drains the
-    /// staged interest-response through `MulticastReplySink`'s
+    /// `LocalTokenRegistry`, which writes a `Declare(DeclToken)` reply + a
+    /// terminating `Declare(DeclFinal)` through `MulticastReplySink`'s
     /// `DeclareReplySink` impl onto the loop's outbound channel, and the loop
     /// frames the `Declare`s and multicasts them to the group — the multicast
     /// mirror of the unicast declarer interest-response path (zenoh-pico
     /// `_z_send_declare` -> `_z_send_n_msg` over the multicast transport,
-    /// src/net/primitives.c:52). The loop drains ONLY the declare-reply
-    /// concern (`flush_declare_replies`): no queryable is registered, and the
+    /// src/net/primitives.c:52). The sink takes ONLY the declare-reply
+    /// concern (the dispatch's answers): no queryable is registered, and the
     /// connectionless multicast transport has no liveliness-get reconnect
     /// cache, so per the R311lq segregation the sink need not satisfy the
     /// `ResponseSink` data-reply nor the `LivelinessGetPrune` concerns here.
@@ -5901,8 +5907,8 @@ mod tests {
                 .expect("register held token")
         });
 
-        // The reply sink pushes through the group's producer: the closure
-        // drains the staged declare interest-response onto the attached
+        // The reply sink pushes through the group's producer: the dispatch
+        // writes the declare interest-response onto the attached
         // pipeline, one `Declare` per frame (the A1c TX seam, R2937).
         let producer = MulticastTxProducer::new();
         let sink = MulticastReplySink::new(TokioReplyBacking::new(producer.clone()));
@@ -5917,8 +5923,7 @@ mod tests {
             &mut link,
             &clock,
             |event| {
-                observer.dispatch_event(event);
-                observer.flush_declare_replies(&sink);
+                observer.dispatch_event(event, &sink);
             },
             &producer,
         )
@@ -6006,7 +6011,9 @@ mod tests {
             },
             &mut link,
             &clock,
-            |event| observer.dispatch_event(event),
+            |event| {
+                observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+            },
             &MulticastTxProducer::new(),
         )
         .await;
@@ -6277,7 +6284,9 @@ mod tests {
                 },
                 &mut link,
                 &clock,
-                |event| observer.dispatch_event(event),
+                |event| {
+                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+                },
                 &MulticastTxProducer::new(),
             )
             .await;
@@ -6385,7 +6394,9 @@ mod tests {
                 },
                 &mut link,
                 &clock,
-                |event| observer.dispatch_event(event),
+                |event| {
+                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+                },
                 &MulticastTxProducer::new(),
             )
             .await;
@@ -6434,7 +6445,9 @@ mod tests {
                 },
                 &mut link,
                 &clock,
-                |event| observer.dispatch_event(event),
+                |event| {
+                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+                },
                 &MulticastTxProducer::new(),
             )
             .await;
@@ -6491,7 +6504,9 @@ mod tests {
                 },
                 &mut link,
                 &clock,
-                |event| observer.dispatch_event(event),
+                |event| {
+                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+                },
                 &MulticastTxProducer::new(),
             )
             .await;
@@ -6686,7 +6701,9 @@ mod tests {
                 },
                 &mut link_b,
                 &clock,
-                |event| observer.dispatch_event(event),
+                |event| {
+                    observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
+                },
                 &MulticastTxProducer::new(),
             )
             .await;

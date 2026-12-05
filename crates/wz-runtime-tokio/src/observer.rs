@@ -8,7 +8,7 @@
 //! reorg (`session.rs`, `wz-ap-demo`).
 //!
 //! The move was unblocked by R311dz-pre's `ResponseSink` IoC trait — the
-//! observer's `flush_pending` / `dispatch` drain phase is generic over
+//! observer's `dispatch_event_replying` / `dispatch` reply writer is generic over
 //! `ResponseSink` rather than the concrete tokio `SessionLinkActions`, so
 //! the bundle no longer depends on the tokio actions layer
 //! (`session_glue`) and composes identically on the AP (tokio) and MCU

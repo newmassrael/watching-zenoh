@@ -28,7 +28,7 @@
 //! writes zero or more replies through the injected [`ReplyOut`]. The record is lent for the
 //! call (`&QueryRef<'_>`), so dispatch stays heap-free and copy-free; every producer of a query
 //! (the wire dispatch, a session's own get, a held query, a C door) builds the record, and no
-//! handler depends on `wz_codecs::query::Query` or the reply stage.
+//! handler depends on `wz_codecs::query::Query` or on how its replies are written.
 //!
 //! **The typed form.** The queryable registry calls its sinks through
 //! [`QuerySinkOf`], which names the output as the type the dispatch holds it in. A registry of
@@ -270,10 +270,8 @@ pub enum ReplyError {
     /// truncated and never staged. Answered only on the fixed backing
     /// (`bounded-heapless`); the growable one holds any length.
     PayloadTooLarge,
-    /// The session's table of staged replies is full until the next drain: it holds as
-    /// many as the quota its creator stated admits (`MAX_PENDING_REPLIES`), or as many as
-    /// the fixed backing's capacity ([`crate::caps::MAX_PENDING_REPLIES`]). Counted.
-    /// Never answered on the growable backing with no quota stated.
+    /// The writer the reply is handed to has no room for it now (a node's one buffer of
+    /// admin replies, while another reply is in it). Counted where the writer counts.
     StagingFull,
     /// The query's link had no room for the reply, asked by a send that may not wait for it: a
     /// reply made by the thread that reads the session's links, which a wait would keep from
@@ -295,9 +293,7 @@ impl core::fmt::Display for ReplyError {
             Self::PayloadTooLarge => {
                 f.write_str("reply payload is longer than the session's bounded reply buffer")
             }
-            Self::StagingFull => {
-                f.write_str("the session's table of staged replies is full until the next drain")
-            }
+            Self::StagingFull => f.write_str("the writer of the reply has no room for it now"),
             Self::NoRoom => f.write_str("the query's link had no room for the reply"),
             Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
         }
@@ -641,8 +637,8 @@ impl<'a> From<ErrParts<'a>> for QueryAnswer<'a> {
 /// `AnswerParts::keyed_stamped`, ...), so the contract grows by a field and not by a method when an
 /// answer carries something new.
 pub trait ReplyOut {
-    /// Stage the answer `parts` describe. Refused, with nothing staged, when its key is outside
-    /// the query's ([`ReplyError::KeyExprNotMatch`]), when the session cannot hold it
+    /// Write the answer `parts` describe. Refused, with nothing written, when its key is outside
+    /// the query's ([`ReplyError::KeyExprNotMatch`]), when the session cannot write it
     /// ([`ReplyError::PayloadTooLarge`], [`ReplyError::StagingFull`], counted where the
     /// session counts them).
     fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError>;

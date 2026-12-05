@@ -164,7 +164,7 @@ async fn shm_negotiates_and_delivers_put_zero_copy_over_real_tcp() {
                 .face()
                 .subscribers
                 .set_shm_negotiated(acc_actions_for_stamp.is_shm());
-            observer.dispatch_event(event)
+            observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered)
         },
     );
     let drive_init = drive_session_until_terminal(
