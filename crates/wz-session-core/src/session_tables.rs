@@ -1730,6 +1730,10 @@ pub struct PendingGetRow<Key, Cb, L> {
     /// Which bound it counts against, where the table holds more than one kind.
     #[cfg(feature = "liveliness-get")]
     kind: GetKind,
+    /// The replies it holds back, a chain of the rows of the tables' hold: a column of the gets'
+    /// table, so a get let go of names the rows it hands back.
+    #[cfg(feature = "storage-profile")]
+    held: crate::reply_hold::HeldChain,
     callback: Cb,
 }
 
@@ -2880,7 +2884,7 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     stale_answers: u16,
     /// What the consolidating gets hold back (`admit_reply`).
     #[cfg(feature = "storage-profile")]
-    held: crate::reply_hold::HeldReplies<PendingGetHandle, P>,
+    held: crate::reply_hold::HeldReplies<P>,
     /// The one handle to the rows of every table, on a policy whose set lends its tables their
     /// rows ([`Storage::ROWS_LENT_BY_SET`]): of the provenance of the block they lie in, so a row
     /// read in place by a call made after the tables are let go is reached through no reference
@@ -5440,6 +5444,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             told,
             #[cfg(feature = "liveliness-get")]
             kind,
+            #[cfg(feature = "storage-profile")]
+            held: crate::reply_hold::HeldChain::default(),
             callback,
         };
         let lend = self.pending_gets_lend();
@@ -5530,8 +5536,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
-        let Some(row) = <F::GetPresence as Presence>::get::<PendingGets<F, P>>(&self.pending_gets)
-            .and_then(|gets| gets.lend_ref(lend).get(handle))
+        let Some(row) =
+            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
+                .and_then(|gets| gets.lend(lend).into_mut(handle))
         else {
             return ReplyAdmitted::Dropped;
         };
@@ -5544,7 +5551,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
-            &mut self.held.lend(held).of(handle),
+            &mut self.held.lend(held).of(&mut row.held),
             reply,
             &mut |_| {},
         );
@@ -5862,20 +5869,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// table leaves these tables), and a retired get is found by no lookup, so its slot holds no
     /// pin when the one a running call needs is taken here, and that pin is never refused.
     pub fn retire_get(&mut self, handle: PendingGetHandle) -> Option<Removal<PendingGet<F, P>>> {
-        #[cfg(feature = "storage-profile")]
-        {
-            let held = self.held_lend();
-            self.held.lend(held).forget(handle);
-        }
         let mut entry = self.kept_pending_gets_mut()?.into_entry(handle)?;
         let row = entry.get()?;
         let stood = row.end == GetEnd::Standing;
+        // The row may stay pinned for a call that runs on; nothing reads its chain after this.
+        #[cfg(feature = "storage-profile")]
+        let mut held = row.held;
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
         let removed = entry.remove();
         if !stood {
             self.ended_gets = self.ended_gets.saturating_sub(1);
+        }
+        #[cfg(feature = "storage-profile")]
+        {
+            let lend = self.held_lend();
+            self.held.lend(lend).let_go(&mut held);
         }
         removed
     }
@@ -5888,10 +5898,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn take_held_into(
         &mut self,
         handle: PendingGetHandle,
-        room: &mut crate::reply_hold::HeldReply<PendingGetHandle, P>,
+        room: &mut crate::reply_hold::HeldReply<P>,
     ) -> bool {
-        let held = self.held_lend();
-        self.held.lend(held).take_into(handle, room)
+        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        let Some(row) =
+            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
+                .and_then(|gets| gets.lend(lend).into_mut(handle))
+        else {
+            return false;
+        };
+        self.held.lend(held).take_into(&mut row.held, room)
     }
 
     /// How many replies the consolidating gets could not hold back, for want of room.
@@ -6379,7 +6395,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// What the set lends its held replies their rows by.
     #[cfg(feature = "storage-profile")]
-    fn held_lend(&self) -> crate::reply_hold::HeldLend<PendingGetHandle, P> {
+    fn held_lend(&self) -> crate::reply_hold::HeldLend<P> {
         P::lend_field(self.rows, core::mem::offset_of!(SessionRows<F, P>, held))
     }
 
@@ -6770,8 +6786,7 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
     >,
     pending_gets: <F::GetPresence as Presence>::Table<SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>,
     #[cfg(feature = "storage-profile")]
-    held: [core::mem::MaybeUninit<crate::reply_hold::HeldReply<PendingGetHandle, P>>;
-        caps::MAX_PENDING_REPLIES],
+    held: [core::mem::MaybeUninit<crate::reply_hold::HeldReply<P>>; caps::MAX_PENDING_REPLIES],
 }
 
 // SAFETY: each table's rows are `SlotRows` (`ZeroEmpty`) or, of a kind not kept, no bytes
@@ -6851,7 +6866,7 @@ impl<F: RowCallbacks, P: LaidOut> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         {
             lines = lines.seq(
-                crate::reply_hold::HeldReplies::<PendingGetHandle, P>::place(
+                crate::reply_hold::HeldReplies::<P>::place(
                     at.wrapping_add(core::mem::offset_of!(Self, held)),
                 )
                 .counted(RowCount::HeldReplies),
