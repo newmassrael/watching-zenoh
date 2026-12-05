@@ -3311,6 +3311,27 @@ impl RoomTable {
         }
     }
 
+    /// Each place of `set` a face holds now. The walk is over the table's own places, as many as
+    /// its storage holds, so it is one body whatever the build's bound of faces, where a walk of
+    /// the bound's places was compiled to the bound.
+    #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
+    fn held_of<'t>(
+        &'t mut self,
+        set: &'t DroppedOn,
+    ) -> impl Iterator<Item = &'t mut RoomPlace> + 't {
+        #[cfg(not(wz_on_use))]
+        let places = self.places.iter_mut().map(Option::as_mut);
+        #[cfg(wz_on_use)]
+        let places = self
+            .places
+            .rows_mut()
+            .map(|place| place.and_then(Option::as_mut));
+        places
+            .enumerate()
+            .filter(move |(at, _)| set.contains(*at))
+            .filter_map(|(_, place)| place)
+    }
+
     /// Free every place, a place made on use kept for its next face.
     fn free_all(&mut self) {
         #[cfg(not(wz_on_use))]
@@ -3386,11 +3407,9 @@ pub(crate) struct WaitingOnSet<'r, W: LinkWaits> {
 impl<W: LinkWaits> Drop for WaitingOnSet<'_, W> {
     fn drop(&mut self) {
         let mut rooms = lock(&self.rooms.rooms);
-        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| self.set.contains(at)) {
-            if let Some(Some(place)) = rooms.held(at) {
-                if place.since <= self.mark {
-                    place.waiting = place.waiting.saturating_sub(1);
-                }
+        for place in rooms.held_of(&self.set) {
+            if place.since <= self.mark {
+                place.waiting = place.waiting.saturating_sub(1);
             }
         }
     }
@@ -3590,10 +3609,8 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn waiting_on(&self, set: &DroppedOn) -> WaitingOnSet<'_, W> {
         let mut rooms = lock(&self.rooms);
         let mark = rooms.mark;
-        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| set.contains(at)) {
-            if let Some(Some(place)) = rooms.held(at) {
-                place.waiting = place.waiting.saturating_add(1);
-            }
+        for place in rooms.held_of(set) {
+            place.waiting = place.waiting.saturating_add(1);
         }
         WaitingOnSet {
             rooms: self,
@@ -3606,10 +3623,7 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// with nothing to wait on of its links looks at (`CoopEngine::look_for_room`).
     #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
-        let mut rooms = lock(&self.rooms);
-        (0..crate::arena::MAX_FACE_SETS)
-            .filter(|&at| set.contains(at))
-            .find_map(|at| rooms.place(at).flatten().map(|place| place.on))
+        lock(&self.rooms).held_of(set).next().map(|place| place.on)
     }
 
     /// Whether a blocking publish waits for the room of the face at place `at` with nothing of
