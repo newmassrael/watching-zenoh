@@ -296,6 +296,25 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
     fn unlent(&self) -> Result<PushOutcome, SendWireError> {
         Ok(PushOutcome::Congested)
     }
+
+    /// The answer for a frame that did not fit bytes it was claimed that end before the batch
+    /// does, the claim let go: a lender that lends only whole batches never gives one.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    fn fell_short(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
+        let _ = wire;
+        self.unlent()
+    }
 }
 
 /// What a batch is claimed for: the lane of the frame it opens with, and what that frame is,
@@ -1024,10 +1043,12 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 Ok(self.written(wire, message.express, ride.in_window, may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
-            // hold a whole batch, so it asks its link for none of its own.
+            // hold a whole batch, so it asks its link for none of its own. Bytes that end before
+            // the batch does say nothing of whether the message fits one, so it is not cut there.
             Err(CodecError::BufferOverflow) => {
                 if !self.spans_batch() {
                     self.release(wire);
+                    return self.lend.fell_short(wire);
                 }
                 self.chain(wire, lane, deadline, body)
             }
@@ -2201,6 +2222,8 @@ mod tests {
         out: bool,
         /// What each claim was for, in turn.
         claimed_for: Vec<BatchFor>,
+        /// How many of its bytes a claim is lent, which may end before the batch does.
+        lent: usize,
     }
 
     impl Lender {
@@ -2212,6 +2235,7 @@ mod tests {
                 releases: 0,
                 out: false,
                 claimed_for: Vec::new(),
+                lent: 64,
             }
         }
     }
@@ -2223,11 +2247,11 @@ mod tests {
 
         fn bytes(&mut self) -> &mut [u8] {
             assert!(self.out, "a write into bytes not claimed");
-            &mut self.bytes
+            &mut self.bytes[..self.lent]
         }
 
         fn written(&self, len: usize) -> &[u8] {
-            &self.bytes[..len]
+            &self.bytes[..len.min(self.lent)]
         }
 
         fn reopened(&mut self, what: BatchFor) {
@@ -2357,6 +2381,35 @@ mod tests {
         );
         assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
         assert_eq!((place.lend.claims, place.lend.out), (1, false));
+    }
+
+    /// A frame that does not fit bytes its lender lent short of the batch is not cut into a chain:
+    /// the claim is let go and the lender answers, here as one with no bytes free, nothing sent
+    /// and no number taken; in bytes that hold the batch the same message leaves. Turned red by a
+    /// place that chains a message past bytes shorter than the batch, or keeps their claim.
+    #[test]
+    fn a_frame_past_bytes_lent_short_of_the_batch_is_the_lenders_to_answer() {
+        let socket = Socket::with_room(8);
+        let mut place = SendPlace::new(Lender::new(true), limits(24, 0), false);
+        place.lend.lent = 8;
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"0123456789"),
+            PushOutcome::Congested
+        );
+        assert!(socket.seen().is_empty());
+        assert_eq!(place.next_sn(Priority::DEFAULT, true), 0, "no number taken");
+        assert_eq!(
+            (place.lend.claims, place.lend.releases, place.lend.out),
+            (1, 1, false),
+            "the short claim let go"
+        );
+        place.lend.lent = 64;
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"0123456789"),
+            PushOutcome::Pushed,
+            "CONTROL: bytes that hold the batch"
+        );
+        assert_eq!(socket.seen().len(), 1);
     }
 
     /// Each claim ends once: a datagram the socket took ends it, a body its codec refuses lets

@@ -2207,8 +2207,7 @@ mod lent_handshake {
 /// Under `tx-lend-only` a frame the link lends no slot for is refused before a byte of it is
 /// written, and takes no sequence number: the next frame of the conduit carries the one it would
 /// have, so the reliable channel has no gap no frame fills. Turned red by an SN taken before the
-/// slot is lent (`write_n_msg` minting before its room is asked or its slot lent), whose next
-/// frame carries SN 1.
+/// slot is lent (a send place minting before its claim), whose next frame carries SN 1.
 #[cfg(all(feature = "tx-lend-only", feature = "codec-push", feature = "alloc"))]
 mod lent_frame_refusal {
     use alloc::sync::Arc;
@@ -2344,9 +2343,9 @@ mod lent_frame_refusal {
 
     /// A frame is written in the slot its link lent with the room, and asks for no slot apart:
     /// between a room that only looked and an acquire after it, another link of a pool takes the
-    /// slot and the frame told it had room is refused. Turned red by `write_n_msg` leasing
-    /// through `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends
-    /// no slot apart and refuses the put for one.
+    /// slot and the frame told it had room is refused. Turned red by a claim leasing through
+    /// `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends no slot
+    /// apart and refuses the put for one.
     #[test]
     fn a_frame_is_written_in_the_slot_lent_with_its_room() {
         let link = DryLink::of_width(512, false);
@@ -2574,7 +2573,7 @@ mod lent_frame_refusal {
 
     /// A frame sent whole asks its link for the whole batch budget, as a window does: nothing
     /// measures the message before it is written into the slot. Turned red by a send that asks
-    /// for a size it counted first (`write_n_msg` asking for anything but `emit.mtu`).
+    /// for a size it counted first (a frame's claim asking for anything but `emit.mtu`).
     #[test]
     fn a_frame_sent_whole_asks_for_the_batch_budget() {
         let link = DryLink::of_width(512, true);
@@ -2596,9 +2595,9 @@ mod lent_frame_refusal {
 
     /// A put its link has no room for is dropped before its frame asks for a slot or takes an SN:
     /// nothing reaches the link, and the next frame carries the SN the dropped one left untaken.
-    /// Turned red by `write_n_msg` lending its frame before it asks for room
-    /// (`room_within` after `lease_on`), whose dropped put asks for a slot and takes SN 0,
-    /// or by the room not asked at all, whose put is sent while the link is full.
+    /// Turned red by a send place claiming its frame's slot before it asks for room, whose
+    /// dropped put asks for a slot, or by the room not asked at all, whose put is sent while the
+    /// link is full.
     #[test]
     fn a_put_its_link_has_no_room_for_asks_no_slot_and_takes_no_sequence_number() {
         let link = DryLink::of_width(512, true);
@@ -2632,8 +2631,8 @@ mod lent_frame_refusal {
     }
 
     /// Without fragmentation a put past the batch budget is refused as oversize, and the SN its
-    /// frame was written with is given back: the next frame of the conduit carries it. Turned red
-    /// by the `unmint` of `write_n_msg`'s `FrameLend::PastMtu` arm taken out, whose next frame
+    /// frame was written with is not taken: the next frame of the conduit carries it. Turned red
+    /// by a send place minting a frame's SN before the frame is written whole, whose next frame
     /// carries SN 1.
     #[cfg(not(feature = "transport-fragmentation"))]
     #[test]
@@ -2671,10 +2670,10 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A slot lent short of the frame took the SN the frame was written with, and gives it back
-    /// with the refusal: the next frame of the conduit carries it. Turned red by the
-    /// `unmint` of `write_n_msg`'s `FrameLend::Heap` arm taken out, whose next frame
-    /// carries SN 1.
+    /// A frame that does not fit the slot lent short of the batch is refused for want of a slot,
+    /// counted, and takes no SN: the next frame of the conduit carries it. Turned red by a
+    /// lend-only claim that refuses a frame's slot shorter than the budget (the second put
+    /// refused too), by a frame past a short slot cut into a chain, or by an SN taken for it.
     #[test]
     fn a_frame_refused_in_a_short_slot_gives_its_sequence_number_back() {
         let link = DryLink::of_width(4, true);
@@ -2964,8 +2963,8 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
-    /// took is given back, so the next frame carries it. Turned red by the `unmint` of a chain
-    /// cut without its stop fragment taken out (the next frame on SN 2), or by a stop fragment
+    /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
+    /// fragment's number before its slot is lent (the next frame on SN 2), or by a stop fragment
     /// written on this queue.
     #[test]
     fn a_chain_cut_for_want_of_a_slot_gives_the_cut_fragments_number_back() {
@@ -3031,9 +3030,9 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
     /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of `admit_chain` (the chain
-    /// leaves), or by the chain's `unmint` at its first fragment taken out (the next frame on
-    /// SN 1).
+    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
+    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
+    /// frame on SN 1).
     #[test]
     fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
         let link = CuttingLink::new(usize::MAX, usize::MAX);
@@ -3363,10 +3362,9 @@ mod lent_window {
     }
 
     /// Two reliable puts share the window's frame, and a best-effort put sends that frame and
-    /// opens one of its own. Turned red by `write_n_msg` not comparing the open frame's
-    /// reliability (its `open_channel == reliability` taken as true), whose best-effort put rides the reliable frame, or by a window's opening that
-    /// does not keep its frame open (`write_n_msg` sending the slot it should keep), whose first
-    /// put leaves alone.
+    /// opens one of its own. Turned red by a send place that joins a frame of another lane, whose
+    /// best-effort put rides the reliable frame, or by a window's opening that does not keep its
+    /// frame open (the slot sent that it should keep), whose first put leaves alone.
     #[test]
     fn puts_of_one_reliability_share_a_frame_and_the_other_opens_its_own() {
         let (actions, link) = windowed();
@@ -3404,7 +3402,7 @@ mod lent_window {
 
     /// A put the window's frame has no room left for sends that frame once and is written whole
     /// into the next. Turned red by an append that answers a put it did not write as written
-    /// (`write_n_msg` keeping the frame after its encoder was refused), whose second put is
+    /// (a send place keeping the frame after its encoder was refused), whose second put is
     /// lost, or by an overflow that does not send the open frame, whose second put finds no slot.
     #[test]
     fn a_put_the_open_frame_has_no_room_for_sends_it_once_and_opens_the_next() {
@@ -3440,7 +3438,7 @@ mod lent_window {
 
     /// The frame a put of the other reliability sends and the frame the flush sends are each
     /// handed to the link, and no slot is given back. Turned red by a send of the open frame that
-    /// gives its slot back as well as or instead of handing it over (`send_lent_batch` settling the
+    /// gives its slot back as well as or instead of handing it over (the lend's offer settling the
     /// lease before its emit, or letting it go unsent), which this link counts as an abort.
     #[test]
     fn a_frame_the_window_sends_is_handed_over_and_never_given_back() {
@@ -3465,7 +3463,7 @@ mod lent_window {
     /// answers it as the writer's, with nothing sent and the number the frame took given back.
     /// The writer refuses a field past its bound before it writes a byte, and refuses for room
     /// only with `BufferOverflow`, so a key past its bound is the push that reaches the chain
-    /// with the writer's refusal. Turned red by `send_fragment` answering a write refused for
+    /// with the writer's refusal. Turned red by a chain answering a write refused for
     /// another reason than room as want of a slot (a refusal counted, `NoTxSlot`), or by the
     /// number kept (the next frame on SN 1).
     #[cfg(feature = "transport-fragmentation")]
@@ -3602,11 +3600,10 @@ mod heap_window {
 
     /// A window's frame the link lends no whole-batch slot for is staged on the heap, counted as
     /// a short slot, and the next put of its reliability joins it there without a slot asked; a
-    /// best-effort put sends it once and opens its own. Turned red by `write_n_msg`'s heap arm not
-    /// comparing the open frame's R flag (the best-effort put joins the reliable frame and
-    /// nothing is written before the flush), by that arm skipped (the second put opens a frame of
-    /// its own and the first leaves alone), or by the short slot counted as no slot (its
-    /// `heap_why = HeapStage::ShortSlot` taken out).
+    /// best-effort put sends it once and opens its own. Turned red by a send place that joins a
+    /// frame of another lane (the best-effort put joins the reliable frame and nothing is written
+    /// before the flush), by a join skipped (the second put opens a frame of its own and the
+    /// first leaves alone), or by the short slot counted as no slot (`Lent::ShortSlot` taken out).
     #[test]
     fn a_window_frame_no_whole_slot_holds_is_staged_and_joined_on_the_heap() {
         let link = Arc::new(ShortSlotLink {

@@ -638,6 +638,16 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
             crate::link::LinkDropCause::NoTxSlot,
         ))
     }
+
+    /// A frame sent whole is written in the slot its link lends, which may end before the batch
+    /// does; one that does not fit it is refused for want of a slot, and the refusal counted.
+    #[cfg(feature = "tx-lend-only")]
+    fn fell_short(&self, wire: &LinkWire<'r, 'a, R>) -> Result<PushOutcome, SendWireError> {
+        let _ = wire.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+        Err(SendWireError::LinkRefused(
+            crate::link::LinkDropCause::NoTxSlot,
+        ))
+    }
 }
 
 #[cfg(feature = "transport-tx-lend")]
@@ -702,7 +712,15 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         else {
             return SlotAnswer::None;
         };
-        // A frame built in a shorter slot would close before the batch does and put other bytes
+        // A build that measures nothing asks the whole budget for a frame sent whole, and writes
+        // it in what its link lends: the place refuses the frame where it does not fit there.
+        #[cfg(feature = "tx-lend-only")]
+        let want = if what.kind == crate::send_place::BatchKind::Frame {
+            core::cmp::min(want, lease.capacity())
+        } else {
+            want
+        };
+        // A batch built in a shorter slot would close before the batch does and put other bytes
         // on the wire; the lease's drop gives the slot back.
         if lease.capacity() < want {
             return SlotAnswer::Short;
