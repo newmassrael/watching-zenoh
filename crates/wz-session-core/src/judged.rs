@@ -331,7 +331,7 @@ impl<'a> JudgedFacts<'a> {
     }
 
     #[cfg(feature = "codec-push")]
-    fn of_push(push: &'a crate::wire::PushOwned, reliable: bool) -> Self {
+    pub(crate) fn of_push(push: &'a crate::wire::PushOwned, reliable: bool) -> Self {
         use wz_codecs::push::PushOwnedVariant as B;
         let (arm, payload_len, attachment_len) = match &push.body {
             B::CodecZenohMsgPut(put) => (

@@ -11609,6 +11609,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         .map(|_| ())
     }
 
+    /// [`Self::dispatch_push`] for the sends that build the Push they name themselves
+    /// ([`Self::send_push_literal`] and its kin): a Push the link's egress gate refuses is not
+    /// sent, and answers as one that was, as [`Self::send_network_message_qos`] answers it.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    fn dispatch_own_push(
+        &self,
+        priority: Priority,
+        push: crate::wire::PushOwned,
+        reliable: bool,
+    ) -> Result<(), SendWireError> {
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_push(&push, reliable))
+        {
+            return Ok(());
+        }
+        self.dispatch_push(priority, push, reliable)
+    }
+
     /// [`Self::dispatch_push`] at a given stage, borrowing the message: a probe that finds no
     /// room has to give the message back, so it must not have been consumed by the send.
     #[cfg(feature = "codec-push")]
@@ -13570,6 +13590,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // (`transport-stats`) count it as the owned message of the same parts.
         #[cfg(all(feature = "codec-push", feature = "tx-lend-only"))]
         {
+            // A Put the link's egress gate refuses is not sent, and answers as one that was.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                let facts = crate::judged::JudgedFacts::of_sent(
+                    crate::judged::JudgedKind::Push(crate::judged::DataArm::Put),
+                    Some(crate::judged::JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some(keyexpr_suffix),
+                        senders: false,
+                    }),
+                    reliable,
+                )
+                .carrying(crate::sample::QosLevel::DEFAULT, value.len(), &[]);
+                if !self.egress_gate_admits(&facts) {
+                    return Ok(());
+                }
+            }
             #[cfg(feature = "transport-stats")]
             let class = self.stats_keys_of(
                 crate::network_message::named_put_stats_class(keyexpr_suffix, value.len()),
@@ -13601,7 +13638,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", not(feature = "tx-lend-only")))]
         {
             let push = build_push_literal(keyexpr_suffix, value)?;
-            self.dispatch_push(priority, push, reliable)?;
+            self.dispatch_own_push(priority, push, reliable)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13789,7 +13826,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_aliased(mapping_id, suffix, value)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13836,7 +13873,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_literal(keyexpr_suffix)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             Ok(())
         }
         #[cfg(not(feature = "codec-push"))]
@@ -13863,7 +13900,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "codec-push", feature = "alloc"))]
         {
             let push = build_push_del_aliased(mapping_id, suffix)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             Ok(())
         }
         #[cfg(not(all(feature = "codec-push", feature = "alloc")))]
@@ -13891,7 +13928,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_literal_with_meta(keyexpr_suffix, value, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             self.flush_batch_if_express(Priority::DEFAULT, meta);
             Ok(())
         }
@@ -13915,7 +13952,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_aliased_with_meta(mapping_id, suffix, value, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             self.flush_batch_if_express(Priority::DEFAULT, meta);
             Ok(())
         }
@@ -13941,7 +13978,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_literal_with_meta(keyexpr_suffix, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             self.flush_batch_if_express(Priority::DEFAULT, meta);
             Ok(())
         }
@@ -13965,7 +14002,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "codec-push")]
         {
             let push = build_push_del_aliased_with_meta(mapping_id, suffix, meta)?;
-            self.dispatch_push(Priority::DEFAULT, push, reliable)?;
+            self.dispatch_own_push(Priority::DEFAULT, push, reliable)?;
             self.flush_batch_if_express(Priority::DEFAULT, meta);
             Ok(())
         }

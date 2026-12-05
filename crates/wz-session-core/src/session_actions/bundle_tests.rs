@@ -1760,12 +1760,32 @@ mod egress_gate {
         );
     }
 
+    /// The sends that build the Push they name themselves, which a link's owner may still make.
+    fn literal_put(actions: &Actions, key: &str) {
+        assert_eq!(actions.send_push_literal(key, b"value", true), Ok(()));
+    }
+
+    fn literal_del(actions: &Actions, key: &str) {
+        assert_eq!(actions.send_push_del_literal(key, true), Ok(()));
+    }
+
+    fn put_with_meta(actions: &Actions, key: &str) {
+        let meta = crate::metadata::PushMetadata::default();
+        assert_eq!(
+            actions.send_push_with_meta_literal(key, b"value", true, &meta),
+            Ok(())
+        );
+    }
+
     /// Each kind of message the link's owner sends, by the kind the gate is asked it as.
     type Sending = (fn(&Actions, &str), JudgedKind);
 
-    const SENDS: [Sending; 8] = [
+    const SENDS: [Sending; 11] = [
         (put, JudgedKind::Push(DataArm::Put)),
         (owned_put, JudgedKind::Push(DataArm::Put)),
+        (literal_put, JudgedKind::Push(DataArm::Put)),
+        (literal_del, JudgedKind::Push(DataArm::Delete)),
+        (put_with_meta, JudgedKind::Push(DataArm::Put)),
         (
             declare,
             JudgedKind::Declare {
@@ -1866,6 +1886,26 @@ mod egress_gate {
             asked_of(&asked),
             [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
             "handed unresolved"
+        );
+
+        // A Push the sender built naming the id itself is read alike.
+        let before = written(&link);
+        assert_eq!(actions.send_push_aliased(6, Some("/y"), b"v", true), Ok(()));
+        assert!(written(&link) > before, "a Push on a declared id passes");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Push(DataArm::Put),
+                Some(String::from("lab/open/k/y"))
+            )],
+            "the gate reads the literal the Push's id names"
+        );
+        let before = written(&link);
+        assert_eq!(actions.send_push_aliased(8, None, b"v", true), Ok(()));
+        assert_eq!(
+            written(&link),
+            before,
+            "a Push on an id never declared is refused"
         );
 
         actions.send_undeclare_kexpr(6);
