@@ -769,3 +769,72 @@ fn a_survey_ends_when_its_hand_off_declines() {
     assert_eq!(lent, [0x11], "nothing is lent after the decline");
     assert_eq!(responder.scouts(), 1, "no Scout after the decline");
 }
+
+/// A survey asks by the addresses its walk found, and where it found none by the family's
+/// wildcard only under the session's policy, or where the walk could not be made at all. Turned
+/// red by a survey that asked by the wildcard beside an interface, or found nobody where the
+/// policy asks on the wildcard.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_asks_by_the_wildcard_only_where_it_has_no_interface() {
+    let one = Ipv4Addr::new(10, 0, 0, 1);
+    assert_eq!(ask_locals(Some(vec![one]), true), [one]);
+    assert_eq!(ask_locals(Some(vec![one]), false), [one]);
+    assert_eq!(
+        ask_locals(Some(Vec::new()), true),
+        [Ipv4Addr::UNSPECIFIED],
+        "no interface, and the policy asks on the wildcard"
+    );
+    assert!(
+        ask_locals(Some(Vec::new()), false).is_empty(),
+        "no interface, and the policy asks nobody"
+    );
+    assert_eq!(
+        ask_locals(None, false),
+        [Ipv4Addr::UNSPECIFIED],
+        "a host that cannot walk its interfaces"
+    );
+}
+
+/// `scouting/multicast/interface` names its interfaces by address, comma-separated and trimmed,
+/// and an item that names no IPv4 interface (an IPv6 address, a name the host does not know)
+/// names none. Turned red by a reading that kept the spaces, or asked by an address it cannot
+/// leave by.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
+    assert_eq!(
+        named_ipv4(" 127.0.0.1,203.0.113.9 , ::1, wz-no-such-interface"),
+        [Ipv4Addr::LOCALHOST, Ipv4Addr::new(203, 0, 113, 9)]
+    );
+}
+
+/// An ask socket takes the hop limit and the loopback a survey states, and a hop limit no
+/// socket can carry is refused, which leaves that socket out of the survey. Turned red by a hop
+/// limit cut to a byte rather than refused.
+#[cfg(feature = "scout-survey")]
+#[test]
+fn an_ask_socket_takes_the_hop_limit_and_loopback_it_is_set() {
+    let options = |ttl| AskSockets {
+        interface: None,
+        ttl,
+        loopback: MulticastLoopback::OsDefault,
+    };
+    let socket = member_socket();
+    assert!(takes_options(&socket, &options(None)));
+    assert!(
+        takes_options(&socket, &options(Some(1))),
+        "CONTROL: a hop of one"
+    );
+    assert!(
+        !takes_options(&socket, &options(Some(256))),
+        "a hop limit past a byte is refused"
+    );
+    assert!(takes_options(
+        &socket,
+        &AskSockets {
+            loopback: MulticastLoopback::Off,
+            ..options(None)
+        }
+    ));
+}

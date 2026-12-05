@@ -265,7 +265,7 @@ mod lookup {
             policy,
         );
         let mut opened = None;
-        super::survey(ask, |hello| {
+        super::survey(ask, crate::scout::sockets_of(scouting, policy), |hello| {
             opened = open_to(cfg, hello);
             opened.is_none()
         });
@@ -301,10 +301,17 @@ const SCOUT_DATAGRAM_BYTES: usize = 65_535;
 #[cfg(feature = "scout")]
 pub(crate) fn survey(
     ask: wz_capi_port::ScoutAsk,
+    sockets: wz_capi_coop::scout::AskSockets<'_>,
     each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 ) {
     let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
-    wz_capi_coop::scout::survey::<host::Multicast, _>(&host::clock(), ask, &mut buffer, each);
+    wz_capi_coop::scout::survey::<host::Multicast, _>(
+        &host::clock(),
+        ask,
+        sockets,
+        &mut buffer,
+        each,
+    );
 }
 
 /// Why the open of a config made no session.

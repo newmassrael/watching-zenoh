@@ -518,7 +518,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "it, so `CoopConfig::liveliness_to_self` is named in either build), which the C ABI "
         "crate's `liveliness-get` turns on and the crate's own `tests::snapshot` runs; "
         "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and "
-        "lends each Hello as it arrives, which the C ABI crate's `scout` runs `z_scout` and a "
+        "lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and "
+        "loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` and a "
         "client's lookup on and `scout::tests` runs against a responder on loopback",
         frozenset(
             {

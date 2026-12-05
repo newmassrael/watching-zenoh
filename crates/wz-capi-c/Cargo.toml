@@ -178,10 +178,10 @@ timestamping = ["engine-tokio", "wz-capi-core/timestamping"]
 scout = ["link-udp", "wz-capi-core?/scout", "wz-capi-coop?/scout-survey"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
 # interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
-# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`). Both engines' scouts
+# read the policy, so it selects neither.
 scout-wildcard-ask = [
-    "engine-tokio",
-    "wz-capi-core/scout-wildcard-ask",
+    "wz-capi-core?/scout-wildcard-ask",
     "wz-session-core/carries-scout-wildcard-ask",
 ]
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as

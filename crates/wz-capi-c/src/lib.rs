@@ -88,7 +88,6 @@ macro_rules! tokio_only {
 tokio_only!(
     "peer",
     "timestamping",
-    "scout-wildcard-ask",
     "local-queryable",
     "interest-answer",
     "interest-future",

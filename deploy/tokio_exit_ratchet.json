@@ -195,7 +195,6 @@
         "resource-snapshot",
         "router-node",
         "rx-callback-offload",
-        "scout-wildcard-ask",
         "segment-sender",
         "shared-key-ids",
         "stats",
@@ -223,7 +222,8 @@
         "local-subscriber",
         "query",
         "queryable",
-        "scout"
+        "scout",
+        "scout-wildcard-ask"
       ]
     },
     "zenoh": {

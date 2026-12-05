@@ -14,13 +14,19 @@
 //! does. It needs no `std`: a host library built without it scouts as the one with it does.
 
 #[cfg(feature = "scout-survey")]
+use alloc::vec::Vec;
+#[cfg(feature = "scout-survey")]
 use core::cell::Cell;
 use core::ffi::c_int;
+#[cfg(feature = "scout-survey")]
+use core::net::{IpAddr, Ipv4Addr};
 
 use wz_capi_port::ScoutAsk;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+#[cfg(feature = "scout-survey")]
+use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
@@ -159,15 +165,125 @@ fn members_of<S: MulticastSocket + ReadableAmong>(ask: &ScoutAsk) -> ScoutMember
 /// that answered). Otherwise it returns once the budget has passed and not before, as zenoh-c's
 /// `z_scout` sleeps its timeout whatever its scout finds: a host with no socket, or whose sockets
 /// are lost, finds nobody for the rest of it.
+///
+/// The Scout leaves by the interfaces and with the hop limit and loopback `sockets` states.
 #[cfg(feature = "scout-survey")]
 pub fn survey<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
+    sockets: AskSockets<'_>,
     buffer: &mut [u8],
     on_hello: impl FnMut(&ScoutedHello) -> bool,
 ) {
-    let members = members_of::<S>(&ask);
+    let members = survey_members::<S>(&ask, &sockets);
     survey_over(&mut HostIo { members, clock }, ask, buffer, on_hello);
+}
+
+/// What a survey's ask sockets are opened with beyond its ask, as zenoh's scout reads them from
+/// its config (`zenoh/src/api/scouting.rs` @ `Runtime::bind_ucast_port(iface, multicast_ttl).ok()`).
+#[cfg(feature = "scout-survey")]
+#[derive(Clone, Copy, Debug)]
+pub struct AskSockets<'a> {
+    /// `scouting/multicast/interface`: the interfaces the Scout leaves by, each an address or an
+    /// interface's name, comma-separated; `None` for upstream's `auto`, every interface that is
+    /// up and can carry multicast.
+    pub interface: Option<&'a str>,
+    /// `scouting/multicast/ttl`: the Scout's hop limit, `None` for the system's.
+    pub ttl: Option<u32>,
+    /// Whether the Scout is looped back to this host's own sockets: the session's
+    /// `multicast-loopback` policy.
+    pub loopback: MulticastLoopback,
+}
+
+/// The sockets a survey of `ask` reads: one asking by each address [`ask_locals`] gives, each set
+/// as `sockets` states, and one it will not take left out.
+#[cfg(feature = "scout-survey")]
+fn survey_members<S: MulticastSocket + ReadableAmong>(
+    ask: &ScoutAsk,
+    sockets: &AskSockets<'_>,
+) -> ScoutMembers<S> {
+    let walked = match sockets.interface {
+        Some(text) => Some(named_ipv4(text)),
+        None => wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
+            locals.collect::<Vec<_>>()
+        }),
+    };
+    let mut members = ScoutMembers::<S>::open(
+        ask.group,
+        ask.port,
+        ask_locals(walked, ask.wildcard),
+        ask.on_group,
+    );
+    members.keep_askers(|socket| takes_options(socket, sockets));
+    members
+}
+
+/// The addresses a survey asks by: those `walked` found; where it found none, the family's
+/// wildcard, whose egress the system picks, when the walk could not be made at all or
+/// `wildcard` (the session's `scout-wildcard-ask` policy), as zenoh's scout asks on `[::]`
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `vec![Ipv6Addr::UNSPECIFIED.into()]`); else none,
+/// as zenoh-pico's scout finds nobody with no interface.
+#[cfg(feature = "scout-survey")]
+fn ask_locals(walked: Option<Vec<Ipv4Addr>>, wildcard: bool) -> Vec<Ipv4Addr> {
+    match walked {
+        Some(locals) if !locals.is_empty() || !wildcard => locals,
+        _ => vec![Ipv4Addr::UNSPECIFIED],
+    }
+}
+
+/// The IPv4 addresses `text` (`scouting/multicast/interface`) names, each comma-separated item
+/// an address or an interface's name, as zenoh reads the key
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `.filter_map(|name| match name.trim().parse::<IpAddr>() {`):
+/// a name stands for its interface's first IPv4 address. A name the host does not know names
+/// none, as zenoh's names none; so does an IPv6 address, which a survey's IPv4 ask sockets cannot
+/// leave by.
+#[cfg(feature = "scout-survey")]
+fn named_ipv4(text: &str) -> Vec<Ipv4Addr> {
+    text.split(',')
+        .map(str::trim)
+        .filter_map(|name| match name.parse::<IpAddr>() {
+            Ok(IpAddr::V4(address)) => Some(address),
+            Ok(IpAddr::V6(_)) => None,
+            Err(_) => first_ipv4_of(name),
+        })
+        .collect()
+}
+
+/// The first IPv4 address of the interface named `name`, read from the host's list now.
+#[cfg(all(feature = "scout-survey", unix))]
+fn first_ipv4_of(name: &str) -> Option<Ipv4Addr> {
+    let mut out = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let kept = wz_runtime_posix::interfaces::unicast_addresses_of_interface(
+        name,
+        &IpAddr::is_ipv4,
+        &mut out,
+    )
+    .ok()?;
+    match out.get(..kept.len)?.first()? {
+        IpAddr::V4(address) => Some(*address),
+        IpAddr::V6(_) => None,
+    }
+}
+
+/// Windows reads no interface's addresses by its name here: a name names none, and its address
+/// names it.
+#[cfg(all(feature = "scout-survey", windows))]
+fn first_ipv4_of(_name: &str) -> Option<Ipv4Addr> {
+    None
+}
+
+/// Whether `socket` took the hop limit and the loopback `sockets` states.
+#[cfg(feature = "scout-survey")]
+fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bool {
+    let hops = sockets.ttl.is_none_or(|ttl| {
+        u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
+    });
+    let looped = match sockets.loopback {
+        MulticastLoopback::OsDefault => true,
+        MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
+        MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),
+    };
+    hops && looped
 }
 
 /// [`survey`] over `io`, its sockets and its clock.
