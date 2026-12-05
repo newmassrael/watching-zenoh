@@ -652,6 +652,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
+| `crates/wz-router-core/src/net_handle.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |
 | `crates/wz-router-core/src/router_engine.rs` | S4 | |
@@ -991,6 +992,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/declared_keyexprs.rs` | S1 | |
 | `crates/wz-session-core/src/deferred_fire.rs` | S2 | |
 | `crates/wz-session-core/src/delivery_lane.rs` | S1 | |
+| `crates/wz-session-core/src/delivery_lane/copied.rs` | S1 | |
 | `crates/wz-session-core/src/diag.rs` | S3 | |
 | `crates/wz-session-core/src/dissect.rs` | S3 | |
 | `crates/wz-session-core/src/dissect_schema.rs` | S3 | |
