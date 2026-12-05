@@ -17,7 +17,7 @@ use crate::pyrefs::{
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,7 +32,7 @@ use wz_corpus::shell::{computed_calls, executed, function_closure, spelled};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Entry};
 
-pub const SCHEMA: &str = "wz-lane-digest/2";
+pub const SCHEMA: &str = "wz-lane-digest/3";
 pub const RUNCI: &str = "scripts/run-ci.sh";
 pub const PLANNER: &str = "scripts/lib/runci_plan.py";
 pub const TOOLCHAIN: &str = "rust-toolchain.toml";
@@ -154,6 +154,8 @@ pub struct Analysis {
     pub links: IndexMap<String, String>,
     pub lock: Vec<String>,
     pub opaque: Vec<String>,
+    /// what a file of `files` is listed with in place of its blob ([`lane_graph::test_free`])
+    pub views: BTreeMap<String, String>,
 }
 
 /// `Named`: what a text names.
@@ -585,6 +587,7 @@ pub struct Digester {
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<(String, Option<Vec<String>>, Option<Vec<String>>), Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
+    scans: lane_graph::Scans,
 }
 
 impl Digester {
@@ -597,6 +600,7 @@ impl Digester {
             machine: HashMap::new(),
             refs: HashMap::new(),
             options: HashMap::new(),
+            scans: HashMap::new(),
         }
     }
 
@@ -1178,12 +1182,21 @@ impl Digester {
         let mut lock: BTreeSet<String> = BTreeSet::new();
         let mut roots: Vec<(&String, &BTreeSet<String>)> = builds.iter().collect();
         roots.sort();
+        let mut built: BTreeSet<String> = BTreeSet::new();
         for (root, keys) in roots {
             let (paths, ws_links, entries) = lane_graph::inputs(tree, &b.spaces[root], keys);
-            files.extend(paths);
+            built.extend(paths);
             links.extend(ws_links);
             lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
         }
+        let (dropped, views) =
+            lane_graph::test_free(tree, &b.spaces, &builds, &built, &mut self.scans)?;
+        // A file the lane names itself is read whole, whatever else builds it.
+        let views: BTreeMap<String, String> = views
+            .into_iter()
+            .filter(|(p, _)| !files.contains(p))
+            .collect();
+        files.extend(built.into_iter().filter(|p| !dropped.contains(p)));
         if files.contains(RUNCI) && whole.is_empty() {
             whole.push("a directory or a declared glob the lane reads holds it".into());
         }
@@ -1201,6 +1214,7 @@ impl Digester {
             links,
             lock: lock.into_iter().collect(),
             opaque: opaque.into_iter().collect(),
+            views,
         })
     }
 
@@ -1356,7 +1370,15 @@ impl Digester {
                 (
                     a.files
                         .iter()
-                        .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
+                        .filter_map(|p| {
+                            tree.entries().get(p).map(|e| {
+                                let mut row = listed(tree, p, e)?;
+                                if let Some(view) = a.views.get(p) {
+                                    row[2] = view.clone();
+                                }
+                                Ok::<_, Error>(row)
+                            })
+                        })
                         .collect::<Result<_, _>>()?,
                     a.links
                         .iter()

@@ -748,16 +748,18 @@ _runci_unreached_report() {
 # So a lane DECLARES its legs and what each leans on, and the ledger runs them
 # in the order written:
 #
-#   _runci_legs_open <lane> [<part>] || return 1
+#   _runci_legs_open <lane> [<part> <legs>] || return 1
 #   _runci_leg <leg> [--after <leg>[,<leg>...]] -- <command> [<arg>...]
 #   _runci_legs_close
 #
 #   * With a non-empty <part>, the ledger runs that part alone: the legs
-#     `python3 scripts/lib/runci_plan.py --leg-parts <lane> --members <part>`
-#     names (a set of legs joined by `--after`, so it holds what each of them
-#     leans on), and no other leg runs or counts. A part that names no leg, or
-#     a lane the reader cannot part, fails the open. This is how a lane of the
-#     planner's LEG_PARTED runs as one fleet unit a part.
+#     <legs> names, space-separated (a set of legs joined by `--after`, so it
+#     holds what each of them leans on), and no other leg runs or counts. The
+#     planner that cut the lane names them (`runci_plan.py --layer <lane>
+#     --part <part>` sets them in the lane's environment); the lane never runs
+#     the planner itself, whose tables name every lane's programs, so no
+#     lane's key reads them. A part with no legs fails the open. This is how a
+#     lane of the planner's LEG_PARTED runs as one fleet unit a part.
 #
 #   * A leg whose dependency failed, or was itself skipped, does not run; it is
 #     recorded as `skipped: depends on <dep>` and named in the verdict.
@@ -815,15 +817,14 @@ _runci_legs_open() {
     _RUNCI_LEGS_PART="${2:-}"
     _RUNCI_LEGS_MEMBERS=()
     if [[ -n "$_RUNCI_LEGS_PART" ]]; then
-        local _rl_members
-        if ! _rl_members="$(python3 scripts/lib/runci_plan.py --leg-parts "$1" --members "$_RUNCI_LEGS_PART")" \
-            || [[ -z "$_rl_members" ]]; then
-            echo "  $1 FAIL: its legs name no part '${_RUNCI_LEGS_PART}' (runci_plan.py --leg-parts $1)" >&2
-            _RUNCI_LEGS_STRAY+=("$1: no part ${_RUNCI_LEGS_PART}")
+        read -r -a _RUNCI_LEGS_MEMBERS <<<"${3:-}"
+        if (( ${#_RUNCI_LEGS_MEMBERS[@]} == 0 )); then
+            echo "  $1 FAIL: part '${_RUNCI_LEGS_PART}' was given no legs; a part runs" \
+                 "as the unit its planner gives it (--layer $1 --part ${_RUNCI_LEGS_PART})" >&2
+            _RUNCI_LEGS_STRAY+=("$1: part ${_RUNCI_LEGS_PART} given no legs")
             _RUNCI_LEGS_PART=""
             return 1
         fi
-        mapfile -t _RUNCI_LEGS_MEMBERS <<<"$_rl_members"
     fi
     _RUNCI_LEGS_LANE="$1"
     _RUNCI_LEGS_DECLARED=()
@@ -2392,7 +2393,7 @@ layer_c0_test_discipline() {
     # leg leans on another's output and one red must not hide the rest: the
     # lane is a leg ledger. The one dependency is a gate's grade on its own
     # selftest, because a gate that fails its own fixtures grades nothing.
-    _runci_legs_open C0 "${WZ_C0_PART:-}" || return 1
+    _runci_legs_open C0 "${WZ_C0_PART:-}" "${WZ_C0_PART_LEGS:-}" || return 1
     # R2279 (open-debt item 618) — the obligation is PER TEST, not per file.
     #
     # This read the FILE list and held every `#[test]` in a spawn-class file to
