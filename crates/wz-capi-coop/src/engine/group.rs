@@ -1345,7 +1345,7 @@ struct GroupParts<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     link: SessionLink<G>,
     params: MulticastParams,
     /// The join's send part, the one reach of its transmit state and its link's send half, which
-    /// the read's turn that seats the join places in the row's send place (`JoinSeat`).
+    /// the join gives the row's pump column with its session (`GroupPump::seat`).
     send: GroupTx<K, C, G>,
 }
 
@@ -1418,16 +1418,17 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
     passed_over: bool,
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place, where the read steps the group's session itself: the transmit state is reached
-    /// only through that place, which owns the join's send part (`JoinSeat::tx`).
+    /// only through that place, which owns the join's send part (`GroupPump::seat`).
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
     /// read with no hold of the row's send place.
     #[cfg(feature = "transport-stats")]
     stats: InRow<wz_session_core::stats::TransportStats>,
-    /// What this join owes the group's read slot, the row of the group's place in the read
-    /// slots' table, until the holder of that slot takes it and builds the session there
-    /// (`CoopEngine::group_look`).
-    seat: Option<JoinSeat<K, C, G>>,
+    /// Where the stack's join stands while the group row's pump column holds this join unbuilt, as
+    /// the holder of that column last read it (`GroupPump::waiting`, `Self::note_waiting`):
+    /// `None` once its session is built there. Kept here because the face is read where the
+    /// column is not (`Self::joined`, `Self::due_us`).
+    waiting: Option<GroupOpen>,
     /// What a read may wait for in the group's receive itself while the session runs
     /// (`awaited_input`), read off the receive half as the join split it.
     awaited: Option<WaitOn>,
@@ -1466,17 +1467,22 @@ pub(super) struct GroupFace<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> 
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupFace<K, C, G> {
-    /// Join the group `joining` names, whose tables the registry holds already: the face, which
-    /// owes the group's read slot what it takes of this join (`GroupSeat`, `Self::take_seat`), a
-    /// member's query held in `plane` (`queryable`). The session is built in the slot's place when
-    /// the seat is taken (`GroupPump::new`, `GroupPump::rejoin`), and opens the transport as its
-    /// link then; one that does not open is told by the first step. `None` when the heap refused
-    /// the group's batch.
+    /// Join the group `joining` names, whose tables the registry holds already, where it lies: the
+    /// join's session and send part given the group row's pump `column`, lent by the holder of
+    /// that row's read slot (`GroupPump::new` at the group's first join, `GroupPump::rejoin` at
+    /// each after), on `runtime` and the session's `clock`; a member's query held in `plane`
+    /// (`queryable`). The column builds the session in the session's place of the group's row of
+    /// the table of groups once the stack said whether it joined (`GroupPump::seat`), which opens
+    /// the transport as its link; one that does not open is told by the first step. The face.
+    /// `None` when the heap refused the group's batch.
     pub(super) fn join(
         joining: GroupJoining<K, C, G>,
         #[cfg(feature = "queryable")] plane: PlacedRef<super::query::QueryPlane>,
+        column: &mut GroupColumn<'_, K, C, G>,
+        runtime: &CoopRuntime<C>,
+        clock: &CoopTime<C>,
     ) -> Option<Self> {
-        let (mut face, parts) = Self::made(joining)?;
+        let (face, parts) = Self::made(joining)?;
         // A read that hands each record out as it is read needs no room for it: no input gate.
         let seed = GroupSessionSeed {
             config: parts.config,
@@ -1506,15 +1512,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
         };
-        face.seat = Some(JoinSeat {
-            seat: GroupSeat {
+        let join = GroupJoinPart { reads, records };
+        let send = parts.send;
+        if *column.written {
+            // SAFETY: the column's handles are written while its flag holds (`GroupColumn::over`).
+            unsafe { column.place.assume_init_mut() }.rejoin(PendingJoin {
                 seed,
-                reads,
-                records,
-                slot: face.slot,
-            },
-            tx: parts.send,
-        });
+                join: Some(join),
+                send,
+            });
+        } else {
+            let row = GroupRowPart::new(runtime.clone(), clock.clone(), column.row_due, face.slot);
+            let pending = PendingJoin {
+                seed,
+                join: None,
+                send,
+            };
+            column.place.write(GroupPump::new(row, join, pending));
+            *column.written = true;
+        }
         Some(face)
     }
 
@@ -1616,7 +1632,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             counts: tx.part(GroupCore::<K, C, G>::counts),
             #[cfg(feature = "transport-stats")]
             stats: tx.part(GroupCore::<K, C, G>::stats),
-            seat: None,
+            waiting: None,
             awaited,
             pace,
             room,
@@ -1857,36 +1873,51 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     }
 
     /// Whether the read's turn of the group's row at `now_us` changes what the row's send place
-    /// reaches: a join to seat, whose session opens the group's link, or an end to read or a join
-    /// again, which places the next join's transport in the row (`CoopEngine::group_look`).
+    /// reaches: a join the stack answered, whose session the row's column builds and which opens
+    /// the group's link, or an end to read or a join again, which places the next join's transport
+    /// in the row (`CoopEngine::group_look`).
     pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
-        (self.seat.is_some() && !self.join_under_way())
+        (self.waiting.is_some() && !self.join_under_way())
             || self.finished() == Some(true)
             || self.rejoin_due(now_us)
     }
 
-    /// Whether the stack has not said yet whether it joined the group for the join this face owes
-    /// the group's read slot (`GroupReceive::opening`): a program that answers the join after
-    /// the call that asked for it returned. No session is seated on the group until it says, so
-    /// none sends the group a JOIN it never joined; one it refused is seated all the same, and its
-    /// session ends at its open as a group whose link was lost (`GroupStep::opened`), so a join
-    /// refused late is read as one that failed to open after the session's open returned, once
-    /// the session judged it (`Core::group_join_judged`).
+    /// Whether the stack has not said yet whether it joined the group for the join the group
+    /// row's pump column holds unbuilt (`GroupReceive::opening`): a program that answers the join
+    /// after the call that asked for it returned. No session is built on the group until it says,
+    /// so none sends the group a JOIN it never joined; one it refused is built all the same, and
+    /// its session ends at its open as a group whose link was lost (`GroupStep::opened`), so a
+    /// join refused late is read as one that failed to open after the session's open returned,
+    /// once the session judged it (`Core::group_join_judged`).
     fn join_under_way(&self) -> bool {
         self.seat_opening() == GroupOpen::UnderWay
     }
 
-    /// Where the join this face owes the group's read slot stands, as its receive says; joined
-    /// once its seat was taken.
+    /// Where the join the group row's pump column holds unbuilt stands, as its receive said when
+    /// last read; joined once its session was built.
     fn seat_opening(&self) -> GroupOpen {
-        self.seat.as_ref().map_or(GroupOpen::Joined, |seat| {
-            seat.seat.seed.transport.rx.opening()
-        })
+        self.waiting.unwrap_or(GroupOpen::Joined)
+    }
+
+    /// Note where the join the group row's pump column holds unbuilt stands (`GroupPump::waiting`),
+    /// read by the holder of that column: `None` where it holds none.
+    pub(super) fn note_waiting(&mut self, waiting: Option<GroupOpen>) {
+        self.waiting = waiting;
+    }
+
+    /// The group row's pump column built this join's session (`GroupPump::seat`), the stack
+    /// having answered `opened`: a join the stack joined is seated, and the group is joined once
+    /// its session went past its first step (`Self::went_on`).
+    pub(super) fn seated(&mut self, opened: GroupOpen) {
+        self.waiting = None;
+        if opened == GroupOpen::Joined {
+            self.opening.seated = true;
+        }
     }
 
     /// Whether no join of the group was joined yet and the stack refused this one, a refusal the
-    /// session has not judged yet: refused after the call that asked for it returned, its seat
-    /// not taken yet, or refused at once when asked for a join again (`Self::refused_again`).
+    /// session has not judged yet: refused after the call that asked for it returned, its session
+    /// not built yet, or refused at once when asked for a join again (`Self::refused_again`).
     pub(super) fn first_join_refused(&self) -> bool {
         self.opening.first && (self.opening.refused || self.seat_opening() == GroupOpen::Refused)
     }
@@ -2042,23 +2073,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     #[cfg(not(feature = "multicast-beside-unicast"))]
     pub(super) fn awaits_receive(&self) -> bool {
         !self.has_ended() && self.awaited.is_some()
-    }
-
-    /// What this join owes the group's read slot, taken once by the holder of that slot, which
-    /// builds the join's session in its row (`CoopEngine::group_look`): not while the stack has
-    /// not said whether it joined (`Self::join_under_way`).
-    /// A join the stack joined is seated; the group is joined once its session went past its
-    /// first step (`Self::went_on`).
-    pub(super) fn take_seat(&mut self) -> Option<JoinSeat<K, C, G>> {
-        let opening = self.seat_opening();
-        if opening == GroupOpen::UnderWay {
-            return None;
-        }
-        let seat = self.seat.take();
-        if seat.is_some() && opening == GroupOpen::Joined {
-            self.opening.seated = true;
-        }
-        seat
     }
 
     /// Whether the group's session runs over a stack that gives no wait for its input, so that it
@@ -2531,32 +2545,57 @@ struct GroupSessionSeed<T> {
 /// The records of a group's replies, a set for each face, that the group's read hands out.
 pub(super) type GroupRecords<K, C, G> = FaceRecords<GroupReplies<K, C, G>>;
 
-/// What one join of a group owes the read's turn of its row, taken whole by that turn
-/// (`GroupFace::take_seat`): the join's session, which the turn builds in the row's read slot
-/// (`GroupSeat`), and the join's send part, which the same turn places in the row's send place
-/// it holds (`CoopEngine::group_look`). The one owner of both until then, so the send part is
-/// handed to nothing else.
-pub(super) struct JoinSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
-    pub(super) seat: GroupSeat<K, C, G>,
-    pub(super) tx: GroupTx<K, C, G>,
+/// Where a join of a group is given its row (`GroupFace::join`), lent by the holder of the
+/// group row's read slot: the place of the group's handles in the row's read column, whether they
+/// are written there, and the word of that row its session holds its due in.
+pub(super) struct GroupColumn<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+    place: &'a mut core::mem::MaybeUninit<GroupPump<K, C, G>>,
+    written: &'a mut bool,
+    row_due: core::ptr::NonNull<LinkWord>,
 }
 
-/// What one join of a group gives the group's read slot: the seed of the join's session, what
-/// the read notes each event against, and what it hands each record out with.
-pub(super) struct GroupSeat<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
-    seed: GroupSessionSeed<SessionLink<G>>,
-    reads: GroupReads<K, C, G>,
-    records: GroupRecords<K, C, G>,
-    /// The group's row, which the seed's, the reads' and the records' handles reach into.
-    slot: SlotRef<K, C, G>,
-}
-
-impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> GroupSeat<K, C, G> {
-    /// The group's row of the session's table of groups, which the group's row part in the read
-    /// slots is made over (`GroupRowPart::new`).
-    pub(super) fn slot(&self) -> SlotRef<K, C, G> {
-        self.slot
+impl<'a, K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupColumn<'a, K, C, G> {
+    /// The column whose group's handles lie in `place`, written while `written` holds, and whose
+    /// row holds its due in `row_due`.
+    ///
+    /// # Safety
+    ///
+    /// `place` holds a written `GroupPump` exactly while `*written` is `true`.
+    pub(super) unsafe fn over(
+        place: &'a mut core::mem::MaybeUninit<GroupPump<K, C, G>>,
+        written: &'a mut bool,
+        row_due: core::ptr::NonNull<LinkWord>,
+    ) -> Self {
+        Self {
+            place,
+            written,
+            row_due,
+        }
     }
+
+    /// Whether the group's handles are written in the column: a join after the group's first.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        not(feature = "threads")
+    ))]
+    pub(super) fn written(&self) -> bool {
+        *self.written
+    }
+}
+
+/// A join the group row's pump column holds until the stack said whether it joined the group
+/// (`GroupPump::seat`): the seed of its session, which the column builds in the group's place
+/// then, and its send part, which the column hands the holder of the row's send place then, so no
+/// send reaches a group the stack has not joined. Held in the row, never by the join's face.
+struct PendingJoin<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
+    seed: GroupSessionSeed<SessionLink<G>>,
+    /// The join's own part where it is a join again, which takes the place of the join before's
+    /// as the session is built, so a session of the join before that still runs is read with its
+    /// own until then; `None` for the group's first join, whose part the slot holds from the start.
+    join: Option<GroupJoinPart<K, C, G>>,
+    send: GroupTx<K, C, G>,
 }
 
 /// The place of a group's session, made once for the group and kept across its joins: the
@@ -3193,21 +3232,25 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static>
 /// session's lock (`CoopEngine::group_step`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
-/// row's slot, and never moves: the holder builds it there from the seat the group's first join
-/// owed the row, a session that ended is let go of with the place kept (`Self::let_go`), and each
-/// join again builds its session in the same place (`Self::rejoin`). The place lies in the group's
+/// row's slot, and never moves: the group's first join gives it the row (`GroupFace::join`), its
+/// session built in the group's place once the stack said whether it joined (`Self::seat`), a
+/// session that ended is let go of with the place kept (`Self::let_go`), and each join again
+/// builds its session in the same place (`Self::rejoin`). The place lies in the group's
 /// row of the session's table of groups; the slot holds handles.
 pub(super) struct GroupPump<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     /// What the row holds for the group's life, whatever join it is at.
     row: GroupRowPart<K, C, G>,
-    /// What the join the row is at gave it, from the join's seat.
+    /// What the join the row is at gave it (`GroupFace::join`).
     join: GroupJoinPart<K, C, G>,
+    /// The join the row is at, until the stack said whether it joined the group: its session is
+    /// built, and its send part handed out, then (`Self::seat`).
+    pending: Option<PendingJoin<K, C, G>>,
 }
 
 /// The part of a group's session its row of the read slots holds for the group's life, whatever
 /// join the group is at: the runtime and the session's clock, the row's due word, the place of the
 /// session and the row of the session's table of groups that place lies in. Made from what the row
-/// and the group's row of the table of groups are, with no join's seat (`group-face.md` 5.3).
+/// and the group's row of the table of groups are, with no join's part (`group-face.md` 5.3).
 pub(super) struct GroupRowPart<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     runtime: CoopRuntime<C>,
     /// The epoch the session's cadences are kept on, the session's own, one for every join of the
@@ -3228,7 +3271,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupRowPart<
     /// The row part of the group whose row of the session's table of groups is `slot`, its
     /// session's due held in `row_due`, the word of the group's row of the read slots, on
     /// `runtime` and the session's `clock`.
-    pub(super) fn new(
+    fn new(
         runtime: CoopRuntime<C>,
         clock: CoopTime<C>,
         row_due: core::ptr::NonNull<LinkWord>,
@@ -3244,33 +3287,63 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> GroupRowPart<
     }
 }
 
-/// The part of a group's session one join gives its row, from the join's seat: what the read
-/// notes each event against, and what each record is handed out with (the group's face, the sink
-/// of its replies, and the generation a member's query is answered under).
+/// The part of a group's session one join gives its row (`GroupFace::join`): what the read notes
+/// each event against, and what each record is handed out with (the group's face, the sink of its
+/// replies, and the generation a member's query is answered under).
 struct GroupJoinPart<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup> {
     reads: GroupReads<K, C, G>,
     records: GroupRecords<K, C, G>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupPump<K, C, G> {
-    /// The read slot of the group's first join, `seat`, over the group's `row` part: the join's
-    /// session built in the row's place, the one place the group's joins take, its due held in the
-    /// row's due word. The seat's row of the table of groups is the row part's own.
-    pub(super) fn new(row: GroupRowPart<K, C, G>, seat: GroupSeat<K, C, G>) -> Self {
-        let GroupSeat {
-            mut seed,
-            reads,
-            records,
-            slot: _,
-        } = seat;
-        seed.due = Some(Self::due_lend(row.row_due));
-        let mut pump = Self {
+    /// The read slot of the group's first join over the group's `row` part: the join's own
+    /// part, `join`, and its session and send part, `pending`, which the slot builds in the row's
+    /// place, the one place the group's joins take, once the stack said whether it joined
+    /// (`Self::seat`).
+    fn new(
+        row: GroupRowPart<K, C, G>,
+        join: GroupJoinPart<K, C, G>,
+        pending: PendingJoin<K, C, G>,
+    ) -> Self {
+        Self {
             row,
-            join: GroupJoinPart { reads, records },
-        };
-        pump.place_mut().build(seed);
-        pump.lend_to_face();
-        pump
+            join,
+            pending: Some(pending),
+        }
+    }
+
+    /// Where the stack's join stands for the join the slot holds unbuilt (`GroupReceive::opening`):
+    /// `None` where the slot holds none.
+    pub(super) fn waiting(&self) -> Option<GroupOpen> {
+        self.pending
+            .as_ref()
+            .map(|pending| pending.seed.transport.rx.opening())
+    }
+
+    /// Build the session of the join the slot holds unbuilt, once the stack said whether it
+    /// joined the group: in the place the last one lay in, its due held in the row's due word, a
+    /// join the stack refused built all the same, whose session ends at its open
+    /// (`GroupStep::opened`). What the stack answered, and the join's send part, which the caller
+    /// places in the row's send place; `None` while the stack has not answered, or where the slot
+    /// holds no join unbuilt.
+    pub(super) fn seat(&mut self) -> Option<(GroupOpen, GroupTx<K, C, G>)> {
+        let opened = self.waiting()?;
+        if opened == GroupOpen::UnderWay {
+            return None;
+        }
+        let PendingJoin {
+            mut seed,
+            join,
+            send,
+        } = self.pending.take()?;
+        seed.due = Some(Self::due_lend(self.row.row_due));
+        self.place_mut().build(seed);
+        if let Some(join) = join {
+            self.withdraw_from_face();
+            self.join = join;
+        }
+        self.lend_to_face();
+        Some((opened, send))
     }
 
     /// The lend of the row's word to the session built next.
@@ -3294,20 +3367,11 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         }
     }
 
-    /// Take the group's next join, `seat`, into the slot: its session built in the place the
-    /// last one lay in, that one let go of first if the slot still holds it.
-    pub(super) fn rejoin(&mut self, seat: GroupSeat<K, C, G>) {
-        let GroupSeat {
-            mut seed,
-            reads,
-            records,
-            slot: _,
-        } = seat;
-        seed.due = Some(Self::due_lend(self.row.row_due));
-        self.place_mut().build(seed);
-        self.withdraw_from_face();
-        self.join = GroupJoinPart { reads, records };
-        self.lend_to_face();
+    /// Take the group's next join, `pending`, into the slot: its session built in the place the
+    /// last one lay in, that one let go of first if the slot still holds it, and its own part
+    /// taken in, once the stack said whether it joined (`Self::seat`).
+    fn rejoin(&mut self, pending: PendingJoin<K, C, G>) {
+        self.pending = Some(pending);
     }
 
     /// Whether the group's receive half waits in its receive (`Self::await_input`).
@@ -3402,6 +3466,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                     ..
                 },
             join: GroupJoinPart { reads, records },
+            pending: _,
         } = self;
         let reads = &*reads;
         GroupLent {

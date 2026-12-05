@@ -7849,29 +7849,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         }
     }
 
-    /// Join the groups the config lists: the session's one group, its transport, at the first place
-    /// past the dial role's, unless `multicast-beside-unicast` holds groups beside its links, each
-    /// then a face of its own at the first place free, the open having refused a second and a link
-    /// beside it (`admit_carrier`). Each join is made in two phases (`Self::join_group_face`), so
-    /// a refused join leaves the face table as it was. A group the network joins no group for is
-    /// joined again at the pace of the open's persistence while the network refuses it
-    /// (`Self::listen_retrying`); one still refused then, or whose session ended at its first step
-    /// where it is a task (its link did not open), is judged as a port the open could not listen
-    /// on (`Self::group_judged`): passed over, or [`OpenError::Group`] for it; a build without
-    /// `group` answers every group so.
-    fn join_groups(
-        &mut self,
-        mut make_row: impl FnMut(&Self, usize) -> Result<(), OpenError>,
-    ) -> Result<(), OpenError> {
-        #[cfg(not(feature = "group"))]
-        let _ = &mut make_row;
-        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if !self.engine.config.groups.is_empty() {
-            let joined = self.join_group_face(0, GROUP_PLACE, &mut make_row);
-            self.group_judged(0, joined)?;
+    /// How many groups the open joins: the session's one group, its transport, unless
+    /// `multicast-beside-unicast` holds groups beside its links, then each the config lists.
+    #[cfg(feature = "group")]
+    fn group_count(&self) -> usize {
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            usize::from(!self.engine.config.groups.is_empty())
         }
-        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        for at in 0..self.engine.config.groups.len() {
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
+            self.engine.config.groups.len()
+        }
+    }
+
+    /// The place of the face table the group of the config's row `at` is joined at: the first
+    /// place past the dial role's for the session's one group, or, where `multicast-beside-unicast`
+    /// holds groups beside the session's links, the place the group's row names, taken before any
+    /// other face, the open having refused a second group and a link beside it (`admit_carrier`).
+    /// A place held, or past the table, refuses the group before the stack is asked.
+    #[cfg(feature = "group")]
+    fn group_place_of(&self, at: usize) -> Result<usize, OpenError> {
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        {
+            debug_assert_eq!(at, 0, "the session's transport is its one group");
+            Ok(GROUP_PLACE)
+        }
+        #[cfg(feature = "multicast-beside-unicast")]
+        {
             // The open counts a set of tables and a receive buffer for each group up to
             // `GROUP_FACES`, so a group past them is refused before it takes a set: a set left
             // beside them is a face's that `max_faces` admits, and no buffer is left for the
@@ -7879,18 +7884,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             if at >= crate::arena::GROUP_FACES {
                 return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
             }
-            // The group's place is the one its row of the config's groups names, taken before any
-            // other face: the place names the group's row of the table of groups. A place held, or
-            // past the table, refuses the group before the stack is asked.
-            let Some(at_place) = group::group_place(at).filter(|&place| {
-                place < self.session.faces.places() && self.session.faces.kind(place).is_none()
-            }) else {
-                return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
-            };
-            let joined = self.join_group_face(at, at_place, &mut make_row);
-            self.group_judged(at, joined)?;
+            group::group_place(at)
+                .filter(|&place| {
+                    place < self.session.faces.places() && self.session.faces.kind(place).is_none()
+                })
+                .ok_or(OpenError::NoTask(SpawnRefusal::NoTaskCell))
         }
-        #[cfg(not(feature = "group"))]
+    }
+
+    /// A build without `group` joins no group: a config that lists one is refused by name.
+    #[cfg(not(feature = "group"))]
+    fn join_groups(&mut self) -> Result<(), OpenError> {
         if !self.engine.config.groups.is_empty() {
             return Err(OpenError::Group(EndpointRefusal::new(
                 EndpointAt::Group(0),
@@ -7902,18 +7906,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
     /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
-    /// group, its driver held and its state made in the group's row of the table of groups; then
-    /// the face, its row of the reads made by `make_row`, its set made where it lies in the face
-    /// table and its record, all of which the open's plan sized. A join refused before its face is
-    /// made leaves the face table as it was. Where each group's session is a task, its first step
-    /// comes last, as it dispatches to the face's tables, and a session that ended there (its link
-    /// did not open) takes its face with it.
+    /// group, its driver held and its state made in the group's row of the table of groups, and its
+    /// session and send part given the row's pump `column`; then the face, its set made where it
+    /// lies in the face table and its record, all of which the open's plan sized, the face's row
+    /// of the reads made by the caller before. A join refused before its face is made leaves the
+    /// face table as it was.
     #[cfg(feature = "group")]
     fn join_group_face(
         &mut self,
         at: usize,
         at_place: usize,
-        make_row: &mut impl FnMut(&Self, usize) -> Result<(), OpenError>,
+        column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>>,
     ) -> Result<(), OpenError> {
         // The key of the group's row of the table of groups, made at the open for each group the
         // config states up to `GROUP_FACES`, which the group's place names.
@@ -7922,11 +7925,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         };
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
-        // The group's row of the reads is made before its place is taken.
-        make_row(self, at_place)?;
         let group = self.listen_retrying(
             |refused| matches!(refused, OpenError::Group(why) if matches!(why.why, Refusal::Link(_))),
-            |core| core.join_group(held, at),
+            |core| core.join_group(held, at, &mut *column),
         )?;
         self.make_group_face(at, held)?;
         self.hold_group_room(at_place, &group);
@@ -8105,17 +8106,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// Join the group the config states in row `row` as the face `face` names, whose
     /// tables the registry holds at its place, where the read steps the group's session itself:
-    /// the stack joins the group, and the face owes the row of its place in the read slots' table
-    /// what the row's slot takes of the join, its session, with a fresh dispatcher, built in the
-    /// row by the slot's holder (`CoopEngine::group_look`). Its first step is the read's, which
-    /// tells a link that did not open (`CoopEngine::first_group_steps`). [`OpenError::Group`]
-    /// when the stack joins no such group.
+    /// the stack joins the group, and the join's session, with a fresh dispatcher, and its send
+    /// part are given the row's pump `column`, lent by the holder of the row's read slot, which
+    /// builds the session where it lies once the stack said whether it joined
+    /// (`group::GroupPump::seat`). Its first step is the read's, which tells a link that did not
+    /// open (`CoopEngine::first_group_steps`). [`OpenError::Group`] when the stack joins no such
+    /// group.
     #[cfg(feature = "group")]
     fn join_group(
         &mut self,
         face: HeldFace,
         row: usize,
+        column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>>,
     ) -> Result<GroupFace<SinkOf<L>, C, GroupOf<L>>, OpenError> {
+        #[cfg(all(
+            test,
+            feature = "std",
+            feature = "app-transport",
+            not(feature = "threads")
+        ))]
+        let first = !column.written();
         let joining = self.group_joining(face, row)?;
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
@@ -8124,12 +8134,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // dropped.
         #[cfg(feature = "queryable")]
         let plane = unsafe { self.session.plane.share() };
-        GroupFace::join(
+        let joined = GroupFace::join(
             joining,
             #[cfg(feature = "queryable")]
             plane,
+            column,
+            self.engine.local.runtime(),
+            &self.engine.session_time,
         )
-        .ok_or(OpenError::HeapRefused)
+        .ok_or(OpenError::HeapRefused)?;
+        #[cfg(all(
+            test,
+            feature = "std",
+            feature = "app-transport",
+            not(feature = "threads")
+        ))]
+        if first {
+            self.engine.group_places_made += 1;
+        }
+        Ok(joined)
     }
 
     /// The face of the least id past `after` (any, for none) whose link is up and that `reach`
@@ -8392,9 +8415,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// redials a lost link. Which ends are worth a new join is the session core's rule
     /// (`MulticastOutcome::warrants_rejoin`); a session that redials nothing joins nothing again.
     /// Where the read steps each group's session itself, the row's own turn moves it
-    /// (`CoopEngine::row_turn`), so no read walks the face table again for the groups.
+    /// (`CoopEngine::row_turn`), so no read walks the face table again for the groups, and a join
+    /// again is given the row's pump `column`, which that turn lends.
     #[cfg(feature = "group")]
-    fn upkeep_group(&mut self, at: usize, now_us: u64, redial_ms: Option<u64>) {
+    fn upkeep_group(
+        &mut self,
+        at: usize,
+        now_us: u64,
+        redial_ms: Option<u64>,
+        column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>>,
+    ) {
         let again_at = |ms: u64| now_us.saturating_add(ms.saturating_mul(1000));
         let Some(group) = group_at_mut(&self.session.faces, &mut self.engine.groups, at) else {
             return;
@@ -8425,14 +8455,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         let due = group_at(&self.session.faces, &self.engine.groups, at)
             .is_some_and(|group| group.rejoin_due(now_us));
         if due {
-            let joined = self.join_group(face, row);
+            let joined = self.join_group(face, row, column);
             match joined {
                 Ok(joined) => {
                     self.hold_group_room(face.at(), &joined);
-                    // The new join's session is built in the row of the group's place by the
-                    // turn of the row that made the join (`CoopEngine::group_look`), and that
-                    // turn asks the liveliness subscribers' tokens again once it holds the row's
-                    // send place (`Self::ask_group`), as the tokio engine's group asks again when
+                    // The new join was given the row's pump column, in the place of the one that
+                    // ended, by the turn of the row that holds the row's read slot
+                    // (`CoopEngine::group_look`), and that turn asks the liveliness subscribers'
+                    // tokens again once it holds the row's send place (`Self::ask_group`), as the tokio engine's group asks again when
                     // it comes up. What the session announced is not told again: neither upstream
                     // tells a group that comes up of the entities a session already holds.
                     #[cfg(feature = "liveliness")]
