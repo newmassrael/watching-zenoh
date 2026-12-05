@@ -189,10 +189,11 @@ fn wz_transport_parameters_carry_onto_the_emitted_node() {
 #[cfg(feature = "access-extauth-pubkey")]
 #[test]
 fn a_configured_pubkey_identity_loads_through_the_one_mapping() {
-    use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
-    use rsa::{RsaPrivateKey, RsaPublicKey};
+    use wz_auth::pubkey::generate_keypair;
+    use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+    use wz_auth::pubkey::rsa::RsaPublicKey;
 
-    let private = RsaPrivateKey::new(&mut rand::rngs::OsRng, 512).expect("512-bit test RSA key");
+    let private = generate_keypair(512).expect("512-bit test RSA key");
     let public_pem = RsaPublicKey::from(&private)
         .to_pkcs1_pem(LineEnding::LF)
         .expect("public PEM");
@@ -210,7 +211,7 @@ fn a_configured_pubkey_identity_loads_through_the_one_mapping() {
 
     let ingest = ZenohNodeConfig::from_json5(&doc).unwrap();
     let loaded =
-        crate::extauth_pubkey_store::keypair_from_config(ingest.config.pubkey_pem_config())
+        crate::extauth_pubkey_identity::keypair_from_config(ingest.config.pubkey_pem_config())
             .expect("a configured, matched pair loads")
             .expect("and is reported configured");
     assert_eq!(loaded, private);
