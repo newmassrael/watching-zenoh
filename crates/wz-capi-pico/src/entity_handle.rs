@@ -127,6 +127,9 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 ///
 /// # Safety
 /// `block` is an entity's owned block holding a live handle, let go of once, here.
+// Out of line: `obj_retire` calls it for every entity kind, and an undeclaration expanded there
+// would grow the one body every family's drop shares.
+#[inline(never)]
 pub(crate) unsafe fn release_entity_handle(
     block: *mut u8,
     answer: UndeclareAnswer,
