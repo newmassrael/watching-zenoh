@@ -294,6 +294,8 @@ group = [
     "wz-capi-core?/group",
     "wz-capi-coop?/query",
     "wz-capi-coop?/queryable",
+    # The member's keep-alive and the watchdog of the leases are the session's periodic jobs.
+    "wz-capi-coop?/ticker",
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/group-membership",
     "wz-ext-pubsub/pubsub-qos",
