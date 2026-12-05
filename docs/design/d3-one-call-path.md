@@ -983,6 +983,30 @@ does not rise, so it stays without code. It comes back only with a declaration p
 operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
 image rises. D3-8, which needs D3-2, stays blocked with it.
 
+The lane reopened (coordinator, 2026-12-05). D1.2 landed on main (`8f001280bc`) and took neither the
+fan over the one table of entities nor the per-kind pairs D9 leaves open (D9 10.4). D3-2 takes them,
+without the relation: main keeps every kind of entity in one table over `slot_map::Core`, the kind the
+variant of the row's callback (`crates/wz-session-core/src/session_tables.rs` @
+`pub fn undeclare_row(`), so each step deletes per-kind code over that table and adds no kind byte, no
+kind directory and no walk of a kind, the three things D9's readings found more costly than what they
+replaced (D9 10.3). The one declare of section 6.1 is not among the steps; it comes back only with a form
+whose reading does not rise, and D3-8 stays blocked with it.
+
+| step | deletes | adds | callers | contract tests |
+|---|---|---|---|---|
+| D3-2.1 one begin, one release | `begin_subscriber`, `begin_queryable`, `begin_liveliness_subscriber`, `release_subscriber`, `release_queryable`, `release_liveliness_subscriber`, `pin_next_subscriber`; `release_drained_subscriber` folds into `release_drained_row` | `begin_entity` of a `DeclaredRow`; `release_entity` stays | one outside the tests (`crates/wz-capi-coop/src/engine/pinned.rs` @ `begin_liveliness_subscriber(`); the rest are called by tests alone, so their removal moves no byte of an image | a word of one kind begins no call of another kind's row; a row undeclared while its call runs is released once, by the call that ends last |
+| D3-2.2 one pin | `pin_subscribers` (client 784, api 1,064 B at D9 9.2's reading), `pin_queryables` (api 1,137 B) | one walk of the one table, `pin_fan`, the fan naming its reach rule and its call (a sample's, a token's, a query's) | `crates/wz-capi-coop/src/engine/pinned.rs` @ `.pin_subscribers(fan`, `crates/wz-capi-coop/src/engine/queries.rs` @ `fn pin_queryables(` | the pins' tests of `session_tables/tests.rs` and `query/pinned.rs`, moved onto `pin_fan`; a sample's fan reaches no queryable, a query's no subscriber, and a full room resumes at the row it had no room for |
+| D3-2.3 one arm for the entity tables | the four-arm matches of `undeclare_row`, `release_entity` and `release_drained_row` (`undeclare_row`'s client 900 and api 3,221 B, and its closure's api 124 B, at D9 9.2's reading, are the ceiling, not the gain) | one arm through `DeclaredTable::listener` | `crates/wz-capi-coop/src/engine.rs` @ `fn undeclare_row(` | `undeclare_row` of a row of each kind answers as that kind's own undeclaration; a key expression's and a write filter's row answer none |
+
+The order is D3-2.1, which frees the names and moves at most its one caller's bytes, then D3-2.2 and
+D3-2.3; each step lands alone, on the main it is built on.
+
+Acceptance, for each step against that main, read by the coordinator: the nostd and the pdef images
+each at most 0 B; lq is read and reported, and judges nothing. A step whose build rises in either image
+does not land: it is abandoned on the record with its reading, and comes back only with another form
+whose reading does not rise. Each step carries its contract tests in the commit that changes the code,
+and the lane is done when the three steps have landed or been refused by their readings.
+
 ### 11.7 D3-10: the door's wait goes, the engine is the one eye
 
 The door's count of closures (`wz_capi_pico::ffi` `OpenClosures`) stays only as what gives an owner's
