@@ -113,6 +113,7 @@ capabilities! {
     107 "concurrent-reads"
     108 "lease-expiry-close"
     109 "reassembly-router"
+    110 "panic-report-formatted"
 }
 
 retired_capabilities! {

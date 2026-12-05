@@ -17,7 +17,7 @@
 #define INCLUDE_ZEXT_REVISION_H
 
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 22
+#define ZEXT_ABI_REVISION 23
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18
@@ -129,5 +129,6 @@
 #define ZEXT_CAP_CONCURRENT_READS ((zext_capability_t)107)
 #define ZEXT_CAP_LEASE_EXPIRY_CLOSE ((zext_capability_t)108)
 #define ZEXT_CAP_REASSEMBLY_ROUTER ((zext_capability_t)109)
+#define ZEXT_CAP_PANIC_REPORT_FORMATTED ((zext_capability_t)110)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */
