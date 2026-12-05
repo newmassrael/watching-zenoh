@@ -147,7 +147,7 @@ pub(super) struct EngineState {
     /// `queryables` names its queryables.
     tokens: Mutex<HashMap<TokenId, u64>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
-    /// which a stop waits on ([`wz_capi_port::HeldTick`]).
+    /// which a stop waits on ([`wz_session_core::held_tick::HeldTick`]).
     jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).

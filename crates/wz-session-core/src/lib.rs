@@ -525,6 +525,11 @@ pub mod listener_set;
 #[cfg(feature = "held-slab")]
 pub mod held_slab;
 
+// A periodic job as an engine that runs it in a task or a thread of its own holds it, and the one
+// body of its stop.
+#[cfg(feature = "held-tick")]
+pub mod held_tick;
+
 // R311y442 — the zenoh SELECTOR-PARAMETER dialect (`;` list separator, `=`
 // field separator, the bare `_anyke` reply-keyexpr flag) as ONE definition for
 // every wz crate that reads or writes a selector. It lives here rather than

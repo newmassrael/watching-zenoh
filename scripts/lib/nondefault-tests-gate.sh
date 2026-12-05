@@ -884,6 +884,10 @@ files::decl_watch_doors::"
     # faces and router node name): a keep read until its one release, a row's turn that never
     # reaches the bit of a callback's row (`held_slab::tests::`).
     "wz-session-core|hook|held-slab|held_slab::tests::"
+    # A periodic job held by an engine that runs it in a task or a thread of its own (`held-tick`,
+    # which the tokio engine names): a stop that waits for a run in flight on another thread and
+    # not for one it is inside of (`held_tick::tests::`).
+    "wz-session-core|hook|held-tick|held_tick::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's

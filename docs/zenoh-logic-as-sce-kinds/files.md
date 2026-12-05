@@ -459,7 +459,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/entity_place.rs` | S7 | |
 | `crates/wz-capi-port/src/group.rs` | S7 | |
 | `crates/wz-capi-port/src/face_record.rs` | S7 | |
-| `crates/wz-capi-port/src/held_tick.rs` | S7 | |
 | `crates/wz-capi-port/src/lib.rs` | S7 | |
 | `crates/wz-capi-port/src/link_facts.rs` | S7 | |
 | `crates/wz-capi-port/src/lodge.rs` | S7 | |
@@ -992,6 +991,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/held_key.rs` | S7 | |
 | `crates/wz-session-core/src/held_list.rs` | S2 | |
 | `crates/wz-session-core/src/held_slab.rs` | S7 | |
+| `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |
 | `crates/wz-session-core/src/id_map.rs` | S2 | |
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |

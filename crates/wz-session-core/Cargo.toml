@@ -1718,6 +1718,10 @@ listener-sets = ["alloc", "dep:wz-platform"]
 # under the platform's lock (`wz-platform`). The cooperative engine keeps a kept query in the row
 # of its Final and names none of it.
 held-slab = ["alloc", "dep:wz-platform"]
+# A periodic job as an engine that runs it in a task or a thread of its own holds it (`held_tick`),
+# under the platform's lock and condition variable (`wz-platform`): the tokio engine's tickers. The
+# cooperative engine runs its jobs in its own turn and holds none.
+held-tick = ["alloc", "dep:wz-platform"]
 
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its

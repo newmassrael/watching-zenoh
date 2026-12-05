@@ -929,8 +929,9 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # for the limits of the process's runtime an open's document holds the process to (`open_plan`).
 # `listener-sets` for the set of a C program's listeners on one entity, which `listeners`
 # re-exports for the zenoh-c ABI; `held-slab` for the queries the registry's faces and a router
-# node keep past their handlers (`faces`, `drive::router_node`).
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime", "listener-sets", "held-slab"] }
+# node keep past their handlers (`faces`, `drive::router_node`); `held-tick` for the periodic jobs
+# its engines run in tasks of their own (`held_job`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "south-subregions", "publish-statements", "process-runtime", "listener-sets", "held-slab", "held-tick"] }
 # The usrpwd auth method a node's config asks for (`NodeAuth`). Optional — pulled only by
 # `access-extauth-usrpwd`.
 wz-auth = { path = "../wz-auth", optional = true }

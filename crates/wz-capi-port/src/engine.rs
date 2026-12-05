@@ -158,7 +158,7 @@ pub trait Tickers: Send + Sync {
     /// its callback has been. Made from inside that run, or where this thread delivers for this
     /// engine ([`crate::EngineDeliveries::delivers_here`]), whose call the run may be waiting for,
     /// it returns at once and the run's end lets the job go. The engine keeps this, so every ABI
-    /// over it means the same; [`crate::HeldTick`] is its one body for an engine that runs its jobs
+    /// over it means the same; the session core's `HeldTick` is its one body for an engine that runs its jobs
     /// in a task or a thread of their own. Ending one already ended, or one never started, does
     /// nothing.
     fn stop_ticker(&self, id: TickerId) {

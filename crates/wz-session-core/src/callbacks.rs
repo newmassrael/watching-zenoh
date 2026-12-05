@@ -123,3 +123,11 @@ pub trait EngineDeliveries {
     /// does not wait for a call of its callback to end.
     fn delivers_here(&self) -> bool;
 }
+
+/// What a periodic job an engine holds does each time it is due, and whether it goes on: `false`
+/// ends it. Letting the job go is its drop, which its holder runs once, with no lock held
+/// (`held_tick`).
+pub trait PeriodicJob {
+    /// Run the job once: whether it goes on.
+    fn call(&self) -> bool;
+}
