@@ -213,13 +213,6 @@ pub(crate) trait RecordActions:
     /// reply on its key mirrors it.
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
-
-    /// Whether a Final the face's records owe stays in its query's row, to be sent once nothing of
-    /// the session is held (`CoopEngine::send_finals_owed`): a link's, whose room a send under
-    /// the session's lock may not wait for, and a group's, whose row's send place a send under
-    /// that lock may not wait for either.
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -248,11 +241,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
-    }
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        true
     }
 }
 
@@ -289,11 +277,6 @@ where
 
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        true
-    }
 }
 
 /// The records of a face of either kind are answered as the kind the face is.
@@ -331,14 +314,6 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
-        }
-    }
-
-    #[cfg(wz_finals_kept)]
-    fn keeps_finals(&self) -> bool {
-        match self {
-            FaceSink::Link(link) => link.keeps_finals(),
-            FaceSink::Group(group) => group.keeps_finals(),
         }
     }
 }
@@ -494,51 +469,36 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 
     /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
     /// already, each Final whose query nothing else holds sent now (`QueryPlane::end_arrivals`),
-    /// or, on a link, left in its row to be sent once the session's lock is let go of
-    /// (`QueryPlane::end_arrivals_unsent`): a send under that lock may not wait for room.
+    /// or, where the build keeps Finals in their rows (`wz_finals_kept`), left there to be sent
+    /// once the session's lock is let go of (`QueryPlane::end_arrivals_unsent`), on a link and on
+    /// a group alike: a send under that lock may wait neither for a link's room nor for a group
+    /// row's send place.
     #[cfg(feature = "queryable")]
     pub(super) fn end_arrivals(&self) {
         #[cfg(wz_finals_kept)]
-        if self.answer.keeps_finals() {
-            let _ = self.plane.end_arrivals_unsent(self.generation);
-            return;
+        let _ = self.plane.end_arrivals_unsent(self.generation);
+        #[cfg(not(wz_finals_kept))]
+        {
+            let sink = self.answer.sink();
+            self.plane.end_arrivals(self.generation, |rid, qos| {
+                sink.send_response_final(rid, qos)
+            });
         }
-        let sink = self.answer.sink();
-        self.plane.end_arrivals(self.generation, |rid, qos| {
-            sink.send_response_final(rid, qos)
-        });
     }
 
     /// The walk of the query `rid` of the face owes its `Final`, of `qos`, and lets go of it: sent
     /// now when nothing holds the query, and otherwise once the last callback or kept query holding
-    /// it lets go. On a link a Final due now stays in its row, to be sent once the session's lock
-    /// is let go of, as [`Self::end_arrivals`] leaves one.
+    /// it lets go. Where the build keeps Finals in their rows, a Final due now stays in its row, to
+    /// be sent once the session's lock is let go of, as [`Self::end_arrivals`] leaves one.
     #[cfg(feature = "queryable")]
     pub(super) fn owe_final(&self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
-        let generation = self.generation;
         #[cfg(wz_finals_kept)]
-        if self.answer.keeps_finals() {
-            let (due, kept) = self.plane.with_holds(|holds| {
-                holds.keeping_finals(|holds| {
-                    let due = holds.end_owing(generation, rid, qos);
-                    (
-                        due,
-                        due.is_some() && holds.final_left(generation, rid, false),
-                    )
-                })
-            });
-            if kept {
-                self.plane.note_unsent();
-            } else if let Some(qos) = due {
-                // A query that holds no row is answered at once, as it always was.
-                self.answer.sink().send_response_final(rid, qos);
-            }
-            return;
-        }
-        if let Some(qos) = self
+        let due = keep_final(self.plane, self.generation, rid, qos);
+        #[cfg(not(wz_finals_kept))]
+        let due = self
             .plane
-            .with_holds(|holds| holds.end_owing(generation, rid, qos))
-        {
+            .with_holds(|holds| holds.end_owing(self.generation, rid, qos));
+        if let Some(qos) = due {
             self.answer.sink().send_response_final(rid, qos);
         }
     }
@@ -553,6 +513,35 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// A build without the shared key ids keeps no key form of a query.
     #[cfg(all(feature = "queryable", not(feature = "shared-key-ids")))]
     pub(super) fn note_requests(&self, _event: &IterationEvent<'_, '_>) {}
+}
+
+/// The walk of the query `rid` of a face of `generation` owes its Final, of `qos`, in a build
+/// that keeps Finals in their rows (`RecordsLent::owe_final`): one due now is left in its row,
+/// the plane told so, to be sent once the session's lock is let go of
+/// (`CoopEngine::send_finals_owed`); the QoS to send it with at once where its query holds no
+/// row. Out of line and of no kind of face: every face's records owe their Finals by this body.
+#[cfg(all(feature = "queryable", wz_finals_kept))]
+#[inline(never)]
+fn keep_final<Abi: EngineCallbacks>(
+    plane: &PlacedRef<QueryPlane<Abi>>,
+    generation: u64,
+    rid: wz_session_core::wire_id::RequestId,
+    qos: QosLevel,
+) -> Option<QosLevel> {
+    let (due, kept) = plane.with_holds(|holds| {
+        holds.keeping_finals(|holds| {
+            let due = holds.end_owing(generation, rid, qos);
+            (
+                due,
+                due.is_some() && holds.final_left(generation, rid, false),
+            )
+        })
+    });
+    if kept {
+        plane.note_unsent();
+        return None;
+    }
+    due
 }
 
 /// Whether `event` is one a face's records hand nothing for (`DirectSink::hand`): a verdict of the
