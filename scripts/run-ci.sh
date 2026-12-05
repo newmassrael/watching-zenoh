@@ -5321,6 +5321,15 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
         return 1
     fi
+    # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
+    # both hooks validate through). Its selftest holds that a pass is replayed, that a
+    # change of any fact of the key runs the validator again, and that a failure, a
+    # pass that states no T1 total and a state the key cannot address are never
+    # recorded.
+    if ! python3 -I scripts/lib/validate_once.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
+        return 1
+    fi
     if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
         echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
         return 1

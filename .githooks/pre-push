@@ -400,8 +400,10 @@ if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "  Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
     exit 1
 fi
+# Through scripts/lib/validate_once.py, as pre-commit Check 4: a pass recorded
+# for the same checkout, index, committed store and program is replayed.
 echo "pre-push: mnemosyne-cli validate-workspace (SSOT gate) ..."
-if ! mnemosyne-cli validate-workspace; then
+if ! python3 -I scripts/lib/validate_once.py; then
     echo "" >&2
     echo "pre-push: [gate 2] validate-workspace FAILED — fix before push." >&2
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
