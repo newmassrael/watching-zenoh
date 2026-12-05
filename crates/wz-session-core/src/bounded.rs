@@ -2707,12 +2707,40 @@ pub const fn set_column<P: Described, T>(at: usize, room: usize) -> SeqPlace {
     }
 }
 
+/// Why a description is no region's layout ([`fold_laid_out`]): what the `const` that folds it
+/// fails the build with ([`Self::reason`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutRefused {
+    /// Its rows would pass the address space.
+    PastAddressSpace,
+    /// A column would start past what a span's 32 bits address, or its room is a handle's.
+    PastSpan,
+    /// A line names a table's own sequence ([`Shape::Seq`]), which a region's set holds none of.
+    OwnSequence,
+    /// Its writes are not of its lines' count: more lines than their room, or an `out` of another
+    /// length.
+    PastRoom,
+}
+
+impl LayoutRefused {
+    /// What the build that folds the description is stopped with.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::PastAddressSpace => "a layout's rows lie within the address space",
+            Self::PastSpan => "a span addresses its rows in 32 bits",
+            Self::OwnSequence => "a region's set holds no table's own sequence",
+            Self::PastRoom => "a description's writes fit their room",
+        }
+    }
+}
+
 /// The bytes the walk of `lines` at each line's bound takes ([`write_laid_out`]): what a build
-/// lays out for the rows of the sets `lines` describes. Past the address space it stops the build.
-pub const fn laid_out_bytes(lines: &[SeqPlace]) -> usize {
+/// lays out for the rows of the sets `lines` describes. Refused past the address space, which the
+/// `const` of a build turns into a failed build.
+pub const fn laid_out_bytes(lines: &[SeqPlace]) -> Result<usize, LayoutRefused> {
     match seq_bytes(lines, &RowCounts::BOUND) {
-        Some(bytes) => bytes,
-        None => panic!("a layout's rows lie within the address space"),
+        Some(bytes) => Ok(bytes),
+        None => Err(LayoutRefused::PastAddressSpace),
     }
 }
 
@@ -2744,33 +2772,41 @@ impl LaidLine {
 /// Fold `lines` into the writes `out` holds, one for each, each column lent its room at the build's
 /// bound from the rows' first byte in the lines' order, as the walk of a plan lends them
 /// ([`lend_seqs`] at [`RowCounts::BOUND`]), and answer the bytes they take
-/// ([`laid_out_bytes`]). Stops at a line of a table's own sequence ([`Shape::Seq`]), which a
-/// region's set holds none of, at a column past what a span addresses, and at `out` not of the
-/// lines' length: in a `const`, the build.
-pub const fn fold_laid_out(lines: &[SeqPlace], out: &mut [LaidLine]) -> usize {
-    assert!(lines.len() == out.len(), "one write for each line");
+/// ([`laid_out_bytes`]). Refused at a line of a table's own sequence ([`Shape::Seq`]), which a
+/// region's set holds none of, at a column past what a span addresses, past the address space,
+/// and at `out` not of the lines' length; the `const` of a build that folds it turns a refusal
+/// into a failed build, and the fold itself stops nothing.
+pub const fn fold_laid_out(
+    lines: &[SeqPlace],
+    out: &mut [LaidLine],
+) -> Result<usize, LayoutRefused> {
+    if lines.len() != out.len() {
+        return Err(LayoutRefused::PastRoom);
+    }
     let mut bytes = 0usize;
-    let mut at = 0;
-    while at < lines.len() {
-        let line = lines[at];
-        out[at] = match line.shape {
+    let mut rest = lines;
+    let mut writes = out;
+    while let [line, lines_after @ ..] = rest {
+        let [write, writes_after @ ..] = writes else {
+            return Err(LayoutRefused::PastRoom);
+        };
+        *write = match line.shape {
             Shape::Handle => LaidLine {
                 seq: line.seq,
                 at: 0,
                 room: LaidLine::HANDLE,
             },
             Shape::Column => {
-                assert!(
-                    bytes <= u32::MAX as usize && line.room != LaidLine::HANDLE,
-                    "a span addresses its rows in 32 bits"
-                );
+                if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
+                    return Err(LayoutRefused::PastSpan);
+                }
                 let start = bytes as u32;
                 bytes = match Arena::stride_bytes(line.room as usize, line.stride as usize) {
                     Some(span) => match bytes.checked_add(span) {
                         Some(end) => end,
-                        None => panic!("a layout's rows lie within the address space"),
+                        None => return Err(LayoutRefused::PastAddressSpace),
                     },
-                    None => panic!("a layout's rows lie within the address space"),
+                    None => return Err(LayoutRefused::PastAddressSpace),
                 };
                 LaidLine {
                     seq: line.seq,
@@ -2778,19 +2814,22 @@ pub const fn fold_laid_out(lines: &[SeqPlace], out: &mut [LaidLine]) -> usize {
                     room: line.room,
                 }
             }
-            Shape::Seq => panic!("a region's set holds no table's own sequence"),
+            Shape::Seq => return Err(LayoutRefused::OwnSequence),
         };
-        at += 1;
+        rest = lines_after;
+        writes = writes_after;
     }
-    bytes
+    Ok(bytes)
 }
 
 /// The writes of a region's open for the sets `lines` describes ([`fold_laid_out`]): a
 /// constant of the build, `L` the lines' count.
-pub const fn laid_out<const L: usize>(lines: &[SeqPlace]) -> [LaidLine; L] {
+pub const fn laid_out<const L: usize>(lines: &[SeqPlace]) -> Result<[LaidLine; L], LayoutRefused> {
     let mut out = [LaidLine::EMPTY; L];
-    fold_laid_out(lines, &mut out);
-    out
+    match fold_laid_out(lines, &mut out) {
+        Ok(_) => Ok(out),
+        Err(refused) => Err(refused),
+    }
 }
 
 /// The writes of a region's open for the sets `lines` describes, at most `L` of them
@@ -2804,20 +2843,21 @@ pub struct LaidLines<const L: usize> {
 }
 
 impl<const L: usize> LaidLines<L> {
-    /// The writes `lines` fold to. Stops where the fold stops, and at more than `L` lines: in a
-    /// `const`, the build.
-    pub const fn of(lines: &[SeqPlace]) -> Self {
+    /// The writes `lines` fold to. Refused where the fold refuses, and at more than `L` lines;
+    /// the `const` of a build turns a refusal into a failed build.
+    pub const fn of(lines: &[SeqPlace]) -> Result<Self, LayoutRefused> {
         let mut laid = Self {
             lines: [LaidLine::EMPTY; L],
             len: lines.len(),
         };
-        match laid.lines.split_at_mut_checked(lines.len()) {
-            Some((out, _)) => {
-                fold_laid_out(lines, out);
-            }
-            None => panic!("a description's writes fit their room"),
+        let folded = match laid.lines.split_at_mut_checked(lines.len()) {
+            Some((out, _)) => fold_laid_out(lines, out),
+            None => Err(LayoutRefused::PastRoom),
+        };
+        match folded {
+            Ok(_) => Ok(laid),
+            Err(refused) => Err(refused),
         }
-        laid
     }
 
     /// The writes, one for each line: in a `const` of a `'static` room, a `'static` slice, so an
@@ -2895,9 +2935,9 @@ impl TestRows {
     /// rows.
     pub(crate) unsafe fn lend(base: NonNull<u8>, lines: &[SeqPlace]) -> Self {
         let mut laid = std::vec![LaidLine::EMPTY; lines.len()];
-        let bytes = fold_laid_out(lines, &mut laid);
+        let bytes = fold_laid_out(lines, &mut laid).expect("a region's description");
         assert_eq!(
-            bytes,
+            Ok(bytes),
             laid_out_bytes(lines),
             "the fold takes the walk's bytes"
         );
@@ -6626,10 +6666,10 @@ mod tests {
     /// fold that rounds a span other than the arena does, or skips a counted line.
     #[test]
     fn the_folded_writes_are_what_the_walk_at_the_bound_writes() {
-        let bytes = laid_out_bytes(&SPANNED_SET);
-        let laid = laid_out::<3>(&SPANNED_SET);
+        let bytes = laid_out_bytes(&SPANNED_SET).expect("small");
+        let laid = laid_out::<3>(&SPANNED_SET).expect("a region's description");
         let mut folded = [LaidLine::EMPTY; 3];
-        assert_eq!(fold_laid_out(&SPANNED_SET, &mut folded), bytes);
+        assert_eq!(fold_laid_out(&SPANNED_SET, &mut folded), Ok(bytes));
         assert_eq!(folded, laid);
         let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
         // SAFETY: the layout is of some bytes.
@@ -6676,27 +6716,87 @@ mod tests {
     /// keep a line past the description's.
     #[test]
     fn a_rooms_writes_are_the_descriptions_alone() {
-        let laid = LaidLines::<5>::of(&SPANNED_SET);
-        assert_eq!(laid.as_slice(), &laid_out::<3>(&SPANNED_SET)[..]);
-        assert!(LaidLines::<5>::of(&[]).as_slice().is_empty());
+        let laid = LaidLines::<5>::of(&SPANNED_SET).expect("room for its lines");
+        assert_eq!(
+            laid.as_slice(),
+            &laid_out::<3>(&SPANNED_SET).expect("a region's description")[..]
+        );
+        assert!(LaidLines::<5>::of(&[])
+            .expect("room for no line")
+            .as_slice()
+            .is_empty());
     }
 
-    /// A description of more lines than its room stops its fold (in a `const`, the build). Turned
-    /// red by a room that drops the lines past it.
+    /// A description of more lines than its room is refused (in a `const`, the build fails), and
+    /// so is a fold into writes not of its lines' count. Turned red by a room that drops the lines
+    /// past it, or by a fold that writes fewer lines than it reads.
     #[test]
-    #[should_panic(expected = "a description's writes fit their room")]
-    fn a_description_past_its_room_stops_its_fold() {
-        let _ = LaidLines::<2>::of(&SPANNED_SET);
+    fn a_description_past_its_room_is_refused() {
+        assert_eq!(
+            LaidLines::<2>::of(&SPANNED_SET),
+            Err(LayoutRefused::PastRoom)
+        );
+        assert_eq!(laid_out::<2>(&SPANNED_SET), Err(LayoutRefused::PastRoom));
+        let mut more = [LaidLine::EMPTY; 4];
+        assert_eq!(
+            fold_laid_out(&SPANNED_SET, &mut more),
+            Err(LayoutRefused::PastRoom)
+        );
     }
 
     /// A region's set holds no table's own sequence, so a description with one is no region's:
-    /// its fold stops (in a `const`, the build). Turned red by a fold that writes a span over a
-    /// sequence.
+    /// its fold is refused (in a `const`, the build fails). Turned red by a fold that writes a
+    /// span over a sequence.
     #[test]
-    #[should_panic(expected = "a region's set holds no table's own sequence")]
-    fn a_fold_stops_at_a_tables_own_sequence() {
+    fn a_fold_refuses_a_tables_own_sequence() {
         let mut out = [LaidLine::EMPTY; 1];
-        fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out);
+        assert_eq!(
+            fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out),
+            Err(LayoutRefused::OwnSequence)
+        );
+    }
+
+    /// A column whose rows would pass what a span's 32 bits address, or whose room is a handle's,
+    /// is refused, and so are rows past the address space; every refusal names its reason. Turned
+    /// red by a fold that keeps the low bits of a start past 32 bits, or panics where it refuses.
+    #[test]
+    fn a_fold_refuses_a_column_past_a_span() {
+        let handle_room = SeqPlace {
+            room: LaidLine::HANDLE,
+            ..SeqPlace::column::<u8>(0, 1)
+        };
+        let mut out = [LaidLine::EMPTY; 1];
+        assert_eq!(
+            fold_laid_out(&[handle_room], &mut out),
+            Err(LayoutRefused::PastSpan)
+        );
+        let past_all = SeqPlace {
+            room: u32::MAX - 1,
+            stride: u32::MAX,
+            ..SeqPlace::column::<u8>(0, 1)
+        };
+        assert_eq!(
+            fold_laid_out(&[past_all], &mut out),
+            Err(LayoutRefused::PastAddressSpace)
+        );
+        // The second column starts at 8 GiB of rows, past a span's 32 bits.
+        #[cfg(target_pointer_width = "64")]
+        {
+            let wide = SeqPlace {
+                room: 1 << 31,
+                stride: 4,
+                ..SeqPlace::column::<u8>(0, 1)
+            };
+            let mut two = [LaidLine::EMPTY; 2];
+            assert_eq!(
+                fold_laid_out(&[wide, wide], &mut two),
+                Err(LayoutRefused::PastSpan)
+            );
+        }
+        assert_eq!(
+            LayoutRefused::PastSpan.reason(),
+            "a span addresses its rows in 32 bits"
+        );
     }
 
     /// A span addresses its rows in 32 bits from its handle: an offset past them is no span, and
@@ -6906,7 +7006,7 @@ mod tests {
         assert_eq!(RowCounts::NONE.and(&RowCounts::BOUND).of(&counted), 3);
         assert_eq!(
             laid_out_bytes(&[counted]),
-            Arena::stride_bytes(3, core::mem::size_of::<u32>()).expect("small")
+            Ok(Arena::stride_bytes(3, core::mem::size_of::<u32>()).expect("small"))
         );
     }
 

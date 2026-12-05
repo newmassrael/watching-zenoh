@@ -60,7 +60,12 @@ const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 /// the whole description at every open, and a row of the plan a lend at every open.
 #[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
-    const { laid_out_bytes(app_lines::<Abi>().seq_lines()) }
+    const {
+        match laid_out_bytes(app_lines::<Abi>().seq_lines()) {
+            Ok(bytes) => bytes,
+            Err(refused) => panic!("{}", refused.reason()),
+        }
+    }
 }
 
 /// The application's half of a session of the build's shape, a field of the session's region, and,
@@ -86,7 +91,10 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
     const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> =
-        &LaidLines::of(app_lines::<Abi>().seq_lines());
+        &match LaidLines::of(app_lines::<Abi>().seq_lines()) {
+            Ok(laid) => laid,
+            Err(refused) => panic!("{}", refused.reason()),
+        };
 
     /// The writes of the open over the application's half, one for each line of its description
     /// ([`Self::open`]): a `'static` slice of the build's, so the open copies no room of them.
