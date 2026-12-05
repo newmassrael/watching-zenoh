@@ -1923,6 +1923,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         feature = "declare-interest",
         feature = "liveliness-token",
     ))]
+    // Out of line where a slot comes with the room: a frame's ask and each fragment's ask of a
+    // chain take their room through this one body.
+    #[cfg_attr(feature = "transport-tx-lend", inline(never))]
     pub(crate) fn room_lent_within(
         &self,
         reliability: crate::reliability::Reliability,
@@ -1964,6 +1967,41 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     grant,
                 },
             )
+        }
+    }
+
+    /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
+    /// driver: the slot the link lent with the frame's room (`grant`, `RoomLent::take_on`), or one
+    /// of `want` bytes asked for now on the conduit of `priority` (`Self::lease_on`).
+    // Out of line: a frame's write and each fragment's write of a chain lease their slot through
+    // this one body.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    #[inline(never)]
+    fn lease_with_room<'l>(
+        &self,
+        link: &LinkTx<R>,
+        driver: &'l R::Driver,
+        grant: Option<crate::link::TxSlotGrant>,
+        want: usize,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::tx_lease::TxLease<'l, R::Driver>> {
+        match grant {
+            Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
+            None => self.lease_on(link, driver, want, priority),
         }
     }
 
@@ -2378,10 +2416,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // answers that its writer went; the slot it lent with the room it gave back as it
             // went.
             let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, want, lend_priority),
-            });
+            let mut lease = held
+                .as_deref()
+                .and_then(|driver| self.lease_with_room(link, driver, grant, want, lend_priority));
             let Some(slot) = lease.as_mut() else {
                 return FrameLend::Heap;
             };
@@ -2969,9 +3006,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let grant = lent.take_on(link);
             // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
             let held = link.hold();
-            let mut lease = held.as_deref().and_then(|driver| match grant {
-                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
-                None => self.lease_on(link, driver, span.wire_bound(), priority),
+            let mut lease = held.as_deref().and_then(|driver| {
+                self.lease_with_room(link, driver, grant, span.wire_bound(), priority)
             });
             let Some(slot) = lease.as_mut() else {
                 return Err(None);
