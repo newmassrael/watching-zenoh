@@ -929,6 +929,140 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
     assert_eq!(closes(), 1, "the Close left once the place was let go of");
 }
 
+/// A JOIN asked while another thread holds the group's row's send place waits for that place and
+/// leaves once the holder lets go of it, once, and the call takes nothing of the session: no JOIN is
+/// on the wire while the place is held, exactly one after it, and none owed behind it. CONTROL: the
+/// open's JOIN alone has left before the ask. No read task runs, so nothing but the call sends.
+/// Turned red by a call that asks the group's session under the session's lock
+/// (`CoopEngine::send_join_on_groups` walking the table of groups), by one that sends with the
+/// row's place not held, or by a JOIN both sent at once and owed (`GroupTx::join_or_owe`).
+#[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+#[test]
+fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    let network = Arc::new(Network::default());
+    let mut config = member_config(1, GROUP);
+    config.groups[0].profile.lease_ms = 180_000;
+    config.groups[0].profile.join_interval_ms = 60_000;
+    let member = open_member(&network, 1, config).expect("the member joins");
+    let engine: &Engine = &member;
+    assert_eq!(
+        network.beacons_of(1),
+        1,
+        "CONTROL: the open's JOIN alone has left"
+    );
+    let core = engine.takes.core.load(Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        let asker = engine
+            .holding_the_group_place(|| {
+                let waits = engine.takes.group_join_waits.load(Ordering::Relaxed);
+                let asker = scope.spawn(move || engine.send_join_on_groups());
+                eventually("the ask to wait for the group's place", || {
+                    engine.takes.group_join_waits.load(Ordering::Relaxed) > waits
+                });
+                std::thread::sleep(Duration::from_millis(100));
+                assert_eq!(
+                    network.beacons_of(1),
+                    1,
+                    "no JOIN leaves while the group's place is held"
+                );
+                asker
+            })
+            .expect("the group's row holds its send part");
+        assert_eq!(
+            asker.join().expect("the ask returns"),
+            Ok(1),
+            "the one group is asked"
+        );
+    });
+    assert_eq!(
+        network.beacons_of(1),
+        2,
+        "one JOIN left once the place was let go of"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(network.beacons_of(1), 2, "and none owed behind it");
+    assert_eq!(
+        engine.takes.core.load(Ordering::Relaxed),
+        core,
+        "the ask took nothing of the session"
+    );
+    SessionDrive::close(&*member);
+}
+
+/// A JOIN asked from inside a subscriber's callback, which the read task calls as it hands out a
+/// put the group carried, leaves inside the call through the group's row's send place: the read
+/// let that place go before it handed the put out, so the call waits on nothing the read task
+/// holds. The second member's JOINs are counted on either side of the call, which only that
+/// thread sends from meanwhile. CONTROL: the callback is called. Turned red by a read that hands
+/// records out with the group's place held (`GroupHost::sent` not letting it go), whose read task
+/// then waits on itself: the wait for the answer is bounded, and the sessions are left unclosed
+/// then, since a close waits for the read task.
+#[cfg(all(feature = "threads", feature = "std"))]
+#[test]
+fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
+    type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
+    let network = Arc::new(Network::default());
+    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    until_members_know_each_other(&first, &second);
+
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let answered: Arc<Mutex<Option<Answer>>> = Arc::default();
+    let session = EngineHold::downgrade(&second);
+    let sink = {
+        let called = Arc::clone(&called);
+        let answered = Arc::clone(&answered);
+        let network = Arc::clone(&network);
+        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            if called.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let Some(engine) = session.upgrade() else {
+                return;
+            };
+            let before = network.beacons_of(2);
+            let asked = engine.send_join_on_groups();
+            let after = network.beacons_of(2);
+            *answered.lock().unwrap() = Some((asked, before, after));
+        })
+    };
+    second
+        .declare_entity_on_wire(
+            "demo/group/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink,
+            },
+        )
+        .expect("a session with ids left declares");
+    put(&first, "demo/group/ask", b"ask");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let answer = loop {
+        if let Some(answer) = answered.lock().unwrap().take() {
+            break answer;
+        }
+        if Instant::now() >= deadline {
+            let reached = called.load(Ordering::Acquire);
+            std::mem::forget(first);
+            std::mem::forget(second);
+            panic!(
+                "the callback's ask did not return in five seconds (callback called: {reached})"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let (asked, before, after) = answer;
+    assert_eq!(asked, Ok(1), "the one group is asked");
+    assert_eq!(after, before + 1, "its JOIN left inside the call");
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A session whose link was lost lets the link go, and its group is joined again, under the group
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
@@ -3180,11 +3314,11 @@ mod cut {
     }
 
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
-    /// seat, so the call's own read reads nothing, leaves at once: the call marks the group's row
-    /// due and wakes the reader, which turns the row and sends it, and not at the next beacon a
-    /// minute away. CONTROL: the open's JOIN alone has left once the reader waits. Turned red by a
-    /// call that marks no row due (`CoopEngine::send_join_on_groups` without
-    /// `CoopEngine::mark_group_due`), the reader then asleep until the beacon.
+    /// seat, leaves at once: the call sends it through the group's row's send place, and not at
+    /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
+    /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
+    /// (`CoopEngine::join_group_rows` asking the session's cells, or `GroupTx::join_or_owe` with
+    /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
         let network = Arc::new(Network::default());
@@ -4454,15 +4588,13 @@ mod in_place {
         );
     }
 
-    /// A JOIN asked of a session no read is under way on leaves inside the call, by a read of the
-    /// rows made at once with no wait: its walk turns the group's row, whose step sends the JOIN,
-    /// and looks at no face, the dial role's resting (a member that dials nothing) with no entry
-    /// of its life come. CONTROL: the open's first turn of the row sent the first JOIN. Turned
-    /// red by a call that leaves the JOIN to the next read (`CoopEngine::send_join_on_groups`
-    /// without its `read_direct`), by a read whose walk passes the group's row over, or by one that
-    /// looks at the resting face.
+    /// A JOIN asked of a session no read is under way on leaves inside the call, through the group's
+    /// row's send place, with no read: no face and no group's row is turned for it. CONTROL: the
+    /// open's first turn of the row sent the first JOIN. Turned red by a call that leaves the JOIN
+    /// to a read (`CoopEngine::join_group_rows` asking the session's next step), or that reads to
+    /// send it.
     #[test]
-    fn a_join_asked_with_no_read_under_way_leaves_by_the_calls_own_read() {
+    fn a_join_asked_with_no_read_under_way_leaves_inside_the_call_by_the_rows_place() {
         use std::sync::atomic::Ordering::SeqCst;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
@@ -4475,6 +4607,7 @@ mod in_place {
             "CONTROL: the open's first turn of the group's row"
         );
         let turns = member.takes.face_turns.load(SeqCst);
+        let group_turns = member.takes.group_row_turns.load(SeqCst);
         assert_eq!(
             member.send_join_on_groups(),
             Ok(1),
@@ -4482,9 +4615,12 @@ mod in_place {
         );
         assert_eq!(network.beacons_of(1), 2, "the JOIN left inside the call");
         assert_eq!(
-            member.takes.face_turns.load(SeqCst) - turns,
-            0,
-            "by one read, whose walk looked at no face"
+            (
+                member.takes.face_turns.load(SeqCst) - turns,
+                member.takes.group_row_turns.load(SeqCst) - group_turns
+            ),
+            (0, 0),
+            "by no read: no face and no group's row was turned"
         );
         SessionDrive::close(&*member);
     }

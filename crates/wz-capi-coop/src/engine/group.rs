@@ -1641,6 +1641,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static> super::Cor
             stage: tx,
             declarations,
             link: Some(link),
+            slot,
         };
         if *column.written {
             // SAFETY: the column's handles are written while its flag holds (`GroupColumn::over`).
@@ -1809,17 +1810,6 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     ))]
     pub(super) fn reply_stage(&self) -> RowReplies<K, C, G> {
         RowReplies { slot: self.slot }
-    }
-
-    /// Ask the group's session for its JOIN at its next step, between two beacons, as the tokio
-    /// engine's group sends one when it is asked (zenoh-pico's `zp_send_join`): whether the group
-    /// was asked, which one whose session ended is not.
-    pub(super) fn ask_join(&self) -> bool {
-        if self.has_ended() {
-            return false;
-        }
-        self.cells().ask_join();
-        true
     }
 
     /// Whether a query that came in under `generation` came on this group, whose session has
@@ -2277,6 +2267,9 @@ pub(super) struct GroupTx<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup> {
     /// steps each group's session itself: let go of under that place as the session's end is read
     /// (`Self::close_link`). `None` for a join whose link went before it was seated.
     link: Option<FaceLink<G>>,
+    /// The group's row of the session's table of groups, where a JOIN the socket had no room for
+    /// is owed (`Self::join_or_owe`).
+    slot: SlotRef<K, C, G>,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupTx<K, C, G> {
@@ -2329,6 +2322,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Whether the group's link is open: a join seated and its session not ended.
     pub(super) fn is_live(&self) -> bool {
         self.link.is_some_and(|link| link.is_open())
+    }
+
+    /// Send the group its JOIN now, through the row's send place its caller holds, as zenoh-pico's
+    /// `zp_send_join` sends one: whether it left. One the socket had no room for is owed to the
+    /// group's row (`ReplySlots::owe_join`) and leaves at the drain of the row's next turn
+    /// (`GroupNotes::drain_into`), ahead of any reply queued there.
+    pub(super) fn join_or_owe(&self) -> bool {
+        if self.stage.join_at_once() {
+            return true;
+        }
+        self.slot.replies().owe_join();
+        false
     }
 
     /// Tell the group `change` in its own words ([`tell_group`]), as its declarations say: what a

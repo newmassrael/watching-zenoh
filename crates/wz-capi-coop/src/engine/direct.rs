@@ -7335,6 +7335,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         stepped
     }
 
+    /// Send each group the session joined its JOIN now (`CoopEngine::send_join_on_groups`): through
+    /// each group's row's send place, waited for, with the session's lock not taken, for a group
+    /// whose link is open (a join seated, its session not ended). A JOIN the socket had no room for
+    /// is owed to the row (`group::GroupTx::join_or_owe`) and the row marked due, so its next turn
+    /// sends it. How many groups were sent or owed one.
+    #[cfg(feature = "group")]
+    pub(super) fn join_group_rows(&self) -> usize {
+        if !self.joins_groups {
+            return 0;
+        }
+        let mut asked = 0usize;
+        for (_, row) in self.direct.group_rows() {
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
+            #[cfg(test)]
+            self.takes.group_join_waits.fetch_add(1, Ordering::Relaxed);
+            // A row whose place holds no send part is a group no join was seated in yet.
+            let Some(mut place) = row.group_place() else {
+                continue;
+            };
+            let Some(tx) = place.tx().filter(|tx| tx.is_live()) else {
+                continue;
+            };
+            if tx.join_or_owe() {
+                self.group_sent(row, tx);
+            } else {
+                self.mark_group_due(row);
+            }
+            asked = asked.saturating_add(1);
+        }
+        asked
+    }
+
     /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading
     /// up to `most` datagrams at `now_us`, its members' chains staged in `router`, the Router of
     /// the group's face (`reassembly-router`), or else in the members' own buffers in the group's

@@ -2272,6 +2272,10 @@ pub(crate) struct Takes {
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_leave_waits: core::sync::atomic::AtomicUsize,
+    /// The JOINs asked of a group, each of which waited for the group's row's send place, and took
+    /// nothing of the session (`direct`).
+    #[cfg(feature = "group")]
+    pub(crate) group_join_waits: core::sync::atomic::AtomicUsize,
     /// The ends of a group's session a read took the group's row's send place for, before the
     /// session, to let the session's link go and read the end (`direct`).
     #[cfg(feature = "group")]
@@ -16703,32 +16707,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         members.min_by_key(|(key, _)| *key)
     }
 
-    /// Each group's session sends its JOIN at its next step, which this call takes, as the tokio
-    /// engine's group sends one at once.
+    /// Send each group the session joined its JOIN now, as the tokio engine's group sends one when
+    /// it is asked and zenoh-pico's `zp_send_join` does: by the walk of the face table's group rows,
+    /// each through its row's send place, with the session's lock not taken
+    /// (`CoopEngine::join_group_rows`). How many groups the transport took a JOIN for, as a put is
+    /// accepted: one sent now, or one the socket had no room for, owed to the group's row and sent
+    /// on the row's next turn, which the row is marked due for at once. A group whose link is not
+    /// open is not counted. A session that has ended is refused, whichever way it ended: its close
+    /// and a step that ended it (`Self::end_with_links`) both say so on the session's closed word
+    /// before anything of the session goes, read here with the session's lock not taken. One that
+    /// ends while its groups are walked is refused too: what it owes a group never leaves.
     #[cfg(feature = "group")]
     fn send_join_on_groups(&self) -> Result<usize, Declined> {
-        let mut guard = self.live().ok_or(Declined::Closed)?;
-        let core = &mut guard.0;
-        let mut asked = 0usize;
-        for group in core.engine.groups.joins() {
-            if !group.ask_join() {
-                continue;
-            }
-            asked = asked.saturating_add(1);
-            // The JOIN asked is sent by the turn of the group's row, which a read whose seat
-            // another reader holds does not make: the row is due at once, and that reader woken.
-            if let Some(row) = self.direct.get(group.at()) {
-                self.mark_group_due(row);
-            }
+        let ended = || self.closed.load(Ordering::Acquire);
+        if ended() {
+            return Err(Declined::Closed);
         }
-        if asked == 0 {
-            return Ok(0);
+        let asked = self.join_group_rows();
+        if ended() {
+            return Err(Declined::Closed);
         }
-        drop(guard);
-        // Where the read turns each group's row itself, the turn is a read's, made at once with no
-        // wait and the session let go of; one asked from a callback's call reads nothing, as every
-        // read inside a delivery does, and leaves the JOIN to the next read.
-        let _ = self.read_direct(0);
         Ok(asked)
     }
 
