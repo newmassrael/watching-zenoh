@@ -1408,6 +1408,8 @@ mod tests {
             ("scouting/multicast/enabled", "false"),
             ("scouting/gossip/enabled", "false"),
             ("scouting/delay", "200"),
+            // A router stamps by default, which a build without a clock refuses.
+            ("timestamping/enabled", "false"),
         ]));
         assert!(router.is_ok(), "{:?}", router.err());
         assert!(started.elapsed() >= std::time::Duration::from_millis(199));
