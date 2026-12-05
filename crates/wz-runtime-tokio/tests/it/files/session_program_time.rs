@@ -38,6 +38,7 @@ use wz_runtime_tokio::startup_phase::{drive_phase_on, PhaseBudget, PhasePolicy};
 use wz_runtime_tokio::time_base::{ProgramTime, TimeBaseHold};
 use wz_runtime_tokio::{LinkDriver, LinkEvent, Reliability, TxFrame};
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
 /// A millisecond of the program's time, in its nanoseconds.
@@ -304,7 +305,9 @@ async fn a_phase_budget_on_the_programs_time_ends_only_when_that_time_passes() {
 
 /// A silent peer and a lease of 20 ms: over a second of the runtime's clock with the program's time
 /// standing still the drive loop checks no lease; once the program's time passes the lease the
-/// lease is found expired, and once it passes the close's bound too the session ends.
+/// lease is found expired. A build that tells the peer of the expiry (`lease-expiry-close`) then
+/// ends the session once the program's time passes the close's bound too; any other ends it at the
+/// expiry, as a lost link ends it.
 #[tokio::test(start_paused = true)]
 async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() {
     let (now, hold) = program_time();
@@ -355,19 +358,40 @@ async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() 
     hold.advanced();
     // A stall guard on the host's own clock, which the paused runtime does not move.
     let stall = Instant::now() + Duration::from_secs(5);
-    while !expired() {
+    // The drive's outcome, kept when the expiry ends it: a finished drive is not polled again.
+    let mut ended = None;
+    while !expired() && ended.is_none() {
         assert!(
             Instant::now() < stall,
             "stalled waiting for the lease to be found expired once the program's time passed it"
         );
-        let _ = tokio::time::timeout(Duration::from_millis(20), &mut drive).await;
+        ended = tokio::time::timeout(Duration::from_millis(20), &mut drive)
+            .await
+            .ok();
     }
+    assert!(
+        expired(),
+        "the session ended before its lease was found expired"
+    );
 
-    now.fetch_add(1_000 * MS, Ordering::SeqCst);
-    hold.advanced();
-    let outcome = tokio::time::timeout(Duration::from_secs(5), &mut drive)
-        .await
-        .expect("the session ends once the program's time passes the close's bound");
+    let outcome = match ended {
+        Some(outcome) => {
+            assert!(
+                !LEASE_EXPIRY_CLOSES,
+                "a session that tells the peer of the expiry ended before the close's bound"
+            );
+            outcome
+        }
+        None => {
+            if LEASE_EXPIRY_CLOSES {
+                now.fetch_add(1_000 * MS, Ordering::SeqCst);
+                hold.advanced();
+            }
+            tokio::time::timeout(Duration::from_secs(5), &mut drive)
+                .await
+                .expect("the session ends once its lease expired and any close's bound passed")
+        }
+    };
     assert!(
         matches!(outcome, DriverOutcome::Terminated),
         "the expired session ends as terminated; got {outcome:?}"

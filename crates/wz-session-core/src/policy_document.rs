@@ -4850,8 +4850,17 @@ mod tests {
             };
             let refusals =
                 resolve_document_under(SessionPolicy::defaults(), &tree, overrides).unwrap_err();
-            let refusal = only(&refusals);
-            assert_eq!(refusal.layer, Origin::Api);
+            // The document's own profile is judged too: a value it states that the build's domain
+            // leaves out (a policy its engine runs one way) is refused in the document's layers,
+            // beside the open's one refusal.
+            let document = resolve_document(SessionPolicy::defaults(), &tree)
+                .err()
+                .map_or(0, |alone| alone.found());
+            assert_eq!(refusals.found(), document + 1, "{refusals}");
+            let refusal = *refusals
+                .iter()
+                .find(|refusal| refusal.layer == Origin::Api)
+                .expect("the open's refusal");
             assert_eq!(
                 refusal.reason,
                 Reason::UnknownProfile {

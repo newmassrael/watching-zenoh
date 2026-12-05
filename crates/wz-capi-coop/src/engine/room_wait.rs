@@ -132,8 +132,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.rooms
                 .waits()
                 .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
@@ -141,8 +139,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.rooms
                 .waits()
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]

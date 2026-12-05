@@ -125,6 +125,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -134,6 +135,7 @@ from typing import Callable, Iterable, Protocol
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
+import plan_store  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 #: The file whose ERE names the lines of a build log that carry an error: one statement of it.
@@ -1616,7 +1618,7 @@ class Evaluator:
             if rel is None:
                 return None
             is_file = rel in self.tree.entries
-            is_dir = rel == "" or any(p.startswith(rel + "/") for p in self.tree.entries)
+            is_dir = rel == "" or bool(under(self.tree, rel))
             held = is_file if values[0] == "-f" else (is_dir if values[0] == "-d" else is_file or is_dir)
             return True if held else None
         if len(values) == 3 and values[1] in ("==", "=", "!="):
@@ -2394,8 +2396,8 @@ def test_target(tree: Tree, crate: str, name: str) -> str | None:
     if f"{base}/{name}.rs" in tree.entries:
         return name
     suffix = f"/files/{name}.rs"
-    for path in sorted(tree.entries):
-        if path.startswith(base + "/") and path.endswith(suffix):
+    for path in under(tree, base):
+        if path.endswith(suffix):
             middle = path[len(base) + 1:-len(suffix)]
             if middle and "/" not in middle:
                 return middle
@@ -2907,16 +2909,224 @@ class Reading:
 Provider = Callable[[Tree, list, str], tuple[list, list]]
 
 
+# -- what a lane's reading read, and the readings kept by it -------------------------------------
+
+
+def under(tree: Tree, directory: str) -> list[str]:
+    """The tracked paths below `directory`, sorted (git_tree's `under` where the tree has one)."""
+    own = getattr(tree, "under", None)
+    if own is not None:
+        return own(directory)
+    prefix = directory.rstrip("/") + "/"
+    return sorted(p for p in tree.entries if p.startswith(prefix))
+
+
+def _mark(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def text_mark(tree: Tree, path: str) -> str | None:
+    """What a read of `path` is read for: its blob where the tree names one, else its text's
+    hash; None for no file."""
+    oid = getattr(tree.entries.get(path), "oid", None) if hasattr(tree.entries, "get") else None
+    if oid is not None:
+        return oid
+    text = tree.text(path)
+    return None if text is None else _mark(text)
+
+
+def answer_mark(got: str | int) -> str:
+    """What a program run for a captured value answered: its output, or its exit."""
+    return _mark(got) if isinstance(got, str) else f"exit {got}"
+
+
+#: A fact a reading read: (kind, what it names) and the value it read. Kinds: "text" (a file's
+#: blob), "has" (whether a path is tracked), "under" (the paths below a directory), "paths" (every
+#: path), "entry" (a path's row of the table), "query" (a program's answer), "provider" (what a planner of `PROVIDERS` reads beside
+#: the tree).
+Facts = dict[tuple[str, str], object]
+
+
+class _NotedEntries:
+    """A tree's path table that notes each question asked of it."""
+
+    def __init__(self, entries, facts: Facts) -> None:
+        self._entries = entries
+        self._facts = facts
+
+    def __contains__(self, path: object) -> bool:
+        got = path in self._entries
+        self._facts[("has", str(path))] = got
+        return got
+
+    def __iter__(self):
+        self._facts[("paths", "")] = _mark("\n".join(sorted(self._entries)))
+        return iter(self._entries)
+
+    def get(self, path: str, default=None):
+        got = self._entries.get(path, default)
+        self._facts[("entry", path)] = repr(self._entries.get(path))
+        return got
+
+
+class NotedTree:
+    """A tree that notes what is read of it into `facts`, so a reading can be kept by what it read."""
+
+    def __init__(self, tree: Tree, facts: Facts) -> None:
+        self.inner = tree
+        self.facts = facts
+        self.entries = _NotedEntries(tree.entries, facts)
+
+    def text(self, path: str) -> str | None:
+        self.facts[("text", path)] = text_mark(self.inner, path)
+        return self.inner.text(path)
+
+    def under(self, directory: str) -> list[str]:
+        got = under(self.inner, directory)
+        self.facts[("under", directory)] = _mark("\n".join(got))
+        return got
+
+
+def fact_now(kind: str, name: str, tree: Tree, query, marks: dict[str, str]) -> object:
+    """The value the fact (kind, name) has now; a fact of a kind not known has none it can hold."""
+    if kind == "text":
+        return text_mark(tree, name)
+    if kind == "has":
+        return name in tree.entries
+    if kind == "entry":
+        return repr(tree.entries.get(name))
+    if kind == "under":
+        return _mark("\n".join(under(tree, name)))
+    if kind == "paths":
+        return _mark("\n".join(sorted(tree.entries)))
+    if kind == "query" and query is not None:
+        cwd, env, argv, path = json.loads(name)
+        return answer_mark(query(cwd, list(env), list(argv), path))
+    if kind == "provider":
+        return marks.get(name)
+    return object()
+
+
+def _reading_doc(r: Reading) -> dict:
+    return {"shapes": [[{k: list(v) if isinstance(v, tuple) else v for k, v in vars(s).items()}, site]
+                       for s, site in r.shapes],
+            "unread": [[u.where, u.why] for u in r.unread],
+            "negative": [list(n) for n in r.negative]}
+
+
+def _reading_of(lane: str, doc: dict) -> Reading:
+    shapes = [(Shape(**{k: tuple(v) if isinstance(v, list) else v for k, v in s.items()}), site)
+              for s, site in doc["shapes"]]
+    return Reading(lane, shapes, [Unread(w, y) for w, y in doc["unread"]],
+                   [(w, c) for w, c in doc["negative"]])
+
+
+#: The modules whose code decides a reading: a change to one is a new reader, whose readings are
+#: kept apart from the old one's.
+READER_MODULES = ("preflight_shapes.py", "runci_plan.py", "lane_digest.py")
+#: Where the readings are kept, in the clone's plan store (`plan_store.py`).
+READINGS_STORE = "preflight-shapes/readings"
+#: How many readings of one lane under one key are kept, newest first.
+KEPT_VARIANTS = 4
+
+
+class ReadingStore:
+    """The readings of the lanes, kept by what each read: a lane's reading under a key (the lane,
+    the dispatch text, what it is given) holds the facts it read with their values, and is read
+    back where every fact still has its value. A reading is a function of what it reads, so one
+    whose facts all hold is the reading a new one would make."""
+
+    def __init__(self, directory: Path | None) -> None:
+        self.directory = directory
+        self.kept = 0
+        self.made = 0
+        self._reader: str | None = None
+        #: each kind of fact checked: how many were and in how many seconds
+        self.checks: dict[str, list] = {}
+        #: the value each fact has now, while the tree, the programs and the marks are these
+        self._now: dict[tuple[str, str], object] = {}
+        self._against: tuple | None = None
+
+    def reader(self) -> str:
+        if self._reader is None:
+            self._reader = _mark("".join(_mark((HERE / m).read_text(encoding="utf-8")) for m in READER_MODULES))
+        return self._reader
+
+    def key(self, lane: str, text: str, given: object) -> str:
+        return _mark(json.dumps([lane, _mark(text), repr(given)]))
+
+    def _file(self, lane: str, key: str) -> Path | None:
+        if self.directory is None:
+            return None
+        return self.directory / self.reader()[:16] / re.sub(r"[^A-Za-z0-9._-]", "_", lane) / f"{key[:32]}.json"
+
+    def _variants(self, path: Path | None) -> list:
+        if path is None:
+            return []
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        got = doc.get("variants") if isinstance(doc, dict) else None
+        return got if isinstance(got, list) else []
+
+    def lookup(self, lane: str, key: str, tree: Tree, query, marks: dict[str, str]) -> Reading | None:
+        for v in self._variants(self._file(lane, key)):
+            try:
+                facts = v["facts"]
+                if all(self._fact(kind, name, tree, query, marks) == value for kind, name, value in facts):
+                    got = _reading_of(lane, v["reading"])
+                    self.kept += 1
+                    return got
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
+    def _fact(self, kind: str, name: str, tree: Tree, query, marks: dict[str, str]) -> object:
+        """`fact_now`, once a fact while the tree, the programs and the marks stay the same objects:
+        every lane holds the facts of the code outside the lanes, and many lanes the same files."""
+        against = (tree, query, marks)
+        if self._against is None or any(a is not b for a, b in zip(self._against, against)):
+            self._against, self._now = against, {}
+        if (kind, name) not in self._now:
+            started = time.monotonic()
+            self._now[(kind, name)] = fact_now(kind, name, tree, query, marks)
+            spent = self.checks.setdefault(kind, [0, 0.0])
+            spent[0] += 1
+            spent[1] += time.monotonic() - started
+        return self._now[(kind, name)]
+
+    def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
+        path = self._file(lane, key)
+        if path is None:
+            return
+        entry = {"facts": [[kind, name, value] for (kind, name), value in facts.items()],
+                 "reading": _reading_doc(reading)}
+        variants = [entry] + [v for v in self._variants(path) if v.get("facts") != entry["facts"]]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"variants": variants[:KEPT_VARIANTS]}), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            return
+        self.made += 1
+
+
 def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
                pins: dict[str, list] | None = None, providers: dict[str, Provider] | None = None,
                names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None,
-               query: Callable[[str, list[str], list[str], str], str | int] | None = None
+               query: Callable[[str, list[str], list[str], str], str | int] | None = None,
+               store: ReadingStore | None = None, marks: dict[str, str] | None = None
                ) -> tuple[dict[str, Reading], list[Unread]]:
     """The lanes of the dispatch table `text` (`only`: those named), read (see the module
     docstring). `pins` gives a lane the values of variables its text computes, one evaluation each
     (`PROVIDERS`); a value that is an exception says why there are none. `hosted_env` is the
     environment each lane runs under; `query` runs the python programs whose output a lane
-    captures. Raises ValueError for a name in `only` the table does not hold."""
+    captures. `store` keeps each lane's reading by what it read and reads it back where that
+    still stands; `marks` names what each provider reads beside the tree, and a lane that reaches
+    a provider with no mark is not kept. Raises ValueError for a name in `only` the table does not
+    hold."""
     import lane_digest
 
     table = runci_plan.lanes(text)
@@ -2926,7 +3136,10 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     defs = lane_digest.parse_shell(text)
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     top: list[Unread] = []
-    base = Evaluator(defs.funcs, tree, providers=providers)
+    marks = dict(marks or {})
+    # What the code outside the lanes reads is read by every lane, which starts where it stands.
+    shared: Facts = {}
+    base = Evaluator(defs.funcs, NotedTree(tree, shared), providers=providers)
     # The code outside the lanes is what every lane runs first: every function it calls is read,
     # as what sets the values the lanes read (the artifact root, the logs). It holds no dispatch
     # table (`parse_shell` leaves it out; each lane is read on its own below), and no program is
@@ -2948,15 +3161,46 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             continue
         started = time.monotonic()
         fn = dispatch[lane]
+        worlds = (pins or {}).get(lane) or [None]
+        key = None
+        if store is not None:
+            given = [worlds, sorted((hosted_env or {}).get(lane, {}).items()), sorted(names)]
+            key = store.key(lane, text, given)
+            held = store.lookup(lane, key, tree, query, marks)
+            if held is not None:
+                held.seconds = time.monotonic() - started
+                out[lane] = held
+                continue
         reading = Reading(lane)
         out[lane] = reading
-        worlds = (pins or {}).get(lane) or [None]
+        facts: Facts = dict(shared)
+        noted = NotedTree(tree, facts)
+        keep = True
+
+        def noted_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            got = query(cwd, env, argv, path)  # type: ignore[misc]
+            facts[("query", json.dumps([cwd, list(env), list(argv), path]))] = answer_mark(got)
+            return got
+
+        def noted_provider(name: str, provide: Provider) -> Provider:
+            def run(t: Tree, args: list, here: str) -> tuple[list, list]:
+                nonlocal keep
+                if name not in marks:
+                    keep = False
+                facts[("provider", name)] = marks.get(name)
+                return provide(t, args, here)
+            return run
+
+        lane_providers = {name: noted_provider(name, p) for name, p in (providers or {}).items()}
         python: list[tuple] = []
         for world in worlds:
             if isinstance(world, Exception):
                 reading.say(Unread(fn, f"the values of its computed calls: {world}"))
                 continue
             ev = base.fork()
+            ev.tree = noted
+            ev.providers = dict(lane_providers)
+            ev.query = noted_query if query is not None else None
             ev.pinned = dict(world or {})
             # The environment the lane runs under: the hosted job's, which a unit of [checks.ci]
             # carries; a value the runner fills in is not the text's to give.
@@ -2978,8 +3222,10 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             for u in ev.unread:
                 reading.say(u)
             python.extend(r for r in ev.python if r not in python)
-        for u in python_findings(tree, python):
+        for u in python_findings(noted, python):
             reading.say(u)
+        if store is not None and key is not None and keep:
+            store.save(lane, key, facts, reading)
         reading.seconds = time.monotonic() - started
     return out, top
 
@@ -3140,6 +3386,14 @@ class Plan:
     query_kept: int = 0
     #: (texts the lexer read, reads answered by the texts already read)
     shell_reads: tuple[int, int] = (0, 0)
+    #: the lanes whose reading was read back from the store (`ReadingStore`), which read nothing
+    readings_kept: int = 0
+    #: each kind of fact the store checked against the tree: (how many, seconds)
+    fact_checks: dict[str, tuple[int, float]] = field(default_factory=dict)
+    #: the keys of programs a lane captures a value of made (`Queries`): (how many, seconds)
+    query_keys: tuple[int, float] = (0, 0.0)
+    #: each program run with no key, which runs every plan: (its command, why it has none)
+    query_unkeyed: list[tuple[str, str]] = field(default_factory=list)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -3291,15 +3545,30 @@ class Queries:
         self.seconds: dict[tuple, float] = {}
         #: the runs read back from the store, which ran no program
         self.kept = 0
+        #: the keys made (`_digest`), and the seconds they took
+        self.keyed = 0
+        self.keying = 0.0
+        #: why each run with no key has none: it runs every plan
+        self.unkeyed: dict[tuple, str] = {}
 
     def _digest(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | None:
         import lane_digest
 
+        started = time.monotonic()
         try:
-            return lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
+            got = lane_digest.program_digest(self.root, self.commit, path, argv, cwd=cwd, env=env)
         except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError,
-                OSError, ValueError):
+                OSError, ValueError) as err:
+            self.unkeyed[(cwd, tuple(env), tuple(argv))] = f"its reads could not be read: {err}"
             return None
+        else:
+            if got is None:
+                self.unkeyed[(cwd, tuple(env), tuple(argv))] = lane_digest.UNKEYED.get(
+                    (path, tuple(argv), cwd), "this reader cannot say what it reads")
+            return got
+        finally:
+            self.keyed += 1
+            self.keying += time.monotonic() - started
 
     def __call__(self, cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
         import lane_digest
@@ -3339,6 +3608,11 @@ class Queries:
         two runs."""
         return [(f"cd {cwd or '.'} && " + " ".join(argv), secs)
                 for (cwd, _, argv), secs in self.seconds.items()]
+
+    def no_keys(self) -> list[tuple[str, str]]:
+        """Each run with no key, as `spent` names it, and why it has none."""
+        return [(f"cd {cwd or '.'} && " + " ".join(argv), why)
+                for (cwd, _, argv), why in self.unkeyed.items()]
 
     def report(self) -> list[tuple[str, int]]:
         """Each program run, once whatever environment it was run under, with its exit."""
@@ -3391,13 +3665,21 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
         pins["C1bf"] = [err]
     lap("workspace")
     queries = Queries(root, tree.commit)
+    store = ReadingStore(plan_store.store(READINGS_STORE))
+    marks = {LEGS_GATE: "the tree"}
+    if FEATURES_GATE in providers:
+        marks[FEATURES_GATE] = _mark(repr(ws))
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
-                               hosted_env=hosted_env, query=queries)
+                               hosted_env=hosted_env, query=queries, store=store, marks=marks)
     lap("lanes")
     plan = make_plan(readings, top, queries.report())
     plan.spent = spent
     plan.query_runs = queries.spent()
     plan.query_kept = queries.kept
+    plan.readings_kept = store.kept
+    plan.fact_checks = {kind: (n, secs) for kind, (n, secs) in store.checks.items()}
+    plan.query_keys = (queries.keyed, queries.keying)
+    plan.query_unkeyed = queries.no_keys()
     plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
     return plan
 
@@ -3413,7 +3695,8 @@ def spent_lines(plan: Plan) -> list[str]:
     runs = sum(secs for _, secs in plan.query_runs)
     lexed, remembered = plan.shell_reads
     steps = ", ".join(f"{step} {secs:.1f} s" for step, secs in plan.spent.items())
-    out = [f"{SAY} plan made in {total:.1f} s: {steps}; {len(plan.readings)} lane(s) read, "
+    out = [f"{SAY} plan made in {total:.1f} s: {steps}; {len(plan.readings)} lane(s) read "
+           f"({plan.readings_kept} read back from the store), "
            f"{len(plan.query_runs)} program run(s) for a captured value in {runs:.1f} s and "
            f"{plan.query_kept} read back from the store ({len(plan.queries)} distinct), {lexed} shell text(s) lexed and {remembered} read again "
            "from memory"]
@@ -3423,6 +3706,14 @@ def spent_lines(plan: Plan) -> list[str]:
     slow = sorted(plan.query_runs, key=lambda q: (-q[1], q[0]))[:SLOWEST]
     if slow:
         out.append(f"{SAY} slowest program runs: " + "; ".join(f"{secs:.1f} s {cmd}" for cmd, secs in slow))
+    if plan.fact_checks or plan.query_keys[0]:
+        checks = sorted(plan.fact_checks.items(), key=lambda c: (-c[1][1], c[0]))
+        out.append(f"{SAY} facts checked: "
+                   + (", ".join(f"{n} {kind} in {secs:.1f} s" for kind, (n, secs) in checks) or "none")
+                   + f"; {plan.query_keys[0]} program key(s) made in {plan.query_keys[1]:.1f} s")
+    if plan.query_unkeyed:
+        out.append(f"{SAY} programs with no key, run every plan: "
+                   + "; ".join(f"{cmd} ({why})" for cmd, why in sorted(plan.query_unkeyed)))
     return out
 
 
@@ -3739,14 +4030,23 @@ def selftest() -> int:
     timed = Plan({}, {"A": Reading("A", seconds=2.0), "B": Reading("B", seconds=5.0)}, [],
                  [("cd . && python3 q.py", 0)], spent={"tree": 1.0, "lanes": 7.0},
                  query_runs=[("cd . && python3 q.py", 1.0), ("cd x && python3 r.py", 3.0)], query_kept=3,
-                 shell_reads=(4, 9))
+                 shell_reads=(4, 9), readings_kept=1)
     said = spent_lines(timed)
     expect("the plan says where its seconds went", said == [
-        f"{SAY} plan made in 8.0 s: tree 1.0 s, lanes 7.0 s; 2 lane(s) read, 2 program run(s) for a "
+        f"{SAY} plan made in 8.0 s: tree 1.0 s, lanes 7.0 s; 2 lane(s) read (1 read back from the store), "
+        "2 program run(s) for a "
         "captured value in 4.0 s and 3 read back from the store (1 distinct), 4 shell text(s) lexed and 9 "
         "read again from memory",
         f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
         f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
+    timed.fact_checks, timed.query_keys = {"text": (40, 0.5), "query": (3, 2.0)}, (3, 1.5)
+    timed.query_unkeyed = [("cd . && python3 q.py --x", "it builds core")]
+    # Red if the facts a read-back costs are not said, slowest kind first, with the programs' keys,
+    # or a program run every plan is not said with why it has no key.
+    expect("the plan says what its facts cost", spent_lines(timed)[3:] == [
+        f"{SAY} facts checked: 3 query in 2.0 s, 40 text in 0.5 s; 3 program key(s) made in 1.5 s",
+        f"{SAY} programs with no key, run every plan: cd . && python3 q.py --x (it builds core)"],
+        spent_lines(timed))
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
     names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
@@ -3764,6 +4064,58 @@ def selftest() -> int:
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
+    # Red when a lane is read back where something it read moved, or read again where nothing did.
+    with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:
+        first_store = ReadingStore(Path(kept_dir))
+        first, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query, store=first_store)
+        again = ReadingStore(Path(kept_dir))
+        second, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query, store=again)
+        expect("every lane read again with nothing moved is read back, the same reading",
+               first_store.made == len(first) and again.kept == len(first) and again.made == 0
+               and second == first, (first_store.made, again.kept, again.made))
+
+        def read_of(lane: str) -> set[str]:
+            key = again.key(lane, _FIXTURE_RUNCI, [[None], [], sorted(names)])
+            facts = again._variants(again._file(lane, key))[0]["facts"]
+            return {name for kind, name, _ in facts if kind == "text"}
+
+        only_e = sorted(read_of("E") - read_of("D"))
+        moved_tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI,
+                               only_e[0]: (tree.text(only_e[0]) or "") + "\n# moved\n"})
+        third = ReadingStore(Path(kept_dir))
+        third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, names=names, providers={}, query=query,
+                                  store=third)
+        expect("a file one lane read moves that lane alone", bool(only_e) and third.made == 1
+               and third.kept == len(first) - 1 and third_got["D"] == first["D"],
+               (only_e, third.made, third.kept))
+        fourth = ReadingStore(Path(kept_dir))
+        read_lanes(_FIXTURE_RUNCI, tree, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
+        expect("what every lane is given moves every lane", fourth.kept == 0 and fourth.made == len(first),
+               (fourth.kept, fourth.made))
+
+        def other_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            got = query(cwd, env, argv, path)
+            return got + "WZ_LIMIT_X=9\n" if isinstance(got, str) and "WZ_LIMIT_X=4" in got else got
+
+        fifth = ReadingStore(Path(kept_dir))
+        fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=other_query, store=fifth)
+        expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
+               and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
+        expect("no store keeps nothing", ReadingStore(None).lookup("E", "k", tree, query, {}) is None)
+        counted: list[str] = []
+
+        def counting(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+            counted.append(path)
+            return 0
+
+        asking = json.dumps(["", [], ["python3", "q.py"], "q.py"])
+        once, marks0 = ReadingStore(None), {}
+        got = [once._fact("query", asking, tree, counting, marks0) for _ in range(2)]
+        got.append(once._fact("query", asking, moved_tree, counting, marks0))
+        # Red if a fact is checked again for each lane that holds it, or kept past the tree it
+        # was checked against.
+        expect("a fact is checked once against one tree", len(counted) == 2 and got[0] == got[1] == got[2]
+               and once.checks["query"][0] == 2, (counted, once.checks))
     # Red if a run is asked without the tree path of the program it runs (the key of its output).
     expect("each program run is asked with its path in the tree", asked and all(
         path.endswith(".py") and not path.startswith(("/", ROOT)) and any(w.endswith(path) for w in argv)

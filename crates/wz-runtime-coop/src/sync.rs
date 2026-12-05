@@ -778,7 +778,7 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     /// No other thread reaches the value (`O`'s contract), so there is never another holder to
     /// find and `f` always runs. The one holder a try could meet is a hold of the value the
     /// calling thread is inside, which the session's code never tries; a face's place, whose
-    /// handles do, has a lock of its own ([`FacePlace::try_lend`]).
+    /// handles do, has a lock of its own (`FacePlace::try_lend`).
     #[inline]
     fn try_with<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
@@ -1036,7 +1036,7 @@ impl<K: LockKind> LockKind for LinksLent<K> {
 /// itself (a lock of the value would wait on itself there). A debug build checks it, and fails at
 /// the nested take instead of handing out a second `&mut`. A release build keeps no mark of a
 /// hold on the value, so its every take is the closure's call alone; the one value whose handles
-/// try it from inside its own hold, a face's place, keeps its own ([`FacePlace::try_lend`]).
+/// try it from inside its own hold, a face's place, keeps its own (`FacePlace::try_lend`).
 ///
 /// A debug build on `std`'s thread-locals also checks that every take made since a second thread
 /// first took the value held one lock in common (`crate::lockset`), and fails the take that held

@@ -751,75 +751,81 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput, RecordHand};
+use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
-use wz_session_core::unicast_rx::UnicastRx;
+use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
 
-/// One turn of a session's receive: poll one `LinkEvent` from `driver` and read it by the
-/// session's one receive ([`UnicastRx`]) into `sink`, so the session FSM advances without the
-/// caller wiring the receive itself.
-///
-/// Mapping:
-///   - `LinkEvent::Ready` → `SessionFsmUnicastEvent::LinkOpened`
-///   - `LinkEvent::Rx(frame)` → every transport message of the unit, in its order, each `Frame`'s
-///     records lent to `sink` where the link holds them
-///   - `LinkEvent::Lost { cause }` → `SessionFsmUnicastEvent::LinkLost`
-///
-/// A message that does not decode takes the FSM's `framing.error → Closing` transition and is
-/// reported to `sink` as the typed `ParseError` outcome. A unit is read to its end where the link
-/// returned it, so a batch's later messages are read in this turn and not in a later poll. The
-/// turn's time is read once, when the link has answered.
-pub async fn poll_and_dispatch<D: LinkDriver, F: EventSink + ?Sized>(
-    driver: &mut D,
-    actions: &Arc<SessionLinkActions>,
-    engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
-    sink: &mut F,
-) {
-    poll_and_dispatch_at(
-        driver,
-        actions,
-        engine,
-        || actions.clock.now_monotonic_ms(),
-        sink,
-    )
-    .await;
-}
-
-/// [`poll_and_dispatch`] for a caller that acts on the first outcome of the unit alone (a
+/// One input of `driver` read through the session's one receive, as every read of a tokio link
+/// is ([`read_event`]), for a caller that acts on the first outcome of the unit alone (a
 /// handshake's step, a link's loss): that outcome, or `SideEffectOnly` for a unit that reported
-/// none. A record is no outcome: one a `Frame` carries is lent to a sink that reads none of it.
+/// none. A record is no outcome: one a `Frame` carries is lent to a hand that reads none of it.
+/// The time is read once, when the link has answered.
 pub async fn poll_and_dispatch_one<D: LinkDriver>(
     driver: &mut D,
     actions: &Arc<SessionLinkActions>,
     engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
 ) -> DriverLoopOutcome {
-    let mut first = None;
-    poll_and_dispatch(driver, actions, engine, &mut |event: IterationEvent<
-        '_,
-        '_,
-    >| {
-        if let IterationEvent::Poll(outcome) = event {
-            first.get_or_insert_with(|| outcome.clone());
-        }
-    })
-    .await;
-    first.unwrap_or(DriverLoopOutcome::SideEffectOnly)
+    let (input, now_ms) = next_input(driver, || actions.clock.now_monotonic_ms()).await;
+    let mut first = FirstOutcome(None);
+    read_event(
+        &mut UnicastRx::new(()),
+        input,
+        actions,
+        engine,
+        now_ms,
+        &mut first,
+    );
+    first.0.unwrap_or(DriverLoopOutcome::SideEffectOnly)
 }
 
-/// [`poll_and_dispatch`] with the turn's time read by `now`, once, when the link has answered:
-/// the receipt the session stamps for what the turn reads. Hands the reading back.
-async fn poll_and_dispatch_at<D: LinkDriver, F: EventSink + ?Sized>(
-    driver: &mut D,
-    actions: &Arc<SessionLinkActions>,
+/// The hand of a read that keeps the first outcome of its unit and none of its records
+/// ([`poll_and_dispatch_one`]).
+struct FirstOutcome(Option<DriverLoopOutcome>);
+
+impl EventSink for FirstOutcome {
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        if let IterationEvent::Poll(outcome) = event {
+            self.0.get_or_insert_with(|| outcome.clone());
+        }
+    }
+}
+
+/// One input of a tokio link, read at `now_ms` by the session's receive `rx` into `hand`: the
+/// one body every read of such a link goes through. A datagram is a unit of the face's walk, as
+/// every host's read of a face is (`FaceRead::walk` over [`PushedRx`]); the link's opening or
+/// loss is told to the session's machine and its outcome handed to `hand` as an event.
+fn read_event<Router: RxReassembly, H: EventSink>(
+    rx: &mut UnicastRx<Router>,
+    input: LinkEvent,
+    actions: &SessionLinkActions,
     engine: &mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
-    now: impl Fn() -> u64,
-    sink: &mut F,
-) -> u64 {
-    let event = driver.poll_event().await;
-    let now_ms = now();
-    UnicastRx::new(()).dispatch_event(event, actions, engine, now_ms, sink);
-    now_ms
+    now_ms: u64,
+    hand: &mut H,
+) {
+    match input {
+        LinkEvent::Rx(frame) => {
+            let mut read = FaceRead::over(PushedRx {
+                rx,
+                actions,
+                engine,
+                now_ms,
+            });
+            read.walk(
+                ReadInput::Batch(LentDatagram::frame(&frame.bytes)),
+                now_ms,
+                hand,
+            );
+        }
+        LinkEvent::Ready => {
+            let outcome = wz_session_core::drive::dispatch_link_ready(engine);
+            hand.event(IterationEvent::Poll(&outcome));
+        }
+        LinkEvent::Lost { cause } => {
+            let outcome = wz_session_core::drive::dispatch_link_lost(engine, cause);
+            hand.event(IterationEvent::Poll(&outcome));
+        }
+    }
 }
 
 // R311di-7 — LeaseCheckOutcome moved to wz-session-core::lease.
@@ -1405,7 +1411,7 @@ pub trait RecordIntake {
     fn read_unit(
         &mut self,
         on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn RecordHand),
+        read: &mut dyn FnMut(&mut dyn EventSink),
     ) {
         read(&mut HostSink::new(on_event, self));
     }
@@ -1443,8 +1449,6 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
     }
 }
 
-impl<I: RecordIntake + ?Sized> RecordHand for HostSink<'_, I> {}
-
 /// The host that states nothing of the records it is handed.
 impl RecordIntake for () {}
 
@@ -1452,15 +1456,15 @@ impl RecordIntake for () {}
 /// it with the datagram the read task was handed (`ReadInput::Batch`): the session's receive lent
 /// with its actions and engine. The link holds nothing for a take, and the loop's own deadlines
 /// serve the session (`SessionDrive::fired`), so a walk of it serves nothing.
-struct PushedRx<'a> {
-    rx: &'a mut UnicastRx<DriveRouter>,
+struct PushedRx<'a, Router> {
+    rx: &'a mut UnicastRx<Router>,
     actions: &'a SessionLinkActions,
     engine: &'a mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
     /// The reading of the clock the read was handed.
     now_ms: u64,
 }
 
-impl FaceRx for PushedRx<'_> {
+impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
     fn walk_datagram<F: EventSink>(
         &mut self,
         datagram: LentDatagram<'_>,
@@ -1496,12 +1500,12 @@ impl FaceRx for PushedRx<'_> {
 /// read ([`RecordIntake::read_unit`]), which answers for the records, and the records handed
 /// counted, which is the work the read cost the loop's turn ([`TURN_UNIT_BUDGET`]).
 struct DriveSink<'s> {
-    host: &'s mut dyn RecordHand,
+    host: &'s mut dyn EventSink,
     records: usize,
 }
 
 impl<'s> DriveSink<'s> {
-    fn new(host: &'s mut dyn RecordHand) -> Self {
+    fn new(host: &'s mut dyn EventSink) -> Self {
         Self { host, records: 0 }
     }
 
@@ -1653,8 +1657,6 @@ impl EventSink for DriveSink<'_> {
         self.host.admit(facts)
     }
 }
-
-impl RecordHand for DriveSink<'_> {}
 
 /// What a caller drives a session with: its observer, its extra deadline, its intake
 /// ([`RecordIntake`]) and the stage the loop awaits after each dispatch ([`LoopStages`] and [`ExtraDeadline`]
@@ -1914,25 +1916,10 @@ impl SessionDrive {
         let DriveHooks {
             on_event, intake, ..
         } = hooks;
-        intake.read_unit(&mut **on_event, &mut |host: &mut dyn RecordHand| {
+        intake.read_unit(&mut **on_event, &mut |host: &mut dyn EventSink| {
             let mut hand = DriveSink::new(host);
-            match input.take() {
-                // A datagram is a unit of the face's walk, as every host's read of a face is.
-                Some(LinkEvent::Rx(frame)) => {
-                    let mut read = FaceRead::over(PushedRx {
-                        rx: &mut *rx,
-                        actions,
-                        engine: &mut *engine,
-                        now_ms,
-                    });
-                    read.walk(
-                        ReadInput::Batch(LentDatagram::frame(&frame.bytes)),
-                        now_ms,
-                        &mut hand,
-                    );
-                }
-                Some(event) => rx.dispatch_event(event, actions, engine, now_ms, &mut hand),
-                None => {}
+            if let Some(input) = input.take() {
+                read_event(&mut *rx, input, actions, &mut *engine, now_ms, &mut hand);
             }
             units = hand.units();
         });
@@ -2587,8 +2574,8 @@ mod tests {
         }
     }
 
-    /// A turn of the loop reads the clock once, when the link has returned what it read, and hands
-    /// that reading back for the loop's own use. A control message the receive reads where it lies
+    /// A turn of the loop reads the clock once, when the link has returned what it read
+    /// (`next_input`), and hands that reading back for the loop's own use and its read. A control message the receive reads where it lies
     /// (a KeepAlive here) is stamped at the session's own clock, as the in-place read of every
     /// message that is not a `Frame` stamps it, and not at the turn's reading, which is far from
     /// that clock. Turned red by a turn that reads the clock twice, or by a control read that
@@ -2609,17 +2596,19 @@ mod tests {
         engine.initialize().unwrap_or_else(|never| match never {});
         let mut link = OneFrame(Some(vec![wz_codecs::wire_const::T_MID_KEEP_ALIVE]));
         let reads = core::cell::Cell::new(0u32);
-        let at = poll_and_dispatch_at(
-            &mut link,
+        let (input, at) = next_input(&mut link, || {
+            reads.set(reads.get() + 1);
+            TURN_MS
+        })
+        .await;
+        read_event(
+            &mut drive_rx(&actions),
+            input,
             &actions,
             &mut engine,
-            || {
-                reads.set(reads.get() + 1);
-                TURN_MS
-            },
-            &mut |_: IterationEvent<'_, '_>| {},
-        )
-        .await;
+            at,
+            &mut FirstOutcome(None),
+        );
         assert_eq!(
             (reads.get(), at),
             (1, TURN_MS),
@@ -2631,6 +2620,79 @@ mod tests {
             stamp,
             Some(TURN_MS),
             "a control message is stamped at the session's clock, not the turn's reading"
+        );
+    }
+
+    /// A link's opening and its loss, read through the one read every read of a tokio link goes by
+    /// (`read_event`), reach the session's machine and are handed as outcomes, beside the walk a
+    /// datagram takes: the opening is the machine's `LinkOpened`, which the handshake's answers
+    /// then move on to `Established` (the CONTROL that the opening was told), and the loss of the
+    /// established link ends its session, the cause handed with it. Turned red by a read that
+    /// hands either event to the walk or drops it: no outcome, the handshake stalled before
+    /// `Established`, or a session still up after its link was lost.
+    #[tokio::test]
+    async fn a_links_opening_and_loss_reach_the_session_through_the_one_read() {
+        use crate::session_fsm_unicast::{
+            SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+        };
+        use wz_session_core::link::LostCause;
+        let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> =
+            Arc::new(wz_runtime_tokio_test_support::NoopOutboundDriver::default());
+        let actions = new_session_actions(
+            outbound,
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+            TokioTime::new(),
+        )
+        .expect("the heap has room");
+        let mut engine = new_session_engine(&actions);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        engine.process_event(E::OutboundStart);
+        let mut rx = drive_rx(&actions);
+        let mut opened = FirstOutcome(None);
+        read_event(
+            &mut rx,
+            LinkEvent::Ready,
+            &actions,
+            &mut engine,
+            0,
+            &mut opened,
+        );
+        assert!(
+            matches!(opened.0, Some(DriverLoopOutcome::AdvancedFsm)),
+            "the opening is handed as an outcome; got {:?}",
+            opened.0
+        );
+        for event in [E::InitAckReceived, E::OpenAckReceived] {
+            engine.process_event(event);
+        }
+        assert_eq!(
+            engine.get_current_state(),
+            S::Established,
+            "CONTROL: the opening moved the machine on to its handshake"
+        );
+        let mut lost = FirstOutcome(None);
+        read_event(
+            &mut rx,
+            LinkEvent::Lost {
+                cause: LostCause::PeerClosed,
+            },
+            &actions,
+            &mut engine,
+            0,
+            &mut lost,
+        );
+        assert!(
+            matches!(
+                lost.0,
+                Some(DriverLoopOutcome::LinkLost(LostCause::PeerClosed))
+            ),
+            "the loss is handed as an outcome with its cause; got {:?}",
+            lost.0
+        );
+        assert_ne!(
+            engine.get_current_state(),
+            S::Established,
+            "the loss of the link ends its session"
         );
     }
 
@@ -2782,12 +2844,11 @@ mod tests {
                 }
             }
         }
-        impl RecordHand for Keeps<'_> {}
         impl RecordIntake for OwnHand<'_> {
             fn read_unit(
                 &mut self,
                 _on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-                read: &mut dyn FnMut(&mut dyn RecordHand),
+                read: &mut dyn FnMut(&mut dyn EventSink),
             ) {
                 read(&mut Keeps(self.0));
             }

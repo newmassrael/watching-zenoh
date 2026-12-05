@@ -111,6 +111,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import functools
 import hashlib
 import io
 import itertools
@@ -127,6 +128,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import quarantine_gate  # noqa: E402
+import red_lanes  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
@@ -192,7 +194,14 @@ def merge_base(root: Path, base: str, head: str) -> str:
 
 
 def common_dir(root: Path) -> Path:
-    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    return _common_dir(str(Path(root).resolve()))
+
+
+@functools.lru_cache(maxsize=None)
+def _common_dir(root: str) -> Path:
+    # A plan reads a receipt directory for each lane; a checkout's git directory stays where it is
+    # while a process runs, so it is asked once.
+    return Path(git(Path(root), "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
 
 
 def tree_is_clean(root: Path) -> bool:
@@ -243,6 +252,12 @@ class LaneDigest:
 
     def report(self) -> str:
         return str(self.module.report())
+
+    def keep(self) -> None:
+        """Keeps the digests and explanations this plan made, so the next plan reads them back."""
+        keep = getattr(self.module, "keep_stores", None)
+        if keep is not None:
+            self._read(keep)
 
     def explain(self, base: str, head: str, lane_id: str) -> str | None:
         explain = getattr(self.module, "explain", None)
@@ -470,6 +485,16 @@ def quarantine_at(root: Path, rev: str) -> list[dict]:
     return entries
 
 
+def red_at(root: Path, rev: str) -> list[dict]:
+    """The rows of the red lanes file (`red_lanes.py`) as the tree of `rev` holds it; none when it
+    holds no file. The tree's own file is read, so what is closed is a function of it."""
+    text = git(root, "show", f"{rev}:{red_lanes.RED_LANES}", check=False)
+    rows, problems = red_lanes.load(text or None)
+    for problem in problems:
+        print(f"gate-ledger: {problem}; no lane is red at {rev[:12]}", file=sys.stderr)
+    return rows
+
+
 def today_utc() -> datetime.date:
     return datetime.datetime.now(datetime.timezone.utc).date()
 
@@ -541,6 +566,8 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
+    if hasattr(provider, "keep"):
+        provider.keep()
     return Plan(mode, base, head_sha, rows, refused, tier)
 
 
@@ -1047,6 +1074,19 @@ def selftest() -> int:
         rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=after))
         expect("past its expiry the lane's failure blocks again", rc == 1, str(rc))
 
+        # Red when the red lanes of a tree are not its own file's rows, or a tree without the file
+        # or with one that does not read is not read as no row.
+        red_row = {"lane": "C1:p", "digest": lanes.digest(held, "C1:p"), "tip": held, "culprit": None,
+                   "since": "2026-12-05"}
+        sh("checkout", "-q", "-b", "red", held)
+        put(red_lanes.RED_LANES, red_lanes.closed(None, red_row))
+        closed_at = commit("C1:p is red")
+        put(red_lanes.RED_LANES, "{")
+        broken = commit("the red lanes file does not read")
+        got = [red_at(root, closed_at), red_at(root, held), quiet(lambda: red_at(root, broken))]
+        expect("a tree's red lanes are its file's rows", got == [[red_row], [], []], str(got))
+        sh("checkout", "-q", "held")
+
         # Red when a log that is not there is kept, a kept log is not its bytes by their hash, or
         # the receipt drops the log the run kept.
         expect("no file, no log", keep_log(root, Path(scratch) / "none.log") is None)
@@ -1138,6 +1178,7 @@ def main() -> int:
                              tier=args.tier)
             planned = time.monotonic()
             print_plan(plan, provider)
+            provider.keep()
             print(f"gate-ledger: plan made in {planned - started:.1f} s, printed with its explanations "
                   f"in {time.monotonic() - planned:.1f} s\n{provider.report()}", file=sys.stderr)
             if plan.refused:

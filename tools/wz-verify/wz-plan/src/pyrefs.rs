@@ -125,6 +125,8 @@ pub struct PyRefs {
     pub runs_lane: bool,
     /// for each module imported, the top-level names of it the code uses (None: unreadable)
     pub uses: IndexMap<String, Names>,
+    /// each read of the environment a program's key does not hold ([`environ_reads`])
+    pub environ: Vec<String>,
 }
 
 /// `PyOptions`: a script's argparse options as a call site spells them.
@@ -157,6 +159,13 @@ const NO_VALUE: [&str; 7] = [
     "count",
     "help",
     "version",
+];
+/// The argparse calls that parse a command line: given no list, the script's own.
+const PARSES: [&str; 4] = [
+    "parse_args",
+    "parse_known_args",
+    "parse_intermixed_args",
+    "parse_known_intermixed_args",
 ];
 const UNREAD_MODES: [&str; 11] = [
     "sys.argv",
@@ -610,6 +619,7 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
+    let consts = module_constants(&t);
     for node in t.walk(t.root) {
         let K::Call {
             func,
@@ -622,17 +632,19 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         let K::Attribute { attr, .. } = t.kind(*func) else {
             continue;
         };
-        if (attr == "parse_args" || attr == "parse_known_args")
-            && !(args.is_empty() && keywords.is_empty())
-        {
+        if PARSES.contains(&attr.as_str()) && !(args.is_empty() && keywords.is_empty()) {
             return None;
         }
         if attr != "add_argument" {
             continue;
         }
+        // An option string is spelled as itself or by a module constant's name.
         let names: Vec<String> = args
             .iter()
-            .filter_map(|&a| t.const_str(a).map(String::from))
+            .filter_map(|&a| match t.const_str(a) {
+                Some(s) => Some(s.to_string()),
+                None => t.name_id(a).and_then(|n| consts.get(n).cloned()),
+            })
             .collect();
         if names.is_empty() {
             continue;
@@ -692,7 +704,7 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             K::Assign { targets, value } => {
                 let parses = match t.kind(*value) {
                     K::Call { func, .. } => {
-                        matches!(t.kind(*func), K::Attribute { attr, .. } if attr == "parse_args" || attr == "parse_known_args")
+                        matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()))
                     }
                     _ => false,
                 };
@@ -724,7 +736,28 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             defs.insert(name.to_string(), s);
         }
     }
+    let consts = module_constants(t);
+    // A constant's string is bound once at the top and spelled where its name is read: in
+    // `add_argument` it declares an option, anywhere else it may run the script with it.
+    let bound: HashSet<Id> = t
+        .body()
+        .iter()
+        .filter_map(|&s| match t.kind(s) {
+            K::Assign { targets, value } if !targets.is_empty() => Some((targets[0], *value)),
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            } => Some((*target, *value)),
+            _ => None,
+        })
+        .filter(|(target, _)| t.name_id(*target).is_some_and(|n| consts.contains_key(n)))
+        .map(|(_, value)| value)
+        .collect();
     let mut on: BTreeSet<String> = given.clone();
+    // While no reached code runs the script again with other options, the run is this one
+    // alone: an option it is given holds, so the `else` of a test of it is not reached.
+    let mut alone = true;
     loop {
         let mut roots: Vec<Id> = Vec::new();
         for &stmt in t.body() {
@@ -739,16 +772,22 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         let mut left_out = false;
         while let Some(node) = roots.pop() {
             out.push(node);
-            if let K::If { test, orelse, .. } = t.kind(node) {
+            if let K::If { test, body, orelse } = t.kind(node) {
                 if let K::Attribute { value, attr, .. } = t.kind(*test) {
-                    if t.name_id(*value).is_some_and(|v| parsed.contains(v))
-                        && dests.contains(attr)
-                        && !on.contains(attr)
+                    if t.name_id(*value).is_some_and(|v| parsed.contains(v)) && dests.contains(attr)
                     {
-                        roots.push(*test);
-                        roots.extend(orelse);
-                        left_out = true;
-                        continue;
+                        if !on.contains(attr) {
+                            roots.push(*test);
+                            roots.extend(orelse);
+                            left_out = true;
+                            continue;
+                        }
+                        if alone && given.contains(attr) {
+                            roots.push(*test);
+                            roots.extend(body);
+                            left_out = left_out || !orelse.is_empty();
+                            continue;
+                        }
                     }
                 }
             }
@@ -760,7 +799,14 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                 if let K::FunctionDef { body, .. } | K::ClassDef { body, .. } = t.kind(defs[n]) {
                     roots.extend(body);
                 }
-            } else if let Some(s) = t.const_str(node).filter(|_| !declared.contains(&node)) {
+            } else if let Some(s) = match t.kind(node) {
+                K::Name { id, ctx: Ctx::Load } if !declared.contains(&node) => {
+                    consts.get(id).map(String::as_str)
+                }
+                _ => t
+                    .const_str(node)
+                    .filter(|_| !declared.contains(&node) && !bound.contains(&node)),
+            } {
                 more.extend(
                     opts.flags
                         .iter()
@@ -769,6 +815,11 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                 );
             }
             roots.extend(t.children(node));
+        }
+        if alone && !more.is_empty() {
+            alone = false;
+            on.extend(more);
+            continue;
         }
         if more.is_subset(&on) {
             return if left_out { Some(out) } else { None };
@@ -938,13 +989,129 @@ pub fn python_refs(
             _ => {}
         }
     }
+    let environ = environ_reads(&t, &nodes, &consts);
     Some(PyRefs {
         imports,
         found,
         cargo,
         runs_lane,
         uses,
+        environ,
     })
+}
+
+/// `_PROGRAM_ENVIRON`: whether a program's run is keyed by a variable of this process's
+/// environment: the tree's own and the toolchain's. A run gets the whole environment; any other
+/// variable it reads is not keyed.
+pub fn keyed_variable(name: &str) -> bool {
+    name.starts_with("WZ_") || name.starts_with("CARGO") || name.starts_with("RUST")
+}
+
+/// What a value of the environment is read by: a method of `os.environ` given its name.
+const ENVIRON_GETS: [&str; 3] = ["get", "pop", "setdefault"];
+/// What writes the environment and reads none of it.
+const ENVIRON_WRITES: [&str; 4] = ["update", "clear", "__setitem__", "__delitem__"];
+
+/// `_environ_reads`: each read of this process's environment in `nodes` that a program's key
+/// does not hold ([`keyed_variable`]): a variable named by a constant of another name, one named
+/// by no constant, or the whole environment (`dict(os.environ)`, `os.environ` passed or
+/// iterated). What the code does with a value it is handed is not read, so a whole environment
+/// handed on is a read of all of it.
+fn environ_reads(t: &Tree, nodes: &[Id], consts: &IndexMap<String, String>) -> Vec<String> {
+    let mut parents: HashMap<Id, Id> = HashMap::new();
+    for node in t.walk(t.root) {
+        for child in t.children(node) {
+            parents.insert(child, node);
+        }
+    }
+    let name_of = |node: Option<Id>| -> Option<String> {
+        let node = node?;
+        match t.const_str(node) {
+            Some(s) => Some(s.to_string()),
+            None => t.name_id(node).and_then(|n| consts.get(n).cloned()),
+        }
+    };
+    let said = |name: Option<String>, node: Id| -> Option<String> {
+        match name {
+            Some(n) if keyed_variable(&n) => None,
+            n => Some(format!(
+                "reads {} of the environment (line {})",
+                n.as_deref().unwrap_or("a variable no constant names"),
+                t.line(node)
+            )),
+        }
+    };
+    let is_os = |id: Id| t.name_id(id) == Some("os");
+    let mut out = Vec::new();
+    for &node in nodes {
+        let got = match t.kind(node) {
+            K::Call { func, args, .. } if matches!(t.kind(*func), K::Attribute { value, attr, .. } if attr == "getenv" && is_os(*value)) => {
+                said(name_of(args.first().copied()), node)
+            }
+            K::Attribute { value, attr, ctx }
+                if attr == "environ" && *ctx == Ctx::Load && is_os(*value) =>
+            {
+                // `(os.environ if env is None else env).get(NAME)` reads NAME of the environment.
+                let mut here = node;
+                let mut parent = parents.get(&here).copied();
+                while let Some(p) = parent {
+                    let climbs = match t.kind(p) {
+                        K::IfExp { test, .. } => *test != here,
+                        K::BoolOp { .. } => true,
+                        _ => false,
+                    };
+                    if !climbs {
+                        break;
+                    }
+                    here = p;
+                    parent = parents.get(&p).copied();
+                }
+                match parent.map(|p| (p, t.kind(p))) {
+                    Some((_, K::Attribute { value, attr, .. }))
+                        if *value == here && ENVIRON_WRITES.contains(&attr.as_str()) =>
+                    {
+                        None
+                    }
+                    Some((p, K::Attribute { value, attr, .. }))
+                        if *value == here && ENVIRON_GETS.contains(&attr.as_str()) =>
+                    {
+                        let first = parents.get(&p).and_then(|&call| match t.kind(call) {
+                            K::Call { func, args, .. } if *func == p => args.first().copied(),
+                            _ => None,
+                        });
+                        said(name_of(first), node)
+                    }
+                    Some((_, K::Subscript { value, slice, ctx })) if *value == here => {
+                        if *ctx == Ctx::Load {
+                            said(name_of(Some(*slice)), node)
+                        } else {
+                            None
+                        }
+                    }
+                    Some((
+                        _,
+                        K::Compare {
+                            left,
+                            ops,
+                            comparators,
+                        },
+                    )) if ops.len() == 1
+                        && matches!(ops[0], CmpOp::In | CmpOp::NotIn)
+                        && comparators.first() == Some(&here) =>
+                    {
+                        said(name_of(Some(*left)), node)
+                    }
+                    _ => Some(format!(
+                        "reads the whole environment (line {})",
+                        t.line(node)
+                    )),
+                }
+            }
+            _ => continue,
+        };
+        out.extend(got);
+    }
+    out
 }
 
 /// `_site_words`: the words of a command line after a script's name, up to the first operator
@@ -1302,5 +1469,76 @@ pub(crate) mod tests {
         assert!(reads_runci(
             &python_refs(&own_list, Some(&set(&["read"])), None).unwrap()
         ));
+    }
+
+    #[test]
+    fn pyrefs_a_run_given_an_option_reaches_its_branch_alone() {
+        let moded = "import argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument(\"--a\", action=\"store_true\")\nparser.add_argument(\"--b\", action=\"store_true\")\nargs, rest = parser.parse_known_args()\nif args.a:\n    print(\"docs/x.md\")\nelif args.b:\n    print(\"docs/y.md\")\nelse:\n    print(\"docs/z.md\")\n";
+        let spawning = moded.replace(
+            "print(\"docs/x.md\")",
+            "subprocess.run([\"python3\", \"m.py\", \"--b\"])",
+        );
+        let reads = |text: &str, given: &[&str]| -> Vec<String> {
+            let mut found: Vec<String> = python_refs(text, Some(&set(given)), None)
+                .map(|refs| refs.found.into_iter().map(|(p, _)| p).collect())
+                .unwrap_or_default();
+            found.sort();
+            found
+        };
+        // Red if a run given an option reaches the `else` of its test, or one given none reaches
+        // less than every branch it can take, or a run that starts itself with another option is
+        // read as this run alone.
+        assert_eq!(reads(moded, &["a"]), strs(&["docs/x.md"]));
+        assert_eq!(reads(moded, &["b"]), strs(&["docs/y.md"]));
+        // Red if a command line parsed with its options and words intermixed is not read as one,
+        // or a list the script builds and parses itself is read as its command line.
+        let intermixed = moded.replace(
+            "args, rest = parser.parse_known_args()",
+            "args = parser.parse_intermixed_args()",
+        );
+        assert_eq!(reads(&intermixed, &["b"]), strs(&["docs/y.md"]));
+        let listed = intermixed.replace("parse_intermixed_args()", "parse_intermixed_args(words)");
+        assert_eq!(
+            reads(&listed, &["b"]),
+            strs(&["docs/x.md", "docs/y.md", "docs/z.md"])
+        );
+        assert_eq!(reads(moded, &[]), strs(&["docs/z.md"]));
+        assert_eq!(
+            reads(&spawning, &["a"]),
+            strs(&["docs/y.md", "docs/z.md", "m.py"])
+        );
+        let const_moded = "import argparse\nimport subprocess\nimport sys\n\nOPT = \"--p\"\n\nparser = argparse.ArgumentParser()\nparser.add_argument(OPT, action=\"store_true\")\nparser.add_argument(\"--q\", action=\"store_true\")\nargs = parser.parse_args()\nif args.p:\n    print(\"docs/p.md\")\nelif args.q:\n    print(\"docs/q.md\")\n";
+        let respawned = format!("{const_moded}subprocess.run([sys.executable, __file__, OPT])\n");
+        // Red if an option a constant spells is not read as one, the constant's binding is read as
+        // a run of the script with it, or a read of its name that runs the script is not.
+        assert_eq!(reads(const_moded, &["q"]), strs(&["docs/q.md"]));
+        assert_eq!(reads(&respawned, &["q"]), strs(&["docs/p.md", "docs/q.md"]));
+    }
+
+    #[test]
+    fn pyrefs_reads_of_the_environment_the_key_does_not_hold_are_said() {
+        let text = "import os\n\nNAME = \"CC\"\nOWN = \"WZ_ROOT\"\n\na = os.environ.get(NAME)\nb = os.environ.get(OWN, \"\")\nc = (os.environ if a else {}).get(\"RUSTFLAGS\")\nd = dict(os.environ)\ne = os.environ[\"HOME\"]\nos.environ[\"WZ_SET\"] = \"1\"\nos.environ.update(d)\nf = \"QNX_TARGET\" in os.environ\ng = os.getenv(\"CARGO_HOME\")\n";
+        let mut got: Vec<String> = python_refs(text, None, None)
+            .unwrap()
+            .environ
+            .iter()
+            .map(|read| {
+                read.rsplit_once(" (")
+                    .map_or(read.as_str(), |(head, _)| head)
+                    .to_string()
+            })
+            .collect();
+        got.sort();
+        // Red if a variable the key does not hold, or the whole environment, is read and not
+        // said, or a variable the key holds or a write of the environment is said.
+        assert_eq!(
+            got,
+            strs(&[
+                "reads CC of the environment",
+                "reads HOME of the environment",
+                "reads QNX_TARGET of the environment",
+                "reads the whole environment",
+            ])
+        );
     }
 }

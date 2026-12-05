@@ -320,7 +320,7 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let faces = EngineRows(&*engine);
+        let faces = EngineRows(&engine);
         let write = |out: &mut dyn Write| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
             SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
@@ -667,15 +667,17 @@ fn push_json_str(out: &mut dyn Write, value: &str) {
             c if u32::from(c) < 0x20 => {
                 const DIGITS: &[u8; 16] = b"0123456789abcdef";
                 let byte = c as usize;
-                code[4] = DIGITS[byte >> 4];
-                code[5] = DIGITS[byte & 0xf];
+                // A control byte is below 0x20, so each nibble names one of the digits.
+                code[4] = DIGITS.get(byte >> 4).copied().unwrap_or(b'0');
+                code[5] = DIGITS.get(byte & 0xf).copied().unwrap_or(b'0');
                 core::str::from_utf8(&code).unwrap_or_default()
             }
             _ => continue,
         };
         put(out, &value[plain..at]);
         put(out, escape);
-        plain = at + c.len_utf8();
+        // A char of `value` ends inside it, so the sum is at most its length.
+        plain = at.saturating_add(c.len_utf8());
     }
     put(out, &value[plain..]);
     put(out, "\"");

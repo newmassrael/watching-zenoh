@@ -26,7 +26,7 @@ use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch, poll_and_dispatch_one,
+    drive_session_until_terminal, new_session_actions, new_session_engine, poll_and_dispatch_one,
     BoxedLinkDriver, DriverLoopOutcome, SessionActionsBinding, SessionLinkActions,
     WiderInitAckBatch,
 };
@@ -314,7 +314,27 @@ async fn deliver_frames(
     outcomes
 }
 
-/// One turn of the receive over `driver` (`poll_and_dispatch`): the outcome of each transport
+/// One unit of `driver` read as the session's drive loop reads its link, one turn of the loop
+/// (`max_iters` 1), each event of the unit handed to `on_event`: the read of every tokio link.
+async fn read_one_unit(
+    driver: &mut QueueDriver,
+    actions: &Arc<SessionLinkActions>,
+    engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>,
+    on_event: impl FnMut(wz_runtime_tokio::session_glue::IterationEvent<'_, '_>),
+) {
+    drive_session_until_terminal(
+        driver,
+        actions,
+        engine,
+        Some(1),
+        &TokioTime::new(),
+        &wz_session_core::session_timeouts::SessionTimeouts::spec_defaults(),
+        on_event,
+    )
+    .await;
+}
+
+/// One turn of the receive over `driver` ([`read_one_unit`]): the outcome of each transport
 /// message of the unit, in its order. A record a `Frame` lends is no outcome and is not here.
 async fn poll_outcomes(
     driver: &mut QueueDriver,
@@ -323,7 +343,7 @@ async fn poll_outcomes(
 ) -> Vec<DriverLoopOutcome> {
     use wz_runtime_tokio::session_glue::IterationEvent;
     let mut outcomes = Vec::new();
-    poll_and_dispatch(driver, actions, engine, &mut |event: IterationEvent<
+    read_one_unit(driver, actions, engine, &mut |event: IterationEvent<
         '_,
         '_,
     >| {
@@ -784,7 +804,7 @@ async fn r90_rx_frame_push_payload_decodes_via_push_codec() {
     // Each record lent where the frame lies, as its frame's reliability and SN and whether the
     // Push codec read it; each outcome as reported.
     let (mut lent, mut outcomes) = (Vec::new(), Vec::new());
-    poll_and_dispatch(
+    read_one_unit(
         &mut driver,
         &actions,
         &mut engine,
@@ -1421,7 +1441,7 @@ async fn a_frame_followed_by_a_second_frame_leaves_it_for_the_next_unit() {
     // Each record lent where its frame lies, as its frame's reliability and SN and whether it is
     // a Push; each outcome as reported.
     let (mut seen, mut outcomes) = (Vec::new(), Vec::new());
-    poll_and_dispatch(
+    read_one_unit(
         &mut driver,
         &actions,
         &mut engine,
@@ -1618,7 +1638,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
     // Each record lent where its frame lies, as its frame's reliability and SN and whether it is
     // a Push; each outcome as reported.
     let (mut delivered, mut outcomes) = (Vec::new(), Vec::new());
-    poll_and_dispatch(
+    read_one_unit(
         &mut driver,
         &actions,
         &mut engine,
@@ -1637,7 +1657,7 @@ async fn a_refused_frame_leaves_the_frame_behind_it_for_the_next_unit() {
         "the first frame's Push is delivered; outcomes {outcomes:?}"
     );
     let (mut behind, mut refused) = (Vec::new(), Vec::new());
-    poll_and_dispatch(
+    read_one_unit(
         &mut driver,
         &actions,
         &mut engine,
