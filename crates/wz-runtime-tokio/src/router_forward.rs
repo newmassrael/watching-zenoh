@@ -3138,10 +3138,10 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
-pub struct FaceRouter<F: FaceIo, L: RouterLocks = Locks> {
+pub struct FaceRouter<F: FaceIo, L: RouterLocks = Locks, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
     /// place (see [`Tables`]).
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<C>,
     /// What the destinations hold back, and which faces are not read for it: the router's
     /// credit-based flow control (see [`egress`]).
     ///

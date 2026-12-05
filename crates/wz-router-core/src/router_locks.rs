@@ -20,8 +20,9 @@ use wz_session_core::plane_lock::RwLockFamily;
 /// The locks of an engine that runs a router's forwarder.
 ///
 /// `Clone` because a family is a name and holds nothing, and a type over it derives its `Clone`
-/// only when the family is `Clone` as well.
-pub trait RouterLocks: RwLockFamily + Clone {
+/// only when the family is `Clone` as well; `'static` for the same reason, so that a type over
+/// it is `'static` when what it holds is.
+pub trait RouterLocks: RwLockFamily + Clone + 'static {
     /// The mutex held, for as long as it lives.
     type Guard<'a, T: 'a>: DerefMut<Target = T>;
 

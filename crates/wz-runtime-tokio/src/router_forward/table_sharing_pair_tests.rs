@@ -527,3 +527,51 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
         }
     }
 }
+
+/// The holder through the router core's contract (`TablesHold`) is the cell the forwarder reads
+/// and writes: it says the value it was made with, a published write is what every read after it
+/// sees, and a write dropped unpublished is not seen under `snapshot`. Turned red by a contract
+/// method that answers for another form of the cell or skips the publish.
+fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
+    use wz_router_core::tables_hold::{Publish, TablesHold};
+    type Cell = TablesCell<TokioFace>;
+    let tables = Tables::clone(&RouterForwarder::new(zid(0x01)).tables.read());
+    let cell = <Cell as TablesHold<Tables<TokioFace>>>::new(tables, sharing);
+    assert_eq!(TablesHold::sharing(&cell), sharing);
+    let before = TablesHold::read(&cell).next_hosted_id;
+    let mut write = TablesHold::write(&cell);
+    write.next_hosted_id = before + 7;
+    Publish::publish(write);
+    assert_eq!(TablesHold::read(&cell).next_hosted_id, before + 7);
+    assert_eq!(
+        TablesHold::read_behind_a_writer_waiting(&cell, FINISHES_WITHIN).next_hosted_id,
+        before + 7
+    );
+    let mut abandoned = TablesHold::write(&cell);
+    abandoned.next_hosted_id = before + 9;
+    drop(abandoned);
+    let seen = TablesHold::read(&cell).next_hosted_id;
+    match sharing {
+        RoutingTableSharing::Snapshot => {
+            assert_eq!(seen, before + 7, "the draft was not published")
+        }
+        RoutingTableSharing::Rwlock => assert_eq!(seen, before + 9, "the lock's write stays"),
+    }
+    drop(TablesHold::between_writes(&cell));
+    TablesHold::synchronize(&cell);
+    assert!(
+        TablesHold::contention_text(&cell).starts_with("routing tables ("),
+        "{}",
+        TablesHold::contention_text(&cell)
+    );
+}
+
+#[test]
+fn routing_table_sharing_rwlock_holder_through_the_contract_is_the_cell() {
+    the_holder_through_the_contract_is_the_cell(RoutingTableSharing::Rwlock);
+}
+
+#[test]
+fn routing_table_sharing_snapshot_holder_through_the_contract_is_the_cell() {
+    the_holder_through_the_contract_is_the_cell(RoutingTableSharing::Snapshot);
+}
