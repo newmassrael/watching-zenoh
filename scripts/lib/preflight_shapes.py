@@ -709,10 +709,29 @@ class _Lexer:
         return items, i
 
 
+#: The items of each shell text read in this process, or why it does not read. A plan reads the
+#: same sourced files, scripts and substitutions once for every lane and every evaluation of one,
+#: and nothing changes a text's items once they are read.
+_SHELL_ITEMS: dict[str, list | ShellSyntax] = {}
+#: How many texts the lexer read, and how many reads `_SHELL_ITEMS` answered.
+SHELL_READS = {"lexed": 0, "remembered": 0}
+
+
 def read_shell(text: str) -> list:
     """The items of a shell text (see `Cmd`); ShellSyntax where it cannot be split."""
-    items, _ = _Lexer(text).read(0, None)
-    return items
+    got = _SHELL_ITEMS.get(text)
+    if got is None:
+        SHELL_READS["lexed"] += 1
+        try:
+            got, _ = _Lexer(text).read(0, None)
+        except ShellSyntax as err:
+            got = err
+        _SHELL_ITEMS[text] = got
+    else:
+        SHELL_READS["remembered"] += 1
+    if isinstance(got, ShellSyntax):
+        raise ShellSyntax(*got.args)
+    return got
 
 
 # -- values ------------------------------------------------------------------------------------
@@ -2871,6 +2890,8 @@ class Reading:
     unread: list[Unread] = field(default_factory=list)
     #: (where, the command as the lane spells it) of each build the lane wants to fail
     negative: list[tuple[str, str]] = field(default_factory=list)
+    #: the seconds the reading took, the programs it ran for a captured value among them
+    seconds: float = field(default=0.0, compare=False)
 
     def say(self, u: Unread) -> None:
         """Note a part not derived, once however many evaluations reach it."""
@@ -2925,6 +2946,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
     for lane in table:
         if only is not None and lane not in only:
             continue
+        started = time.monotonic()
         fn = dispatch[lane]
         reading = Reading(lane)
         out[lane] = reading
@@ -2958,6 +2980,7 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
             python.extend(r for r in ev.python if r not in python)
         for u in python_findings(tree, python):
             reading.say(u)
+        reading.seconds = time.monotonic() - started
     return out, top
 
 
@@ -3109,6 +3132,12 @@ class Plan:
     top: list[Unread]
     #: each program the plan ran for a value a lane captures: (its command, its exit)
     queries: list[tuple[str, int]] = field(default_factory=list)
+    #: the seconds each step of `read_plan` took, in order
+    spent: dict[str, float] = field(default_factory=dict)
+    #: each run of a program for a captured value: (its command, its seconds)
+    query_runs: list[tuple[str, float]] = field(default_factory=list)
+    #: (texts the lexer read, reads answered by the texts already read)
+    shell_reads: tuple[int, int] = (0, 0)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -3253,6 +3282,7 @@ class Queries:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.ran: dict[tuple, str | int] = {}
+        self.seconds: dict[tuple, float] = {}
 
     def __call__(self, cwd: str, env: list[str], argv: list[str]) -> str | int:
         key = (cwd, tuple(env), tuple(argv))
@@ -3260,6 +3290,7 @@ class Queries:
             real = str(self.root)
             words = [w.replace(ROOT, real) for w in argv]
             extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
+            started = time.monotonic()
             try:
                 done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
                                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -3271,7 +3302,14 @@ class Queries:
                 for path in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
                     out = out.replace(path, ROOT)
                 self.ran[key] = out if done.returncode == 0 else done.returncode
+            self.seconds[key] = time.monotonic() - started
         return self.ran[key]
+
+    def spent(self) -> list[tuple[str, float]]:
+        """Each run's command and seconds, one a run: a program run under two environments is
+        two runs."""
+        return [(f"cd {cwd or '.'} && " + " ".join(argv), secs)
+                for (cwd, _, argv), secs in self.seconds.items()]
 
     def report(self) -> list[tuple[str, int]]:
         """Each program run, once whatever environment it was run under, with its exit."""
@@ -3288,6 +3326,16 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     metadata, the planners the lanes use and the programs whose output a lane captures)."""
     from git_tree import GitTree
 
+    spent: dict[str, float] = {}
+    clock = time.monotonic()
+
+    def lap(step: str) -> None:
+        nonlocal clock
+        now = time.monotonic()
+        spent[step] = now - clock
+        clock = now
+
+    shells = dict(SHELL_READS)
     tree = GitTree(root, "HEAD")
     text = tree.text(RUNCI)
     if text is None:
@@ -3300,8 +3348,10 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
     if problems:
         raise RuntimeError("; ".join(problems))
     names = read_compile_env(root, tree)
+    lap("tree")
     hosted = runci_plan.hosted_runs(runci_plan.read_workflows())
     hosted_env = {lane: dict(h.env) for lane, h in hosted.items()}
+    lap("workflows")
     providers: dict[str, Provider] = {LEGS_GATE: legs_provider}
     pins: dict[str, list] = {}
     try:
@@ -3310,10 +3360,40 @@ def read_plan(root: Path, only: list[str] | None = None) -> Plan:
         pins["C1bf"] = c1bf_worlds(ws)
     except RuntimeError as err:
         pins["C1bf"] = [err]
+    lap("workspace")
     queries = Queries(root)
     readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
                                hosted_env=hosted_env, query=queries)
-    return make_plan(readings, top, queries.report())
+    lap("lanes")
+    plan = make_plan(readings, top, queries.report())
+    plan.spent = spent
+    plan.query_runs = queries.spent()
+    plan.shell_reads = (SHELL_READS["lexed"] - shells["lexed"], SHELL_READS["remembered"] - shells["remembered"])
+    return plan
+
+
+#: How many of the slowest lanes and program runs `spent_lines` names.
+SLOWEST = 5
+
+
+def spent_lines(plan: Plan) -> list[str]:
+    """Where the seconds of `read_plan` went: each step, the lanes' share of the programs run for a
+    captured value and of the shell texts read, and the slowest lanes and runs."""
+    total = sum(plan.spent.values())
+    runs = sum(secs for _, secs in plan.query_runs)
+    lexed, remembered = plan.shell_reads
+    steps = ", ".join(f"{step} {secs:.1f} s" for step, secs in plan.spent.items())
+    out = [f"{SAY} plan made in {total:.1f} s: {steps}; {len(plan.readings)} lane(s) read, "
+           f"{len(plan.query_runs)} program run(s) for a captured value in {runs:.1f} s "
+           f"({len(plan.queries)} distinct), {lexed} shell text(s) lexed and {remembered} read again "
+           "from memory"]
+    lanes = sorted(plan.readings.values(), key=lambda r: (-r.seconds, r.lane))[:SLOWEST]
+    if lanes:
+        out.append(f"{SAY} slowest lanes: " + ", ".join(f"{r.lane} {r.seconds:.1f} s" for r in lanes))
+    slow = sorted(plan.query_runs, key=lambda q: (-q[1], q[0]))[:SLOWEST]
+    if slow:
+        out.append(f"{SAY} slowest program runs: " + "; ".join(f"{secs:.1f} s {cmd}" for cmd, secs in slow))
+    return out
 
 
 # -- a unit ------------------------------------------------------------------------------------
@@ -3612,6 +3692,29 @@ def selftest() -> int:
            heads_of(group) == ["[[ -n x ]]", "group", "echo", "return", "}", "read", "mapfile"]
            and group[1].after == "||" and group[2].guarded and group[5].stdin == '"$b"'
            and group[6].feed == "d e", group)
+    # A text is lexed once: read again it is the items of the first read, and one that does not
+    # read is refused each time it is read.
+    lexed = SHELL_READS["lexed"]
+    again = read_shell("for x in a b; do echo $x; done\n")
+    expect("a text read again is not lexed again", again is loop and SHELL_READS["lexed"] == lexed,
+           (SHELL_READS, lexed))
+    try:
+        read_shell("f() {\n echo 'unclosed\n}\n")
+    except ShellSyntax as err:
+        expect("a text that does not read is refused again, with its reason", "quote" in str(err)
+               or "closed" in str(err), err)
+    else:
+        raise AssertionError("an unclosed quote was read the second time")
+    # Where a plan's seconds went: each step, the programs run, the texts lexed, the slowest first.
+    timed = Plan({}, {"A": Reading("A", seconds=2.0), "B": Reading("B", seconds=5.0)}, [],
+                 [("cd . && python3 q.py", 0)], spent={"tree": 1.0, "lanes": 7.0},
+                 query_runs=[("cd . && python3 q.py", 1.0), ("cd x && python3 r.py", 3.0)], shell_reads=(4, 9))
+    said = spent_lines(timed)
+    expect("the plan says where its seconds went", said == [
+        f"{SAY} plan made in 8.0 s: tree 1.0 s, lanes 7.0 s; 2 lane(s) read, 2 program run(s) for a "
+        "captured value in 4.0 s (1 distinct), 4 shell text(s) lexed and 9 read again from memory",
+        f"{SAY} slowest lanes: B 5.0 s, A 2.0 s",
+        f"{SAY} slowest program runs: 3.0 s cd x && python3 r.py; 1.0 s cd . && python3 q.py"], said)
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
     names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
@@ -3933,6 +4036,7 @@ def main(argv: list[str] | None = None) -> int:
     except (RuntimeError, ValueError, OSError) as err:
         print(f"{SAY} no plan: {err}", file=sys.stderr)
         return 2
+    print("\n".join(spent_lines(plan)), file=sys.stderr)
     if ns.cmd == "units":
         from git_tree import GitTree
 
