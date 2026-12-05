@@ -17,8 +17,9 @@ figure a step is expected to move is an estimate and is named one.
 The exit is complete when all of these hold. Each is judged by a gate. The gates that do not exist
 yet are built by step T0, before any engine code moves.
 
-- **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet
-  (row "members on `wz-capi-core`" at 0, locked).
+- **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet,
+  `scripts/lib/tokio_exit_ratchet.py` over `deploy/tokio_exit_ratchet.json` (row `dependents` of
+  `wz-capi-core` empty).
 - **A2. No workspace member depends on `wz-runtime-tokio`.** What survives is the driver crate of
   section 2.5. Its manifest depends on `tokio` and on the crate that defines the engine's drive
   interface and on nothing else, and the gate holds its dependency list as a table, so no protocol
@@ -56,7 +57,9 @@ yet are built by step T0, before any engine code moves.
   - That comparison is a new table, built by T0. `perf_matrix.py` already records the engine of arm W
     (`scripts/host-bench/perf_matrix.py:2057-2061`) and builds a tokio shape (`:2214-2217`).
 - **A6. The coverage ratchet reads 0.** No feature of `wz-capi-pico`, `wz-capi-c` or `wz-zenoh` reaches
-  `wz-capi-core` or `wz-runtime-tokio` (T0, counted from the manifests, only falls).
+  `wz-capi-core` or `wz-runtime-tokio` (T0's exit ratchet, counted from the manifests, only falls):
+  its `activate` lists (a feature that turns the tokio engine on) and its `forward` lists (a feature
+  that hands a feature on to it by the weak form) all empty.
 - **A7. Windows.** The Windows legs of `wz-capi-c` (`.github/workflows/platform.yml:741`, the
   shared-memory arm at `:792-809`) pass on the cooperative build.
 - **A8. No row of another lane is closed by porting a body onto the tokio engine.** A row whose work
@@ -176,7 +179,8 @@ ratchet counts them (A6); the tables above do not.
 - 20 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
 - Features that reach the tokio crates:
   - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
-    `transport-link-quic`, `transport-link-tls`, `pinning-lock`);
+    `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
+    weakly (`wz-capi-core?/<feature>`);
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
     feature;
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).

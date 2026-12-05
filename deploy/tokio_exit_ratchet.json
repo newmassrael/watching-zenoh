@@ -1,0 +1,250 @@
+{
+  "about": "The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the workspace members that depend on its two crates, and the features of the three libraries that reach them, read off the manifests. Held by scripts/lib/tokio_exit_ratchet.py; written with its --fill.",
+  "schema": "wz-tokio-exit-ratchet/1",
+  "dependents": {
+    "wz-capi-core": {
+      "wz-capi-c": [
+        "normal"
+      ],
+      "wz-capi-pico": [
+        "normal"
+      ],
+      "zenoh": [
+        "normal"
+      ]
+    },
+    "wz-runtime-tokio": {
+      "wz": [
+        "normal"
+      ],
+      "wz-ap-demo-app": [
+        "dev"
+      ],
+      "wz-capi-c": [
+        "normal",
+        "dev"
+      ],
+      "wz-capi-core": [
+        "normal"
+      ],
+      "wz-integration-tests": [
+        "dev"
+      ],
+      "wz-mesh-client": [
+        "normal"
+      ],
+      "wz-rest": [
+        "normal"
+      ],
+      "wz-runtime-tokio-multicast-tests": [
+        "dev"
+      ],
+      "wz-runtime-tokio-test-support": [
+        "normal"
+      ],
+      "zenoh": [
+        "normal"
+      ]
+    }
+  },
+  "features": {
+    "wz-capi-pico": {
+      "activate": [
+        "engine-tokio",
+        "gossip",
+        "pinning-lock",
+        "rx-busy-poll",
+        "serial-drive-own-thread",
+        "transport-link-quic",
+        "transport-link-tls"
+      ],
+      "forward": [
+        "accept-cookie",
+        "admin-space",
+        "advanced",
+        "advanced-miss-self-retract",
+        "advanced-node-clock",
+        "advanced-number-after-time",
+        "advanced-periodic-at-declare",
+        "advanced-source-retention",
+        "advanced-time-grammar",
+        "app-transport",
+        "callbacks-refused",
+        "capability-query",
+        "clock-source",
+        "concurrent-reads",
+        "config-document",
+        "config-drive",
+        "config-limits",
+        "config-policy",
+        "conformance-digest",
+        "connectivity",
+        "declaration-refusal-excludes",
+        "declarations-synced-event",
+        "default",
+        "device-requires",
+        "dial-address-reader",
+        "dial-in-flight",
+        "e2e-receiver",
+        "e2e-sender",
+        "e2e-sender-demux",
+        "e2e-supervision",
+        "encoding-parts",
+        "entity-link-table",
+        "event-ring",
+        "ext-body-rules",
+        "face-send-places",
+        "get-options",
+        "get-to-peer",
+        "handshake-regions",
+        "instance-key",
+        "interest-answer",
+        "interest-future",
+        "key-set-closed",
+        "keyexpr-on-links",
+        "lease-expiry-close",
+        "link-admission",
+        "link-event-cause",
+        "link-facts",
+        "link-peer",
+        "link-set-reads",
+        "link-settings",
+        "link-tls",
+        "link-udp",
+        "liveliness",
+        "liveliness-get",
+        "local-queryable",
+        "local-subscriber",
+        "locality-check",
+        "matching-links",
+        "message-catalog",
+        "message-payload",
+        "multi-thread",
+        "multicast-beside-unicast",
+        "multicast-declarations",
+        "multicast-locator-keys",
+        "multicast-send-hold",
+        "multicast-transport",
+        "object-pool",
+        "object-pool-region",
+        "open-declared",
+        "outbound-key-canon",
+        "peer",
+        "placed-channels",
+        "proto-text",
+        "publication-options",
+        "publish-retry",
+        "publisher-settings",
+        "query",
+        "query-replies-with-final",
+        "queryable",
+        "raweth-transport",
+        "reassembly-router",
+        "redeclare",
+        "remote-declaration-watch",
+        "replay-cache",
+        "resource-snapshot",
+        "scout",
+        "scout-group-socket",
+        "scout-mcu",
+        "scout-rx-verdicts",
+        "scouting-ext-read-past",
+        "segment-sender",
+        "session-memory",
+        "session-step",
+        "shared-key-ids",
+        "supervision",
+        "switch-doors",
+        "testing-doors",
+        "time-base",
+        "tls-mbedtls",
+        "token-state",
+        "transfer-receiver",
+        "transfer-sender",
+        "transmit-hold",
+        "transport-link-serial",
+        "transport-link-unixpipe",
+        "transport-link-ws",
+        "tx-expiry-run",
+        "tx-fragment-credit",
+        "tx-held-wait",
+        "udp-listen",
+        "unstable-api"
+      ]
+    },
+    "wz-capi-c": {
+      "activate": [
+        "advanced",
+        "advanced-periodic-at-declare",
+        "auth_pubkey",
+        "auth_usrpwd",
+        "clock-source",
+        "config-verdict",
+        "default",
+        "e2e-sender",
+        "event-ring",
+        "gossip",
+        "group",
+        "identity-make",
+        "interceptors",
+        "interest-answer",
+        "interest-future",
+        "lease-expiry-close",
+        "lifecycle-doors",
+        "link-udp",
+        "liveliness",
+        "liveliness-get",
+        "local-queryable",
+        "local-subscriber",
+        "multicast-transport",
+        "peer",
+        "query",
+        "queryable",
+        "resource-snapshot",
+        "router-node",
+        "rx-callback-offload",
+        "scout",
+        "scout-wildcard-ask",
+        "segment-sender",
+        "shared-key-ids",
+        "stats",
+        "supervision",
+        "switch-doors",
+        "time-base",
+        "timestamping",
+        "transport_compression",
+        "transport_multilink",
+        "transport_quic",
+        "transport_quic_datagram",
+        "transport_serial",
+        "transport_tls",
+        "transport_unixpipe",
+        "transport_unixsock-stream",
+        "transport_vsock",
+        "transport_ws",
+        "zenoh-c-shared-memory"
+      ],
+      "forward": []
+    },
+    "zenoh": {
+      "activate": [
+        "admission-retry",
+        "atomic-publish",
+        "default",
+        "engine-tokio",
+        "link-restriction",
+        "open-policies",
+        "shared-key-ids",
+        "targeted-query"
+      ],
+      "forward": [
+        "shared-memory",
+        "tracing-instrument",
+        "transport_quic",
+        "transport_tls",
+        "transport_udp",
+        "unstable"
+      ]
+    }
+  }
+}

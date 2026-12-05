@@ -3003,6 +3003,10 @@ layer_c0_test_discipline() {
     # rows against the families the no-heap test declares. The reading itself is the lane's.
     _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --declared
+    # The tokio engine's exit (docs/design/tokio-engine-exit.md, A1, A2, A6): the members on its two
+    # crates and the libraries' features that reach them, read off the manifests, only falling.
+    _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
+    _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
