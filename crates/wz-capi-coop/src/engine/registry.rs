@@ -2486,7 +2486,8 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state.departed.remove_face(
+        // Named, as a build without `query` hands the call no table to read the set from.
+        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
