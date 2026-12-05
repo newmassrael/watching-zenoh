@@ -94,7 +94,7 @@ RED_LANES = "deploy/red-lanes.json"
 ABOUT = ("The units the postsubmit tier confirmed red on main, each closing the landing queue to "
          "the items that move it until a later tip passes it. Written only by the postsubmit "
          "sheriff's clone; held by scripts/lib/red_lanes.py --check (Layer C0); read by pre-push "
-         "gate 0r from the merged tree.")
+         "gate 0t from the merged tree.")
 REQUIRED = ("lane", "digest", "tip", "culprit", "since")
 OPTIONAL = ("note",)
 
