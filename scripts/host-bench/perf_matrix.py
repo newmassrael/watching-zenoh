@@ -4100,7 +4100,7 @@ def cmd_selftest() -> int:
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
                                 {"unix", 'target_os="linux"', 'target_env="gnu"', 'target_family="unix"'},
                                 limits={}, ship=ship)
-    tokio_plan = cost.case_build(on_tokio, {}, limits={}, ship=ship)
+    tokio_plan = cost.case_build(on_tokio, {}, "x86_64-unknown-linux-gnu", limits={}, ship=ship)
     expect("each form of arm W is built as the pico C library crate, the bench's features through the ABI",
            bare_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib") and tokio_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib")
            and bare_plan.cmd[-1] == "abi/os-host,abi/link-udp"

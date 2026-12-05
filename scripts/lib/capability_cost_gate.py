@@ -233,6 +233,7 @@ import census_shard_plan  # noqa: E402  (the one cost planner of the sharded hos
 import build_normalization  # noqa: E402  (the one rule that keeps paths and time out of bytes)
 import elf_facts  # noqa: E402  (the one reader of an ELF's version needs)
 from artifact_root import artifact  # noqa: E402  (a sibling: where products are)
+import capi_library_build  # noqa: E402  (how a C library's build names its target)
 import pico_windows_package  # noqa: E402  (the Windows lane, whose cases share the ceiling table)
 import wz_package  # noqa: E402  (the shipping entry: how a release file is made from its build)
 from pico_host_ceiling import (  # noqa: E402  (the one rule of the ceiling table's rows)
@@ -2777,15 +2778,12 @@ def case_target(case: Case) -> pathlib.Path:
     return CASE_TARGETS / case.id
 
 
-def case_lib(case: Case, triple: str | None,
-             target_dir: pathlib.Path | None = None) -> pathlib.Path:
+def case_lib(case: Case, triple: str, target_dir: pathlib.Path | None = None) -> pathlib.Path:
     """The library cargo leaves for `case` in `target_dir` (its own, `case_target`, when not
-    given), with its symbols: under the host's `triple` where the case names configuration files
-    and is built for that target named (`case_build`)."""
+    given), with its symbols: under `triple`, the target it is built for, named as a shipped C
+    library's build names it (`case_build`)."""
     target = case_target(case) if target_dir is None else target_dir
-    if case.cargo_configs and triple:
-        return target / triple / case.profile / case.lib
-    return target / case.profile / case.lib
+    return target / triple / case.profile / case.lib
 
 
 def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
@@ -2795,12 +2793,13 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
     """The build of `case` in `env` (the gate's, `build_env`), under `limits` (`case_limits` when
     not given) and none of the limits and policies `env` states (`limit_env`), with its line
     tables as the shipping entry builds a release (`wz_package.ship_debug_env` of the case's
-    profile). A case that names configuration files is built for the host's own target, `triple`
-    (this host's when not given), whose `rustc --print cfg` lines are `cfg` (rustc's when not
-    given), so their flags reach the library's crates and not the build scripts. A linker they
-    name for that target goes in the variable cargo reads that key from (`target_linker_env`),
-    which outranks every configuration file, the caller's among them, as the key named with
-    `--config` would, and reaches the build scripts as the key does. The build is made in
+    profile). Every case is built for the target `triple` (this host's when not given), named as a
+    shipped C library's build names it (`capi_library_build.target_args`). A case that names
+    configuration files takes their flags for that target, whose `rustc --print cfg` lines are
+    `cfg` (rustc's when not given), so they reach the library's crates and not the build scripts.
+    A linker they name for that target goes in the variable cargo reads that key from
+    (`target_linker_env`), which outranks every configuration file, the caller's among them, as
+    the key named with `--config` would, and reaches the build scripts as the key does. The build is made in
     `target_dir`, the case's own target directory (`case_target`) when not given, whose paths read
     as `TARGET`'s under `prefixes` (the gate's, `build_env`; this host's when not given). A
     directory is given where builds run one after another and would otherwise each build every
@@ -2813,18 +2812,20 @@ def case_build(case: Case, env: Mapping[str, str], triple: str | None = None,
            "--target-dir", str(target)]
     flags = list(GATE_RUSTFLAGS)
     linker: dict[str, str] = {}
+    # Named for every case, the host's own target too, as a shipped C library's build names it, so
+    # the library's paths are the shipped library's.
+    triple = triple or host_triple()
     if case.cargo_configs:
-        triple = triple or host_triple()
         config_flags, config_link = case_config(case, triple,
                                                 target_cfg(triple) if cfg is None else cfg)
         flags += config_flags
         if config_link is not None:
             linker[target_linker_env(triple)] = config_link
-        cmd += ["--target", triple]
         # The files themselves, for the profile they define: their flags reach the build in the
         # encoded variable below, which replaces every configured `rustflags` table.
         for path in case.cargo_configs:
             cmd += ["--config", str(CRATES / path)]
+    cmd += capi_library_build.target_args(triple)
     features = feature_list(case)
     if features is not None:
         cmd += ["--no-default-features"]
@@ -4018,16 +4019,15 @@ def cmd_selftest() -> int:
     # The plan of a run, with a ship rule of its own: reading a real one runs cargo metadata.
     built = functools.partial(case_build, ship=selftest_ship)
 
-    plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, limits={},
-                       prefixes=here)
+    plain = built(Case("t", "wz-capi-pico", "libt.so", "a,b", 1), {}, "x86_64-unknown-linux-gnu",
+                  limits={}, prefixes=here)
     stands = f"{CASE_TARGETS / 't'}={build_normalization.WORKSPACE_TO}/crates/target"
-    expect("a case of no configuration file is built for the default target, by the gate's linker, "
+    expect("a case of no configuration file is built for the target named, by the gate's linker, "
            "in its own target directory read as the shared one",
            plain.cmd[:6] == ("cargo", "build", "--profile", SHIP_PROFILE, "-p", "wz-capi-pico-lib")
            and plain.cmd[-3:] == ("--no-default-features", "--features", "abi/a,abi/b")
            and plain.cmd[plain.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
-           and "--target" not in plain.cmd
-           and plain.lib == CASE_TARGETS / "t" / SHIP_PROFILE / "libt.so"
+           and plain.lib == CASE_TARGETS / "t" / "x86_64-unknown-linux-gnu" / SHIP_PROFILE / "libt.so"
            and plain.link_args == (GNU_LD,)
            and plain.env == {build_normalization.ENCODED_RUSTFLAGS:
                              "\x1f".join([f"--remap-path-prefix={stands}", *GATE_RUSTFLAGS,
@@ -4035,6 +4035,14 @@ def cmd_selftest() -> int:
                              "CFLAGS": f"-ffile-prefix-map={stands}",
                              "CXXFLAGS": f"-ffile-prefix-map={stands}",
                              **wz_package.ship_debug_env(SHIP_PROFILE)})
+    shipped_cmd = capi_library_build.cargo_command(CRATES / "Cargo.toml", "wz-capi-pico-lib",
+                                                   "x86_64-unknown-linux-gnu", [], [])
+    expect("a case names its target as the shipped library's build names it, the host's own too, "
+           "so its library is under the target's directory as the shipped one is",
+           [plain.cmd[i:i + 2] for i, word in enumerate(plain.cmd) if word == "--target"]
+           == [tuple(capi_library_build.target_args("x86_64-unknown-linux-gnu"))]
+           == [tuple(shipped_cmd[i:i + 2]) for i, word in enumerate(shipped_cmd) if word == "--target"]
+           and plain.lib.parent.parent.name == "x86_64-unknown-linux-gnu")
     expect("a case is built by the ship rule, its argument file read after every other flag",
            plain.ship == selftest_ship
            and plain.env[build_normalization.ENCODED_RUSTFLAGS].split("\x1f")[-1] == f"@{selftest_ship.args}"
@@ -4063,8 +4071,8 @@ def cmd_selftest() -> int:
            len({case_target(c) for c in CASES}) == len(CASES)
            and len({built(c, {}, "x86_64-unknown-linux-gnu", linux_gnu, limits={},
                                prefixes=here).lib for c in planned_here}) == len(planned_here))
-    stepped = built(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, limits={},
-                         prefixes=here, target_dir=CASE_TARGETS / "t")
+    stepped = built(Case("t+c", "wz-capi-pico", "libt.so", "a,b,c", 1), {}, "x86_64-unknown-linux-gnu",
+                    limits={}, prefixes=here, target_dir=CASE_TARGETS / "t")
     expect("a build given another case's directory is made there and read as that case's build is",
            stepped.cmd[stepped.cmd.index("--target-dir") + 1] == str(CASE_TARGETS / "t")
            and stepped.cmd[-1] == "abi/a,abi/b,abi/c"
@@ -4090,10 +4098,11 @@ def cmd_selftest() -> int:
            == [["--target-dir", str(STATEMENT_TARGET / s.id)] for s in STATEMENT_CASES]
            and len({statement_target(s) for s in STATEMENT_CASES}) == len(STATEMENT_CASES))
     expect("a case of the crate's default features names none",
-           "--features" not in built(Case("t", "p", "l", None, 1), {}).cmd
-           and "--no-default-features" not in built(Case("t", "p", "l", None, 1), {}).cmd)
+           "--features" not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd
+           and "--no-default-features"
+           not in built(Case("t", "p", "l", None, 1), {}, "x86_64-unknown-linux-gnu").cmd)
     shell = {"WZ_LIMIT_MAX_KEYEXPR_BYTES": "999", "WZ_POLICY_SN_RESOLUTION": "bits-8", "PATH": "/p"}
-    under = built(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell,
+    under = built(Case("t", "wz-capi-pico", "libt.so", "a", 1), shell, "x86_64-unknown-linux-gnu",
                        limits={"WZ_LIMIT_MAX_SUBSCRIPTIONS": "4"})
     expect("a case is built under the limits of its build and none the shell exported, and its "
            "plan names them",
@@ -4104,8 +4113,9 @@ def cmd_selftest() -> int:
     expect("a package that is no ABI's library has no preset, and a statement case's limits are "
            "its own",
            case_limits(Case("t", "p", "l", None, 1)) == {}
-           and built(Case("t", "p", "l", None, 1), shell).limits == ()
-           and "WZ_LIMIT_MAX_KEYEXPR_BYTES" not in built(Case("t", "p", "l", None, 1), shell).env
+           and built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").limits == ()
+           and "WZ_LIMIT_MAX_KEYEXPR_BYTES"
+           not in built(Case("t", "p", "l", None, 1), shell, "x86_64-unknown-linux-gnu").env
            and all(case_limits(s) == dict(s.env) for s in STATEMENT_CASES))
     bare_build = built(by_case["pico-client-coop-nostd"], {}, "x86_64-unknown-linux-gnu",
                             linux_gnu, limits={})

@@ -264,7 +264,9 @@ the channel. Every build of a shipped C library takes it:
   measure is the one that ships, in one build.
 
 A case builds in a target directory of its own; the rule maps that directory as the target's
-(`_target`), so its bytes are those of a build in the workspace's. The measurement gates place each
+(`_target`), and the case names its target, the host's own too, as every build of a shipped C
+library names it (`capi_library_build.target_args`), so its files are under `<target>/<profile>`
+and its bytes are those of the shipped build's. The measurement gates place each
 byte by the source path its line table names, which the rule takes away; they read the paths back
 through the rule's inverse (`ShipNames`, carried by the case's plan as `CaseBuild.names`), which
 gives the path a build by the gate's rule would hold. A name or a token the rule did not give
