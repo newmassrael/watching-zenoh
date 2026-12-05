@@ -3469,6 +3469,22 @@ session_actions::bundle_tests::reply_egress_gate::"
         session-multicast,\
         transport-stats\
         |observer::tests::cross_talk::"
+    # A group's batching send with no unicast session: the batch flush and the open batch's close
+    # are `transport_tx`'s, which a group sends through too, so the frame reliability they read
+    # must be built where a group batches (`frame_encode::frame_wire_reliability`). No row above
+    # builds batching without `session-unicast`. The tests' dev-dependencies add the lending
+    # transmit (`transport-tx-lend`), whose open batch's close reads it as well. The filter is the
+    # group conduit tests' module path.
+    "wz-session-core|hook|\
+        alloc,\
+        codec-close,\
+        codec-frame,\
+        codec-join,\
+        codec-push,\
+        session-multicast,\
+        storage-profile,\
+        transport-batching\
+        |transport_tx::group_conduit_tests::"
     # A group member's declarations scoped by the member (`multicast_member_scope::`), with the
     # read whose sink a walk hands a lent payload through and stops where it says: that test is
     # built only with the in-place receive (`rx-in-place`) beside the multicast session's codecs,

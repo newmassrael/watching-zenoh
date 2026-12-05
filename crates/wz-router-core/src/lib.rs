@@ -34,6 +34,8 @@ pub mod face;
 // structure every routing table is keyed by.
 #[cfg(feature = "routing-regions")]
 pub mod routing_region;
+#[cfg(feature = "routing-regions")]
+pub mod session_auth;
 
 // The gossip of a peer: what a new link is told, what a received list changes and passes on, the
 // nodes worth dialling, and the policy a configuration's `scouting/gossip` keys resolve to.
@@ -108,11 +110,16 @@ pub mod router_locks;
 #[cfg(feature = "routing-peer")]
 pub mod router_engine;
 
+#[cfg(feature = "routing-peer")]
+pub mod router_inbound;
+
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
 // are the engine's (`plane_lock::RwLockFamily`).
 #[cfg(feature = "routing-peer")]
 pub mod route_cache;
+#[cfg(all(feature = "routing-peer", feature = "transport-shm"))]
+pub mod shm_relay;
 
 // The link-state route cores a region-hat forwarder computes its routes with, over one net and its
 // interest tables, and the messages a reaped or drained query owes its querier.
