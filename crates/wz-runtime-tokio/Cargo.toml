@@ -1324,6 +1324,7 @@ router-multicast-faces = [
     "transport-multicast",
     "transport-link-udp",
     "multicast-declarations",
+    "wz-router-core/router-multicast-faces",
 ]
 # ── §5.16 access-control composition knobs ───────────────────────────
 # Each independently elides ONE interceptor on the routing-peer admission

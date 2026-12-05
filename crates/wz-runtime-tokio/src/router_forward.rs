@@ -2181,8 +2181,8 @@ impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
 /// never a delivery-lookup key (zenoh's per-peer `DummyPrimitives` ingress face
 /// lives in the separate `mcast_faces` plane, deferred).
 #[cfg(feature = "router-multicast-faces")]
-struct McastGroup {
-    tx: crate::multicast_pipeline::MulticastTxProducer,
+struct McastGroup<L: RouterEngine> {
+    tx: L::GroupTx,
     /// Whether the node's session holds shared memory for this group: a group negotiates
     /// nothing, so this is the node's configuration alone, as upstream's member with a
     /// shared-memory context maps both ways (`io/zenoh-transport/src/multicast/tx.rs` @
@@ -3138,7 +3138,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// the group. Empty until a run-mode [`attach_mcast_group`](Self::attach_mcast_group)s
     /// a drive loop's sender (the reserved→active wiring, a later slice).
     #[cfg(feature = "router-multicast-faces")]
-    mcast_groups: L::RwLock<Vec<McastGroup>>,
+    mcast_groups: L::RwLock<Vec<McastGroup<L>>>,
     /// Whether the installed §5.16 pipeline also governs the multicast group, in both
     /// directions (`InterceptorConfig::govern_multicast`). `false` is upstream's shape: its
     /// interceptors are not installed on a multicast transport, so a policy written for the
@@ -4762,11 +4762,7 @@ router_entry_points! { on_tables:
     #[cfg(feature = "routing-interceptor-hotreload")]
     fn interceptor_cache_entries_for(&self, id: FaceId) -> (usize, usize);
     #[cfg(feature = "router-multicast-faces")]
-    fn attach_mcast_group(
-        &self,
-        tx: crate::multicast_pipeline::MulticastTxProducer,
-        reads_shm: bool,
-    );
+    fn attach_mcast_group(&self, tx: L::GroupTx, reads_shm: bool);
     #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_text(&self) -> Vec<(String, String)>;
     fn pending_len(&self) -> usize;
@@ -9612,11 +9608,7 @@ impl<
     /// sent a buffer as its descriptor and has the descriptors its members send mapped; any
     /// other is sent the bytes and has them refused.
     #[cfg(feature = "router-multicast-faces")]
-    pub fn attach_mcast_group(
-        &self,
-        tx: crate::multicast_pipeline::MulticastTxProducer,
-        reads_shm: bool,
-    ) {
+    pub fn attach_mcast_group(&self, tx: L::GroupTx, reads_shm: bool) {
         #[cfg(not(feature = "transport-shm"))]
         let _ = reads_shm;
         L::write(&self.mcast_groups, |mcast_groups| {
@@ -9789,14 +9781,11 @@ impl<
                 #[cfg(not(any(feature = "transport-shm", feature = "pubsub-ts-stack")))]
                 None => continue,
             };
-            let pushed = group.tx.push(send);
+            let pushed = L::group_push(&group.tx, send);
             // The group's reference is kept once the frame is handed to the group; a push that
             // was refused gives it back with `reservations`.
             #[cfg(feature = "transport-shm")]
-            if matches!(
-                pushed,
-                Ok(wz_session_core::tx_deadline::PushOutcome::Pushed)
-            ) {
+            if pushed {
                 for reservation in reservations.into_iter().flatten() {
                     reservation.commit();
                 }

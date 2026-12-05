@@ -15,6 +15,8 @@ impl RouterEngine for PlainLocks {
     type Wake = tokio::sync::Notify;
     type DialQueue = DialIntentSender;
     type OffloadRefused = std::io::Error;
+    #[cfg(feature = "router-multicast-faces")]
+    type GroupTx = crate::multicast_pipeline::MulticastTxProducer;
     type Runtime = crate::runtime_impl::TokioRuntime;
 
     const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
@@ -29,6 +31,17 @@ impl RouterEngine for PlainLocks {
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
         std::sync::Arc::new(crate::shm_reader::ShmReaderResolver::global())
+    }
+
+    #[cfg(feature = "router-multicast-faces")]
+    fn group_push(
+        tx: &crate::multicast_pipeline::MulticastTxProducer,
+        send: wz_session_core::owned_send::OwnedSend,
+    ) -> bool {
+        matches!(
+            tx.push(send),
+            Ok(wz_session_core::tx_deadline::PushOutcome::Pushed)
+        )
     }
 
     #[cfg(feature = "transport-shm")]
@@ -141,6 +154,56 @@ mod tests {
         assert!(
             interceptors - engine < Duration::from_secs(1),
             "one origin, read a moment apart: {engine:?} and {interceptors:?}"
+        );
+    }
+
+    /// A publication put on a group is pushed only when a pipeline is attached to the group's
+    /// producer: one with none drops it. Turned red by a push that reports a dropped message as
+    /// pushed, or the reverse.
+    #[cfg(feature = "router-multicast-faces")]
+    #[test]
+    fn a_group_push_is_kept_only_by_a_group_with_a_pipeline() {
+        use wz_session_core::owned_send::OwnedSend;
+        use wz_session_core::push_build::build_push_literal;
+        use wz_session_core::qos::Priority;
+        let publication = || {
+            OwnedSend::publication(
+                build_push_literal("demo/group", b"x").expect("a literal Push"),
+                true,
+                Priority::Data,
+            )
+        };
+        let unlinked = crate::multicast_pipeline::MulticastTxProducer::new();
+        assert!(
+            !PlainLocks::group_push(&unlinked, publication()),
+            "no pipeline: dropped"
+        );
+        let policy = wz_runtime_tokio_test_support::fixture_policy();
+        let limits = wz_session_core::limits::SessionLimits::BUILD;
+        let (attached, _tap) = crate::multicast_pipeline::MulticastTxTap::attach(
+            &wz_session_core::multicast_params::MulticastParams {
+                whatami: wz_session_core::WhatAmI::Router,
+                zid: [0x01].into(),
+                lease_ms: 5_000,
+                join_interval_ms: 100,
+                seq_num_res: 0x02,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
+                    &policy, &limits,
+                ),
+                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
+                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
+                max_sessions: None,
+                policy,
+                limits,
+            },
+        );
+        assert!(
+            PlainLocks::group_push(&attached, publication()),
+            "a pipeline: on its queue"
         );
     }
 

@@ -23,7 +23,7 @@ use crate::shm_relay::ShmRelay;
 
 use crate::router_locks::RouterLocks;
 
-/// The engine a router's forwarder runs on: its locks ([`RouterLocks`]) and the three hooks below.
+/// The engine a router's forwarder runs on: its locks ([`RouterLocks`]) and the hooks below.
 pub trait RouterEngine: RouterLocks {
     /// What the forwarder wakes: a face's read held behind its gate, and the engine's loop when a
     /// link the router holds messages for has room. Shared with the waiter, which waits on it.
@@ -34,6 +34,11 @@ pub trait RouterEngine: RouterLocks {
 
     /// Why a send handed to [`offload`](Self::offload) could not be started.
     type OffloadRefused: fmt::Display;
+
+    /// What the router sends a multicast group's publications through: the producer of the
+    /// group's pipeline, which the engine's group loop drains.
+    #[cfg(feature = "router-multicast-faces")]
+    type GroupTx: Send + 'static;
 
     /// The engine's runtime services, whose mutex the node's registry of links is kept under
     /// ([`LinkRegistry`](wz_session_core::link_admission::LinkRegistry)), as every loop of the
@@ -48,6 +53,11 @@ pub trait RouterEngine: RouterLocks {
     /// The time since an origin fixed for the process, monotonic: what every interceptor context
     /// of the router reads, so that a rate is measured on one clock however the chain is called.
     fn now() -> Duration;
+
+    /// Put `send` on the group `tx` is the producer of. `true` when it is on the group's queue;
+    /// `false` when it was dropped (no link attached, no room in its deadline, or refused).
+    #[cfg(feature = "router-multicast-faces")]
+    fn group_push(tx: &Self::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool;
 
     /// Where the router's relay holds the chunk a shared-memory descriptor names while it routes
     /// the message ([`ShmRelay`](crate::shm_relay::ShmRelay)): the engine's reader of the

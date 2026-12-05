@@ -88,6 +88,9 @@ transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
 session-close-ingress = ["wz-session-core?/session-close-ingress"]
+# A router's faces onto multicast groups: the engine names what a group is sent through
+# (`router_engine::RouterEngine::GroupTx`).
+router-multicast-faces = ["routing-peer"]
 # The node's authentication of a session (`session_auth`), over the session core's dispatch.
 session-extauth = ["wz-session-core?/session-extauth"]
 # A face as an admin `sessions[]` row, which the admin space writes.
