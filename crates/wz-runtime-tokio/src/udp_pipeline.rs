@@ -133,7 +133,7 @@ pub(crate) const MAX_UDP_PAYLOAD: usize = 65507;
 /// `pub` so the link-MTU-driven fragmentation e2e (`tests/udp_frag_e2e`) can
 /// assert `negotiated_batch_mtu() == UDP_LINK_MTU` against the named constant
 /// rather than a magic `1450`, the same way serial's e2e pins `SERIAL_MTU`.
-pub const UDP_LINK_MTU: usize = 1450;
+pub const UDP_LINK_MTU: usize = wz_session_core::link::UDP_LINK_MTU;
 
 /// Open-debt item 902 — the latch a datagram link's WRITER sets when a write
 /// fails, and the READER reads as a lost link ([`DatagramWriteWatch`]).

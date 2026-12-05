@@ -160,6 +160,16 @@ pub trait TxStore {
     fn spare(&self) -> bool {
         true
     }
+
+    /// The slot kept for the link's protocol frames, its last, where the store keeps one: a slot
+    /// of the link's own beside the one it holds of its session's count or pool, which only a send
+    /// that may take it is lent ([`TxLender::acquire_for`]), and which no count or pool bounds. A
+    /// link that keeps one has a slot for the frame a peer waits on (a handshake's answer, a
+    /// query's `Final`) whatever its session's other links hold. Storage that is all the link's
+    /// own keeps none: no other link takes its slots.
+    fn reserved(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The buffers a session's links take from the memory the session reserved when it opened: a pool
@@ -609,6 +619,9 @@ pub use wz_session_core::byte_cells::zeroed_bytes;
 pub struct TxLender<T: TxStore> {
     store: T,
     book: SlotBook,
+    /// Whether the link's owner lets the sends it makes now take the reserved slot
+    /// ([`Self::set_reserve`]).
+    reserve: Cell<bool>,
 }
 
 impl<T: TxStore> TxLender<T> {
@@ -617,7 +630,39 @@ impl<T: TxStore> TxLender<T> {
         Self {
             store,
             book: SlotBook::new(),
+            reserve: Cell::new(false),
         }
+    }
+
+    /// Let the sends made from now on take the reserved slot ([`TxStore::reserved`]), or stop
+    /// letting them, and answer whether they were let before: what the link's owner sets around a
+    /// frame its peer waits on and restores after it.
+    pub fn set_reserve(&self, on: bool) -> bool {
+        self.reserve.replace(on)
+    }
+
+    /// The reserved slot, where the store keeps one and a send at `priority` may take it: one the
+    /// owner lets take it, and every frame of the control priority, which only the session's
+    /// own frames (its handshake, its keep-alive, its close) are sent at.
+    fn reserved_for(&self, priority: Priority) -> Option<usize> {
+        self.store
+            .reserved()
+            .filter(|_| self.reserve.get() || priority == Priority::Control)
+    }
+
+    /// The slots a send that may not take the reserved slot is lent from: every slot before it.
+    pub fn shared_slots(&self) -> usize {
+        self.store.reserved().unwrap_or_else(|| self.store.slots())
+    }
+
+    /// How many slots a send at `priority` may be lent ([`Self::reserved_for`]).
+    pub fn slots_for(&self, priority: Priority) -> usize {
+        let slots = if self.reserved_for(priority).is_some() {
+            self.store.slots()
+        } else {
+            self.shared_slots()
+        };
+        slots.min(crate::link_region::LENT_SLOTS)
     }
 
     /// Whether there is storage to lend.
@@ -641,12 +686,28 @@ impl<T: TxStore> TxLender<T> {
     pub fn acquire(&self, headroom: usize) -> Option<TxSlotGrant> {
         let free = self
             .book
-            .free(self.store.slots(), self.store.slot_len(), headroom)?;
+            .free(self.shared_slots(), self.store.slot_len(), headroom)?;
         // A slot of a pool the session's links share is there only while the pool has one free.
         if !self.store.claim(free) {
             return None;
         }
         Some(self.book.lend(free, headroom))
+    }
+
+    /// [`Self::acquire`] for a send at `priority`: one that may take the reserved slot
+    /// ([`Self::reserved_for`]) is lent it where no other slot is.
+    pub fn acquire_for(&self, headroom: usize, priority: Priority) -> Option<TxSlotGrant> {
+        if let Some(grant) = self.acquire(headroom) {
+            return Some(grant);
+        }
+        let reserved = self.reserved_for(priority)?;
+        let out = self
+            .book
+            .is_out(TxSlot(u32::try_from(reserved).unwrap_or(u32::MAX)));
+        if out || self.store.slot_len() <= headroom {
+            return None;
+        }
+        Some(self.book.lend(reserved, headroom))
     }
 
     /// The first byte of `slot` and its whole length (the headroom is the first part of it).
@@ -673,6 +734,17 @@ impl<T: TxStore> TxLender<T> {
     /// alone, which storage of the link's own answers yes to whichever of its slots are out.
     pub fn claimable(&self) -> bool {
         self.store.claimable()
+    }
+
+    /// [`Self::claimable`] for a send at `priority`: true too while a send that may take the
+    /// reserved slot finds it free.
+    pub fn claimable_for(&self, priority: Priority) -> bool {
+        self.store.claimable()
+            || self.reserved_for(priority).is_some_and(|reserved| {
+                !self
+                    .book
+                    .is_out(TxSlot(u32::try_from(reserved).unwrap_or(u32::MAX)))
+            })
     }
 
     /// Take `slot` back for its send, and the bytes `start .. start + len` of it, which the session
@@ -951,8 +1023,15 @@ pub(crate) mod tests {
     /// receive buffer of 16, lent from an arena of their own.
     #[cfg(feature = "session-unicast-accept")]
     fn pooled(places: usize, slots: usize, slot_len: usize) -> LinkTables {
+        pooled_places(places, slots, slot_len, 0)
+    }
+
+    /// [`pooled`] with places of `place_len` bytes: a place a slot long is where each link
+    /// keeps its reserved slot.
+    #[cfg(feature = "session-unicast-accept")]
+    fn pooled_places(places: usize, slots: usize, slot_len: usize, place_len: usize) -> LinkTables {
         let bytes = Arena::counted_cells_bytes(16, 1).expect("fits")
-            + [(slot_len, slots), (0, places)]
+            + [(slot_len, slots), (place_len, places)]
                 .iter()
                 .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
                 .sum::<usize>();
@@ -963,7 +1042,9 @@ pub(crate) mod tests {
         let tx = arena
             .lend_byte_cells(slot_len, slots)
             .expect("the slot pool");
-        let at = arena.lend_byte_cells(0, places).expect("the places");
+        let at = arena
+            .lend_byte_cells(place_len, places)
+            .expect("the places");
         LinkTables::pooled(rx, tx, at)
     }
 
@@ -1004,6 +1085,55 @@ pub(crate) mod tests {
             only.spare() && other.spare(),
             "a slot for every link: each keeps its own"
         );
+    }
+
+    /// A link of a pool whose place is a slot long keeps that slot for its own frames: a send at
+    /// the control priority, or one its owner lets take it, is lent it once every slot of the pool
+    /// is out, and no other send is; the pool counts it nowhere, and it is lent again once given
+    /// back. The CONTROL is the data send refused while every slot of the pool is out. Turned red
+    /// by a reserved slot lent to any send, by one the pool counts, or by one never lent.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_links_reserved_slot_is_lent_only_to_its_own_frames() {
+        let tables = pooled_places(2, 1, 8, 8);
+        let a = TxLender::new(tables.claim().expect("a place").1);
+        let b = TxLender::new(tables.claim().expect("a place").1);
+        assert_eq!(
+            (
+                a.shared_slots(),
+                a.slots_for(Priority::Control),
+                a.slots_for(Priority::Data)
+            ),
+            (1, 2, 1)
+        );
+        let held = b.acquire(2).expect("the pool's one slot");
+        assert!(
+            a.acquire_for(2, Priority::Data).is_none(),
+            "CONTROL: every slot of the pool is out"
+        );
+        assert!(!a.claimable_for(Priority::Data));
+        assert!(a.claimable_for(Priority::Control));
+        let control = a
+            .acquire_for(2, Priority::Control)
+            .expect("the reserved slot");
+        assert_eq!(tables.tx_in_use(), 1, "the pool counts the one it lent");
+        assert!(
+            a.acquire_for(2, Priority::Control).is_none(),
+            "the reserved slot is out"
+        );
+        assert!(!a.claimable_for(Priority::Control));
+        a.release(control.slot);
+        assert!(!a.set_reserve(true));
+        assert!(
+            a.claimable_for(Priority::Data),
+            "a send its owner lets take it"
+        );
+        let owned = a.acquire_for(2, Priority::Data).expect("the reserved slot");
+        assert_eq!(owned.slot, control.slot);
+        a.release(owned.slot);
+        assert!(a.set_reserve(false));
+        b.release(held.slot);
+        assert_eq!(tables.tx_in_use(), 0);
     }
 
     /// A link whose slots its session's tables lend refuses a slot once every one is out, which is
@@ -1230,9 +1360,14 @@ pub(crate) mod tests {
         };
         let (first, second) = (TxLender::new(open()), TxLender::new(open()));
         assert_eq!(
-            (first.slots(), first.slot_len()),
+            (first.shared_slots(), first.slot_len()),
             (1, 32),
-            "one slot of its own"
+            "one slot of its own under the count"
+        );
+        assert_eq!(
+            first.slots(),
+            2,
+            "and its reserved slot behind it, which the count does not bound"
         );
         let held = first.acquire(2).expect("the count's one slot");
         assert!(!first.spare(), "no other slot for the other links");

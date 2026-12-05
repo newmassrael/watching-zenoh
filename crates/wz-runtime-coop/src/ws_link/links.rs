@@ -70,9 +70,6 @@ pub type WsDriverOf<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 struct WsPlace<N: CountKind> {
     cells: N::Cells,
     owner_waits: bool,
-    /// Whether a link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: bool,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -89,8 +86,6 @@ impl<N: CountKind> Default for WsPlace<N> {
         Self {
             cells: Default::default(),
             owner_waits: false,
-            #[cfg(feature = "tx-stream-owed")]
-            owes_streams: true,
         }
     }
 }
@@ -153,8 +148,6 @@ impl<N: CountKind> WsPlace<N> {
         T: PlacesStream<N>,
     {
         let owner_waits = self.owner_waits;
-        #[cfg(feature = "tx-stream-owed")]
-        let owes_streams = self.owes_streams;
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
@@ -162,8 +155,6 @@ impl<N: CountKind> WsPlace<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
-            #[cfg(feature = "tx-stream-owed")]
-            link.owe_stream(owes_streams);
             link
         })?;
         Ok(T::opened(placed))
@@ -485,8 +476,6 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
                 place: WsPlace {
                     cells: Default::default(),
                     owner_waits: self.shape.place.owner_waits,
-                    #[cfg(feature = "tx-stream-owed")]
-                    owes_streams: self.shape.place.owes_streams,
                 },
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
@@ -623,12 +612,6 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.place.cells = cells;
         self.links.lend_cells(cells);
-    }
-
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.shape.place.owes_streams = owes;
-        self.links.owe_streams(owes);
     }
 
     // A `ws/` dial is the stack's own; the IP links it wraps are told.

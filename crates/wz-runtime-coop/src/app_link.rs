@@ -31,13 +31,12 @@
 //! the program is writable. The remainder is bounded by the link's queue bound, the
 //! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
 //! what the program takes and what the bound leaves room for behind what is held, and a write past
-//! that room takes less, as a socket's send does when its buffer is full. The writer then waits for
-//! room ([`StreamSocket::wait_writable`]) and writes the rest, so a program slower to take bytes
-//! than the session sends them holds the writer back and does not end the link. A link built
-//! without `tx-stream-owed` (the zenoh-pico preset) writes every frame so, asking no room before
-//! it, as zenoh-pico's link write waits for its socket. Only on a transport bound to a drive thread
-//! does nothing wait, since the program's events come on that thread after the call: there a write
-//! is held whole up to the bound and refused past it (zext.h, THE DRIVE OF A SESSION). Only this
+//! that room takes less, as a socket's send does when its buffer is full. The link then owes the
+//! rest and writes it once the stream has room ([`StreamSocket::wait_writable`]), so a program
+//! slower to take bytes than the session sends them holds the writer back and does not end the
+//! link. Only on a transport bound to a drive thread does nothing wait, since the program's events
+//! come on that thread after the call: there a write is held whole up to the bound and refused
+//! past it (zext.h, THE DRIVE OF A SESSION). Only this
 //! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
@@ -66,7 +65,6 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::ffi::c_int;
 use core::marker::PhantomData;
@@ -80,7 +78,9 @@ use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
+use wz_session_core::text_out::FixedText;
 
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
@@ -92,7 +92,7 @@ use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
     Dialled, LinkListener, LinkOpenError, LinkProto, LinkWait, LinkWaits, Locator, NoWaits,
-    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
+    OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
@@ -430,6 +430,25 @@ fn socket_of(locator: &str) -> SocketAddr {
     address
         .parse()
         .unwrap_or(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+}
+
+/// zenoh's text of a locator as the program is handed it, written in place ([`Locator::text`]),
+/// so naming a link to the program takes nothing of the heap. A text past the build's
+/// `MAX_LOCATOR_LEN`, which the transport hands no program, names no link this engine can open
+/// over it, a refusal a retry would meet again.
+fn handed_text(text: &FixedText<LONGEST_LOCATOR_LEN>) -> Result<&str, LinkOpenError> {
+    handed_within(wz_session_core::caps::MAX_LOCATOR_LEN, text)
+}
+
+/// [`handed_text`] against `bound` bytes.
+fn handed_within(
+    bound: usize,
+    text: &FixedText<LONGEST_LOCATOR_LEN>,
+) -> Result<&str, LinkOpenError> {
+    text.finish()
+        .ok()
+        .filter(|text| text.len() <= bound)
+        .ok_or(LinkOpenError::Unsupported)
 }
 
 /// Ask the program to open a link of `kind` for `locator`, held to the session's queue bound,
@@ -1020,12 +1039,12 @@ impl StreamDial for AppStreamDial {
     type Stream = AppStreamSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<AppStreamSocket, LinkOpenError> {
-        let locator = Locator::tcp(to).to_string();
+        let text = Locator::tcp(to).text();
         let held = open_link(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamDial,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamSocket {
@@ -1039,12 +1058,12 @@ impl StreamDial for AppStreamDial {
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = AppStreamSocket>>, LinkOpenError> {
-        let locator = Locator::tcp(at).to_string();
+        let text = Locator::tcp(at).text();
         let held = open_link(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(Box::new(AppStreamListener {
@@ -1058,12 +1077,12 @@ impl AppStreamDial {
     /// A stream port on `at` as the session's links open one ([`open_port`]): kept under way on
     /// a bound transport, whose program says it listens only at the session's steps.
     fn port(&self, at: SocketAddr) -> Result<AppStreamListener, LinkOpenError> {
-        let locator = Locator::tcp(at).to_string();
+        let text = Locator::tcp(at).text();
         let port = open_port(
             &self.transport,
             &self.waits,
             AppLinkKind::StreamListen,
-            &locator,
+            handed_text(&text)?,
             self.open_bound.as_ref(),
         )?;
         Ok(AppStreamListener { port, at })
@@ -1226,8 +1245,14 @@ impl AppDatagramSocket {
         to: SocketAddr,
         bound: Option<&OpenBound>,
     ) -> Result<Self, LinkOpenError> {
-        let locator = Locator::udp(to).to_string();
-        let held = open_link(transport, waits, AppLinkKind::Datagram, &locator, bound)?;
+        let text = Locator::udp(to).text();
+        let held = open_link(
+            transport,
+            waits,
+            AppLinkKind::Datagram,
+            handed_text(&text)?,
+            bound,
+        )?;
         Ok(Self {
             held,
             peer: to,
@@ -1289,8 +1314,8 @@ impl DatagramSocket for AppDatagramSocket {
     /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
     /// and the link takes the next once the program has room (`send_to` below); a closed or
     /// failed link is the writer's end.
-    fn lost_datagram(error: &AppLinkError) -> bool {
-        matches!(error, AppLinkError::WouldBlock)
+    fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
+        matches!(error, AppLinkError::WouldBlock).then_some(DatagramLoss::NoRoom)
     }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
@@ -1662,8 +1687,7 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// session the links serve when it lent some, where every link claims its buffers and none
     /// allocates; the link's own otherwise, or always where the kind's buffers are the heap's.
     lent: N::Buffers,
-    /// How each link is set where it lies ([`Self::waited_by_owner`],
-    /// [`SessionLinks::owe_streams`]).
+    /// How each link is set where it lies ([`Self::waited_by_owner`]).
     making: LinkMaking,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the links one, and none on the heap; on the heap otherwise.
@@ -1681,31 +1705,21 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
 pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 
 /// How the links of an [`AppLinks`] are set where they lie, carried to the links a begun dial and
-/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]),
-/// and whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]).
 #[derive(Debug, Clone, Copy)]
 struct LinkMaking {
     owner_waits: bool,
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: bool,
 }
 
 impl LinkMaking {
-    /// Links waited on in their loop, a stream link keeping what its stream did not take where the
-    /// build can.
-    const DEFAULT: Self = Self {
-        owner_waits: false,
-        #[cfg(feature = "tx-stream-owed")]
-        owes_streams: true,
-    };
+    /// Links waited on in their loop.
+    const DEFAULT: Self = Self { owner_waits: false };
 
     /// A stream link as the links open it, set where it lies.
     fn stream<P, C: CellFlag>(self, link: &mut StreamFlow<P, C>) -> &mut StreamFlow<P, C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
-        #[cfg(feature = "tx-stream-owed")]
-        link.owe_stream(self.owes_streams);
         link
     }
 
@@ -1932,8 +1946,10 @@ where
             LinkProto::Tcp => (AppLinkKind::StreamDial, STREAM_RX_CAPACITY, false),
             LinkProto::Tls => return Err(LinkOpenError::Unsupported),
         };
+        let text = to.text();
+        let locator = handed_text(&text)?;
         let buffers = self.lent.buffers(rx, 0, 0)?;
-        let held = begin_link(&self.transport, &self.waits, kind, &to.to_string());
+        let held = begin_link(&self.transport, &self.waits, kind, locator);
         Ok(AppDial(AppDialing::Pending(PendingAppLink {
             held: Some(held),
             buffers: Some(buffers),
@@ -1961,12 +1977,12 @@ where
                 place: PhantomData::<fn() -> P>,
             })),
             LinkProto::Udp => {
-                let locator = Locator::udp(ip.at).to_string();
+                let text = Locator::udp(ip.at).text();
                 let port = open_port(
                     &self.transport,
                     &self.waits,
                     AppLinkKind::DatagramListen,
-                    &locator,
+                    handed_text(&text)?,
                     self.open_bound.as_ref(),
                 )?;
                 Ok(Box::new(AppDatagramListener {
@@ -2006,13 +2022,6 @@ where
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.cells = cells;
-    }
-
-    /// Every stream link opened from now on, and every one a listener opened after this takes,
-    /// keeps what its stream did not take as `owes` says.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.making.owes_streams = owes;
     }
 
     /// Every group the links join from now on takes its receive buffer through `groups`.
@@ -2150,6 +2159,43 @@ mod tests {
 
     use super::*;
     use alloc::vec::Vec;
+
+    /// The program is handed a locator's own text, written in place, and one longer than the
+    /// bound names no link, a refusal no retry changes. The CONTROL is the widest IPv6 dial against
+    /// a bound that holds it, handed as zenoh writes it. Turned red by a bound read a byte short
+    /// (the control refused) or not read at all (the short bound accepted).
+    #[test]
+    fn a_locator_past_the_bound_names_no_link_for_good() {
+        use alloc::string::ToString;
+        use core::net::{Ipv6Addr, SocketAddrV6};
+        let widest = SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::new(
+                0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+            ),
+            u16::MAX,
+            0,
+            u32::MAX,
+        ));
+        for locator in [
+            Locator::tcp(widest),
+            Locator::udp(SocketAddr::from(([192, 0, 2, 1], 7447))),
+        ] {
+            let text = locator.text();
+            let written = locator.to_string();
+            assert_eq!(
+                handed_within(written.len(), &text),
+                Ok(written.as_str()),
+                "CONTROL: {written} within its own length"
+            );
+            assert_eq!(
+                handed_within(written.len() - 1, &text),
+                Err(LinkOpenError::Unsupported),
+                "{written} a byte past the bound"
+            );
+        }
+        let ipv4 = Locator::tcp(SocketAddr::from(([192, 0, 2, 1], 7447))).text();
+        assert_eq!(handed_text(&ipv4), Ok("tcp/192.0.2.1:7447"));
+    }
 
     /// The group `endpoint` names, read as the transport reads it before it asks the links.
     fn group_of(endpoint: &str) -> GroupLocator {
@@ -2408,8 +2454,7 @@ mod tests {
 
     /// A write past the room the link's bound leaves takes what fits and no more, and the link
     /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-    /// socket. `write_all`, the send of a link built without `tx-stream-owed` (the zenoh-pico
-    /// preset's), then writes every byte in order once the program is writable again. Turned red
+    /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
     /// by a write that fails past the bound, which ended a session over the program's transport
     /// whenever its peer read more slowly than it sent.
     #[test]
@@ -2643,14 +2688,22 @@ mod tests {
         let blocked = socket
             .send_to(PEER, b"later")
             .expect_err("the program would block");
-        assert!(AppDatagramSocket::lost_datagram(&blocked), "{blocked:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&blocked),
+            Some(DatagramLoss::NoRoom),
+            "{blocked:?}"
+        );
         transport
             .event(socket.held.handle, ProgramEvent::Closed)
             .unwrap();
         let closed = socket
             .send_to(PEER, b"gone")
             .expect_err("the program closed the link");
-        assert!(!AppDatagramSocket::lost_datagram(&closed), "{closed:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&closed),
+            None,
+            "{closed:?}"
+        );
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the

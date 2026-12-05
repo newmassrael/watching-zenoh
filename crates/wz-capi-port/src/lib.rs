@@ -1129,6 +1129,12 @@ pub enum FanoutError {
     /// a face that is down: a publish answered as sent there would never reach its peer. Under
     /// upstream's behaviour the expiry closes the session and this is never answered.
     Expired,
+    /// The publish may not be dropped, a face's link had no room for it, and its sender may not
+    /// wait for room: the session's reader, a callback's put on it among them, as the room its
+    /// links lack is made by the reads of peers that may be waiting for this reader's own. The
+    /// publish was not sent on that face and its caller is told; the session is kept, and no
+    /// expiry is judged for a wait that was never made.
+    NoRoom,
     /// The publish stated an admission retry, and on a link it is a chain of fragments longer
     /// than that link's queue holds. A send that may not wait never begins such a chain, so the
     /// retry could only reach that link by waiting for room, which is the wait the retry was

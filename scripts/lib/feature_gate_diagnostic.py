@@ -257,6 +257,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # their transitions (`sources/session/unicast_link.scxml`): variants and match arms
             # of the generated module, none an item with a path of its own.
             "link-dial-walk",
+            # `lease-expiry-close` gates the Close(EXPIRED) the session machine sends before it lets
+            # an expired link go (`sources/session/session_fsm_unicast.scxml`): a transition and its
+            # action in the generated module, none an item with a path of its own.
+            "lease-expiry-close",
             # R2386 — `declare-final` LEFT this list. The claim was true when it
             # was written and the round that made it false is the one that
             # removed it: the feature now gates `declare_build::
@@ -409,10 +413,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-scout-rx-verdicts",
             "carries-scout-wildcard-ask",
             "carries-scouting-ext-read-past",
-            "carries-tx-probe",
             "carries-tx-fragment-credit",
             "carries-tx-held-wait",
-            "carries-tx-stream-owed",
             "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",

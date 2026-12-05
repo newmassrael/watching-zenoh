@@ -131,11 +131,16 @@ use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback};
+// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
+// tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionEngine as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -143,7 +148,6 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
-use crate::prelude::*;
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
@@ -1298,7 +1302,7 @@ pub(crate) enum GetFrom {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
-        addressed: Result<Option<Vec<u8>>, ZResult>,
+        addressed: Result<Option<SessionZid>, ZResult>,
         links: DoorLinks,
     },
     Querier {
@@ -1334,7 +1338,7 @@ pub(crate) struct GetSource<'a> {
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
-    pub(crate) target_peer: Option<Vec<u8>>,
+    pub(crate) target_peer: Option<SessionZid>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
     /// What a wz door adds to its twin: where the get's end is told (`crate::get_end`).
@@ -1504,7 +1508,7 @@ unsafe fn session_source<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_get_options_t,
-    addressed: Result<Option<Vec<u8>>, ZResult>,
+    addressed: Result<Option<SessionZid>, ZResult>,
     links: DoorLinks,
     closure: &mut CReplyClosure,
     token: &mut Option<Strong<CancellationToken>>,

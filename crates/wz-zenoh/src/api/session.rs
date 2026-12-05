@@ -2089,7 +2089,7 @@ mod tokio_engine {
         matching::{MatchingStatus, MatchingStatusType},
         query::{Reply, ReplyError},
         queryable::{Answer, Query, QueryInner, Replier},
-        sample::{peer_bytes, Locality, QoS, Sample, SampleKind, TargetPeer},
+        sample::{peer_zid, Locality, QoS, Sample, SampleKind, TargetPeer},
         Id,
     };
     #[cfg(feature = "unstable")]
@@ -3486,7 +3486,7 @@ mod tokio_engine {
     /// engine takes the identity as the bytes the node's link handshake gave it.
     pub(super) fn with_peer(options: QueryOptions, peer: TargetPeer) -> QueryOptions {
         match peer {
-            Some(zid) => options.with_target_peer(peer_bytes(zid)),
+            Some(zid) => options.with_target_peer(peer_zid(zid)),
             None => options,
         }
     }
@@ -4457,6 +4457,12 @@ mod tokio_engine {
                 "the publication on {} states a retry, and on a link it is a chain of \
                  fragments longer than that link's queue holds, which only a send that waits \
                  begins: it was not sent on that link",
+                publication.key
+            )
+            .into(),
+            FanoutError::NoRoom => zerror!(
+                "the publication on {} was not sent: its link had no room for it, and its \
+                 sender, the session's reader, may not wait for room",
                 publication.key
             )
             .into(),

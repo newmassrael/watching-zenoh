@@ -558,7 +558,7 @@ pub unsafe extern "C" fn zext_get(
 unsafe fn addressed_to(
     zs: *const crate::session::z_loaned_session_t,
     destination: &crate::zid::z_id_t,
-) -> Result<Option<crate::prelude::Vec<u8>>, ZResult> {
+) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
     // SAFETY: the caller's.
     unsafe { crate::get_to_peer::target_of(zs, Some(destination)) }
 }
@@ -571,7 +571,7 @@ unsafe fn addressed_to(
 unsafe fn addressed_to(
     _zs: *const crate::session::z_loaned_session_t,
     _destination: &crate::zid::z_id_t,
-) -> Result<Option<crate::prelude::Vec<u8>>, ZResult> {
+) -> Result<Option<wz_session_core::session_zid::SessionZid>, ZResult> {
     Err(crate::result::ZEXT_ERR_UNSUPPORTED)
 }
 

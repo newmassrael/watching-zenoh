@@ -26,8 +26,6 @@ use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::query_options::QueryOptionsOf;
-#[cfg(feature = "get-to-peer")]
-use wz_session_core::session_zid::SessionZid;
 
 use super::registry::FaceRow;
 
@@ -241,8 +239,8 @@ pub(super) fn refused_of_publish(
 /// What this engine refuses of a query's statements, by name, in the order
 /// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
 /// session does not honour one (a build without `link-sets` always), asked only of a query that
-/// states a set; then a target node in a build without `get-to-peer`, and in one with it a target
-/// that names no node's identity, which asking every link would widen.
+/// states a set; then a target node in a build without `get-to-peer`. A target is a zid by its
+/// type, so one that names no node's identity cannot be stated.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
@@ -258,12 +256,10 @@ pub(super) fn refused_of_query(
     if links_refused {
         return Err(StatementNotHonoured::Links);
     }
-    match opts.target_peer.as_deref() {
-        None => Ok(()),
-        #[cfg(feature = "get-to-peer")]
-        Some(zid) if SessionZid::new(zid).is_ok() => Ok(()),
-        Some(_) => Err(StatementNotHonoured::TargetPeer),
+    if cfg!(not(feature = "get-to-peer")) && opts.target_peer.is_some() {
+        return Err(StatementNotHonoured::TargetPeer);
     }
+    Ok(())
 }
 
 #[cfg(all(test, feature = "link-sets"))]
@@ -393,11 +389,8 @@ mod query_target_refusals {
     use super::*;
 
     /// A query addressed to a node is asked where the build addresses gets (`get-to-peer`) and
-    /// refused by name where it does not; a target that is no node's identity (no bytes, more
-    /// than a node's, or all zero) is refused in both, before a set's refusal is asked of
-    /// nothing. Turned red by a refusal that lets an unaddressable target through, which the
-    /// walk would read as every node, or one that refuses an addressed query `get-to-peer`
-    /// honours.
+    /// refused by name where it does not. Turned red by a refusal of an addressed query
+    /// `get-to-peer` honours, or one that lets it through a build that cannot address it.
     #[test]
     fn a_query_to_a_node_is_refused_only_where_the_build_cannot_address_it() {
         let named = QueryOptionsOf::default().with_target_peer([0xc3, 0x01]);
@@ -406,15 +399,6 @@ mod query_target_refusals {
             assert_eq!(honoured, Ok(()), "addressed where the build can");
         } else {
             assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
-        }
-        for nobody in [&[][..], &[0u8; 3][..], &[0x5a; 17][..]] {
-            assert_eq!(
-                refused_of_query(&QueryOptionsOf::default().with_target_peer(nobody), || {
-                    false
-                }),
-                Err(StatementNotHonoured::TargetPeer),
-                "a target that names no node"
-            );
         }
         assert_eq!(
             refused_of_query(&QueryOptionsOf::default(), || true),

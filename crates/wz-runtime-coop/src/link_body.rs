@@ -242,6 +242,17 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.wait_for_room(priority, wait))
     }
 
+    // Forwarded, or every session over this link asks for its slot apart from its room again.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        on_flow!(self, flow => flow.wait_for_room_lent(class, priority, wait))
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
@@ -279,6 +290,10 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_claimable(&self) -> bool {
         on_flow!(self, flow => flow.tx_slot_claimable())
+    }
+
+    fn tx_reserve(&self, on: bool) -> bool {
+        on_flow!(self, flow => flow.tx_reserve(on))
     }
 
     fn open_blocking(&self) {
@@ -382,7 +397,6 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.owes_write_if_free())
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         on_flow!(self, flow => flow.write_owed_now())
     }

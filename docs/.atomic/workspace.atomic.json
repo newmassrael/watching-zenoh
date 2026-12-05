@@ -13841,6 +13841,127 @@
       "carry_forward_bullets": [
         "The properties documents are not judged: SCE's properties module does not parse at 47a3e50b32b (an unsubstituted {DOCUMENT_PREFIX}), fixed on SCE's formal-stack, waiting to land; the symbolic runs wait on SCE's Apalache type annotation. The capability's C ABI revision and capability id (wz-capi-pico capability.rs, zext version.h) and wz-fuzz's pico-ext forward are not moved yet. capability_cost_gate was not judged locally."
       ]
+    },
+    "Round 4962": {
+      "decision_summary": "W04: a Windows package's build statement is read from its build-statement.json, the file the packager writes it to, and checked against the manifest's statement_digest; the size plan, the size judge, the package test, the release findings and the perf matrix's Windows plan all read it through that one reader. The size plan had read a statement key the manifest never carries and refused every package. The packager copies wz's headers and examples byte for byte, their line ends kept, so a package built from a checkout with CRLF ends ships the checkout's bytes. Two gate reds of main are repaid: a pin a peer's reader change made true again, and a feature with no row in the gate diagnostic.",
+      "changes_bullets": [
+        "pico_windows_package.py: package_statement reads build-statement.json and checks statement_digest; read_package, size_facts, package_facts, test and release findings use it",
+        "pico_windows_package.py: source_text keeps a header's bytes and line ends; selftest fixtures are written and compared as bytes, with a CRLF control",
+        "perf_matrix.py: the Windows plan reads a package's statement through package_statement",
+        "prose_named_identifier_gate.py pins Z_CONGESTION_CONTROL_DEFAULT again; feature_gate_diagnostic.py lists lease-expiry-close as gating no public path"
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK; perf_matrix --selftest 233/233",
+        "Gates rc 0: abi baseline, shipped names, wz_config check/presets/selftest, prose-name, feature census, nondefault legs, drop-in header, feature-gate diagnostic, run-ci leg ledger, release proof, citations, no-heap ratchet selftest, fmt, bash -n"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The size plan and the selftest have not yet run on the Windows host; the next x64 and x86 size round reads them there"
+      ]
+    },
+    "Round 4963": {
+      "decision_summary": "- Layer C1cs failed for two reasons that are not about size. (1) Its UDP pattern named the cooperative link UdpDriver, which 0cd23d17df renamed DatagramFlow, so every pico case that requires the UDP plane read it as absent. (2) Since d892953c94, the zenoh-c defconfig states the local subscriber policy on. Every wz-capi-c size case was built under that preset, and capic-client builds without the local-subscriber capability, so its build script refused the statement and the lane stopped. A size case now states no policy whose capability its build lacks, nor that policy's allowances, which is how the conformance build reads an original's value it cannot carry.",
+      "changes_bullets": [
+        "scripts/lib/capability_cost_gate.py: UDP is udp_pipeline|udp_writer|udp_link::DatagramFlow, and its selftest sample names DatagramFlow; case_limits leaves out the policies whose capability the case's features lack, and their _ALLOWS_ entries."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/capability_cost_gate.py --selftest: 205/205.",
+        "bash scripts/run-ci.sh --layer C1cs through bx: the UDP absences of pico-client-udp, the coop client cases, pico-peer-coop and pico-api-coop-nostd are gone, capic-client builds where it panicked on WZ_POLICY_LOCAL_SUBSCRIBER=on before, and no case reads a statement mismatch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1cs stays red on size, which the gate says only the owner moves or bytes taken back clear. pico-client-coop-nostd is 5,626 B over its text budget and over its size-ledger ratchets (sessions 2.23, doors 1.89, driver 1.76) and job ceilings; its ship-rule build also differs from the measured one in .text and .text.run. pico-client-coop-nostd-on-use is 11,212 B over. capic-router-node is 175,320 B over. capic-default is 17,501 B over.",
+        "pico-default requires CONCURRENT_READS (lead_read, step_lent under cfg wz_leaders), and the build links neither; it exports 834 symbols against a pin of 816. Both belong to the Leader/Followers lane (58a45c27fb, 76e32a1ff4)."
+      ]
+    },
+    "Round 4964": {
+      "decision_summary": "Block lane: every form of the cooperative engine waits for a link's room through one wait, until_room, unheld, and the stream-owed and probe shapes are retired (ABI revision 18 removes their four macros). A link reading over the shared receive pool reads only to the end of the unit it holds part of: a length-prefixed batch, a WebSocket frame, or a serial frame by its COBS blocks, as zenoh-pico reads the rest of a batch into a buffer of that length; reading past it let two links monopolise the pool's two buffers while peers kept sending, so a third dialler's blocking puts starved to the five-second expiry and returned TX_FAILED. A peer's get passes over a face whose link went between its decision and its write instead of reporting the link's refusal, as zenoh-pico's send to a peer list does. The tx-expiry row keeps a session open past an expired send in the zenoh-pico preset. Layer S counts its four stability tests.",
+      "changes_bullets": [
+        "wz-capi-coop: until_room for every form, reserved slot row in the arena, reader seat by deliveries, entries_from without arithmetic, get legs off a link told as passed over",
+        "wz-runtime-coop: room_end and StreamFraming::rest for length prefix, WS and serial; link_region and link_storage reserved slots; stream-owed and probe removed",
+        "wz-session-core: transport_tx and face_send shaped around the one wait; tx_lease, tx_deadline, query_rows; policy rows regenerated",
+        "wz-capi-pico and zext headers: revision 18, four tx-stream-owed and tx-probe macros removed; ABI baselines recorded at 18",
+        "tests: reader_room, coop_sends_overlap without consolidation, pool read tests per framing, listen_host get pass-over; run-ci Layer S count 4"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-coop (default, std, one lock, listen+query+queryable), wz-session-core (default, all features), wz-capi-pico (default, object-pool+shared-key-ids it), wz-runtime-coop (default, listen+ws+serial), wz-capi-port, wz-capi-core, wz-runtime-posix, wz-session-lwip, zenoh",
+        "tests: wz-capi-coop lib 435 and listen+query+queryable lib all pass; wz-runtime-coop listen+ws+serial lib all pass; session-core named 80 pass",
+        "5-node coop_sends_overlap passed twice in a row on a loaded host",
+        "Layer S: stability 4 of 4 pass; its tokio allocation-faults leg is red as it was hidden on main, three tests, outside this change",
+        "Gates rc 0, the full static set"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer S tokio allocation-faults leg: two declarations leave one block behind after a failed allocation, and the z_put test reads no allocation in the call",
+        "UDP links take TX slots of a whole batch while their frames are held to the UDP MTU; the arena splits its TX table by link kind after this lane",
+        "two_faces_are_processed_in_parallel failed once under full load and passed five times after; a pass that claims both faces may hold one behind a blocked callback"
+      ]
+    },
+    "Round 4965": {
+      "decision_summary": "The no-heap bench publishes every sample a round waits to hear with congestion control BLOCK. zenoh-pico's default, DROP, promises no delivery: a session drops such a put when another send holds its transmit lock or its link has no room within wait_before_drop, and a loaded host makes either likelier, so a round that asserted the crossing of a DROP sample read the host's load as a lost sample and failed at random. Every put, delete and publisher a round waits on is now BLOCK, and the pair helpers put through put_delivered.",
+      "changes_bullets": [
+        "wz-capi-pico no_heap_after_open: delivered put, delete and publisher options set BLOCK for every round that waits to hear",
+        "pipe_pair: put_delivered and CONGESTION_BLOCK; the frames test and pair helpers put through it"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-pico",
+        "Layer C1nh: the no-heap legs pass; its ratchet leg is NOT-MEASURED for 45 capabilities with no family or reason row, as on main, outside this change",
+        "Gates rc 0, the full static set"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1nh ratchet: 45 capabilities of the profile have neither a measuring family nor a reason row; the Windows release proof lane writes them"
+      ]
+    },
+    "Round 4966": {
+      "decision_summary": "A UDP link holds its frames to UDP's link MTU, 1450 bytes, as zenoh-pico's UDP link does, so a batch never leaves as a datagram the path fragments or drops. A send refused because the datagram is too long alone loses that datagram and not the link's writer: one table per stack (POSIX, Windows, Zephyr, lwIP, cooperative) reads every refused send as no room or oversize. The lwIP link refuses a datagram past its socket or slot whole on send, and drops and counts it on receive, instead of cutting it: a cut datagram is a frame the peer cannot read.",
+      "changes_bullets": [
+        "wz-session-core and runtimes: UDP_LINK_MTU 1450 holds a UDP link's frames; DatagramLoss NoRoom and Oversize from one table per stack",
+        "wz-runtime-coop and posix: an oversize datagram is lost alone and the link writer stays; Zephyr reads errno through a board hook",
+        "wz-link-lwip: LinkError::TooLong; a datagram past the socket or slot is refused on send and dropped and counted on receive"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-link-lwip (default, rx-hold, static-link-storage), wz-session-lwip, wz-runtime-coop, wz-capi-coop, wz-capi-pico, wz-runtime-posix, wz-runtime-tokio, wz-session-core, wz-runtime-zephyr, zephyr-sys",
+        "tests: wz-link-lwip lib 54 in each of three forms, wz-session-lwip 4, wz-runtime-coop 440, wz-capi-coop 437, wz-runtime-zephyr lib pass",
+        "each new lwIP test turned red with its fix taken out, on a throwaway branch"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr board hook that reads errno is built only in a Zephyr image; its Qzk lanes judge it on the hosted run",
+        "A slim receive profile (slot 256) now drops a datagram over 256 bytes and counts it, where it used to cut it"
+      ]
+    },
+    "Round 4967": {
+      "decision_summary": "A release build allocates nothing after open: every door of the release profiles is measured for allocation after open, in both threading arms and off a Windows package, and the no-heap ratchet locks each release family at zero, lease-expiry-close included. Every allocation the measurement found was taken out at its source instead of being allowed: clock sources, admin space documents, a get's target peer, a segment piece, a face row read and the name of a link to the program are now held in place.",
+      "changes_bullets": [
+        "wz-capi-pico no_heap_after_open: every release door and family measured after open, both threading arms; the ratchet locks them at zero",
+        "node-time, session-core, app-frame, capi-pico, capi-port, app-transport: six allocations after open taken out at their source",
+        "package and CI: the no-heap families read off a Windows package; the no-heap C program built from the release profiles"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-pico (default, tokio), wz-runtime-coop, wz-session-core, wz-node-time, wz-app-frame",
+        "tests pass: wz-session-core, wz-app-frame, wz-ext-pubsub, wz-capi-core, wz-node-time lib, session-core app_transport, runtime-coop, capi-coop",
+        "Layer C1nh rc 0 with lease-expiry-close locked at zero allocations; 20 static gates rc 0 after the census fix"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "W05 and W04 are measured again on the Windows host once this lands; their deploy rows are filled from that reading"
+      ]
     }
   },
   "inventory_entries": {

@@ -127,7 +127,7 @@ pub struct TransportTx<R: SessionRuntime> {
     /// ([`crate::link::OwnLocked`]): the session settles it where the link is established, and a
     /// send of any thread reads it with only that send's locks held.
     #[cfg(all(
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -139,7 +139,7 @@ pub struct TransportTx<R: SessionRuntime> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     lanes: R::OwnLock<Option<crate::link::TxQueueShape>>,
@@ -184,7 +184,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             ))]
             fragment_credit: R::new_mutex(usize::MAX),
             #[cfg(all(
-                feature = "tx-probe",
+                feature = "alloc",
                 feature = "transport-fragmentation",
                 any(
                     feature = "codec-push",
@@ -196,7 +196,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                     feature = "declare-queryable",
                     feature = "declare-token",
                     feature = "declare-interest",
-                    feature = "liveliness-token",
+                    feature = "liveliness-token"
                 )
             ))]
             lanes: R::own_lock(None),
@@ -271,7 +271,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// Record the shape the transport's links' queues take, once its send limits are settled.
     #[cfg(all(
         feature = "session-unicast",
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -283,7 +283,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     pub(crate) fn shape_lanes(&self, shape: crate::link::TxQueueShape) {
@@ -293,7 +293,7 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// The bytes the queue a frame of `priority` goes to holds before it refuses one
     /// ([`crate::link::TxQueueShape::lane_bytes`]); no bound before the shape is recorded.
     #[cfg(all(
-        feature = "tx-probe",
+        feature = "alloc",
         feature = "transport-fragmentation",
         any(
             feature = "codec-push",
@@ -305,7 +305,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             feature = "declare-queryable",
             feature = "declare-token",
             feature = "declare-interest",
-            feature = "liveliness-token",
+            feature = "liveliness-token"
         )
     ))]
     pub(crate) fn lane_bytes(&self, priority: crate::qos::Priority) -> usize {
@@ -1855,18 +1855,26 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// retired under the half. A sender that holds the room (`reserved`, see
     /// `DispatchStage::Reserved`) asks nothing and is answered free: asking would count its own
     /// promise against the lane and find it full when it is exactly full enough. One body for every
-    /// ask a send makes before its frame takes an SN.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
+    /// ask a send makes before its frame takes an SN. A build that lends slots asks it only
+    /// where no frame follows the answer (a wait for the conduit's lock); a frame's own ask takes
+    /// its slot with its room (`Self::room_lent_within`).
+    #[cfg(all(
+        any(
+            not(feature = "transport-tx-lend"),
+            all(feature = "alloc", feature = "tx-held-wait")
+        ),
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
     ))]
     pub(crate) fn room_within(
         &self,
@@ -1894,6 +1902,100 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         });
         deadline.spend(answer.waited_us);
         answer.room
+    }
+
+    /// `Self::room_within` with the room taken: the slot the link lent with its answer
+    /// (`BoxedLinkDriver::wait_for_room_lent`) comes back held for the frame, whose lease takes
+    /// it on that link, and a slot the frame does not take goes back unsent when the hold goes.
+    /// A link whose slots a pool lends to other sessions' links too answers so: after a `Free`
+    /// that only looked, another link can take the slot before this frame asks for it, and the
+    /// frame told it had room is refused for a slot. A sender that holds the room asks nothing,
+    /// as there, and holds no slot.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    pub(crate) fn room_lent_within(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+        reserved: bool,
+        deadline: &mut crate::tx_deadline::PushDeadline,
+    ) -> (crate::link::LinkRoom, RoomLent<'_, R>) {
+        #[cfg(not(feature = "transport-tx-lend"))]
+        {
+            (
+                self.room_within(reliability, priority, reserved, deadline),
+                RoomLent::none(),
+            )
+        }
+        #[cfg(feature = "transport-tx-lend")]
+        {
+            if reserved {
+                return (crate::link::LinkRoom::Free, RoomLent::none());
+            }
+            let on = self.conduit_link_on(reliability, priority);
+            let (answer, grant) = match on.tx().hold() {
+                Some(driver) => crate::link::BoxedLinkDriver::wait_for_room_lent(
+                    &*driver,
+                    reliability,
+                    priority,
+                    deadline.ask(),
+                ),
+                // A retired link has no room to wait for: the send answers that its writer went.
+                None => (
+                    crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
+                    None,
+                ),
+            };
+            deadline.spend(answer.waited_us);
+            (
+                answer.room,
+                RoomLent {
+                    on: Some(on),
+                    grant,
+                },
+            )
+        }
+    }
+
+    /// The link `Self::with_conduit_link` runs on, kept past the call: the link a slot lent with
+    /// a room is given back on.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    fn conduit_link_on(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> LentOn<'_, R> {
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        if let Some(target) = self.select_link(reliability, priority) {
+            return LentOn::Set(target);
+        }
+        #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
+        let _ = (reliability, priority);
+        LentOn::Own(self.own)
     }
 
     /// The answer of a send whose link is gone ([`Self::room_within`]): nothing is written and
@@ -1970,7 +2072,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ConduitTake::Wait => {
                 return Pushed::Written(conduits.with_conduit(on.priority, write));
             }
-            #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
+            #[cfg(all(feature = "alloc", feature = "session-unicast"))]
             ConduitTake::Once => {
                 return match conduits.try_with_conduit(on.priority, write) {
                     Some(pushed) => Pushed::Written(pushed),
@@ -2209,13 +2311,21 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             stage.count = 0;
             self.send_wire(&prev, open_channel, priority);
         }
-        match self.room_within(reliability, priority, reserved, &mut emit.deadline) {
+        // The room comes with the slot its link lent for the frame, which the lease below takes.
+        let (room, room_lent) =
+            self.room_lent_within(reliability, priority, reserved, &mut emit.deadline);
+        match room {
             crate::link::LinkRoom::Free => {}
             crate::link::LinkRoom::Congested => return Ok(UnicastPush::Congested),
             // A retired link takes no frame: the send is refused before an SN is minted for it,
             // rather than written for no link and answered as sent.
             crate::link::LinkRoom::Gone => return Err(self.writer_gone(reliability, priority)),
         }
+        #[cfg(feature = "transport-tx-lend")]
+        let mut room_lent = room_lent;
+        // A build that lends no slot is lent none with its room.
+        #[cfg(not(feature = "transport-tx-lend"))]
+        let _ = room_lent;
         // A build without batching opens no window, and has no open frame to join.
         #[cfg(not(feature = "transport-batching"))]
         let in_window = {
@@ -2260,13 +2370,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-tx-lend")]
         let lent = self.with_conduit_link(reliability, lend_priority, |link| {
             use sce_forge_runtime::codec::CodecError;
+            // The slot lent with the room, when this link lent it, and asked for now otherwise.
+            let grant = room_lent.take_on(link);
             // Lent from where `acquire` wrote it: bound out of its `Option` it would be copied
             // first. A link retired under the half lends nothing, and the heap frame's send
-            // answers that its writer went.
+            // answers that its writer went; the slot it lent with the room it gave back as it
+            // went.
             let held = link.hold();
-            let mut lease = held
-                .as_deref()
-                .and_then(|driver| self.lease_on(link, driver, want, lend_priority));
+            let mut lease = held.as_deref().and_then(|driver| match grant {
+                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
+                None => self.lease_on(link, driver, want, lend_priority),
+            });
             let Some(slot) = lease.as_mut() else {
                 return FrameLend::Heap;
             };
@@ -2296,7 +2410,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             );
             match written {
                 Ok(()) => {}
-                Err(CodecError::BufferOverflow) if whole_budget => return FrameLend::PastMtu,
+                Err(CodecError::BufferOverflow) if whole_budget => {
+                    // The chain's first fragment is written in this slot again.
+                    #[cfg(feature = "transport-fragmentation")]
+                    if let Some(lease) = lease.take() {
+                        room_lent.keep(link, lease);
+                    }
+                    return FrameLend::PastMtu;
+                }
                 Err(CodecError::BufferOverflow) => return FrameLend::Heap,
                 // An encoder's refusal in a window's slot takes the oversize path, whose first
                 // fragment's write runs the encoder again and answers the refusal there
@@ -2360,6 +2481,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     batch,
                     crate::frame_encode::FragmentBody::Encoded(encode_body),
                     emit,
+                    room_lent,
                 ),
                 #[cfg(not(feature = "transport-fragmentation"))]
                 FrameLend::PastMtu => {
@@ -2407,6 +2529,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     batch,
                     crate::frame_encode::FragmentBody::Encoded(encode_body),
                     emit,
+                    room_lent,
                 )
             }
             // Refused before a byte left: the SN minted for it is given back.
@@ -2560,6 +2683,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     batch,
                     crate::frame_encode::FragmentBody::Bytes(body),
                     emit,
+                    RoomLent::none(),
                 );
             }
         }
@@ -2615,11 +2739,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     // Out of line, so the heap frame's emit and the lent entry share one walk.
     #[cold]
     #[inline(never)]
-    fn emit_fragment_chain(
-        &self,
+    fn emit_fragment_chain<'s>(
+        &'s self,
         batch: &mut BatchTx,
         body: crate::frame_encode::FragmentBody<'_>,
         emit: FrameEmit,
+        mut lent: RoomLent<'s, R>,
     ) -> ChainEnd {
         let FrameEmit {
             ext_qos,
@@ -2677,8 +2802,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             return Ok(UnicastPush::Pushed);
         };
         // The chain is admitted by its first fragment's send, between that fragment's write and
-        // its emit (`Self::admit_chain`).
-        let len = match self.send_fragment(batch, &first, body, reliable, ext_qos, Some(&emit)) {
+        // its emit (`Self::admit_chain`). That fragment is written in the slot lent with the room
+        // the frame asked for.
+        let on = ChainConduit { reliable, ext_qos };
+        let len = match self.send_fragment(batch, &first, body, on, Some(&emit), &mut lent) {
             Ok(len) => len,
             // Nothing of the message left. The conduit's lock has been held since `sn` was
             // minted, so it is still the last one, and the next frame on the channel must
@@ -2719,18 +2846,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // congestion drop. A chain whose every frame's room the sender reserved asks for
             // none: that room is the sender's, and asking would count its own promise.
             if !deadline.is_covered() {
-                let answer =
-                    self.with_conduit_link(reliability, priority, |link| match link.hold() {
-                        Some(driver) => crate::link::BoxedLinkDriver::wait_for_room_for(
-                            &*driver,
-                            reliability,
-                            priority,
-                            deadline.ask(),
-                        ),
-                        None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
-                    });
-                deadline.spend(answer.waited_us);
-                if answer.room == crate::link::LinkRoom::Congested {
+                // A slot still held for the chain goes back before the next is asked for, and
+                // the one lent with this room is the fragment's.
+                lent.give_back();
+                let room;
+                (room, lent) = self.room_lent_within(reliability, priority, false, &mut deadline);
+                if room == crate::link::LinkRoom::Congested {
                     // (A stop marker the link lends no slot for is lost, and the
                     // peer's staged chain with it: there is nothing more to send
                     // it on a profile that has no heap frame to fall back to.)
@@ -2758,7 +2879,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             // chain pins to one link (y217 one-conduit=one-link).
             // A fragment that does not leave ends the chain after the ones already on the wire,
             // as below: the stop marker on the SN reserved for it, or that SN given back.
-            if let Err(end) = self.send_fragment(batch, &span, body, reliable, ext_qos, None) {
+            if let Err(end) = self.send_fragment(batch, &span, body, on, None, &mut lent) {
                 break (this_sn, false, end);
             }
             deadline.next_fragment();
@@ -2772,9 +2893,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 batch,
                 &crate::frame_encode::FragmentSpan::stop(stop_sn),
                 body,
-                reliable,
-                ext_qos,
+                on,
                 None,
+                &mut lent,
             );
             return abandoned;
         }
@@ -2828,22 +2949,29 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         batch: &mut BatchTx,
         span: &crate::frame_encode::FragmentSpan,
         body: crate::frame_encode::FragmentBody<'_>,
-        reliable: bool,
-        ext_qos: Option<crate::qos::Priority>,
+        on: ChainConduit,
         admit: Option<&FrameEmit>,
+        lent: &mut RoomLent<'_, R>,
     ) -> Result<usize, ChainEnd> {
+        let ChainConduit { reliable, ext_qos } = on;
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         let priority = ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
+        // A build that lends no slot holds none for the fragment.
+        #[cfg(not(feature = "transport-tx-lend"))]
+        let _ = lent;
         // The fragment in a slot the conduit's link lends: `Ok` once the slot decided it (sent,
         // or the chain ended by `admit`), `Err(None)` when the link lent none, and
         // `Err(Some(why))` when the write refused the slot it was lent.
         #[cfg(feature = "transport-tx-lend")]
         let lent = self.with_conduit_link(reliability, priority, |link| {
+            // The slot lent with the room the fragment asked for, when this link lent it.
+            let grant = lent.take_on(link);
             // Lent from where `acquire` wrote it, as `write_n_msg` lends its slot.
             let held = link.hold();
-            let mut lease = held
-                .as_deref()
-                .and_then(|driver| self.lease_on(link, driver, span.wire_bound(), priority));
+            let mut lease = held.as_deref().and_then(|driver| match grant {
+                Some(grant) => crate::tx_lease::TxLease::lent(driver, grant),
+                None => self.lease_on(link, driver, span.wire_bound(), priority),
+            });
             let Some(slot) = lease.as_mut() else {
                 return Err(None);
             };
@@ -2964,9 +3092,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // without waiting. Every fragment but the last has to find the lane under its bound
         // with the ones before it queued, and a fragment weighs at most `mtu`. The sender sends
         // it waiting. The chain that fits may still find the lane full and is abandoned and put
-        // down for later, which is what a probe does with a frame. A probe exists with
-        // `tx-probe`.
-        #[cfg(feature = "tx-probe")]
+        // down for later, which is what a probe does with a frame. A probe exists where the
+        // session has its heap (`alloc`).
+        #[cfg(feature = "alloc")]
         if emit.deadline.is_probe() {
             let priority = emit.ext_qos.unwrap_or(crate::qos::Priority::DEFAULT);
             let before_last = first.fragments_after(len).saturating_mul(emit.mtu);
@@ -2974,7 +3102,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return Err(Ok(UnicastPush::Chain));
             }
         }
-        #[cfg(not(feature = "tx-probe"))]
+        #[cfg(not(feature = "alloc"))]
         let _ = first;
         // Nothing left this session, and nothing has left for THIS message: there is no chain
         // for a peer to be holding, so no marker is due. Upstream's equivalent arm restores the
@@ -3899,7 +4027,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             Ok(UnicastPush::Pushed) => Ok(PushOutcome::Pushed),
             Ok(UnicastPush::Congested) => Ok(PushOutcome::Congested),
             // A chain is refused so only to a probe, which a group's sender is not.
-            #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Ok(UnicastPush::Chain) => Ok(PushOutcome::Congested),
             Err(crate::send_wire_error::SendWireError::Codec(error)) => {
                 Ok(PushOutcome::Refused(error))
@@ -4370,6 +4498,192 @@ pub(crate) enum FrameLend {
     /// Nothing was sent: the message's own encoder refused it, which no other
     /// buffer would answer otherwise.
     Refused(sce_forge_runtime::codec::CodecError),
+}
+
+/// The link a slot lent with a room was lent by, kept as the routing gave it: a session's own link
+/// by its borrow, a link of an aggregated session's set by its share.
+#[cfg(all(
+    feature = "transport-tx-lend",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+enum LentOn<'a, R: SessionRuntime> {
+    Own(&'a LinkTx<R>),
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    Set(R::Shared<crate::session_actions::LinkState<R>>),
+}
+
+#[cfg(all(
+    feature = "transport-tx-lend",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+impl<R: SessionRuntime> LentOn<'_, R> {
+    fn tx(&self) -> &LinkTx<R> {
+        match self {
+            LentOn::Own(link) => link,
+            #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+            LentOn::Set(link) => &link.tx,
+        }
+    }
+}
+
+/// The room a send asked for, held until its frame is written (`TxRoute::room_lent_within`): the
+/// slot its link lent with the answer, which the frame's lease takes on that link, and which goes
+/// back unsent with this value when the frame did not take it. A build that lends no slot holds
+/// nothing in it.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+pub(crate) struct RoomLent<'a, R: SessionRuntime> {
+    #[cfg(feature = "transport-tx-lend")]
+    on: Option<LentOn<'a, R>>,
+    #[cfg(feature = "transport-tx-lend")]
+    grant: Option<crate::link::TxSlotGrant>,
+    #[cfg(not(feature = "transport-tx-lend"))]
+    _route: core::marker::PhantomData<&'a LinkTx<R>>,
+}
+
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "declare-interest",
+    feature = "liveliness-token",
+))]
+impl<R: SessionRuntime> RoomLent<'_, R> {
+    /// No room held: a send that asked for none.
+    pub(crate) fn none() -> Self {
+        Self {
+            #[cfg(feature = "transport-tx-lend")]
+            on: None,
+            #[cfg(feature = "transport-tx-lend")]
+            grant: None,
+            #[cfg(not(feature = "transport-tx-lend"))]
+            _route: core::marker::PhantomData,
+        }
+    }
+
+    /// The slot held for a frame written on `link`, when `link` lent it with the room. A slot
+    /// another link lent (the routing moved between the ask and the write) goes back first, so
+    /// the frame's own acquire finds the pool as the room left it.
+    #[cfg(feature = "transport-tx-lend")]
+    fn take_on(&mut self, link: &LinkTx<R>) -> Option<crate::link::TxSlotGrant> {
+        if self.lent_by(link) {
+            return self.grant.take();
+        }
+        self.give_back();
+        None
+    }
+
+    #[cfg(feature = "transport-tx-lend")]
+    fn lent_by(&self, link: &LinkTx<R>) -> bool {
+        self.on
+            .as_ref()
+            .is_some_and(|on| core::ptr::eq(on.tx(), link))
+    }
+
+    /// Hold the slot of a lease its frame did not leave in, written on `link`, as the room of
+    /// the frame that follows on that link: a message past the budget is cut into a chain whose
+    /// first fragment is written in this slot again from its front, rather than left to find it
+    /// taken by another link of the pool. A lease of another link, or one past a slot already
+    /// held, goes back.
+    #[cfg(all(feature = "transport-tx-lend", feature = "transport-fragmentation"))]
+    fn keep(&mut self, link: &LinkTx<R>, lease: crate::tx_lease::TxLease<'_, R::Driver>) {
+        if self.grant.is_none() && self.lent_by(link) {
+            self.grant = Some(lease.into_grant());
+        }
+    }
+
+    /// Give the held slot back unsent, on the link that lent it. A link retired since gave back
+    /// what it lent as it went.
+    #[cfg(any(feature = "transport-tx-lend", feature = "transport-fragmentation"))]
+    pub(crate) fn give_back(&mut self) {
+        #[cfg(feature = "transport-tx-lend")]
+        if let (Some(on), Some(grant)) = (self.on.as_ref(), self.grant.take()) {
+            if let Some(driver) = on.tx().hold() {
+                crate::link::BoxedLinkDriver::tx_slot_abort(&*driver, grant.slot);
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "transport-tx-lend",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+impl<R: SessionRuntime> Drop for RoomLent<'_, R> {
+    fn drop(&mut self) {
+        self.give_back();
+    }
+}
+
+/// The conduit every fragment of one chain rides: the reliability of the frame it was cut from
+/// and the `ext_qos` that frame carried, which names its priority.
+#[cfg(all(
+    feature = "transport-fragmentation",
+    any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    )
+))]
+#[derive(Clone, Copy)]
+struct ChainConduit {
+    reliable: bool,
+    ext_qos: Option<crate::qos::Priority>,
 }
 
 #[cfg(all(
@@ -5411,9 +5725,9 @@ pub(crate) enum UnicastPush {
     /// every try gets as far as the lane is deep and no further. Such a message is the caller's
     /// to send with a wait; a chain the lane can hold whole is probed like a frame.
     ///
-    /// Only a build that fragments has a chain to refuse, and only one with `tx-probe` has a
-    /// sender that may not wait (`PushDeadline::probe`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+    /// Only a build that fragments has a chain to refuse, and only one with its heap (`alloc`) has
+    /// a sender that may not wait (`PushDeadline::probe`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
 
@@ -5440,9 +5754,9 @@ pub(crate) enum ConduitTake {
     /// writes: none is a congestion drop.
     Try(crate::session_init_params::HeldDrop),
     /// Try the lock once: a probe, which waits for nothing, so a held lane has no room for it.
-    /// Only a link's dispatch probes, so only a build with probes (`tx-probe`) and links has the
+    /// Only a link's dispatch probes, so only a build with probes (`alloc`) and links has the
     /// arm: a group's send never takes it.
-    #[cfg(all(feature = "tx-probe", feature = "session-unicast"))]
+    #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     Once,
 }
 

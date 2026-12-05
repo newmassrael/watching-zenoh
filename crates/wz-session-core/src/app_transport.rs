@@ -51,7 +51,8 @@ use crate::limits::SessionLimits;
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
 /// is bound to one.
 pub trait AppPort: Send + Sync {
-    /// Open `link`, a link of `kind`, for `locator`.
+    /// Open `link`, a link of `kind`, for `locator`, which is at most the build's
+    /// [`MAX_LOCATOR_LEN`](crate::caps::MAX_LOCATOR_LEN) bytes ([`AppTransport::begin_open`]).
     fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen;
     /// Send `bytes` on `link`.
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend;
@@ -358,10 +359,15 @@ impl AppTransport {
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
     /// direction ([`AppLinkTable::reserve`]), and ask the program to open it, the lock let go
     /// while it does: the link's handle, whose standing [`AppLinkTable::poll_open`] reads. On a
-    /// thread that may not call the program the open is not asked and the link is refused.
+    /// thread that may not call the program the open is not asked and the link is refused, and so
+    /// is one for a locator past the build's [`MAX_LOCATOR_LEN`](crate::caps::MAX_LOCATOR_LEN),
+    /// whichever engine names it: a port then holds every locator it is handed in a row of that
+    /// bound.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
         let handle = self.with(|table| table.reserve_open(kind, queue));
-        let answer = if self.may_call() {
+        let answer = if locator.len() > crate::caps::MAX_LOCATOR_LEN {
+            ProgramOpen::Refused
+        } else if self.may_call() {
             self.call(|port| port.open(handle, kind, locator))
         } else {
             ProgramOpen::Refused
@@ -486,6 +492,34 @@ mod tests {
             "tcp/192.0.2.1:7447",
             Quota::at_most(64),
         )
+    }
+
+    /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
+    /// asked, so the link will not come up. The CONTROL is a locator at the bound, which the port
+    /// is asked for. Turned red by the bound left out of `begin_open` (the port asked for the long
+    /// one) or set a byte short (the control refused).
+    #[test]
+    fn a_locator_past_the_bound_is_refused_without_asking_the_port() {
+        use crate::app_link_table::OpenProgress;
+        let (calls, transport) = transport();
+        let at_bound = "l".repeat(crate::caps::MAX_LOCATOR_LEN);
+        let asked = transport.begin_open(AppLinkKind::StreamDial, &at_bound, Quota::at_most(64));
+        assert_eq!(
+            calls.opens.lock().unwrap().as_slice(),
+            [asked],
+            "CONTROL: a locator at the bound is asked for"
+        );
+        let past = "l".repeat(crate::caps::MAX_LOCATOR_LEN + 1);
+        let refused = transport.begin_open(AppLinkKind::StreamDial, &past, Quota::at_most(64));
+        assert_eq!(
+            calls.opens.lock().unwrap().as_slice(),
+            [asked],
+            "the port is not asked for a locator past the bound"
+        );
+        assert_eq!(
+            transport.with(|table| table.poll_open(refused, None)),
+            OpenProgress::Closed
+        );
     }
 
     /// On a bound transport a close another thread makes due is not made there: it waits for the

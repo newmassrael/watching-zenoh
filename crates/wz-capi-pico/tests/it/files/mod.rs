@@ -76,6 +76,7 @@ mod teardown_drain;
 mod time_base_accept;
 mod tls_coop_roundtrip;
 mod transfer_doors;
+mod udp_batches_fit_a_datagram;
 mod unixpipe_link_refused;
 mod unixpipe_link_roundtrip;
 mod unixpipe_listen_multiclient;

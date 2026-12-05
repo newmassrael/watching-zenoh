@@ -405,6 +405,24 @@ impl LinkKind {
 /// `u16`, so they never exceed it).
 pub const DEFAULT_LINK_MTU: usize = 65_535;
 
+/// The largest frame a unicast UDP link sends in one datagram, zenoh-pico's
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+/// `uint16_t _z_get_link_mtu_udp_unicast(void) {`), which bounds its transmit
+/// batch below the negotiated batch size
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `uint16_t mtu = (zl->_mtu < param->_batch_size) ? zl->_mtu : param->_batch_size;`).
+///
+/// A batch size that is not bounded by it is sent whole as one datagram, and past
+/// the largest an IPv4 socket takes (65,507 bytes) the send is refused, which a
+/// datagram link reads as its writer gone: a session that batches at zenoh-pico's
+/// host value of 65,535 then loses its link to the first full batch. Within it, a
+/// frame also fits one Ethernet frame, so no batch is cut into IP fragments of
+/// which the loss of one loses the whole.
+///
+/// What a UDP link RECEIVES is not bounded by it: it reads a whole datagram, and
+/// the batch it advertises is that (`BoxedLinkDriver::link_rx_capacity`).
+pub const UDP_LINK_MTU: usize = 1450;
+
 /// The width of the length a streamed link writes in front of every batch: the
 /// `StreamEnvelope` `payload_len`, a little-endian `u16` (zenoh's `BatchSize`).
 ///
@@ -939,6 +957,27 @@ pub trait BoxedLinkDriver {
         self.wait_for_room(priority, wait)
     }
 
+    /// [`Self::wait_for_room_for`] with the room taken: a `Free` answer may carry the slot the
+    /// frame is to be written in, lent as [`Self::tx_slot_acquire`] lends one, and the session
+    /// writes the frame there without asking for a slot again. A link whose slots other
+    /// sessions' links lend too (a pool) answers so, since between a `Free` that only looked
+    /// and the acquire that follows another link can take the slot the answer saw, and the
+    /// frame is then refused for a slot after it was told it had room. A slot that comes with
+    /// any other answer, or that the session does not write, it gives back unsent
+    /// ([`Self::tx_slot_abort`]).
+    ///
+    /// The default lends nothing with its answer: a link whose slots are its own, which the
+    /// session's lock of the conduit already keeps from being taken in between. A driver that
+    /// WRAPS another must forward this, or the session behind it asks for its slot apart again.
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: crate::qos::Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        (self.wait_for_room_for(class, priority, wait), None)
+    }
+
     /// [`Self::try_reserve_room`] for a frame of one reliability class, as
     /// [`Self::wait_for_room_for`] is for [`Self::wait_for_room`]. A driver that
     /// WRAPS another must forward this.
@@ -1427,6 +1466,16 @@ pub trait BoxedLinkDriver {
     /// are its own.
     fn tx_slot_claimable(&self) -> bool {
         true
+    }
+
+    /// Let the frames handed over from now on take the slot the link keeps for the frames its
+    /// peer waits on, or stop letting them, and answer whether they were let before: what the
+    /// session's owner sets around such a frame (a query's `Final`) and restores after it. A
+    /// link whose slots are its own keeps none, and the default answers `false` and keeps
+    /// nothing; a frame of the control priority may take it whatever this says.
+    fn tx_reserve(&self, on: bool) -> bool {
+        let _ = on;
+        false
     }
 }
 

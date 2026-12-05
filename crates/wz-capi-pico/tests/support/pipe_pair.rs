@@ -42,16 +42,17 @@ use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query,
     z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
-    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable,
-    z_declare_subscriber, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_loaned_sample_t, z_open, z_owned_bytes_t, z_owned_closure_query_t,
-    z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_put, z_query_keyexpr, z_query_reply,
-    z_queryable_move, z_queryable_options_default, z_queryable_options_t, z_reply_is_ok,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
-    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
+    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
+    z_congestion_control_t, z_declare_queryable, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t,
+    z_open, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_query_keyexpr,
+    z_query_reply, z_queryable_move, z_queryable_options_default, z_queryable_options_t,
+    z_reply_is_ok, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_subscriber_move, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -168,6 +169,19 @@ pub(crate) struct Seen {
     pub(crate) fired: bool,
 }
 
+/// Stop counting, the window's counts kept, until `resume_window` is handed what this returns:
+/// whether a window was open. What a round does that is no part of the operation it measures.
+pub(crate) fn pause_window() -> bool {
+    WINDOW_OPEN.swap(false, Ordering::SeqCst)
+}
+
+/// Count again after `pause_window`, when the window was open as it paused.
+pub(crate) fn resume_window(was_open: bool) {
+    if was_open {
+        WINDOW_OPEN.store(true, Ordering::SeqCst);
+    }
+}
+
 pub(crate) fn close_window() -> Seen {
     WINDOW_OPEN.store(false, Ordering::SeqCst);
     FAIL_AT.store(0, Ordering::SeqCst);
@@ -245,6 +259,15 @@ pub(crate) struct Pipe {
     connecting: Mutex<u64>,
     connect_wake: Condvar,
     stopping: AtomicBool,
+    /// Whether a dial is refused, as an endpoint nothing listens on refuses it: what keeps a
+    /// session whose link a test let end from dialling it again at once.
+    refusing: AtomicBool,
+    /// Whether every send is taken and carried nowhere, as a link whose peer went silent: what
+    /// lets a test have each side's lease of the other expire, which a side that still heard the
+    /// other's keepalive would not.
+    muted: AtomicBool,
+    /// The sends taken while muted, by each side.
+    swallowed: [AtomicUsize; 2],
     /// The transports whose drop has run.
     drops: AtomicUsize,
 }
@@ -298,6 +321,29 @@ impl Pipe {
         self.transports.call(side.index(), f)
     }
 
+    /// Refuse every dial from now on when `refuse`, or answer them again.
+    pub(crate) fn refuse_dials(&self, refuse: bool) {
+        self.refusing.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Carry no send from now on when `mute`, each taken whole, or carry them again.
+    pub(crate) fn mute(&self, mute: bool) {
+        self.muted.store(mute, Ordering::SeqCst);
+    }
+
+    /// The sends taken while muted, the listening side's and the dialling side's.
+    pub(crate) fn swallowed(&self) -> [usize; 2] {
+        [
+            self.swallowed[0].load(Ordering::SeqCst),
+            self.swallowed[1].load(Ordering::SeqCst),
+        ]
+    }
+
+    /// Whether the two ends are paired: no side has closed its end since the last dial.
+    pub(crate) fn paired(&self) -> bool {
+        self.ends.iter().all(|end| end.load(Ordering::SeqCst) != 0)
+    }
+
     /// Forget the pair `link` is an end of and tell the other end it closed.
     fn unpair(&self, side: Side, link: u64) {
         if self.ends[side.index()]
@@ -342,6 +388,9 @@ unsafe extern "C" fn on_open(
             pipe.listener.store(link, Ordering::SeqCst);
             ZEXT_LINK_OK
         }
+        (Side::Dialling, ZEXT_LINK_STREAM_DIAL) if pipe.refusing.load(Ordering::SeqCst) => {
+            ZEXT_LINK_CLOSED
+        }
         (Side::Dialling, ZEXT_LINK_STREAM_DIAL) => {
             // The listening program accepts the dial, and the two ends are paired before the
             // dial is answered, so neither side sends into nothing.
@@ -383,6 +432,11 @@ unsafe extern "C" fn on_send(
     let peer = pipe.ends[side.other().index()].load(Ordering::SeqCst);
     if peer == 0 {
         return ZEXT_LINK_CLOSED;
+    }
+    if pipe.muted.load(Ordering::SeqCst) {
+        pipe.swallowed[side.index()].fetch_add(1, Ordering::SeqCst);
+        *written = len;
+        return ZEXT_LINK_OK;
     }
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
@@ -719,6 +773,32 @@ pub(crate) unsafe fn put(session: &z_owned_session_t, payload: &mut z_owned_byte
     )
 }
 
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a publication that waits for room on its link rather
+/// than being dropped. Pico's default, DROP, makes no promise that the sample reaches anyone: the
+/// session drops it when it finds its transmit lock held by another send (answering
+/// `Z_ERR_TRANSPORT_TX_FAILED`) or when its link has no room within `wait_before_drop`
+/// (answering `Z_OK`), which a loaded host makes likelier and a quiet one rare.
+pub(crate) const CONGESTION_BLOCK: z_congestion_control_t = 1;
+
+/// Put `payload` on `DATA_KEY` from `session` as a publication the session is bound to deliver
+/// (`CONGESTION_BLOCK`): the put a caller that waits to see it heard makes, since a dropped one
+/// would read the host's load as a lost sample.
+pub(crate) unsafe fn put_delivered(
+    session: &z_owned_session_t,
+    payload: &mut z_owned_bytes_t,
+) -> ZResult {
+    let ke = view(DATA_KEY);
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    z_put(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&ke),
+        z_bytes_move(payload),
+        &options,
+    )
+}
+
 /// The bytes a put carries. Synthetic.
 pub(crate) const PAYLOAD: [u8; 64] = [0x5A; 64];
 
@@ -828,7 +908,7 @@ impl Pair {
     }
 
     /// Put from the dialler until the listener hears one, then ask until a get is answered.
-    unsafe fn converge(&self) {
+    pub(crate) unsafe fn converge(&self) {
         let deadline = Instant::now() + WAIT_BOUND;
         let heard = self.counts.heard.load(Ordering::SeqCst);
         while self.counts.heard.load(Ordering::SeqCst) == heard {

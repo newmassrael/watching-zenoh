@@ -2,12 +2,27 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * What the pico C ABI library without std allocates after a session opens, for Layer C1nh. That
- * library brings its own allocator and panic handler, so no Rust test can link it; this program is
- * built against it (scripts/pico-c-program.sh, WZ_PICO_FORM=nostd) in its single-threaded arm and
- * stands in front of the C library's allocator, which the library's allocator calls. Every
- * allocation the process makes from the open of its session to the end of its rounds is counted,
- * with no warm-up left out: a table that grows once at its first use after open is counted too.
+ * What the pico C ABI library without std allocates after a session opens, for Layer C1nh and for
+ * the package test of a Windows package (scripts/lib/pico_windows_package.py --test). That library
+ * brings its own allocator and panic handler, so no Rust test can link it; this program is built
+ * against it and stands between the library and the heap it allocates from:
+ *
+ *   on Linux with glibc   in front of the C library's allocator, which the library's allocator
+ *                         calls: every allocation of the process is counted;
+ *   on Windows            in the library DLL's import address table, each slot of an allocator it
+ *                         imports (the process heap's, the C runtime's, the system's pages) made
+ *                         to call a counting function first: every allocation the DLL asks of the
+ *                         system is counted, on whichever thread it asks. What a system DLL
+ *                         allocates inside a call the library makes of it (Winsock's own
+ *                         bookkeeping) is the system's and is not seen, where glibc's interposition
+ *                         sees the C library's own. A DLL that imports an allocator this program
+ *                         does not count, imports an allocator late (delay-load) or by ordinal, or
+ *                         imports a way to find a function by name at run time (GetProcAddress,
+ *                         LdrGetProcedureAddress), which could reach an allocator no slot shows,
+ *                         is refused: the run fails and the family prints not-built.
+ *
+ * Every allocation from the open of the session to the end of its rounds is counted, with no
+ * warm-up left out: a table that grows once at its first use after open is counted too.
  *
  * One session per process, as two single-threaded sessions that dial each other cannot share a
  * thread, so the program is run twice, as two processes on one port:
@@ -17,14 +32,18 @@
  *   pico_no_heap_after_open dial <port>     a client of that session that puts; its rounds are
  *                                           its puts
  *
+ * In the single-threaded arm the program steps its session itself; in the multi-threaded arm the
+ * library's own read task runs it, started before the count, so an allocation of that task's
+ * thread in a round is counted as the caller's is. Each arm reads families of its own.
+ *
  * Each role prints one line the gate reads (scripts/lib/no_heap_ratchet_gate.py), and appends it
  * to the file WZ_NO_HEAP_READING names when it is set:
  *
  *   no-heap: <family> allocs=<n> bytes=<b> rounds=<r> windows=1 max_allocs=<n> grown=0
  *
  * One window of every round, so the least and the most are one; nothing is left out of it, so no
- * block is kept outside the count and grown is 0. A C library that is not glibc gives no way in
- * front of its allocator here, and the role prints its family as not-built.
+ * block is kept outside the count and grown is 0. A host this program cannot stand in front of
+ * the allocator on prints its family as not-built.
  *
  * Exit status 0 means every check of the role held. Each role gives up after a bound of its own,
  * so a run never hangs its caller.
@@ -32,7 +51,6 @@
 
 #define _GNU_SOURCE
 #include <errno.h>
-#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,9 +58,51 @@
 
 #include <zenoh-pico.h>
 
-/* The families this program reads, one a role; --declared reads their names from these lines. */
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <stdatomic.h>
+#endif
+
+/* The families this program reads, one a role and arm; --declared reads their names from these
+ * lines, and a name whose macro ends in _MT is one of the multi-threaded arm. */
 #define NO_HEAP_FAMILY_LISTEN "nostd-subscriber"
 #define NO_HEAP_FAMILY_DIAL "nostd-put"
+#define NO_HEAP_FAMILY_LISTEN_MT "nostd-mt-subscriber"
+#define NO_HEAP_FAMILY_DIAL_MT "nostd-mt-put"
+
+/* A count shared by the threads of the process: the library's own in the multi-threaded arm, and
+ * on Windows a thread a system DLL runs the library's code on. */
+#if defined(_WIN32)
+typedef volatile LONG shared_int;
+typedef volatile LONG64 shared_wide;
+#define SHARED_ADD(p, n) InterlockedExchangeAdd((p), (LONG)(n))
+#define SHARED_GET(p) InterlockedCompareExchange((p), 0, 0)
+#define SHARED_SET(p, v) InterlockedExchange((p), (LONG)(v))
+#define WIDE_ADD(p, n) InterlockedExchangeAdd64((p), (LONG64)(n))
+#define WIDE_GET(p) InterlockedCompareExchange64((p), 0, 0)
+#else
+typedef atomic_long shared_int;
+typedef atomic_ullong shared_wide;
+#define SHARED_ADD(p, n) atomic_fetch_add((p), (long)(n))
+#define SHARED_GET(p) atomic_load(p)
+#define SHARED_SET(p, v) atomic_store((p), (long)(v))
+#define WIDE_ADD(p, n) atomic_fetch_add((p), (unsigned long long)(n))
+#define WIDE_GET(p) atomic_load(p)
+#endif
+
+static shared_int counting;
+static shared_wide counted_allocs;
+static shared_wide counted_bytes;
+/* Whether this process stands in front of the allocator, so that a count means what it says. */
+static int in_front;
+
+static void count(size_t size) {
+    if (SHARED_GET(&counting)) {
+        WIDE_ADD(&counted_allocs, 1);
+        WIDE_ADD(&counted_bytes, size);
+    }
+}
 
 #if defined(__GLIBC__)
 /* The C library's own allocator, which the definitions below stand in front of. */
@@ -50,17 +110,6 @@ extern void *__libc_malloc(size_t size);
 extern void *__libc_calloc(size_t count, size_t size);
 extern void *__libc_realloc(void *ptr, size_t size);
 extern void *__libc_memalign(size_t alignment, size_t size);
-
-static atomic_int counting;
-static atomic_ulong counted_allocs;
-static atomic_ulong counted_bytes;
-
-static void count(size_t size) {
-    if (atomic_load(&counting)) {
-        atomic_fetch_add(&counted_allocs, 1);
-        atomic_fetch_add(&counted_bytes, (unsigned long)size);
-    }
-}
 
 void *malloc(size_t size) {
     count(size);
@@ -98,13 +147,9 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
     *out = block;
     return 0;
 }
-
-#define IN_FRONT_OF_THE_ALLOCATOR 1
-#else
-#define IN_FRONT_OF_THE_ALLOCATOR 0
 #endif
 
-#if Z_FEATURE_MULTI_THREAD == 0 && Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1
+#if Z_FEATURE_PUBLICATION == 1 && Z_FEATURE_SUBSCRIPTION == 1
 
 #define PUT_KEY "wz/no-heap/put"
 #define PUT_PAYLOAD "no-heap-after-open"
@@ -117,6 +162,18 @@ int posix_memalign(void **out, size_t alignment, size_t size) {
 #define ROLE_BOUND_MS 60000ul
 #define LISTEN_QUIET_MS 3000ul
 #define DIAL_TAIL_MS 500ul
+/* In the multi-threaded arm, the pause of the program's loop, in which the library's task runs:
+ * a put every PUT_GAP_MS leaves the listener's subscriber time to reach the dialler. */
+#define PAUSE_MS 1u
+#define PUT_GAP_MS 10u
+
+#if Z_FEATURE_MULTI_THREAD == 1
+#define FAMILY_LISTEN NO_HEAP_FAMILY_LISTEN_MT
+#define FAMILY_DIAL NO_HEAP_FAMILY_DIAL_MT
+#else
+#define FAMILY_LISTEN NO_HEAP_FAMILY_LISTEN
+#define FAMILY_DIAL NO_HEAP_FAMILY_DIAL
+#endif
 
 static const char *role = "?";
 static int checks = 0;
@@ -133,6 +190,232 @@ static int failures = 0;
         }                                                                            \
     } while (0)
 
+#if defined(_WIN32)
+/* ---- the counting slots of the library DLL's import address table -------------------------- */
+
+static LPVOID(WINAPI *real_HeapAlloc)(HANDLE, DWORD, SIZE_T);
+static LPVOID(WINAPI *real_HeapReAlloc)(HANDLE, DWORD, LPVOID, SIZE_T);
+static LPVOID(WINAPI *real_VirtualAlloc)(LPVOID, SIZE_T, DWORD, DWORD);
+static void *(__cdecl *real_malloc)(size_t);
+static void *(__cdecl *real_calloc)(size_t, size_t);
+static void *(__cdecl *real_realloc)(void *, size_t);
+static void *(__cdecl *real__aligned_malloc)(size_t, size_t);
+static void *(__cdecl *real__aligned_realloc)(void *, size_t, size_t);
+
+static LPVOID WINAPI counted_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T size) {
+    count(size);
+    return real_HeapAlloc(heap, flags, size);
+}
+
+static LPVOID WINAPI counted_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID block, SIZE_T size) {
+    count(size);
+    return real_HeapReAlloc(heap, flags, block, size);
+}
+
+/* Pages reserved or committed after open are memory taken after open as much as a heap block. */
+static LPVOID WINAPI counted_VirtualAlloc(LPVOID at, SIZE_T size, DWORD type, DWORD protect) {
+    count(size);
+    return real_VirtualAlloc(at, size, type, protect);
+}
+
+static void *__cdecl counted_malloc(size_t size) {
+    count(size);
+    return real_malloc(size);
+}
+
+static void *__cdecl counted_calloc(size_t count_of, size_t size) {
+    count(count_of * size);
+    return real_calloc(count_of, size);
+}
+
+static void *__cdecl counted_realloc(void *block, size_t size) {
+    if (size > 0) count(size);
+    return real_realloc(block, size);
+}
+
+static void *__cdecl counted__aligned_malloc(size_t size, size_t alignment) {
+    count(size);
+    return real__aligned_malloc(size, alignment);
+}
+
+static void *__cdecl counted__aligned_realloc(void *block, size_t size, size_t alignment) {
+    if (size > 0) count(size);
+    return real__aligned_realloc(block, size, alignment);
+}
+
+struct hook {
+    const char *name;
+    void *counted;
+    void **real;
+};
+
+/* The allocators this program counts, by the name the DLL imports them by;
+ * scripts/lib/pico_windows_package.py holds its own list to this one. */
+#define HOOK(name) {#name, (void *)counted_##name, (void **)&real_##name}
+static const struct hook HOOKS[] = {
+    HOOK(HeapAlloc), HOOK(HeapReAlloc), HOOK(VirtualAlloc),    HOOK(malloc),
+    HOOK(calloc),    HOOK(realloc),     HOOK(_aligned_malloc), HOOK(_aligned_realloc),
+};
+
+/* Allocators of the system and the C runtime this program has no counting slot for: a DLL that
+ * imports one allocates where no count reaches. */
+static const char *const UNCOUNTED_ALLOCATORS[] = {
+    "RtlAllocateHeap", "RtlReAllocateHeap", "RtlCreateHeap", "HeapCreate", "LocalAlloc",
+    "LocalReAlloc", "GlobalAlloc", "GlobalReAlloc", "VirtualAllocEx", "VirtualAllocExNuma",
+    "VirtualAlloc2", "NtAllocateVirtualMemory", "ZwAllocateVirtualMemory", "CoTaskMemAlloc",
+    "CoTaskMemRealloc", "_recalloc", "_expand", "_malloc_base", "_calloc_base", "_realloc_base",
+    "_aligned_offset_malloc", "_aligned_offset_realloc", "_aligned_recalloc", "_malloc_dbg",
+    "_calloc_dbg", "_realloc_dbg",
+};
+
+/* The ways to find a function by name at run time: what they find has no slot of the import
+ * table, so an allocator reached through one would not be counted. */
+static const char *const DYNAMIC_RESOLVERS[] = {
+    "GetProcAddress",
+    "LdrGetProcedureAddress",
+    "LdrGetProcedureAddressEx",
+    "LdrGetProcedureAddressForCaller",
+};
+
+static int named_in(const char *name, const char *const *names, size_t count_of) {
+    for (size_t i = 0; i < count_of; i++) {
+        if (strcmp(name, names[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static const struct hook *hook_of(const char *name) {
+    for (size_t i = 0; i < sizeof HOOKS / sizeof HOOKS[0]; i++) {
+        if (strcmp(name, HOOKS[i].name) == 0) return &HOOKS[i];
+    }
+    return NULL;
+}
+
+/* The bytes of the image loaded at module, at the address rva. */
+static void *at_rva(HMODULE module, DWORD rva) { return (BYTE *)module + rva; }
+
+static IMAGE_DATA_DIRECTORY image_directory(HMODULE module, int index) {
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)module;
+    const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)at_rva(module, (DWORD)dos->e_lfanew);
+    return nt->OptionalHeader.DataDirectory[index];
+}
+
+/* The module of the library: the DLL this program imports z_open from, read from the names of the
+ * program's own import table, which the loader leaves as they were linked. */
+static HMODULE library_module(void) {
+    HMODULE exe = GetModuleHandleW(NULL);
+    IMAGE_DATA_DIRECTORY imports = image_directory(exe, IMAGE_DIRECTORY_ENTRY_IMPORT);
+    if (imports.VirtualAddress == 0) return NULL;
+    const IMAGE_IMPORT_DESCRIPTOR *d = (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(exe, imports.VirtualAddress);
+    for (; d->Name != 0; d++) {
+        if (d->OriginalFirstThunk == 0) continue;
+        const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(exe, d->OriginalFirstThunk);
+        for (; names->u1.AddressOfData != 0; names++) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            const IMAGE_IMPORT_BY_NAME *by = (const IMAGE_IMPORT_BY_NAME *)at_rva(exe, (DWORD)names->u1.AddressOfData);
+            if (strcmp((const char *)by->Name, "z_open") == 0) {
+                return GetModuleHandleA((const char *)at_rva(exe, d->Name));
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Point the import slot at counted, keeping what it pointed at. */
+static int redirect(void **slot, const struct hook *hook) {
+    DWORD was;
+    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &was)) return 0;
+    if (*hook->real == NULL) *hook->real = *slot;
+    *slot = hook->counted;
+    DWORD unused;
+    VirtualProtect(slot, sizeof *slot, was, &unused);
+    return 1;
+}
+
+/* Whether one import of dll by the library, named name (NULL for one by ordinal), leaves the count
+ * whole; a counted allocator imported in place (slot not NULL) is redirected to its counter. */
+static int import_held(const char *dll, const char *name, void **slot) {
+    if (name == NULL) {
+        CHECK(0, "the library imports a function of %s by ordinal, which this program cannot name", dll);
+        return 0;
+    }
+    const struct hook *hook = hook_of(name);
+    if (hook != NULL && slot == NULL) {
+        CHECK(0, "the library imports %s of %s late (delay-load), whose slot the loader writes", name, dll);
+        return 0;
+    }
+    if (hook != NULL) {
+        int redirected = redirect(slot, hook);
+        CHECK(redirected, "the import slot of %s of %s cannot be written", name, dll);
+        return redirected;
+    }
+    if (named_in(name, UNCOUNTED_ALLOCATORS, sizeof UNCOUNTED_ALLOCATORS / sizeof UNCOUNTED_ALLOCATORS[0])) {
+        CHECK(0, "the library imports %s of %s, an allocator this program does not count", name, dll);
+        return 0;
+    }
+    if (named_in(name, DYNAMIC_RESOLVERS, sizeof DYNAMIC_RESOLVERS / sizeof DYNAMIC_RESOLVERS[0])) {
+        CHECK(0, "the library imports %s of %s, which finds a function no import slot shows", name, dll);
+        return 0;
+    }
+    return 1;
+}
+
+/* Every import of the library read, the allocators it imports redirected to their counters:
+ * whether the count is whole. */
+static int stand_in_front(void) {
+    HMODULE library = library_module();
+    CHECK(library != NULL, "no loaded module is the one this program imports z_open from");
+    if (library == NULL) return 0;
+    int held = 1;
+    IMAGE_DATA_DIRECTORY imports = image_directory(library, IMAGE_DIRECTORY_ENTRY_IMPORT);
+    if (imports.VirtualAddress != 0) {
+        const IMAGE_IMPORT_DESCRIPTOR *d =
+            (const IMAGE_IMPORT_DESCRIPTOR *)at_rva(library, imports.VirtualAddress);
+        for (; d->Name != 0; d++) {
+            const char *dll = (const char *)at_rva(library, d->Name);
+            if (d->OriginalFirstThunk == 0) {
+                CHECK(0, "the library's imports of %s carry no names", dll);
+                held = 0;
+                continue;
+            }
+            const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(library, d->OriginalFirstThunk);
+            void **slots = (void **)at_rva(library, d->FirstThunk);
+            for (size_t i = 0; names[i].u1.AddressOfData != 0; i++) {
+                const char *name = IMAGE_SNAP_BY_ORDINAL(names[i].u1.Ordinal)
+                                       ? NULL
+                                       : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
+                                                            library, (DWORD)names[i].u1.AddressOfData))
+                                             ->Name;
+                held &= import_held(dll, name, &slots[i]);
+            }
+        }
+    }
+    IMAGE_DATA_DIRECTORY late = image_directory(library, IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT);
+    if (late.VirtualAddress != 0) {
+        const IMAGE_DELAYLOAD_DESCRIPTOR *d =
+            (const IMAGE_DELAYLOAD_DESCRIPTOR *)at_rva(library, late.VirtualAddress);
+        for (; d->DllNameRVA != 0; d++) {
+            const char *dll = (const char *)at_rva(library, d->DllNameRVA);
+            const IMAGE_THUNK_DATA *names = (const IMAGE_THUNK_DATA *)at_rva(library, d->ImportNameTableRVA);
+            for (size_t i = 0; names[i].u1.AddressOfData != 0; i++) {
+                const char *name = IMAGE_SNAP_BY_ORDINAL(names[i].u1.Ordinal)
+                                       ? NULL
+                                       : (const char *)((const IMAGE_IMPORT_BY_NAME *)at_rva(
+                                                            library, (DWORD)names[i].u1.AddressOfData))
+                                             ->Name;
+                held &= import_held(dll, name, NULL);
+            }
+        }
+    }
+    return held;
+}
+#elif defined(__GLIBC__)
+static int stand_in_front(void) { return 1; }
+#else
+static int stand_in_front(void) { return 0; }
+#endif
+
+#if Z_FEATURE_MULTI_THREAD == 0
 /* One turn of the program's own loop over its session: read what arrived (callbacks run here),
  * keep the lease, and run what is due. A closed session is the loop's end. */
 static int step(const z_owned_session_t *s) {
@@ -140,28 +423,50 @@ static int step(const z_owned_session_t *s) {
     if (zp_send_keep_alive(z_session_loan(s), NULL) < 0) return 0;
     return zp_spin_once(z_session_loan(s)) ? 1 : 0;
 }
+#endif
 
-static void start_counting(void) {
-#if IN_FRONT_OF_THE_ALLOCATOR
-    atomic_store(&counting, 1);
+/* One turn of the program's loop: a step of the session it drives in the single-threaded arm, a
+ * pause of at least ms in which the library's task drives it in the multi-threaded one. */
+static int turn(const z_owned_session_t *s, unsigned ms) {
+#if Z_FEATURE_MULTI_THREAD == 0
+    (void)ms;
+    return step(s);
+#else
+    (void)s;
+    z_sleep_ms(ms);
+    return 1;
 #endif
 }
+
+/* In the multi-threaded arm, the library's own tasks, started before the count as a program of
+ * that arm starts them (pico's examples call both); the single-threaded arm has none. */
+static void start_tasks(z_owned_session_t *s) {
+#if Z_FEATURE_MULTI_THREAD == 1
+    z_result_t read_task = zp_start_read_task(z_session_loan_mut(s), NULL);
+    CHECK(read_task == Z_OK, "zp_start_read_task (rc %d)", (int)read_task);
+    z_result_t lease_task = zp_start_lease_task(z_session_loan_mut(s), NULL);
+    CHECK(lease_task == Z_OK, "zp_start_lease_task (rc %d)", (int)lease_task);
+#else
+    (void)s;
+#endif
+}
+
+static void start_counting(void) { SHARED_SET(&counting, 1); }
 
 /* Stop counting, and print the family's line, appended to the reading when one is named; the
  * line is written after the count ends, as writing it allocates. */
 static void report(const char *family, int rounds) {
-#if IN_FRONT_OF_THE_ALLOCATOR
-    atomic_store(&counting, 0);
-    unsigned long allocs = atomic_load(&counted_allocs);
-    unsigned long bytes = atomic_load(&counted_bytes);
+    SHARED_SET(&counting, 0);
     char line[160];
-    snprintf(line, sizeof line, "no-heap: %s allocs=%lu bytes=%lu rounds=%d windows=1 max_allocs=%lu grown=0",
-             family, allocs, bytes, rounds, allocs);
-#else
-    char line[160];
-    (void)rounds;
-    snprintf(line, sizeof line, "no-heap: %s not-built", family);
-#endif
+    if (in_front) {
+        unsigned long long allocs = (unsigned long long)WIDE_GET(&counted_allocs);
+        unsigned long long bytes = (unsigned long long)WIDE_GET(&counted_bytes);
+        snprintf(line, sizeof line,
+                 "no-heap: %s allocs=%llu bytes=%llu rounds=%d windows=1 max_allocs=%llu grown=0", family,
+                 allocs, bytes, rounds, allocs);
+    } else {
+        snprintf(line, sizeof line, "no-heap: %s not-built", family);
+    }
     printf("%s\n", line);
     const char *path = getenv("WZ_NO_HEAP_READING");
     if (path != NULL && path[0] != '\0') {
@@ -178,11 +483,11 @@ static void report(const char *family, int rounds) {
 
 static void on_put(z_loaned_sample_t *sample, void *arg) {
     (void)sample;
-    (*(int *)arg)++;
+    SHARED_ADD((shared_int *)arg, 1);
 }
 
 static void run_listener(const char *locator) {
-    int received = 0;
+    static shared_int received;
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_LISTEN_KEY, locator);
@@ -190,23 +495,24 @@ static void run_listener(const char *locator) {
     z_result_t opened = z_open(&s, z_config_move(&config), NULL);
     CHECK(opened == Z_OK, "the listening session did not open on %s (rc %d)", locator, (int)opened);
     if (opened != Z_OK) return;
+    start_tasks(&s);
     start_counting();
 
     z_view_keyexpr_t put_ke;
     z_view_keyexpr_from_str(&put_ke, PUT_KEY);
     z_owned_closure_sample_t on_sample;
-    z_closure_sample(&on_sample, on_put, NULL, &received);
+    z_closure_sample(&on_sample, on_put, NULL, (void *)&received);
     z_owned_subscriber_t sub;
     z_result_t declared = z_declare_subscriber(z_session_loan(&s), &sub, z_view_keyexpr_loan(&put_ke),
                                                z_closure_sample_move(&on_sample), NULL);
 
     z_clock_t started = z_clock_now();
     int alive = 1;
-    while (alive && received < RECEIVED && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        alive = step(&s);
+    while (alive && SHARED_GET(&received) < RECEIVED && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
+        alive = turn(&s, PAUSE_MS);
     }
-    int counted = received;
-    report(NO_HEAP_FAMILY_LISTEN, counted);
+    int counted = (int)SHARED_GET(&received);
+    report(FAMILY_LISTEN, counted);
     CHECK(declared == Z_OK, "z_declare_subscriber (rc %d)", (int)declared);
     CHECK(alive, "the session ended under the program's loop");
     CHECK(counted >= RECEIVED, "the subscriber was handed %d put(s) of %d", counted, RECEIVED);
@@ -214,15 +520,16 @@ static void run_listener(const char *locator) {
     /* The dialler's last puts and its close come after the count; the session is stepped until
      * nothing has come for a while, so that it closes after the dialler. */
     z_clock_t quiet_since = z_clock_now();
-    int last = received;
+    long last = SHARED_GET(&received);
     while (alive && z_clock_elapsed_ms(&started) < ROLE_BOUND_MS) {
-        if (received != last) {
-            last = received;
+        long now = SHARED_GET(&received);
+        if (now != last) {
+            last = now;
             quiet_since = z_clock_now();
         } else if (z_clock_elapsed_ms(&quiet_since) >= LISTEN_QUIET_MS) {
             break;
         }
-        alive = step(&s);
+        alive = turn(&s, PAUSE_MS);
     }
     if (declared == Z_OK) z_subscriber_drop(z_subscriber_move(&sub));
     CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
@@ -246,6 +553,7 @@ static void run_dialer(const char *locator) {
     }
     CHECK(opened == Z_OK, "the dialling session did not open to %s (rc %d)", locator, (int)opened);
     if (opened != Z_OK) return;
+    start_tasks(&s);
     start_counting();
 
     z_view_keyexpr_t put_ke;
@@ -262,16 +570,16 @@ static void run_dialer(const char *locator) {
         } else {
             refused++;
         }
-        alive = step(&s);
+        alive = turn(&s, PUT_GAP_MS);
     }
-    report(NO_HEAP_FAMILY_DIAL, puts);
+    report(FAMILY_DIAL, puts);
     CHECK(alive, "the session ended under the program's loop");
     CHECK(refused == 0, "%d put(s) were refused", refused);
     CHECK(puts == PUTS, "%d put(s) of %d were made", puts, PUTS);
 
     z_clock_t ended = z_clock_now();
     while (alive && z_clock_elapsed_ms(&ended) < DIAL_TAIL_MS) {
-        alive = step(&s);
+        alive = turn(&s, PAUSE_MS);
     }
     CHECK(z_close(z_session_loan_mut(&s), NULL) == Z_OK, "z_close");
     z_session_drop(z_session_move(&s));
@@ -291,6 +599,8 @@ int main(int argc, char **argv) {
         printf("pico-no-heap-after-open: the port '%s' is not one\n", argv[2]);
         return 2;
     }
+    /* Before the library runs anything, so no call of it is under way while a slot changes. */
+    in_front = stand_in_front();
     char locator[64];
     snprintf(locator, sizeof locator, "tcp/127.0.0.1:%d", port);
     if (strcmp(role, "listen") == 0) {
@@ -304,9 +614,7 @@ int main(int argc, char **argv) {
 
 #else
 int main(void) {
-    printf(
-        "pico-no-heap-after-open: the library's header arm is not the single-threaded one with "
-        "publication and subscription\n");
+    printf("pico-no-heap-after-open: the library's header arm has no publication or subscription\n");
     return 2;
 }
 #endif

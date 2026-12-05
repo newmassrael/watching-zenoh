@@ -156,7 +156,12 @@ on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two
 process, which a session of one thread that dials cannot answer. It holds each build's DLL to
 the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
-sample through it.
+sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
+to the imports a count can stand in front of (`allocator_import_findings`), then
+`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation the DLL asks
+of the system after a session opens through the slots of its import address table, run in its two
+roles, and its families of the package's threading arm judged against their rows of
+`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading.
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
@@ -251,6 +256,7 @@ import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the cei
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
+import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -556,6 +562,28 @@ SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_coop_single_threa
 PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
+# The program that counts what the library allocates after a session opens, run as two processes
+# in its roles against the release build of a package (`no_heap_reading`), whose library is what
+# ships; the debug build carries the same code and is not read.
+NO_HEAP_PROGRAM = CRATES / CRATE / "tests" / "c" / "pico_no_heap_after_open.c"
+NO_HEAP_ROLES = ("listen", "dial")
+NO_HEAP_BUILD = "release"
+# What the program counts on Windows, by the name a DLL imports each by: the allocators whose slots
+# of the DLL's import address table it points at a counter (its `HOOKS`). An allocator the DLL
+# imports that it has no counter for, or a way to find a function at run time, which reaches what
+# no slot shows (its `UNCOUNTED_ALLOCATORS` and `DYNAMIC_RESOLVERS`), is refused, as is any of
+# them imported late or a function imported by ordinal; the selftest holds these lists to the
+# program's.
+COUNTED_ALLOCATORS = ("HeapAlloc", "HeapReAlloc", "VirtualAlloc", "malloc", "calloc", "realloc",
+                      "_aligned_malloc", "_aligned_realloc")
+UNCOUNTED_ALLOCATORS = ("RtlAllocateHeap", "RtlReAllocateHeap", "RtlCreateHeap", "HeapCreate", "LocalAlloc",
+                        "LocalReAlloc", "GlobalAlloc", "GlobalReAlloc", "VirtualAllocEx", "VirtualAllocExNuma",
+                        "VirtualAlloc2", "NtAllocateVirtualMemory", "ZwAllocateVirtualMemory", "CoTaskMemAlloc",
+                        "CoTaskMemRealloc", "_recalloc", "_expand", "_malloc_base", "_calloc_base",
+                        "_realloc_base", "_aligned_offset_malloc", "_aligned_offset_realloc",
+                        "_aligned_recalloc", "_malloc_dbg", "_calloc_dbg", "_realloc_dbg")
+DYNAMIC_RESOLVERS = ("GetProcAddress", "LdrGetProcedureAddress", "LdrGetProcedureAddressEx",
+                     "LdrGetProcedureAddressForCaller")
 EXT_HEADER = CRATES / "wz-capi-core" / "include" / "zext.h"
 # The headers EXT_HEADER includes, one per domain, shipped as `include/zext/` under every package
 # name: the name a package gives wz's header is the file a program includes, not this directory.
@@ -1351,9 +1379,33 @@ def package_core_name_findings(directory: pathlib.Path, manifest: dict) -> list[
     return found + shipped_names.core_name_path_findings(directory, own, directory, licence["files"])
 
 
+def package_statement(directory: pathlib.Path, manifest: dict) -> dict:
+    """The build statement of the package extracted to `directory` (`STATEMENT`), as every reader
+    of a package's build takes it. The manifest `manifest` does not hold the statement: it names it
+    by its digest (`statement_digest`), so a statement whose digest is not the one the manifest
+    names is of another build and is refused, as are a package with no statement, one that is no
+    JSON document and a manifest that names no digest."""
+    path = directory / STATEMENT
+    if not path.is_file():
+        raise Refusal(f"no {STATEMENT}, its build statement")
+    try:
+        statement = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise Refusal(f"its {STATEMENT} is no JSON document: {err}") from None
+    named = manifest.get("statement_digest")
+    if not isinstance(named, str) or not named:
+        raise Refusal(f"its {MANIFEST} names no statement_digest, by which its {STATEMENT} is its build's")
+    digest = statement.get("digest") if isinstance(statement, dict) else None
+    if digest != named:
+        raise Refusal(f"its {STATEMENT} states the digest {digest}, and its {MANIFEST} names the statement "
+                      f"{named} (statement_digest): the statement is not of the build the manifest states")
+    return statement
+
+
 def package_findings(directory: pathlib.Path) -> list[str]:
     """What keeps a package directory from being the package its manifest says: each file as the
-    manifest lists it (`verify_findings`), then one threading arm in its build statement, its
+    manifest lists it (`verify_findings`), then its build statement the one its manifest names
+    (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, and the core's names in what it ships
     (`package_core_name_findings`)."""
@@ -1376,7 +1428,10 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     if missing:
         return [f"no {rel}, from which its threading arm is read" for rel in missing]
     try:
-        statement = json.loads(statement_path.read_text(encoding="utf-8"))
+        statement = package_statement(directory, manifest)
+    except Refusal as err:
+        return [str(err)]
+    try:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
@@ -1654,6 +1709,82 @@ def pe_imports(image: bytes) -> list[str]:
     return names
 
 
+def pe_import_functions(image: bytes) -> list[tuple[str, str | None, bool]]:
+    """Each function a PE image imports, as (its DLL, its name or None for one imported by ordinal,
+    whether it is imported late), from the names table of each row of its import directory (its
+    address table where a row has none, which holds the same names until the image is loaded) and
+    of its delay-load import directory, in their order (PE32 and PE32+ alike)."""
+    sections, directories = pe_directories(image)
+    opt = int.from_bytes(image[0x3C:0x40], "little") + 24
+    wide = int.from_bytes(image[opt:opt + 2], "little") == 0x20B
+    width = 8 if wide else 4
+    by_ordinal = 1 << (width * 8 - 1)
+    out: list[tuple[str, str | None, bool]] = []
+    # (directory, the size of one of its rows, where in a row the DLL's name is, where its names
+    # tables are in the order they are read, whether its imports are late)
+    for index, row_size, name_at, tables_at, late in ((1, 20, 12, (0, 16), False), (13, 32, 4, (16,), True)):
+        if index >= len(directories) or directories[index][0] == 0:
+            continue
+        at = pe_offset(sections, directories[index][0])
+        while True:
+            row = image[at:at + row_size]
+            if len(row) < row_size:
+                raise Refusal("not a PE image: an import table runs past the file")
+            if not any(row):
+                break
+            dll = pe_name(image, pe_offset(sections, int.from_bytes(row[name_at:name_at + 4], "little")))
+            table = next((address for address in (int.from_bytes(row[t:t + 4], "little") for t in tables_at)
+                          if address), 0)
+            entry = pe_offset(sections, table) if table else None
+            while entry is not None:
+                word = image[entry:entry + width]
+                if len(word) < width:
+                    raise Refusal("not a PE image: an import's names table runs past the file")
+                thunk = int.from_bytes(word, "little")
+                if thunk == 0:
+                    break
+                name = None if thunk & by_ordinal else pe_name(image, pe_offset(sections, (thunk & 0x7FFFFFFF) + 2))
+                out.append((dll, name, late))
+                entry += width
+            at += row_size
+    return out
+
+
+def allocator_import_findings(image: bytes) -> list[str]:
+    """What keeps the no-heap reading of the DLL `image` from counting every allocation it asks of
+    the system (`NO_HEAP_PROGRAM`, which points the slot of each allocator the DLL imports at a
+    counter): a function imported by ordinal, which cannot be named; an allocator imported late,
+    whose slot the loader writes when it is first called; an allocator the program has no counter
+    for; and a way to find a function at run time, which reaches an allocator no slot shows."""
+    findings = []
+    for dll, name, late in pe_import_functions(image):
+        if name is None:
+            findings.append(f"imports a function of {dll} by ordinal, which the no-heap reading cannot name")
+        elif late and (name in COUNTED_ALLOCATORS or name in UNCOUNTED_ALLOCATORS):
+            findings.append(f"imports {name} of {dll} late (delay-load), whose slot the loader writes when "
+                            f"it is first called")
+        elif name in UNCOUNTED_ALLOCATORS:
+            findings.append(f"imports {name} of {dll}, an allocator the no-heap reading has no counter for")
+        elif name in DYNAMIC_RESOLVERS:
+            findings.append(f"imports {name} of {dll}, which finds a function no import slot shows")
+    return findings
+
+
+def program_import_lists(source: str) -> dict[str, tuple[str, ...]]:
+    """The names the no-heap program counts (its `HOOKS`) and refuses (`UNCOUNTED_ALLOCATORS`,
+    `DYNAMIC_RESOLVERS`), read from its source; a list the reader finds no initializer of is
+    empty."""
+    def initializer(declaration: str) -> str:
+        found = re.search(re.escape(declaration) + r"\s*=\s*\{(.*?)\};", source, re.S)
+        return found.group(1) if found else ""
+
+    return {
+        "counted": tuple(re.findall(r"\bHOOK\((\w+)\)", initializer("static const struct hook HOOKS[]"))),
+        "uncounted": tuple(re.findall(r'"(\w+)"', initializer("static const char *const UNCOUNTED_ALLOCATORS[]"))),
+        "resolvers": tuple(re.findall(r'"(\w+)"', initializer("static const char *const DYNAMIC_RESOLVERS[]"))),
+    }
+
+
 def pe_exports(image: bytes) -> list[str]:
     """The names a PE image exports, from its export directory, in its order."""
     sections, directories = pe_directories(image)
@@ -1781,8 +1912,9 @@ def ceiling_case(arch: str, multi: bool) -> str:
     return case
 
 
-def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
-    """What a reading of the package whose manifest is `manifest` measures, as this tree derives it:
+def size_facts(manifest: dict, statement: object, table: dict, decl: dict) -> dict:
+    """What a reading of the package whose manifest is `manifest` and whose build statement is
+    `statement` (the one it carries, `package_statement`) measures, as this tree derives it:
     its ceiling case and width, and zenoh-pico built as the same build, every switch
     `wz_config.pico_reference` derives from the package's features (the size gate's and the host
     performance matrix's derivation) and every value switch its build statement's limits state
@@ -1806,7 +1938,6 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refusal("the package's manifest lists no features of its build")
-    statement = manifest.get("statement")
     limits = statement_limits(statement, "the package's build statement")
     multi = statement_multi_threaded(statement)
     facts = reference_facts(arch, features, table, decl, limits)
@@ -2227,6 +2358,13 @@ def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copyfile(src, dst)
 
 
+def source_text(src: pathlib.Path) -> str:
+    """A source of the tree that the package ships changed, as its bytes are: decoded as UTF-8 with
+    its line ends kept. Python's text mode turns a CRLF into a LF, so a header read that way would
+    ship with line ends other than the checkout's, which on Windows (`core.autocrlf`) are CRLF."""
+    return src.read_bytes().decode("utf-8")
+
+
 def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Licensing | None = None) -> None:
     """Copy a C source of the package, its `#include` of wz's own header written with the name
     `header` the package gives it (`with_ext_header`) and, for one the package ships, its licence
@@ -2237,7 +2375,7 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
         return
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
-    text = with_ext_header(src.read_text(encoding="utf-8"), header)
+    text = with_ext_header(source_text(src), header)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
@@ -2249,7 +2387,7 @@ def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licens
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(licensed_text(named_text(src.read_text(encoding="utf-8"), naming), licensing),
+    dst.write_text(licensed_text(named_text(source_text(src), naming), licensing),
                    encoding="utf-8", newline="")
 
 
@@ -2753,40 +2891,42 @@ def derivation_drift(commit: str) -> list[str]:
     return drift
 
 
-def read_package(package: pathlib.Path) -> tuple[dict, bytes]:
-    """The manifest of a package zip and the bytes of its release DLL, the package held to its
-    manifest first."""
+def read_package(package: pathlib.Path) -> tuple[dict, dict, bytes]:
+    """The manifest of a package zip, the build statement it carries (`package_statement`) and the
+    bytes of its release DLL, the package held to its manifest first."""
     with tempfile.TemporaryDirectory() as scratch:
         top = extract_zip(package, pathlib.Path(scratch))
         findings = package_findings(top)
         if findings:
             raise Refusal(f"{package.name} does not match its manifest: {'; '.join(findings)}")
         manifest = json.loads((top / MANIFEST).read_text(encoding="utf-8"))
+        statement = package_statement(top, manifest)
         library = manifest_libraries(manifest)[0]
         shipped = shipped_dll("release", library, manifest_major(manifest))
         dll = top / shipped
         if not dll.is_file():
             raise Refusal(f"{package.name} carries no {shipped}")
-        return manifest, dll.read_bytes()
+        return manifest, statement, dll.read_bytes()
 
 
-def package_facts(manifest: dict) -> dict:
-    """`size_facts` of a package, derived in this tree, which must not differ from the package's
-    commit in any input of the derivation."""
+def package_facts(manifest: dict, statement: dict) -> dict:
+    """`size_facts` of a package of the manifest `manifest` and the build statement `statement`
+    (`read_package`), derived in this tree, which must not differ from the package's commit in any
+    input of the derivation."""
     commit = (manifest.get("built_from") or {}).get("commit", "")
     drift = derivation_drift(commit)
     if drift:
         raise Refusal(f"the package was built from {commit[:12]}, and this tree differs from it in "
                       f"{', '.join(drift)}, from which the reference is derived: use a checkout of that "
                       f"commit")
-    return size_facts(manifest, wz_config.manifest_features(wz_config.MANIFESTS["pico"]),
+    return size_facts(manifest, statement, wz_config.manifest_features(wz_config.MANIFESTS["pico"]),
                       wz_config.load_decl())
 
 
 def size_plan(package: pathlib.Path) -> dict:
     """The plan of a reading of the reference for the package zip `package` (`--size-plan`)."""
-    manifest, _ = read_package(package)
-    facts = package_facts(manifest)
+    manifest, statement, _ = read_package(package)
+    facts = package_facts(manifest, statement)
     commit = manifest["built_from"]["commit"]
     return {"schema": SIZE_PLAN_SCHEMA, **facts,
             "package": {"name": manifest.get("name"), "zip": package.name,
@@ -2844,8 +2984,8 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     if hashlib.sha256(package.read_bytes()).hexdigest() != (plan.get("package") or {}).get("sha256"):
         raise Refusal(f"{package.name} is not the package the plan was made from")
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
-    manifest, wz_image = read_package(package)
-    facts = package_facts(manifest)
+    manifest, statement, wz_image = read_package(package)
+    facts = package_facts(manifest, statement)
     differ = plan_mismatch(plan, facts)
     if differ:
         raise Refusal(f"the plan's {', '.join(differ)} differ from what this tree derives for the "
@@ -3166,7 +3306,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             if preset is not None:
                 raise Refusal(f"{preset}'s preset is built without wz's own doors, which every program "
                               "of the package calls: none is run under a sanitizer")
-            statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+            statement = package_statement(package, manifest)
             programs = sorted(p for p in (package / "examples").glob("*.c"))
             if not programs:
                 raise Refusal("the package carries no example")
@@ -3200,7 +3340,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             failed += 1
             say(f"pico-package-test on Windows {arch}: the package carries symbols (.pdb), which are kept "
                 "apart: FAIL")
-        statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+        statement = package_statement(package, manifest)
         programs = sorted(p for p in (package / "examples").glob("*.c"))
         if not programs:
             raise Refusal("the package carries no example")
@@ -3233,6 +3373,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             return 1 if failed else 0
         failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
                                statement, programs)
+        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, major)
         return 1 if failed else 0
 
 
@@ -3265,6 +3406,45 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
             failed += not verdict.startswith("PASS")
             say(f"pico-package-test on Windows {arch}: {where} {src.name}{under}: {verdict}")
     return failed
+
+
+def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
+                    libraries: tuple[str, ...], statement: dict, major: int | None) -> int:
+    """1 when the no-heap reading of the package's release build failed, 0 when it held: each
+    library held to the imports its count can stand in front of (`allocator_import_findings`),
+    then `NO_HEAP_PROGRAM` compiled against the package and run in its two roles, each appending
+    its family's line to a reading, and the families of the package's threading arm judged against
+    their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not filled yet failing as
+    NOT-MEASURED fails Layer C1nh."""
+    multi = statement_multi_threaded(statement)
+    said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
+    findings = [f"{dll_file(library, major)} {finding}" for library in libraries
+                for finding in allocator_import_findings(
+                    (package / shipped_dll(NO_HEAP_BUILD, library, major)).read_bytes())]
+    for finding in findings:
+        say(f"{said}: {finding}")
+    if findings:
+        say(f"{said}: the DLL imports what the reading cannot count: FAIL")
+        return 1
+    work = tmp / "work-no-heap"
+    work.mkdir()
+    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
+    if exe is None:
+        say(f"{said}: did not compile or link: FAIL")
+        return 1
+    reading = work / "reading.txt"
+    env = {**os.environ, "PATH": os.pathsep.join([str(package / NO_HEAP_BUILD / "bin"), os.environ.get("PATH", "")]),
+           "WZ_NO_HEAP_READING": str(reading)}
+    verdict = run_pair_verdict(NO_HEAP_PROGRAM, exe, NO_HEAP_ROLES, env)
+    if not verdict.startswith("PASS"):
+        say(f"{said}: {verdict}")
+        return 1
+    text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
+    only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
+    table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
+    status = no_heap_ratchet_gate.check(text, table, None, only)
+    say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
+    return 0 if status == 0 else 1
 
 
 # ---------------------------------------------------------------------------
@@ -3315,7 +3495,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             if verified:
                 continue
             manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
-            statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+            statement = package_statement(package, manifest)
         try:
             arch = arch_of_target(str(manifest.get("target", "")))
             form = form_of(manifest)
@@ -3793,15 +3973,28 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         src = pathlib.Path(tmp) / "src" / "h.h"
         src.parent.mkdir()
-        src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
+        src.write_bytes(b'/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n')
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
         copy_text_named(src, kept, Naming(), licensing)
         copy_text_named(src, named, renamed, licensing)
         expect("wz's headers ship byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
-               and named.read_text(encoding="utf-8")
-               == '/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+               and named.read_bytes() == b'/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        # A Windows checkout's sources end their lines with CRLF (`core.autocrlf`): what the package
+        # ships of them keeps those line ends, renamed or not.
+        crlf = pathlib.Path(tmp) / "src" / "crlf.h"
+        crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
+        crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
+                                               for where in ("kept-crlf", "named-crlf", "example-crlf"))
+        copy_text_named(crlf, crlf_kept, Naming(), licensing)
+        copy_text_named(crlf, crlf_named, renamed, licensing)
+        copy_named(crlf, crlf_example, renamed.ext_header, licensing)
+        expect("a header and an example of CRLF line ends ship with them, under the default names and the "
+               "package's",
+               crlf_kept.read_bytes() == crlf.read_bytes()
+               and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
+               and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()
@@ -4276,6 +4469,80 @@ def selftest() -> int:
     except Refusal:
         pass
 
+    # The no-heap reading's imports: a DLL whose allocators the program counts is no finding; one
+    # that imports an allocator it does not count, a way to find a function at run time, a function
+    # by ordinal or an allocator late is one, each.
+    def pe_with_functions(imports: list[tuple[str, list[str | int]]],
+                          delay: list[tuple[str, list[str | int]]] = (), pe32: bool = False) -> bytes:
+        """A PE image of one section at 0x1000 holding an import directory of `imports` and a
+        delay-load one of `delay`, each (a DLL, its functions: a name, or an ordinal by number),
+        with each row's names table, where its optional header points."""
+        base, stored_at = 0x1000, 0x200
+        width = 4 if pe32 else 8
+        flag = 1 << (width * 8 - 1)
+        body = bytearray()
+
+        def put(data: bytes) -> int:
+            at = base + len(body)
+            body.extend(data)
+            body.extend(b"\0" * (-len(body) % 8))
+            return at
+
+        def names_table(functions: list[str | int]) -> int:
+            entries = [flag | f if isinstance(f, int) else put(b"\0\0" + f.encode() + b"\0") for f in functions]
+            return put(b"".join(e.to_bytes(width, "little") for e in entries) + b"\0" * width)
+
+        rows = [(put(dll.encode() + b"\0"), names_table(functions)) for dll, functions in imports]
+        late = [(put(dll.encode() + b"\0"), names_table(functions)) for dll, functions in delay]
+        import_dir = put(b"".join(t.to_bytes(4, "little") + b"\0" * 8 + n.to_bytes(4, "little") + b"\0" * 4
+                                  for n, t in rows) + b"\0" * 20)
+        delay_dir = put(b"".join(b"\0" * 4 + n.to_bytes(4, "little") + b"\0" * 8 + t.to_bytes(4, "little")
+                                 + b"\0" * 12 for n, t in late) + b"\0" * 32)
+        first = 96 if pe32 else 112
+        optional = bytearray(first + 16 * 8)
+        optional[0:2] = (0x10B if pe32 else 0x20B).to_bytes(2, "little")
+        optional[2:4] = bytes((14, 0))
+        optional[first - 4:first] = (16).to_bytes(4, "little")
+        for index, address in ((1, import_dir), (13, delay_dir if delay else 0)):
+            optional[first + 8 * index:first + 8 * index + 4] = address.to_bytes(4, "little")
+        image = bytearray(b"MZ" + b"\0" * 0x3E)
+        image[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little") + (1).to_bytes(2, "little")
+                  + b"\0" * 12 + len(optional).to_bytes(2, "little") + b"\0" * 2 + bytes(optional))
+        image += (b".rdata\0\0" + len(body).to_bytes(4, "little") + base.to_bytes(4, "little")
+                  + len(body).to_bytes(4, "little") + stored_at.to_bytes(4, "little") + b"\0" * 12
+                  + (0x40000040).to_bytes(4, "little"))
+        return bytes(image.ljust(stored_at, b"\0") + body)
+
+    counted_imports = [("KERNEL32.dll", ["GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "VirtualAlloc"]),
+                       ("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+                       ("WS2_32.dll", ["send", "recv"])]
+    for pe32 in (False, True):
+        counted_image = pe_with_functions(counted_imports, pe32=pe32)
+        expect(f"a DLL's imported functions are read by name from each row's names table (pe32 {pe32})",
+               pe_import_functions(counted_image) == [(dll, name, False) for dll, names in counted_imports
+                                                      for name in names])
+        expect(f"a DLL whose allocators the no-heap reading counts is no finding (pe32 {pe32})",
+               allocator_import_findings(counted_image) == [])
+    for label, extra, delay, word in (
+            ("an allocator the reading has no counter for", [("ntdll.dll", ["RtlAllocateHeap"])], [],
+             "RtlAllocateHeap"),
+            ("a resolver of a function by name", [("KERNEL32.dll", ["GetProcAddress"])], [], "GetProcAddress"),
+            ("the system's own resolver", [("ntdll.dll", ["LdrGetProcedureAddress"])], [], "LdrGetProcedureAddress"),
+            ("a function by ordinal", [("WS2_32.dll", [23])], [], "by ordinal"),
+            ("a counted allocator imported late", [], [("KERNEL32.dll", ["HeapAlloc"])], "late"),
+            ("a resolver imported late", [], [("KERNEL32.dll", ["GetProcAddress"])], "GetProcAddress")):
+        found = allocator_import_findings(pe_with_functions(counted_imports + extra, delay))
+        expect(f"a DLL that imports {label} is one finding that names it ({found})",
+               len(found) == 1 and word in found[0])
+    expect("the late imports are read from the delay-load directory as late",
+           pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
+           == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
+    held_lists = program_import_lists(NO_HEAP_PROGRAM.read_text(encoding="utf-8"))
+    expect(f"the no-heap program counts and refuses the names this script holds a DLL to ({held_lists})",
+           held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
+                          "resolvers": DYNAMIC_RESOLVERS})
+
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
         return pe_exports(pe_with_tables([], list(names)))
@@ -4558,10 +4825,10 @@ def selftest() -> int:
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
     at_defaults = built_statement(["query", "os-host", THREAD_SWITCH])
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
-               "features": ["query", "os-host", THREAD_SWITCH], "statement": at_defaults}
+               "features": ["query", "os-host", THREAD_SWITCH]}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
              THREAD_MACRO: 1, "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
-    facts = size_facts(shipped, feature_table, switch_rows)
+    facts = size_facts(shipped, at_defaults, feature_table, switch_rows)
     expect("the reference of a release package is its width's, its switches derived from its features, "
            "and a switch zenoh-pico's Windows port has not off though the feature it maps is on",
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
@@ -4570,48 +4837,52 @@ def selftest() -> int:
                      "reference_config": "Release"})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
-    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"],
-              "statement": built_statement(["query", "os-host"])}
-    single_facts = size_facts(single, feature_table, switch_rows)
+    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
+    single_statement = built_statement(["query", "os-host"])
+    single_facts = size_facts(single, single_statement, feature_table, switch_rows)
     expect("a package of the single-threaded library is read by its own case, its zenoh-pico built in "
            "that arm and otherwise as the multi-threaded package's",
            single_facts == {**facts, "case": "pico-release-st-windows-x64", "features": ["os-host", "query"],
                             "reference_switches": {**asked, THREAD_MACRO: 0}})
     expect("the single-threaded x86 package is read by the single-threaded x86 case",
-           size_facts({**single, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)["case"]
-           == "pico-release-st-windows-x86")
+           size_facts({**single, "target": "i686-pc-windows-msvc"}, single_statement, feature_table,
+                      switch_rows)["case"] == "pico-release-st-windows-x86")
     expect("a package's case is the arm its statement states, whatever its profile is named",
-           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, feature_table, switch_rows)["case"]
+           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, at_defaults, feature_table, switch_rows)["case"]
            == "pico-release-windows-x64")
     expect("only a reading of the multi-threaded release DLL is graded by the like-for-like rows",
            features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
            and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
            and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
-    raised = {**shipped, "statement": built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})}
+    raised = built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})
     expect("a package whose statement states a value switch's limit otherwise than its default asks "
            "zenoh-pico for that number beside its on/off switches",
-           size_facts(raised, feature_table, switch_rows)["reference_switches"]
+           size_facts(shipped, raised, feature_table, switch_rows)["reference_switches"]
            == {**asked, "BATCH_UNICAST_SIZE": 65535})
     expect("the x86 package's reference is built for Win32 with the x86 compiler",
-           size_facts({**shipped, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)
+           size_facts({**shipped, "target": "i686-pc-windows-msvc"}, at_defaults, feature_table, switch_rows)
            ["cmake_platform"] == "Win32")
     expect("the reference is pico's own Release build, linked as an optimized DLL is",
            "-DCMAKE_BUILD_TYPE=Release" in REFERENCE_CMAKE and REFERENCE_CONFIG == "Release"
            and "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF" in REFERENCE_CMAKE)
-    for manifest, word in (({**shipped, "stdlib": "std"}, "std"),
-                           ({**shipped, "form": "split"}, "split"),
-                           ({**shipped, "preset": "zenoh-pico"}, "preset"),
-                           ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, "single-threaded"),
-                           ({**shipped, "features": ["query", "os-host"]}, "multi-threaded"),
-                           ({**shipped, "statement": {**at_defaults, "capabilities": thread_rows([])["capabilities"]}},
-                            "multi-thread capability 0 times"),
-                           ({**shipped, "features": ["query", "absent"]}, "absent"),
-                           ({**shipped, "features": []}, "features"),
-                           ({**shipped, "statement": {}}, "limits"),
-                           ({key: value for key, value in shipped.items() if key != "statement"}, "limits"),
-                           ({**shipped, "target": "aarch64-pc-windows-msvc"}, "aarch64")):
+    # A manifest does not hold its package's statement (`package_statement` reads it beside it), so
+    # one that held a statement under that key would still be read with none.
+    for manifest, statement, word in (({**shipped, "stdlib": "std"}, at_defaults, "std"),
+                                      ({**shipped, "form": "split"}, at_defaults, "split"),
+                                      ({**shipped, "preset": "zenoh-pico"}, at_defaults, "preset"),
+                                      ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, single_statement,
+                                       "single-threaded"),
+                                      ({**shipped, "features": ["query", "os-host"]}, at_defaults, "multi-threaded"),
+                                      (shipped, {**at_defaults, "capabilities": thread_rows([])["capabilities"]},
+                                       "multi-thread capability 0 times"),
+                                      ({**shipped, "features": ["query", "absent"]}, at_defaults, "absent"),
+                                      ({**shipped, "features": []}, at_defaults, "features"),
+                                      (shipped, {}, "limits"),
+                                      (shipped, None, "limits"),
+                                      ({**shipped, "statement": at_defaults}, None, "limits"),
+                                      ({**shipped, "target": "aarch64-pc-windows-msvc"}, at_defaults, "aarch64")):
         try:
-            size_facts(manifest, feature_table, switch_rows)
+            size_facts(manifest, statement, feature_table, switch_rows)
             expect(f"a package that is not the release's, or names {word}, is refused", False)
         except Refusal as err:
             expect(f"the refusal names {word} ({err})", word in str(err))
@@ -4990,7 +5261,9 @@ def selftest() -> int:
         def release_dir(rows: list[tuple[str, str, dict]]) -> pathlib.Path:
             """A directory of packages as a release job downloads them: (width, form, what differs).
             Each package's build statement, config.h and DLLs state the threading arm of its profile,
-            or the one `arm_multi` names, and its DLLs export `exports_multi`'s arm's door."""
+            or the one `arm_multi` names, and its DLLs export `exports_multi`'s arm's door. Its
+            manifest names its statement by the digest `statement_digest` gives, the statement's own
+            unless given, and none when it is None, as `--build` lays a package out."""
             out = pathlib.Path(tempfile.mkdtemp(dir=tmp))
             for arch, form, differs in rows:
                 built = {"commit": differs.get("commit", commit), "tree_clean": differs.get("clean", True)}
@@ -5007,21 +5280,25 @@ def selftest() -> int:
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
-                (stage / STATEMENT).write_text(render_json(built_statement([THREAD_SWITCH] if multi else [])),
-                                               encoding="utf-8")
+                features = ["query", "os-host", *([THREAD_SWITCH] if multi else [])]
+                statement = built_statement(features)
+                (stage / STATEMENT).write_text(render_json(statement), encoding="utf-8", newline="\n")
                 major = differs.get("major", 1) if form == "single" else None
                 for where, _ in NOSTD_BUILDS:
                     dll = stage / shipped_dll(where, libraries[0], major)
                     dll.parent.mkdir(parents=True)
                     dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
+                named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "profile": profile if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
                             "built_from": built, "files": file_rows(stage),
                             "core": {"abi_revision": 1, "abi_major": major, "commit": built["commit"]},
                             "licence": {"files": [], "notice_name": "n", "spdx_id": "MIT", "copyright": "c"},
+                            "features": features,
+                            **({"statement_digest": named} if named is not None else {}),
                             **({"libraries": libraries} if "libraries" in differs else {})}
-                (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
+                (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
                 (out / f"{name}.zip.sha256").write_text(sha256_line(archive), encoding="ascii", newline="\n")
@@ -5134,6 +5411,30 @@ def selftest() -> int:
                    f"its place in the release is missing ({word}: {findings})",
                    any(word in f for f in findings)
                    and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        # A package as `--build` lays it out: the manifest names its build statement by digest and
+        # does not hold it, and the statement is the package's own file beside it.
+        laid_out = next(release_dir([("x64", "single", {})]).glob("*.zip"))
+        try:
+            read_manifest, read_statement, _ = read_package(laid_out)
+            read_facts = size_facts(read_manifest, read_statement, feature_table, switch_rows)
+        except Refusal as err:
+            read_manifest, read_statement, read_facts = {}, {}, {"refused": str(err)}
+        expect(f"--size-plan reads a package's build statement from its {STATEMENT}, the one its manifest "
+               f"names by digest, and derives the package's reference from it ({read_facts})",
+               "statement" not in read_manifest
+               and read_statement.get("digest") == read_manifest.get("statement_digest")
+               and read_facts == size_facts({"target": ARCHES["x64"][0], "stdlib": "nostd", "form": "single",
+                                             "features": ["query", "os-host", THREAD_SWITCH]},
+                                            at_defaults, feature_table, switch_rows))
+        for differs, word in (({"statement_digest": "sha256:" + "0" * 64}, "not of the build the manifest states"),
+                              ({"statement_digest": None}, "names no statement_digest")):
+            unnamed = next(release_dir([("x64", "single", differs)]).glob("*.zip"))
+            try:
+                read_package(unnamed)
+                expect(f"a package whose statement is not the one its manifest names is refused ({word})", False)
+            except Refusal as err:
+                expect(f"a package whose statement is not the one its manifest names is refused, saying why "
+                       f"({word}: {err})", word in str(err))
         tampered = release_dir(every)
         side = sorted(tampered.glob("*.zip.sha256"))[0]
         side.write_text("0" * 64 + side.read_text(encoding="ascii")[64:], encoding="ascii", newline="\n")

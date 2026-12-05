@@ -50,6 +50,14 @@
 //! every other thread's are the query's delivery, the queryable's reply and the reply's delivery.
 //! Every other family counts every thread.
 //!
+//! A round that waits to see its sample heard publishes it as one the session is bound to deliver
+//! (congestion control BLOCK): every put, delete and publisher such a round goes through. Pico's
+//! default, DROP, promises no delivery: a session drops it when another send holds its transmit
+//! lock (`Z_ERR_TRANSPORT_TX_FAILED`, as zenoh-pico's put answers then) or when its link has no
+//! room within `wait_before_drop` (`Z_OK`), and a loaded host makes either likelier, so a round
+//! that asserted the crossing of a DROP sample would read the host's load as a lost one. A
+//! dropped publication is not a family of this file: which send it meets is the threads' timing.
+//!
 //! A family counted over every thread reads what the operation caused only if the sessions'
 //! own threads allocate nothing while no call is made: a read task that allocated on each of
 //! its turns would add to a round whatever turns the round happened to take, which the host's
@@ -87,8 +95,9 @@ mod pipe_pair;
 #[cfg(feature = "multicast-transport")]
 use pipe_pair::GroupPair;
 use pipe_pair::{
-    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, reply_closure,
-    view, wait_for, Injecting, Pair, Seen, DATA_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
+    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, put_delivered,
+    reply_closure, view, wait_for, Injecting, Pair, Seen, CONGESTION_BLOCK, DATA_KEY,
+    LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };
 
 #[global_allocator]
@@ -345,11 +354,49 @@ enum Round {
     SharedKeyIds,
     LinkUdp,
     TimeBaseAdvanced,
+    ClockSource,
+    EventRing,
+    Supervision,
+    ResourceSnapshot,
+    SessionMemory,
+    Redeclare,
+    LinkFacts,
+    LinkEventCause,
+    LinkPeer,
+    PublisherSettings,
+    EncodingParts,
+    PlacedChannels,
+    ObjectPool,
+    SegmentSender,
+    TransferSender,
+    TransferReceiver,
+    AdminSpace,
+    GetOptions,
+    MatchingLinks,
+    LinkSetReads,
+    TokenState,
+    CapabilityQuery,
+    CallbacksRefused,
+    LocalityCheck,
+    SwitchDoors,
+    PublishRetry,
+    PublicationOptions,
+    GetToPeer,
+    KeyexprOnLinks,
+    EntityLinkTable,
+    KeySetClosed,
+    SessionStep,
+    ConfigDrive,
+    ObjectPoolRegion,
+    LinkSettings,
+    TxExpiryRun,
+    LinkTls,
+    LeaseExpiryClose,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 35] = [
+    const ALL: [Round; 73] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -385,6 +432,44 @@ impl Round {
         Round::SharedKeyIds,
         Round::LinkUdp,
         Round::TimeBaseAdvanced,
+        Round::ClockSource,
+        Round::EventRing,
+        Round::Supervision,
+        Round::ResourceSnapshot,
+        Round::SessionMemory,
+        Round::Redeclare,
+        Round::LinkFacts,
+        Round::LinkEventCause,
+        Round::LinkPeer,
+        Round::PublisherSettings,
+        Round::EncodingParts,
+        Round::PlacedChannels,
+        Round::ObjectPool,
+        Round::SegmentSender,
+        Round::TransferSender,
+        Round::TransferReceiver,
+        Round::AdminSpace,
+        Round::GetOptions,
+        Round::MatchingLinks,
+        Round::LinkSetReads,
+        Round::TokenState,
+        Round::CapabilityQuery,
+        Round::CallbacksRefused,
+        Round::LocalityCheck,
+        Round::SwitchDoors,
+        Round::PublishRetry,
+        Round::PublicationOptions,
+        Round::GetToPeer,
+        Round::KeyexprOnLinks,
+        Round::EntityLinkTable,
+        Round::KeySetClosed,
+        Round::SessionStep,
+        Round::ConfigDrive,
+        Round::ObjectPoolRegion,
+        Round::LinkSettings,
+        Round::TxExpiryRun,
+        Round::LinkTls,
+        Round::LeaseExpiryClose,
     ];
 
     /// The stage whose pair the round calls through.
@@ -394,6 +479,44 @@ impl Round {
             Round::SharedKeyIds => Stage::SharedKeyIds,
             Round::LinkUdp => Stage::Udp,
             Round::TimeBaseAdvanced => Stage::TimeBase,
+            Round::ClockSource
+            | Round::EventRing
+            | Round::Supervision
+            | Round::ResourceSnapshot
+            | Round::SessionMemory
+            | Round::Redeclare
+            | Round::LinkFacts
+            | Round::LinkEventCause
+            | Round::LinkPeer
+            | Round::PublisherSettings
+            | Round::EncodingParts
+            | Round::PlacedChannels
+            | Round::ObjectPool
+            | Round::SegmentSender
+            | Round::TransferSender
+            | Round::TransferReceiver
+            | Round::AdminSpace
+            | Round::GetOptions
+            | Round::MatchingLinks
+            | Round::LinkSetReads
+            | Round::TokenState
+            | Round::CapabilityQuery
+            | Round::CallbacksRefused
+            | Round::LocalityCheck => Stage::Doors,
+            Round::SwitchDoors
+            | Round::PublishRetry
+            | Round::PublicationOptions
+            | Round::GetToPeer
+            | Round::KeyexprOnLinks
+            | Round::EntityLinkTable => Stage::Stated,
+            Round::KeySetClosed => Stage::KeySet,
+            Round::SessionStep => Stage::Stepped,
+            Round::ConfigDrive => Stage::Driven,
+            Round::ObjectPoolRegion => Stage::Region,
+            Round::LinkSettings => Stage::LinkSettings,
+            Round::TxExpiryRun => Stage::TxExpiry,
+            Round::LinkTls => Stage::Tls,
+            Round::LeaseExpiryClose => Stage::LeaseExpiry,
             _ => Stage::Pipe,
         }
     }
@@ -424,6 +547,63 @@ impl Round {
             Round::SharedKeyIds => cfg!(feature = "shared-key-ids"),
             Round::LinkUdp => cfg!(all(feature = "link-udp", feature = "udp-listen")),
             Round::TimeBaseAdvanced => cfg!(feature = "time-base"),
+            Round::ClockSource => cfg!(feature = "clock-source"),
+            Round::EventRing => cfg!(feature = "event-ring"),
+            Round::Supervision => cfg!(feature = "supervision"),
+            Round::ResourceSnapshot => cfg!(feature = "resource-snapshot"),
+            Round::SessionMemory => cfg!(feature = "session-memory"),
+            Round::Redeclare => cfg!(feature = "redeclare"),
+            Round::LinkFacts => cfg!(feature = "link-facts"),
+            Round::LinkEventCause => cfg!(feature = "link-event-cause"),
+            Round::LinkPeer => cfg!(all(feature = "link-peer", feature = "query")),
+            Round::PublisherSettings => cfg!(feature = "publisher-settings"),
+            Round::EncodingParts => cfg!(feature = "encoding-parts"),
+            Round::PlacedChannels => cfg!(all(feature = "placed-channels", feature = "query")),
+            Round::ObjectPool => cfg!(feature = "object-pool"),
+            Round::SegmentSender => cfg!(feature = "segment-sender"),
+            Round::TransferSender => cfg!(feature = "transfer-sender"),
+            Round::TransferReceiver => cfg!(all(
+                feature = "transfer-sender",
+                feature = "transfer-receiver"
+            )),
+            Round::AdminSpace => cfg!(all(feature = "admin-space", feature = "query")),
+            Round::GetOptions => cfg!(feature = "get-options"),
+            Round::MatchingLinks => cfg!(feature = "matching-links"),
+            Round::LinkSetReads => cfg!(feature = "link-set-reads"),
+            Round::TokenState => cfg!(feature = "token-state"),
+            Round::CapabilityQuery => cfg!(feature = "capability-query"),
+            Round::CallbacksRefused => cfg!(feature = "callbacks-refused"),
+            Round::LocalityCheck => cfg!(feature = "locality-check"),
+            Round::SwitchDoors => cfg!(all(feature = "config-policy", feature = "switch-doors")),
+            Round::PublishRetry => cfg!(all(feature = "config-policy", feature = "publish-retry")),
+            Round::PublicationOptions => cfg!(all(
+                feature = "config-policy",
+                feature = "publication-options"
+            )),
+            Round::GetToPeer => cfg!(all(
+                feature = "config-policy",
+                feature = "get-to-peer",
+                feature = "query"
+            )),
+            Round::KeyexprOnLinks => {
+                cfg!(all(feature = "config-policy", feature = "keyexpr-on-links"))
+            }
+            Round::EntityLinkTable => cfg!(all(
+                feature = "config-policy",
+                feature = "entity-link-table"
+            )),
+            Round::KeySetClosed => cfg!(all(feature = "config-policy", feature = "key-set-closed")),
+            Round::SessionStep => cfg!(feature = "session-step"),
+            Round::ConfigDrive => cfg!(all(feature = "config-drive", feature = "session-step")),
+            Round::ObjectPoolRegion => cfg!(feature = "object-pool-region"),
+            Round::LinkSettings => cfg!(feature = "link-settings"),
+            Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
+            Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
+            Round::LeaseExpiryClose => cfg!(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            )),
             Round::InstanceKey => {
                 cfg!(all(
                     feature = "instance-key",
@@ -461,7 +641,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 39] = [
+const FAMILIES: [(&str, Round, Part); 77] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -532,6 +712,45 @@ const FAMILIES: [(&str, Round, Part); 39] = [
     // The program's word that its time moved on, to two sessions on its time base, and what their
     // read tasks do when it wakes them.
     ("time-base-advanced", Round::TimeBaseAdvanced, Part::All),
+    ("clock-source", Round::ClockSource, Part::All),
+    ("event-ring", Round::EventRing, Part::All),
+    ("supervision", Round::Supervision, Part::All),
+    ("resource-snapshot", Round::ResourceSnapshot, Part::All),
+    ("session-memory", Round::SessionMemory, Part::All),
+    ("redeclare", Round::Redeclare, Part::All),
+    ("link-facts", Round::LinkFacts, Part::All),
+    ("link-event-cause", Round::LinkEventCause, Part::All),
+    ("link-peer", Round::LinkPeer, Part::All),
+    ("publisher-settings", Round::PublisherSettings, Part::All),
+    ("encoding-parts", Round::EncodingParts, Part::All),
+    ("placed-channels", Round::PlacedChannels, Part::All),
+    ("object-pool", Round::ObjectPool, Part::All),
+    ("segment-sender", Round::SegmentSender, Part::All),
+    ("transfer-sender", Round::TransferSender, Part::All),
+    ("transfer-receiver", Round::TransferReceiver, Part::All),
+    ("admin-space", Round::AdminSpace, Part::All),
+    ("get-options", Round::GetOptions, Part::All),
+    ("matching-links", Round::MatchingLinks, Part::All),
+    ("link-set-reads", Round::LinkSetReads, Part::All),
+    ("token-state", Round::TokenState, Part::All),
+    ("capability-query", Round::CapabilityQuery, Part::All),
+    ("callbacks-refused", Round::CallbacksRefused, Part::All),
+    ("locality-check", Round::LocalityCheck, Part::All),
+    ("switch-doors", Round::SwitchDoors, Part::All),
+    ("publish-retry", Round::PublishRetry, Part::All),
+    ("publication-options", Round::PublicationOptions, Part::All),
+    ("get-to-peer", Round::GetToPeer, Part::All),
+    ("keyexpr-on-links", Round::KeyexprOnLinks, Part::All),
+    ("entity-link-table", Round::EntityLinkTable, Part::All),
+    ("key-set-closed", Round::KeySetClosed, Part::All),
+    ("session-step", Round::SessionStep, Part::All),
+    ("config-drive", Round::ConfigDrive, Part::All),
+    ("object-pool-region", Round::ObjectPoolRegion, Part::All),
+    ("link-settings", Round::LinkSettings, Part::All),
+    ("tx-expiry-run", Round::TxExpiryRun, Part::All),
+    ("link-tls", Round::LinkTls, Part::All),
+    // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
+    ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -1277,7 +1496,7 @@ impl Replay {
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_publisher_options(),
             ),
             Z_OK,
             "the replay cache's publisher is declared"
@@ -1377,6 +1596,7 @@ impl Advanced {
         let ke = view(ADVANCED_KEY);
         let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
         ze_advanced_publisher_options_default(&mut options);
+        options.publisher_options.congestion_control = CONGESTION_BLOCK;
         options.cache.is_enabled = true;
         options.cache.max_samples = 4;
         let mut publisher = std::mem::zeroed();
@@ -1485,6 +1705,31 @@ impl Advanced {
 
 // ---------------------------------------------------------------------------------------------
 // The rounds.
+
+/// The options of a put a round waits to see heard: `CONGESTION_BLOCK`, a publication the session
+/// is bound to deliver (`pipe_pair::put_delivered`).
+unsafe fn delivered_put_options() -> z_put_options_t {
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
+
+/// The options of a delete a round waits to see heard, as `delivered_put_options`.
+unsafe fn delivered_delete_options() -> wz_capi_pico::z_delete_options_t {
+    let mut options: wz_capi_pico::z_delete_options_t = std::mem::zeroed();
+    wz_capi_pico::z_delete_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
+
+/// The options of a publisher whose puts a round waits to see heard, as `delivered_put_options`.
+unsafe fn delivered_publisher_options() -> wz_capi_pico::z_publisher_options_t {
+    let mut options: wz_capi_pico::z_publisher_options_t = std::mem::zeroed();
+    wz_capi_pico::z_publisher_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
 
 /// The open pair and what the families beyond it hold.
 struct Bench {
@@ -1615,7 +1860,7 @@ impl Bench {
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_publisher_options(),
             ),
             Z_OK,
             "the publisher a publisher's put goes through is declared"
@@ -1685,12 +1930,6 @@ impl Bench {
                 self.put_and_hear(&mut bytes);
             }
             Round::Get => self.get_and_reply(),
-            Round::GroupReceive
-            | Round::SharedKeyIds
-            | Round::LinkUdp
-            | Round::TimeBaseAdvanced => {
-                unreachable!("{round:?} runs on its own stage's pair")
-            }
             Round::KeyexprDeclare => self.keyexpr_declare(),
             Round::LivelinessToken => {
                 #[cfg(feature = "liveliness")]
@@ -1775,6 +2014,7 @@ impl Bench {
                 #[cfg(feature = "message-payload")]
                 self.message_payload.round();
             }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
         }
     }
 
@@ -2067,8 +2307,7 @@ impl Bench {
             Z_OK,
             "an encoding with a schema is made"
         );
-        let mut options: z_put_options_t = std::mem::zeroed();
-        z_put_options_default(&mut options);
+        let mut options = delivered_put_options();
         options.encoding = z_encoding_move(&mut encoding).cast();
         let mut bytes = payload();
         let ke = view(DATA_KEY);
@@ -2100,8 +2339,7 @@ impl Bench {
             Z_OK,
             "a timestamp is minted from the session's clock"
         );
-        let mut options: z_put_options_t = std::mem::zeroed();
-        z_put_options_default(&mut options);
+        let mut options = delivered_put_options();
         options.timestamp = &mut stamp;
         let mut bytes = payload();
         let ke = view(DATA_KEY);
@@ -2132,7 +2370,7 @@ impl Bench {
                 z_session_loan(self.pair.dialler()),
                 wz_capi_pico::z_keyexpr_loan(&self.composed.1),
                 z_bytes_move(&mut bytes),
-                std::ptr::null(),
+                &delivered_put_options(),
             ),
             Z_OK,
             "a put on a key made from a declaration is taken"
@@ -2152,7 +2390,7 @@ impl Bench {
             wz_capi_pico::z_delete(
                 z_session_loan(self.pair.dialler()),
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_delete_options(),
             ),
             Z_OK,
             "a delete is taken"
@@ -2186,7 +2424,11 @@ impl Bench {
     unsafe fn put_and_hear(&self, bytes: &mut z_owned_bytes_t) {
         let counts = &self.pair.counts;
         let heard = counts.heard.load(Ordering::SeqCst);
-        assert_eq!(put(self.pair.dialler(), bytes), Z_OK, "a put is taken");
+        assert_eq!(
+            put_delivered(self.pair.dialler(), bytes),
+            Z_OK,
+            "a put is taken"
+        );
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a put did not cross within {WAIT_BOUND:?}"
@@ -2486,6 +2728,1138 @@ unsafe fn config_document() {
     z_config_drop(z_config_move(&mut config));
 }
 
+// ---------------------------------------------------------------------------------------------
+// The doors of the wz extensions a program calls on open sessions, beside the bench's.
+
+/// The key the dialling session's liveliness token stands on, whose state a round reads.
+/// Synthetic.
+#[cfg(feature = "token-state")]
+const TOKEN_KEY: &CStr = c"noheap/token";
+
+/// A message longer than one segment of the segment and transfer senders. Synthetic.
+#[cfg(any(feature = "segment-sender", feature = "transfer-sender"))]
+const LONG_MESSAGE: [u8; 30] = [0x3C; 30];
+
+/// The bytes of each piece the segment sender cuts but a message's last.
+#[cfg(feature = "segment-sender")]
+const PIECE_BYTES: usize = 8;
+
+/// The values the synthetic segment profile's one free field, `origin`, is given.
+#[cfg(feature = "segment-sender")]
+const SEGMENT_VALUES: &CStr = c"{\"origin\": 258}";
+
+/// A CRC-16 over a one-byte counter, a two-byte length and the payload: the protection each frame
+/// of a transfer carries. Synthetic.
+#[cfg(feature = "transfer-sender")]
+const TRANSFER_PROTECTION: &CStr = c"{\"name\":\"syn-transfer\",\"fields\":[\
+    {\"name\":\"crc\",\"bytes\":2},{\"name\":\"counter\",\"bytes\":1},\
+    {\"name\":\"length\",\"bytes\":2}],\
+    \"crc\":{\"field\":\"crc\",\"width\":16,\"poly\":\"0x8005\",\"init\":\"0x0000\",\
+    \"refin\":true,\"refout\":true,\"xorout\":\"0x0000\",\
+    \"cover\":[\"counter\",\"length\",\"@payload\"]},\
+    \"length\":{\"field\":\"length\",\"counts\":\"frame\"},\
+    \"counter\":{\"field\":\"counter\",\"max_gap\":2,\"timeout_ms\":0}}";
+
+/// A mark, a one-byte number, a two-byte size, an offset in segments of
+/// `TRANSFER_SEGMENT_BYTES` and a last flag: the head of each segment of a transfer. Synthetic.
+#[cfg(feature = "transfer-sender")]
+const TRANSFER_SEGMENTS: &CStr = c"{\"name\":\"t\",\"segments\":{\"fields\":[\
+    {\"name\":\"mark\",\"bytes\":1,\"equals\":\"0x5A\"},{\"name\":\"number\",\"bytes\":1},\
+    {\"name\":\"size\",\"bytes\":2},{\"name\":\"at\",\"bytes\":2},{\"name\":\"end\",\"bytes\":1}],\
+    \"transfer\":\"number\",\"total\":\"size\",\"offset\":\"at\",\"last\":\"end\",\
+    \"offset_unit\":\"segments\",\"segment_bytes\":4,\"total_max\":64}}";
+
+/// The bytes of each segment of a transfer but a message's last.
+#[cfg(feature = "transfer-sender")]
+const TRANSFER_SEGMENT_BYTES: usize = 4;
+
+/// The storage a reply channel is placed in, aligned as the channel doors ask.
+#[cfg(all(feature = "placed-channels", feature = "query"))]
+#[repr(C, align(16))]
+struct ChannelStorage([u8; 16 * 1024]);
+
+/// A transfer sender whose frames are handed straight to a receiver, which joins them back into
+/// the message, and the storage the receiver is placed in.
+#[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+struct Joining {
+    sender: wz_capi_pico::transfer_sender::zext_owned_transfer_sender_t,
+    joined: Joined,
+    /// Held by the receiver until it is dropped.
+    storage: Vec<u8>,
+}
+
+/// The receiver a split's frames are handed to, and the messages it completed.
+#[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+struct Joined {
+    receiver: wz_capi_pico::transfer_receiver::zext_owned_transfer_receiver_t,
+    whole: usize,
+}
+
+/// Two sessions over the program's pipe, opened with the build's own counts, and what the doors of
+/// the wz extensions a program calls on open sessions hold: the dialling session's publisher on the
+/// key the listener hears, which the publisher doors and the senders put through, its token, the
+/// senders and a receiver, and the listener's admin space. A pair of its own, so what these hold
+/// counts against no limit the bench states.
+struct Doors {
+    pair: Pair,
+    publisher: z_owned_publisher_t,
+    #[cfg(feature = "token-state")]
+    token: wz_capi_pico::liveliness::z_owned_liveliness_token_t,
+    /// The number of the event the event log is read from next.
+    #[cfg(feature = "event-ring")]
+    cursor: u64,
+    /// Room for one resource snapshot, made before any round.
+    #[cfg(feature = "resource-snapshot")]
+    snapshot: Vec<u8>,
+    #[cfg(all(feature = "placed-channels", feature = "query"))]
+    channel: Box<ChannelStorage>,
+    #[cfg(feature = "segment-sender")]
+    segments: wz_capi_pico::segment_sender::zext_owned_segment_sender_t,
+    #[cfg(feature = "transfer-sender")]
+    transfers: wz_capi_pico::transfer_sender::zext_owned_transfer_sender_t,
+    #[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+    joining: Joining,
+    /// The key of the listening session's admin space document of its session, which the
+    /// dialling session asks.
+    #[cfg(all(feature = "admin-space", feature = "query"))]
+    admin_key: std::ffi::CString,
+}
+
+impl Doors {
+    unsafe fn open() -> Self {
+        #[cfg_attr(
+            not(all(feature = "admin-space", feature = "query")),
+            allow(unused_mut)
+        )]
+        let mut pair = Pair::open(true);
+        let ke = view(DATA_KEY);
+        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_publisher(
+                z_session_loan(pair.dialler()),
+                &mut publisher,
+                z_view_keyexpr_loan(&ke),
+                &delivered_publisher_options(),
+            ),
+            Z_OK,
+            "the publisher the doors read and put through is declared"
+        );
+        #[cfg(feature = "token-state")]
+        let token = {
+            use wz_capi_pico::liveliness::{
+                z_liveliness_declare_token, z_owned_liveliness_token_t,
+            };
+            let ke = view(TOKEN_KEY);
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(pair.dialler()),
+                    &mut token,
+                    z_view_keyexpr_loan(&ke),
+                    std::ptr::null(),
+                ),
+                Z_OK,
+                "the token whose state is read is declared"
+            );
+            token
+        };
+        #[cfg(feature = "resource-snapshot")]
+        let snapshot = vec![0u8; wz_capi_pico::snapshot::zext_snapshot_get_size()];
+        #[cfg(all(feature = "admin-space", feature = "query"))]
+        let admin_key = {
+            assert_eq!(
+                wz_capi_pico::admin_space::zp_start_admin_space(wz_capi_pico::z_session_loan_mut(
+                    &mut pair.listener
+                )),
+                Z_OK,
+                "the listening session's admin space starts"
+            );
+            std::ffi::CString::new(format!("@/{}/pico/session", zid_text(pair.listener())))
+                .expect("no NUL in a key")
+        };
+        Self {
+            pair,
+            publisher,
+            #[cfg(feature = "token-state")]
+            token,
+            #[cfg(feature = "event-ring")]
+            cursor: 0,
+            #[cfg(feature = "resource-snapshot")]
+            snapshot,
+            #[cfg(all(feature = "placed-channels", feature = "query"))]
+            channel: Box::new(ChannelStorage([0; 16 * 1024])),
+            #[cfg(feature = "segment-sender")]
+            segments: segment_sender(),
+            #[cfg(feature = "transfer-sender")]
+            transfers: transfer_sender(),
+            #[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+            joining: Joining::new(),
+            #[cfg(all(feature = "admin-space", feature = "query"))]
+            admin_key,
+        }
+    }
+
+    /// Run one round of `round`, a round of the doors' stage.
+    unsafe fn run(&mut self, round: Round) {
+        match round {
+            Round::ClockSource => {
+                #[cfg(feature = "clock-source")]
+                self.clock_source();
+            }
+            Round::EventRing => {
+                #[cfg(feature = "event-ring")]
+                self.event_ring();
+            }
+            Round::Supervision => {
+                #[cfg(feature = "supervision")]
+                supervision();
+            }
+            Round::ResourceSnapshot => {
+                #[cfg(feature = "resource-snapshot")]
+                self.resource_snapshot();
+            }
+            Round::SessionMemory => {
+                #[cfg(feature = "session-memory")]
+                self.session_memory();
+            }
+            Round::Redeclare => {
+                #[cfg(feature = "redeclare")]
+                assert!(
+                    wz_capi_pico::redeclare::zext_session_redeclare(z_session_loan(
+                        self.pair.dialler()
+                    )) >= 0,
+                    "the session's declarations are told again"
+                );
+            }
+            Round::LinkFacts => {
+                #[cfg(feature = "link-facts")]
+                self.link_facts();
+            }
+            Round::LinkEventCause => {
+                #[cfg(feature = "link-event-cause")]
+                self.link_event_cause();
+            }
+            Round::LinkPeer => {
+                #[cfg(all(feature = "link-peer", feature = "query"))]
+                self.link_peer();
+            }
+            Round::PublisherSettings => {
+                #[cfg(feature = "publisher-settings")]
+                self.publisher_settings();
+            }
+            Round::EncodingParts => {
+                #[cfg(feature = "encoding-parts")]
+                encoding_parts();
+            }
+            Round::PlacedChannels => {
+                #[cfg(all(feature = "placed-channels", feature = "query"))]
+                self.placed_channel();
+            }
+            Round::ObjectPool => {
+                #[cfg(feature = "object-pool")]
+                object_pool();
+            }
+            Round::SegmentSender => {
+                #[cfg(feature = "segment-sender")]
+                self.segment_put();
+            }
+            Round::TransferSender => {
+                #[cfg(feature = "transfer-sender")]
+                self.transfer_put();
+            }
+            Round::TransferReceiver => {
+                #[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+                self.joining.round();
+            }
+            Round::AdminSpace => {
+                #[cfg(all(feature = "admin-space", feature = "query"))]
+                self.admin_space();
+            }
+            Round::GetOptions => {
+                #[cfg(feature = "get-options")]
+                self.get_told_its_end();
+            }
+            Round::MatchingLinks => {
+                #[cfg(feature = "matching-links")]
+                self.matching_links();
+            }
+            Round::LinkSetReads => {
+                #[cfg(feature = "link-set-reads")]
+                self.link_set_reads();
+            }
+            Round::TokenState => {
+                #[cfg(feature = "token-state")]
+                self.token_state();
+            }
+            Round::CapabilityQuery => {
+                #[cfg(feature = "capability-query")]
+                assert_eq!(
+                    wz_capi_pico::capability::zext_capability_present(27),
+                    cfg!(feature = "connectivity"),
+                    "the build's capability is told as it was built"
+                );
+            }
+            Round::CallbacksRefused => {
+                #[cfg(feature = "callbacks-refused")]
+                assert_eq!(zext_callbacks_get_refused(), 0);
+            }
+            Round::LocalityCheck => {
+                #[cfg(feature = "locality-check")]
+                {
+                    use wz_capi_pico::locality::{
+                        zext_locality_allows_local, zext_locality_allows_remote, Z_LOCALITY_REMOTE,
+                        Z_LOCALITY_SESSION_LOCAL,
+                    };
+                    assert!(zext_locality_allows_local(Z_LOCALITY_SESSION_LOCAL));
+                    assert!(!zext_locality_allows_remote(Z_LOCALITY_SESSION_LOCAL));
+                    assert!(zext_locality_allows_remote(Z_LOCALITY_REMOTE));
+                }
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+    }
+
+    /// Register a clock read from the system's, say it follows its reference, mint a timestamp
+    /// through it and take the clock back.
+    #[cfg(feature = "clock-source")]
+    unsafe fn clock_source(&self) {
+        use wz_capi_pico::clock_source::{
+            zext_clock_report, zext_clock_source_register, zext_clock_source_unregister,
+            ZEXT_CLOCK_SYNC_ACQUIRED,
+        };
+        let mut handle = 0u32;
+        assert_eq!(
+            zext_clock_source_register(&mut handle, Some(system_clock), std::ptr::null_mut()),
+            Z_OK,
+            "a clock is registered"
+        );
+        assert_eq!(zext_clock_report(ZEXT_CLOCK_SYNC_ACQUIRED), Z_OK);
+        let mut stamp: z_timestamp_t = std::mem::zeroed();
+        assert_eq!(
+            z_timestamp_new(&mut stamp, z_session_loan(self.pair.dialler())),
+            Z_OK,
+            "a timestamp is minted through the registered clock"
+        );
+        assert_eq!(zext_clock_source_unregister(handle), Z_OK);
+    }
+
+    /// Write an event and read the log to its end, then say it is read.
+    #[cfg(feature = "event-ring")]
+    unsafe fn event_ring(&mut self) {
+        use wz_capi_pico::event_log::{
+            zext_event_advance, zext_event_emit, zext_event_read, zext_event_t, ZEXT_EVENT_EMPTY,
+        };
+        let args = [1u64, 2];
+        assert_eq!(
+            zext_event_emit(1, 1, args.as_ptr(), args.len()),
+            Z_OK,
+            "an event is written"
+        );
+        let mut read = [0u64; 4];
+        loop {
+            let mut event = zext_event_t::default();
+            assert_eq!(
+                zext_event_read(&mut self.cursor, &mut event, read.as_mut_ptr(), read.len()),
+                Z_OK
+            );
+            if event.kind == ZEXT_EVENT_EMPTY {
+                break;
+            }
+        }
+        assert_eq!(zext_event_advance(self.cursor), Z_OK);
+    }
+
+    /// Take a resource snapshot of the dialling session, when one is due, and read the latest.
+    #[cfg(feature = "resource-snapshot")]
+    unsafe fn resource_snapshot(&mut self) {
+        use wz_capi_pico::snapshot::{zext_snapshot_poll, zext_snapshot_read};
+        assert!(
+            zext_snapshot_poll(z_session_loan(self.pair.dialler())) >= 0,
+            "a snapshot is polled"
+        );
+        let mut length = 0usize;
+        assert_eq!(
+            zext_snapshot_read(self.snapshot.as_mut_ptr(), self.snapshot.len(), &mut length),
+            Z_OK,
+            "the latest snapshot is read"
+        );
+    }
+
+    /// Read what the dialling session's memory holds, and its first row.
+    #[cfg(feature = "session-memory")]
+    unsafe fn session_memory(&self) {
+        use wz_capi_pico::session_memory::{
+            zext_session_get_memory, zext_session_get_memory_row, zext_session_memory_row_t,
+            zext_session_memory_t,
+        };
+        let session = z_session_loan(self.pair.dialler());
+        let mut memory = zext_session_memory_t {
+            struct_size: std::mem::size_of::<zext_session_memory_t>(),
+            ..Default::default()
+        };
+        assert_eq!(zext_session_get_memory(session, &mut memory), Z_OK);
+        assert!(memory.rows > 0, "a session's memory has rows");
+        let mut row: zext_session_memory_row_t = std::mem::zeroed();
+        row.struct_size = std::mem::size_of::<zext_session_memory_row_t>();
+        assert_eq!(zext_session_get_memory_row(session, 0, &mut row), Z_OK);
+    }
+
+    /// Read the counts of the dialling session's links.
+    #[cfg(feature = "link-facts")]
+    unsafe fn link_facts(&self) {
+        use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+        let mut links = zext_session_links_t {
+            struct_size: std::mem::size_of::<zext_session_links_t>(),
+            ..Default::default()
+        };
+        assert_eq!(
+            zext_session_get_links(z_session_loan(self.pair.dialler()), &mut links),
+            Z_OK
+        );
+        assert_eq!(links.dialled, 1, "the dialling session holds its one link");
+    }
+
+    /// Declare a link events listener that is told each event's cause on the dialling session, and
+    /// retract it.
+    #[cfg(feature = "link-event-cause")]
+    unsafe fn link_event_cause(&self) {
+        use wz_capi_pico::closures::{
+            zext_moved_closure_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
+        };
+        use wz_capi_pico::connectivity::{
+            z_link_events_listener_move, z_owned_link_events_listener_t,
+            z_undeclare_link_events_listener, zext_declare_link_events_listener,
+        };
+        let mut closure = zext_moved_closure_link_event_with_cause_t {
+            _this: zext_owned_closure_link_event_with_cause_t {
+                context: pipe_pair::context(&self.pair.counts),
+                call: None,
+                drop: Some(counted_drop),
+            },
+        };
+        let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
+        assert_eq!(
+            zext_declare_link_events_listener(
+                z_session_loan(self.pair.dialler()),
+                &mut listener,
+                &mut closure,
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "a link events listener with causes is declared"
+        );
+        assert_eq!(
+            z_undeclare_link_events_listener(z_link_events_listener_move(&mut listener)),
+            Z_OK,
+            "a link events listener with causes is undeclared"
+        );
+    }
+
+    /// Ask the listener's queryable, each reply asked which node the link it came over reaches,
+    /// and wait for the get's end.
+    #[cfg(all(feature = "link-peer", feature = "query"))]
+    unsafe fn link_peer(&self) {
+        let counts = &self.pair.counts;
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let mut closure: wz_capi_pico::z_owned_closure_reply_t = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_reply(
+                &mut closure,
+                Some(on_reply_peer),
+                Some(reply_over),
+                pipe_pair::context(counts),
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            get(self.pair.dialler(), &mut closure),
+            Z_OK,
+            "a get is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a get did not end within {WAIT_BOUND:?}"
+        );
+        assert!(
+            counts.replies.load(Ordering::SeqCst) > replies,
+            "a reply tells the node of the link it came over"
+        );
+    }
+
+    /// Read the publisher's settings, state them again as read, and ask its encoding, of which it
+    /// was declared with none.
+    #[cfg(feature = "publisher-settings")]
+    unsafe fn publisher_settings(&self) {
+        use wz_capi_pico::encoding_parts::zext_encoding_parts_t;
+        use wz_capi_pico::publisher_settings::{
+            zext_publisher_get_encoding, zext_publisher_get_settings, zext_publisher_set_settings,
+            zext_publisher_settings_t,
+        };
+        let publisher = wz_capi_pico::z_publisher_loan(&self.publisher);
+        let mut settings = zext_publisher_settings_t {
+            struct_size: std::mem::size_of::<zext_publisher_settings_t>(),
+            ..Default::default()
+        };
+        assert_eq!(zext_publisher_get_settings(publisher, &mut settings), Z_OK);
+        assert_eq!(zext_publisher_set_settings(publisher, &settings), Z_OK);
+        let mut parts: zext_encoding_parts_t = std::mem::zeroed();
+        parts.struct_size = std::mem::size_of::<zext_encoding_parts_t>();
+        assert_eq!(
+            zext_publisher_get_encoding(publisher, &mut parts),
+            wz_capi_pico::result::ZEXT_ERR_NOT_FOUND,
+            "a publisher declared with no encoding has none"
+        );
+    }
+
+    /// Ask the listener's queryable with a reply channel placed in the program's storage, wait for
+    /// the get to close it, and take every reply out of it.
+    #[cfg(all(feature = "placed-channels", feature = "query"))]
+    unsafe fn placed_channel(&mut self) {
+        use wz_capi_pico::placed_channel::{
+            zext_channel_counts_t, zext_channel_options_default, zext_channel_options_t,
+            zext_channel_reply_drop, zext_channel_reply_get_counts, zext_channel_reply_loan,
+            zext_channel_reply_move, zext_channel_reply_new_in, zext_channel_reply_try_recv,
+            zext_owned_channel_reply_t, ZEXT_CHANNEL_FULL_REFUSE,
+        };
+        use wz_capi_pico::result::Z_RES_CHANNEL_CLOSED;
+        let mut options: zext_channel_options_t = std::mem::zeroed();
+        options.struct_size = std::mem::size_of::<zext_channel_options_t>();
+        zext_channel_options_default(&mut options);
+        options.capacity = 4;
+        options.full = ZEXT_CHANNEL_FULL_REFUSE;
+        let mut callback: wz_capi_pico::z_owned_closure_reply_t = std::mem::zeroed();
+        let mut handle: zext_owned_channel_reply_t = std::mem::zeroed();
+        assert_eq!(
+            zext_channel_reply_new_in(
+                &mut callback,
+                &mut handle,
+                self.channel.0.as_mut_ptr().cast(),
+                std::mem::size_of::<ChannelStorage>(),
+                &options,
+            ),
+            Z_OK,
+            "a reply channel is placed"
+        );
+        assert_eq!(
+            get(self.pair.dialler(), &mut callback),
+            Z_OK,
+            "a get is taken"
+        );
+        let channel = zext_channel_reply_loan(&handle);
+        let closed = || {
+            let mut counts: zext_channel_counts_t = std::mem::zeroed();
+            counts.struct_size = std::mem::size_of::<zext_channel_counts_t>();
+            zext_channel_reply_get_counts(channel, &mut counts) == Z_OK && counts.closed
+        };
+        assert!(
+            wait_for(WAIT_BOUND, closed),
+            "a get did not close its channel within {WAIT_BOUND:?}"
+        );
+        let mut taken = 0usize;
+        loop {
+            let mut reply: wz_capi_pico::z_owned_reply_t = std::mem::zeroed();
+            match zext_channel_reply_try_recv(channel, &mut reply) {
+                Z_OK => {
+                    taken += 1;
+                    wz_capi_pico::z_reply_drop(wz_capi_pico::z_reply_move(&mut reply));
+                }
+                Z_RES_CHANNEL_CLOSED => break,
+                other => panic!("a reply channel answered {other} before its end"),
+            }
+        }
+        assert!(
+            taken > 0,
+            "the queryable's reply is taken out of the channel"
+        );
+        zext_channel_reply_drop(zext_channel_reply_move(&mut handle));
+    }
+
+    /// Put the long message through the segment sender on the publisher, and wait for the
+    /// listener to hear every piece.
+    #[cfg(feature = "segment-sender")]
+    unsafe fn segment_put(&self) {
+        use wz_capi_pico::segment_sender::{
+            zext_segment_result_t, zext_segment_sender_loan, zext_segment_sender_put,
+        };
+        let counts = &self.pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let mut result = zext_segment_result_t::default();
+        assert_eq!(
+            zext_segment_sender_put(
+                zext_segment_sender_loan(&self.segments),
+                wz_capi_pico::z_publisher_loan(&self.publisher),
+                LONG_MESSAGE.as_ptr(),
+                LONG_MESSAGE.len(),
+                PIECE_BYTES,
+                std::ptr::null(),
+                &mut result,
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "a message is put in pieces"
+        );
+        assert!(result.sent > 1, "the message is cut into pieces");
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
+                >= heard + result.sent),
+            "the pieces did not cross within {WAIT_BOUND:?}"
+        );
+    }
+
+    /// Put the long message through the transfer sender on the publisher, and wait for the
+    /// listener to hear every frame.
+    #[cfg(feature = "transfer-sender")]
+    unsafe fn transfer_put(&self) {
+        use wz_capi_pico::transfer_sender::{
+            zext_transfer_result_t, zext_transfer_sender_loan, zext_transfer_sender_put,
+        };
+        let counts = &self.pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let mut result = zext_transfer_result_t::default();
+        assert_eq!(
+            zext_transfer_sender_put(
+                zext_transfer_sender_loan(&self.transfers),
+                wz_capi_pico::z_publisher_loan(&self.publisher),
+                LONG_MESSAGE.as_ptr(),
+                LONG_MESSAGE.len(),
+                &mut result,
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "a message is put as a transfer"
+        );
+        assert!(result.sent > 1, "the message is cut into segments");
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
+                >= heard + result.sent),
+            "the frames did not cross within {WAIT_BOUND:?}"
+        );
+    }
+
+    /// Ask the listening session's admin space for its document of its session from the dialling
+    /// session, and wait for the answer and the get's end.
+    #[cfg(all(feature = "admin-space", feature = "query"))]
+    unsafe fn admin_space(&self) {
+        let counts = &self.pair.counts;
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let ke = view(&self.admin_key);
+        let mut closure = reply_closure(counts);
+        let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+        wz_capi_pico::z_get_options_default(&mut options);
+        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        assert_eq!(
+            wz_capi_pico::z_get(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure),
+                &mut options,
+            ),
+            Z_OK,
+            "a get of the admin space is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a get of the admin space did not end within {WAIT_BOUND:?}"
+        );
+        assert!(
+            counts.replies.load(Ordering::SeqCst) > replies,
+            "the admin space answers its document of the session"
+        );
+    }
+
+    /// Ask the listener's queryable through the door that tells the get's end, and wait for it.
+    #[cfg(feature = "get-options")]
+    unsafe fn get_told_its_end(&self) {
+        use wz_capi_pico::get_end::{zext_get, zext_get_options_t};
+        let counts = &self.pair.counts;
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let ended = GETS_ENDED.load(Ordering::SeqCst);
+        let ke = view(pipe_pair::ASK_KEY);
+        let mut closure = reply_closure(counts);
+        let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+        wz_capi_pico::z_get_options_default(&mut options);
+        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        let ext = zext_get_options_t {
+            ended: Some(on_get_end),
+            ..Default::default()
+        };
+        assert_eq!(
+            zext_get(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure),
+                &mut options,
+                &ext,
+            ),
+            Z_OK,
+            "a get told its end is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a get told its end did not end within {WAIT_BOUND:?}"
+        );
+        assert!(counts.replies.load(Ordering::SeqCst) > replies);
+        assert_eq!(
+            GETS_ENDED.load(Ordering::SeqCst),
+            ended + 1,
+            "the get's end is told once"
+        );
+    }
+
+    /// Read the links the publisher's matching subscribers are reached over.
+    #[cfg(feature = "matching-links")]
+    unsafe fn matching_links(&self) {
+        use wz_capi_pico::link_reads::{zext_matching_links_t, zext_publisher_get_matching_links};
+        let mut links: zext_matching_links_t = std::mem::zeroed();
+        links.struct_size = std::mem::size_of::<zext_matching_links_t>();
+        assert_eq!(
+            zext_publisher_get_matching_links(
+                wz_capi_pico::z_publisher_loan(&self.publisher),
+                &mut links
+            ),
+            Z_OK
+        );
+    }
+
+    /// Read the set of links the publisher was declared on.
+    #[cfg(feature = "link-set-reads")]
+    unsafe fn link_set_reads(&self) {
+        use wz_capi_pico::link_reads::{zext_entity_links_t, zext_publisher_get_link_set};
+        let mut links: zext_entity_links_t = std::mem::zeroed();
+        links.struct_size = std::mem::size_of::<zext_entity_links_t>();
+        assert_eq!(
+            zext_publisher_get_link_set(
+                wz_capi_pico::z_publisher_loan(&self.publisher),
+                &mut links
+            ),
+            Z_OK
+        );
+        assert!(
+            !links.restricted,
+            "a publisher declared with no set has none"
+        );
+    }
+
+    /// Read the state of the dialling session's token.
+    #[cfg(feature = "token-state")]
+    unsafe fn token_state(&self) {
+        use wz_capi_pico::liveliness::z_liveliness_token_loan;
+        use wz_capi_pico::token_state::{
+            zext_liveliness_token_get_state, zext_liveliness_token_state_t,
+        };
+        let mut state: zext_liveliness_token_state_t = std::mem::zeroed();
+        state.struct_size = std::mem::size_of::<zext_liveliness_token_state_t>();
+        assert_eq!(
+            zext_liveliness_token_get_state(z_liveliness_token_loan(&self.token), &mut state),
+            Z_OK
+        );
+    }
+
+    /// Undo what `open` set up, then close the pair.
+    unsafe fn close(self) -> (bool, bool) {
+        #[cfg_attr(
+            not(all(feature = "admin-space", feature = "query")),
+            allow(unused_mut)
+        )]
+        let Self {
+            mut pair,
+            mut publisher,
+            #[cfg(feature = "token-state")]
+            mut token,
+            #[cfg(feature = "segment-sender")]
+            mut segments,
+            #[cfg(feature = "transfer-sender")]
+            mut transfers,
+            #[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+            joining,
+            ..
+        } = self;
+        #[cfg(all(feature = "admin-space", feature = "query"))]
+        assert_eq!(
+            wz_capi_pico::admin_space::zp_stop_admin_space(wz_capi_pico::z_session_loan_mut(
+                &mut pair.listener
+            )),
+            Z_OK
+        );
+        #[cfg(feature = "segment-sender")]
+        {
+            use wz_capi_pico::segment_sender::{
+                zext_segment_sender_drop, zext_segment_sender_move,
+            };
+            zext_segment_sender_drop(zext_segment_sender_move(&mut segments));
+        }
+        #[cfg(feature = "transfer-sender")]
+        {
+            use wz_capi_pico::transfer_sender::{
+                zext_transfer_sender_drop, zext_transfer_sender_move,
+            };
+            zext_transfer_sender_drop(zext_transfer_sender_move(&mut transfers));
+        }
+        #[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+        joining.drop_all();
+        #[cfg(feature = "token-state")]
+        {
+            use wz_capi_pico::liveliness::{z_liveliness_token_move, z_liveliness_undeclare_token};
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_OK
+            );
+        }
+        assert_eq!(
+            z_undeclare_publisher(z_publisher_move(&mut publisher)),
+            Z_OK
+        );
+        pair.close()
+    }
+}
+
+/// The system's time, read as a registered clock reads it: no allocation, so a clock the library
+/// reads adds none to what it counts.
+#[cfg(feature = "clock-source")]
+unsafe extern "C" fn system_clock(
+    secs: *mut u64,
+    nanos: *mut u32,
+    _context: *mut std::ffi::c_void,
+) -> i8 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    *secs = now.as_secs();
+    *nanos = now.subsec_nanos();
+    0
+}
+
+/// Arm a supervised checkpoint far from its deadline, feed it, have the deadlines checked, read
+/// its state and disarm it.
+#[cfg(feature = "supervision")]
+unsafe fn supervision() {
+    use wz_capi_pico::supervision::{
+        zext_supervision_check, zext_supervision_feed, zext_supervision_get_state,
+        zext_supervision_start, zext_supervision_stop, ZEXT_SUPERVISION_ARMED,
+    };
+    assert_eq!(
+        zext_supervision_start(0, 60_000),
+        Z_OK,
+        "a checkpoint is armed"
+    );
+    assert_eq!(zext_supervision_feed(0), Z_OK);
+    assert_eq!(zext_supervision_check(), Z_OK);
+    assert_eq!(zext_supervision_get_state(0), ZEXT_SUPERVISION_ARMED);
+    assert_eq!(zext_supervision_stop(0), Z_OK, "a checkpoint is disarmed");
+}
+
+/// Make an encoding with a schema, read its parts and let it go.
+#[cfg(feature = "encoding-parts")]
+unsafe fn encoding_parts() {
+    use wz_capi_pico::encoding_parts::{zext_encoding_get_parts, zext_encoding_parts_t};
+    let mut encoding: z_owned_encoding_t = std::mem::zeroed();
+    assert_eq!(z_encoding_from_str(&mut encoding, ENCODED.as_ptr()), Z_OK);
+    let mut parts: zext_encoding_parts_t = std::mem::zeroed();
+    parts.struct_size = std::mem::size_of::<zext_encoding_parts_t>();
+    assert_eq!(
+        zext_encoding_get_parts(wz_capi_pico::z_encoding_loan(&encoding), &mut parts),
+        Z_OK
+    );
+    assert!(parts.schema_len > 0, "the encoding's schema is read");
+    wz_capi_pico::z_encoding_drop(z_encoding_move(&mut encoding));
+}
+
+/// Read the first size class of the object pools and the pool of sessions.
+#[cfg(feature = "object-pool")]
+unsafe fn object_pool() {
+    use wz_capi_pico::object_pool::{
+        zext_object_pool_class_t, zext_object_pool_get_class, zext_object_pool_get_kind,
+        zext_object_pool_kind_t, ZEXT_OBJECT_POOL_KIND_SESSION,
+    };
+    let mut class = zext_object_pool_class_t {
+        struct_size: std::mem::size_of::<zext_object_pool_class_t>(),
+        ..Default::default()
+    };
+    assert_eq!(zext_object_pool_get_class(0, &mut class), Z_OK);
+    let mut kind = zext_object_pool_kind_t {
+        struct_size: std::mem::size_of::<zext_object_pool_kind_t>(),
+        ..Default::default()
+    };
+    let code = zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut kind);
+    assert!(
+        code == Z_OK || code == wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED,
+        "the pool of sessions is read, or the build keeps none: {code}"
+    );
+}
+
+/// The zid of `session` as `z_id_to_string` spells it.
+#[cfg(all(feature = "admin-space", feature = "query"))]
+unsafe fn zid_text(session: &wz_capi_pico::z_owned_session_t) -> String {
+    use wz_capi_pico::zid::{z_id_to_string, z_info_zid};
+    let id = z_info_zid(z_session_loan(session));
+    let mut owned: wz_capi_pico::abi::z_owned_string_t = std::mem::zeroed();
+    assert_eq!(z_id_to_string(&id, &mut owned), Z_OK);
+    let loaned = wz_capi_pico::z_string_loan(&owned);
+    let text = std::slice::from_raw_parts(
+        wz_capi_pico::z_string_data(loaned).cast::<u8>(),
+        wz_capi_pico::z_string_len(loaned),
+    );
+    let text = String::from_utf8_lossy(text).into_owned();
+    wz_capi_pico::z_string_drop(wz_capi_pico::z_string_move(&mut owned));
+    text
+}
+
+/// A segment sender of the synthetic profile, numbering from 1 and again from 1 past its last.
+#[cfg(feature = "segment-sender")]
+unsafe fn segment_sender() -> wz_capi_pico::segment_sender::zext_owned_segment_sender_t {
+    use wz_capi_pico::segment_sender::{
+        zext_owned_segment_sender_t, zext_segment_sender_new, ZEXT_SEGMENT_ROLLOVER_RESTART,
+    };
+    let profile = std::ffi::CString::new(wz_app_frame::segment_profile::synthetic::PROFILE)
+        .expect("no NUL in the profile");
+    let mut sender: zext_owned_segment_sender_t = std::mem::zeroed();
+    assert_eq!(
+        zext_segment_sender_new(
+            &mut sender,
+            profile.as_ptr(),
+            SEGMENT_VALUES.as_ptr(),
+            1,
+            ZEXT_SEGMENT_ROLLOVER_RESTART,
+            std::ptr::null_mut(),
+        ),
+        Z_OK,
+        "the segment sender is made"
+    );
+    sender
+}
+
+/// A transfer sender over a protection of its own, numbering from 1 and again from 1 past its
+/// last.
+#[cfg(feature = "transfer-sender")]
+unsafe fn transfer_sender() -> wz_capi_pico::transfer_sender::zext_owned_transfer_sender_t {
+    use wz_capi_pico::e2e_sender::{
+        zext_e2e_sender_move, zext_e2e_sender_new, zext_e2e_sender_options_t,
+        zext_owned_e2e_sender_t, ZEXT_E2E_ROLLOVER_WRAP,
+    };
+    use wz_capi_pico::transfer_sender::{
+        zext_owned_transfer_sender_t, zext_transfer_sender_new, zext_transfer_sender_options_t,
+        ZEXT_TRANSFER_ROLLOVER_RESTART,
+    };
+    // The one-byte counter is spent after 256 frames, and the bench puts many times that.
+    let counting = zext_e2e_sender_options_t {
+        rollover: ZEXT_E2E_ROLLOVER_WRAP,
+        ..Default::default()
+    };
+    let mut protection: zext_owned_e2e_sender_t = std::mem::zeroed();
+    assert_eq!(
+        zext_e2e_sender_new(
+            &mut protection,
+            TRANSFER_PROTECTION.as_ptr(),
+            c"{}".as_ptr(),
+            &counting,
+            std::ptr::null_mut(),
+        ),
+        Z_OK,
+        "the protection of a transfer is made"
+    );
+    let options = zext_transfer_sender_options_t {
+        first_transfer: 1,
+        rollover: ZEXT_TRANSFER_ROLLOVER_RESTART,
+        ..Default::default()
+    };
+    let mut sender: zext_owned_transfer_sender_t = std::mem::zeroed();
+    assert_eq!(
+        zext_transfer_sender_new(
+            &mut sender,
+            zext_e2e_sender_move(&mut protection),
+            TRANSFER_SEGMENTS.as_ptr(),
+            c"{}".as_ptr(),
+            TRANSFER_SEGMENT_BYTES,
+            &options,
+            std::ptr::null_mut(),
+        ),
+        Z_OK,
+        "the transfer sender is made"
+    );
+    sender
+}
+
+#[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+impl Joining {
+    /// A sender, and a receiver of one stream placed in storage it sizes.
+    unsafe fn new() -> Self {
+        use wz_capi_pico::e2e_receiver::{
+            zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
+        };
+        use wz_capi_pico::transfer_receiver::{
+            zext_owned_transfer_receiver_t, zext_transfer_receiver_new_in,
+            zext_transfer_receiver_storage_size, zext_transfer_shape_t,
+        };
+        let shape = zext_transfer_shape_t {
+            total_max: 64,
+            segment_bytes: TRANSFER_SEGMENT_BYTES,
+            streams: 1,
+            ..Default::default()
+        };
+        let mut bytes = 0usize;
+        assert_eq!(
+            zext_transfer_receiver_storage_size(&shape, &mut bytes),
+            Z_OK
+        );
+        let mut storage = vec![0u8; bytes];
+        let mut judge: zext_owned_e2e_receiver_t = std::mem::zeroed();
+        assert_eq!(
+            zext_e2e_receiver_new(
+                &mut judge,
+                TRANSFER_PROTECTION.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "the judge of a transfer's frames is made"
+        );
+        let mut receiver: zext_owned_transfer_receiver_t = std::mem::zeroed();
+        assert_eq!(
+            zext_transfer_receiver_new_in(
+                &mut receiver,
+                storage.as_mut_ptr(),
+                storage.len(),
+                &shape,
+                zext_e2e_receiver_move(&mut judge),
+                TRANSFER_SEGMENTS.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "the transfer receiver is made"
+        );
+        Self {
+            sender: transfer_sender(),
+            joined: Joined { receiver, whole: 0 },
+            storage,
+        }
+    }
+
+    /// Split the long message, each frame handed to the receiver as it is made, which joins the
+    /// message whole at its last.
+    unsafe fn round(&mut self) {
+        use wz_capi_pico::transfer_sender::{
+            zext_transfer_result_t, zext_transfer_sender_loan, zext_transfer_sender_split,
+        };
+        let whole = self.joined.whole;
+        let mut result = zext_transfer_result_t::default();
+        assert_eq!(
+            zext_transfer_sender_split(
+                zext_transfer_sender_loan(&self.sender),
+                LONG_MESSAGE.as_ptr(),
+                LONG_MESSAGE.len(),
+                Some(join_frame),
+                std::ptr::from_mut(&mut self.joined).cast(),
+                &mut result,
+                std::ptr::null_mut(),
+            ),
+            Z_OK,
+            "a message is split and its frames received"
+        );
+        assert_eq!(
+            self.joined.whole,
+            whole + 1,
+            "the receiver joins the message"
+        );
+    }
+
+    unsafe fn drop_all(self) {
+        use wz_capi_pico::transfer_receiver::{
+            zext_transfer_receiver_drop, zext_transfer_receiver_move,
+        };
+        use wz_capi_pico::transfer_sender::{zext_transfer_sender_drop, zext_transfer_sender_move};
+        let Self {
+            mut sender,
+            mut joined,
+            storage,
+        } = self;
+        zext_transfer_sender_drop(zext_transfer_sender_move(&mut sender));
+        zext_transfer_receiver_drop(zext_transfer_receiver_move(&mut joined.receiver));
+        drop(storage);
+    }
+}
+
+/// Hand a frame of a split to the receiver of the `Joined` its context is, counting the
+/// message it completes.
+#[cfg(all(feature = "transfer-sender", feature = "transfer-receiver"))]
+unsafe extern "C" fn join_frame(
+    frame: *const u8,
+    len: usize,
+    context: *mut std::ffi::c_void,
+) -> wz_capi_pico::ZResult {
+    use wz_capi_pico::transfer_receiver::{
+        zext_transfer_receipt_t, zext_transfer_receiver_loan, zext_transfer_receiver_receive,
+        ZEXT_TRANSFER_CLOSING, ZEXT_TRANSFER_WHOLE,
+    };
+    let joined = &mut *context.cast::<Joined>();
+    let mut receipt = zext_transfer_receipt_t::default();
+    let code = zext_transfer_receiver_receive(
+        zext_transfer_receiver_loan(&joined.receiver),
+        0,
+        frame,
+        len,
+        &mut receipt,
+        std::ptr::null_mut(),
+    );
+    if matches!(receipt.outcome, ZEXT_TRANSFER_CLOSING | ZEXT_TRANSFER_WHOLE) {
+        joined.whole += 1;
+    }
+    code
+}
+
+/// A reply of the `link-peer` family's get, counted when it tells the node of the link it
+/// came over.
+#[cfg(all(feature = "link-peer", feature = "query"))]
+unsafe extern "C" fn on_reply_peer(
+    reply: *mut wz_capi_pico::z_loaned_reply_t,
+    context: *mut std::ffi::c_void,
+) {
+    let mut peer: wz_capi_pico::zid::z_id_t = std::mem::zeroed();
+    if wz_capi_pico::link_peer::zext_reply_get_link_peer(reply, &mut peer) == Z_OK {
+        (*(context as *const pipe_pair::Counts))
+            .replies
+            .fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The drop of a get's closure whose context is a [`pipe_pair::context`]: the get is over.
+#[cfg(all(feature = "link-peer", feature = "query"))]
+unsafe extern "C" fn reply_over(context: *mut std::ffi::c_void) {
+    let counts = std::sync::Arc::from_raw(context as *const pipe_pair::Counts);
+    counts.gets_over.fetch_add(1, Ordering::SeqCst);
+    counts.dropped.fetch_add(1, Ordering::SeqCst);
+}
+
+// The door is exported by the library and reached by no Rust path, as a C program reaches it.
+extern "C" {
+    #[cfg(feature = "callbacks-refused")]
+    fn zext_callbacks_get_refused() -> usize;
+}
+
+/// The ends of gets the door told, over the run.
+#[cfg(feature = "get-options")]
+static GETS_ENDED: AtomicUsize = AtomicUsize::new(0);
+
+/// A get's end, told before its closure's drop.
+#[cfg(feature = "get-options")]
+unsafe extern "C" fn on_get_end(
+    _end: wz_capi_pico::get_end::zext_get_end_t,
+    _context: *mut std::ffi::c_void,
+) {
+    GETS_ENDED.fetch_add(1, Ordering::SeqCst);
+}
+
 /// The open session pair a stage's rounds call through.
 ///
 /// The measured build is the release profile merged onto zenoh-pico's defconfig, which turns on
@@ -2508,16 +3882,48 @@ enum Stage {
     Udp,
     /// Two sessions over the program's pipe whose timers run on a time base the program supplies.
     TimeBase,
+    /// Two sessions over the program's pipe, and what the doors of the wz extensions a program
+    /// calls on open sessions hold.
+    Doors,
+    /// Two sessions over the program's pipe whose policies take what the wz doors state.
+    Stated,
+    /// Two sessions over the program's pipe that handle a closed set of keys.
+    KeySet,
+    /// Two sessions over the program's pipe, the listening one stepped by the program.
+    Stepped,
+    /// Two sessions over the host's sockets, the dialling one driven by the program.
+    Driven,
+    /// Two sessions over the program's pipe, each with its arena in a region of the program's.
+    Region,
+    /// Two sessions over the program's pipe whose link states its own sequence numbers.
+    LinkSettings,
+    /// Two sessions over the program's pipe that bound the run of expiries they hold through.
+    TxExpiry,
+    /// Two sessions over TLS on the loopback.
+    Tls,
+    /// Two sessions over the program's pipe on a time base the program supplies, whose link each
+    /// round lets expire and the dialler dials again.
+    LeaseExpiry,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 5] = [
+    const ALL: [Stage; 15] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
         Stage::Udp,
         Stage::TimeBase,
+        Stage::Doors,
+        Stage::Stated,
+        Stage::KeySet,
+        Stage::Stepped,
+        Stage::Driven,
+        Stage::Region,
+        Stage::LinkSettings,
+        Stage::TxExpiry,
+        Stage::Tls,
+        Stage::LeaseExpiry,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -2548,7 +3954,7 @@ impl Stage {
             Stage::Udp => {
                 #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
                 {
-                    Some(Open::Udp(UdpPair::open()))
+                    Some(Open::Udp(open_udp()))
                 }
                 #[cfg(not(all(feature = "link-udp", feature = "udp-listen")))]
                 {
@@ -2561,6 +3967,128 @@ impl Stage {
                     Some(Open::TimeBase(TimeBasePair::open()))
                 }
                 #[cfg(not(feature = "time-base"))]
+                {
+                    None
+                }
+            }
+            Stage::Doors => Some(Open::Doors(Box::new(Doors::open()))),
+            Stage::Stated => {
+                #[cfg(all(
+                    feature = "config-policy",
+                    any(
+                        feature = "switch-doors",
+                        feature = "publish-retry",
+                        feature = "publication-options",
+                        feature = "get-to-peer",
+                        feature = "keyexpr-on-links",
+                        feature = "entity-link-table"
+                    )
+                ))]
+                {
+                    Some(Open::Stated(Box::new(Stated::open())))
+                }
+                #[cfg(not(all(
+                    feature = "config-policy",
+                    any(
+                        feature = "switch-doors",
+                        feature = "publish-retry",
+                        feature = "publication-options",
+                        feature = "get-to-peer",
+                        feature = "keyexpr-on-links",
+                        feature = "entity-link-table"
+                    )
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::KeySet => {
+                #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+                {
+                    Some(Open::KeySet(Pair::open_shaped(true, state_key_set)))
+                }
+                #[cfg(not(all(feature = "config-policy", feature = "key-set-closed")))]
+                {
+                    None
+                }
+            }
+            Stage::Stepped => {
+                #[cfg(feature = "session-step")]
+                {
+                    Some(Open::Stepped(open_stepped()))
+                }
+                #[cfg(not(feature = "session-step"))]
+                {
+                    None
+                }
+            }
+            Stage::Driven => {
+                #[cfg(all(feature = "config-drive", feature = "session-step"))]
+                {
+                    Some(Open::Driven(open_driven()))
+                }
+                #[cfg(not(all(feature = "config-drive", feature = "session-step")))]
+                {
+                    None
+                }
+            }
+            Stage::Region => {
+                #[cfg(feature = "object-pool-region")]
+                {
+                    Some(Open::Region(open_in_regions()))
+                }
+                #[cfg(not(feature = "object-pool-region"))]
+                {
+                    None
+                }
+            }
+            Stage::LinkSettings => {
+                #[cfg(feature = "link-settings")]
+                {
+                    Some(Open::LinkSettings(Pair::open_shaped(
+                        true,
+                        state_link_settings,
+                    )))
+                }
+                #[cfg(not(feature = "link-settings"))]
+                {
+                    None
+                }
+            }
+            Stage::TxExpiry => {
+                #[cfg(feature = "tx-expiry-run")]
+                {
+                    Some(Open::TxExpiry(Pair::open_shaped(true, state_expiry_run)))
+                }
+                #[cfg(not(feature = "tx-expiry-run"))]
+                {
+                    None
+                }
+            }
+            Stage::Tls => {
+                #[cfg(feature = "tls-mbedtls")]
+                {
+                    Some(Open::Tls(open_tls()))
+                }
+                #[cfg(not(feature = "tls-mbedtls"))]
+                {
+                    None
+                }
+            }
+            Stage::LeaseExpiry => {
+                #[cfg(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open()))
+                }
+                #[cfg(not(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                )))]
                 {
                     None
                 }
@@ -2579,9 +4107,43 @@ enum Open {
     #[cfg(feature = "shared-key-ids")]
     SharedKeyIds(Pair),
     #[cfg(all(feature = "link-udp", feature = "udp-listen"))]
-    Udp(UdpPair),
+    Udp(SocketPair),
     #[cfg(feature = "time-base")]
     TimeBase(TimeBasePair),
+    /// Boxed, as the bench is.
+    Doors(Box<Doors>),
+    #[cfg(all(
+        feature = "config-policy",
+        any(
+            feature = "switch-doors",
+            feature = "publish-retry",
+            feature = "publication-options",
+            feature = "get-to-peer",
+            feature = "keyexpr-on-links",
+            feature = "entity-link-table"
+        )
+    ))]
+    Stated(Box<Stated>),
+    #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+    KeySet(Pair),
+    #[cfg(feature = "session-step")]
+    Stepped(Pair),
+    #[cfg(all(feature = "config-drive", feature = "session-step"))]
+    Driven(SocketPair),
+    #[cfg(feature = "object-pool-region")]
+    Region(Pair),
+    #[cfg(feature = "link-settings")]
+    LinkSettings(Pair),
+    #[cfg(feature = "tx-expiry-run")]
+    TxExpiry(Pair),
+    #[cfg(feature = "tls-mbedtls")]
+    Tls(SocketPair),
+    #[cfg(all(
+        feature = "lease-expiry-close",
+        feature = "time-base",
+        feature = "link-facts"
+    ))]
+    LeaseExpiry(TimeBasePair),
 }
 
 impl Open {
@@ -2597,6 +4159,39 @@ impl Open {
             Open::Udp(pair) => pair.put_and_hear(),
             #[cfg(feature = "time-base")]
             Open::TimeBase(pair) => pair.advance(),
+            Open::Doors(doors) => doors.run(round),
+            #[cfg(all(
+                feature = "config-policy",
+                any(
+                    feature = "switch-doors",
+                    feature = "publish-retry",
+                    feature = "publication-options",
+                    feature = "get-to-peer",
+                    feature = "keyexpr-on-links",
+                    feature = "entity-link-table"
+                )
+            ))]
+            Open::Stated(stated) => stated.run(round),
+            #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+            Open::KeySet(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "session-step")]
+            Open::Stepped(pair) => put_and_step(pair),
+            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            Open::Driven(pair) => pair.put_and_hear(),
+            #[cfg(feature = "object-pool-region")]
+            Open::Region(pair) => region_round(pair),
+            #[cfg(feature = "link-settings")]
+            Open::LinkSettings(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "tx-expiry-run")]
+            Open::TxExpiry(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "tls-mbedtls")]
+            Open::Tls(pair) => pair.put_and_hear(),
+            #[cfg(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LeaseExpiry(pair) => pair.expire_and_redial(),
         }
     }
 
@@ -2618,6 +4213,49 @@ impl Open {
             Open::Udp(pair) => pair.close(),
             #[cfg(feature = "time-base")]
             Open::TimeBase(pair) => pair.close(),
+            Open::Doors(doors) => doors.close(),
+            #[cfg(all(
+                feature = "config-policy",
+                any(
+                    feature = "switch-doors",
+                    feature = "publish-retry",
+                    feature = "publication-options",
+                    feature = "get-to-peer",
+                    feature = "keyexpr-on-links",
+                    feature = "entity-link-table"
+                )
+            ))]
+            Open::Stated(stated) => stated.pair.close(),
+            #[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+            Open::KeySet(pair) => pair.close(),
+            #[cfg(feature = "session-step")]
+            Open::Stepped(mut pair) => {
+                assert_eq!(
+                    wz_capi_pico::zp_start_read_task(
+                        wz_capi_pico::z_session_loan_mut(&mut pair.listener),
+                        std::ptr::null()
+                    ),
+                    Z_OK,
+                    "the listening session's read task starts again"
+                );
+                pair.close()
+            }
+            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            Open::Driven(pair) => pair.close(),
+            #[cfg(feature = "object-pool-region")]
+            Open::Region(pair) => pair.close(),
+            #[cfg(feature = "link-settings")]
+            Open::LinkSettings(pair) => pair.close(),
+            #[cfg(feature = "tx-expiry-run")]
+            Open::TxExpiry(pair) => pair.close(),
+            #[cfg(feature = "tls-mbedtls")]
+            Open::Tls(pair) => pair.close(),
+            #[cfg(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LeaseExpiry(pair) => pair.close(),
         }
     }
 }
@@ -2625,7 +4263,9 @@ impl Open {
 /// Whether every closure made with a context of `counts` was dropped within the bound.
 #[cfg(any(
     feature = "multicast-transport",
-    all(feature = "link-udp", feature = "udp-listen")
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
 ))]
 fn closures_dropped(counts: &pipe_pair::Counts) -> bool {
     wait_for(WAIT_BOUND, || {
@@ -2641,7 +4281,7 @@ unsafe fn group_put_and_hear(group: &GroupPair) {
     let heard = counts.heard.load(Ordering::SeqCst);
     let mut bytes = payload();
     assert_eq!(
-        put(group.sender(), &mut bytes),
+        put_delivered(group.sender(), &mut bytes),
         Z_OK,
         "a put on the group is taken"
     );
@@ -2684,71 +4324,120 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
 }
 
 /// Put from `pair`'s dialler on the key its listener hears and wait for the listener to hear it.
-#[cfg(feature = "shared-key-ids")]
+#[cfg(any(
+    feature = "shared-key-ids",
+    all(feature = "config-policy", feature = "key-set-closed"),
+    feature = "object-pool-region",
+    feature = "link-settings",
+    feature = "tx-expiry-run"
+))]
 unsafe fn pair_put_and_hear(pair: &Pair) {
     let counts = &pair.counts;
     let heard = counts.heard.load(Ordering::SeqCst);
     let mut bytes = payload();
-    assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a put is taken");
+    assert_eq!(
+        put_delivered(pair.dialler(), &mut bytes),
+        Z_OK,
+        "a put is taken"
+    );
     assert!(
         wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
         "a put did not cross within {WAIT_BOUND:?}"
     );
 }
 
-/// Two sessions over the host's UDP sockets on the loopback, the listening one's subscriber counting
-/// what it hears: a unicast UDP link carried by the system's sockets, where the pipe pair's links
-/// are the program's transport.
-#[cfg(all(feature = "link-udp", feature = "udp-listen"))]
-struct UdpPair {
+/// Two sessions over the host's sockets on the loopback, the listening one's subscriber counting
+/// what it hears: a link carried by the system's sockets, where the pipe pair's links are the
+/// program's transport. The UDP pair's, the TLS pair's and that of a dialler the program drives.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+struct SocketPair {
     counts: std::sync::Arc<pipe_pair::Counts>,
     listener: wz_capi_pico::z_owned_session_t,
     subscriber: wz_capi_pico::z_owned_subscriber_t,
     dialler: wz_capi_pico::z_owned_session_t,
+    /// Whether the program drives the dialler, which then moves only when the program steps it.
+    #[cfg(all(feature = "config-drive", feature = "session-step"))]
+    driven: bool,
 }
 
-#[cfg(all(feature = "link-udp", feature = "udp-listen"))]
-impl UdpPair {
-    /// The listener on a free loopback port, its subscriber declared, and the dialler, opened
-    /// until a put of the dialler's is heard: the route is made before any round.
-    unsafe fn open() -> Self {
-        let endpoint = std::ffi::CString::new(format!(
-            "udp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        ))
-        .expect("no NUL in an endpoint");
+/// What a config of a socket pair's session is given besides its endpoint.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+type Given<'a> = &'a dyn Fn(&mut wz_capi_pico::z_owned_config_t);
+
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+impl SocketPair {
+    /// The listener on `endpoint`, its config given `listening` and its subscriber
+    /// declared, and the dialler, its config given `dialling`, opened until a put of the
+    /// dialler's is heard: the route is made before any round.
+    unsafe fn open(endpoint: &CStr, listening: Given, dialling: Given, driven: bool) -> Self {
         let counts = std::sync::Arc::new(pipe_pair::Counts::default());
-        let listener = Self::session(wz_capi_pico::Z_CONFIG_LISTEN_KEY, &endpoint);
+        let listener = Self::session(wz_capi_pico::Z_CONFIG_LISTEN_KEY, endpoint, listening);
         let mut closure = pipe_pair::sample_closure(&counts);
         let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             pipe_pair::declare_subscriber(&listener, DATA_KEY, &mut closure, &mut subscriber),
             Z_OK,
-            "the listener over UDP declares its subscriber"
+            "the listener over {endpoint:?} declares its subscriber"
         );
-        let dialler = Self::session(wz_capi_pico::Z_CONFIG_CONNECT_KEY, &endpoint);
+        let dialler = Self::session(wz_capi_pico::Z_CONFIG_CONNECT_KEY, endpoint, dialling);
         let pair = Self {
             counts,
             listener,
             subscriber,
             dialler,
+            #[cfg(all(feature = "config-drive", feature = "session-step"))]
+            driven,
         };
+        #[cfg(not(all(feature = "config-drive", feature = "session-step")))]
+        assert!(
+            !driven,
+            "a build without the program's drive drives no dialler"
+        );
         let deadline = std::time::Instant::now() + WAIT_BOUND;
         let heard = pair.counts.heard.load(Ordering::SeqCst);
         while pair.counts.heard.load(Ordering::SeqCst) == heard {
             assert!(
                 std::time::Instant::now() < deadline,
-                "no put crossed the UDP link within {WAIT_BOUND:?}"
+                "no put crossed {endpoint:?} within {WAIT_BOUND:?}"
             );
             let mut bytes = payload();
             let _ = put(&pair.dialler, &mut bytes);
-            std::thread::sleep(Duration::from_millis(10));
+            pair.idle(Duration::from_millis(10));
         }
         pair
     }
 
-    /// A session whose config states `endpoint` under `key` and nothing else.
-    unsafe fn session(key: u8, endpoint: &CStr) -> wz_capi_pico::z_owned_session_t {
+    /// Let `span` pass, the dialler stepped through it when the program drives it.
+    unsafe fn idle(&self, span: Duration) {
+        #[cfg(all(feature = "config-drive", feature = "session-step"))]
+        if self.driven {
+            use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
+            let mut report = zext_session_step_report_t::default();
+            let millis = u32::try_from(span.as_millis()).unwrap_or(u32::MAX);
+            assert_eq!(
+                zext_session_step(z_session_loan(&self.dialler), millis, &mut report),
+                Z_OK,
+                "the driven dialler is stepped"
+            );
+            return;
+        }
+        std::thread::sleep(span);
+    }
+
+    /// A session whose config states `endpoint` under `key` and is given `given`.
+    unsafe fn session(key: u8, endpoint: &CStr, given: Given) -> wz_capi_pico::z_owned_session_t {
         use wz_capi_pico::{
             z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
             z_owned_session_t, zp_config_insert,
@@ -2759,24 +4448,37 @@ impl UdpPair {
             zp_config_insert(z_config_loan_mut(&mut config), key, endpoint.as_ptr()),
             Z_OK
         );
+        given(&mut config);
         let mut session: z_owned_session_t = std::mem::zeroed();
         assert_eq!(
             z_open(&mut session, z_config_move(&mut config), std::ptr::null()),
             Z_OK,
-            "a session opens over UDP on {endpoint:?}"
+            "a session opens on {endpoint:?}"
         );
         session
     }
 
-    /// Put from the dialler and wait for the listener to hear it.
+    /// Put from the dialler and wait for the listener to hear it, the dialler stepped meanwhile
+    /// when the program drives it.
     unsafe fn put_and_hear(&self) {
         let counts = &self.counts;
         let heard = counts.heard.load(Ordering::SeqCst);
         let mut bytes = payload();
-        assert_eq!(put(&self.dialler, &mut bytes), Z_OK, "a put is taken");
+        assert_eq!(
+            put_delivered(&self.dialler, &mut bytes),
+            Z_OK,
+            "a put is taken"
+        );
+        #[cfg(all(feature = "config-drive", feature = "session-step"))]
+        if self.driven {
+            step_until(&self.dialler, || {
+                counts.heard.load(Ordering::SeqCst) > heard
+            });
+            return;
+        }
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put over UDP did not cross within {WAIT_BOUND:?}"
+            "a put over the system's sockets did not cross within {WAIT_BOUND:?}"
         );
     }
 
@@ -2788,6 +4490,7 @@ impl UdpPair {
             listener,
             mut subscriber,
             dialler,
+            ..
         } = self;
         pipe_pair::close(dialler);
         wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
@@ -2796,8 +4499,86 @@ impl UdpPair {
     }
 }
 
-/// The program's time the time base pair's sessions run on, in nanoseconds: it moves only when a
-/// round of the `time-base-advanced` family moves it.
+/// A config given nothing besides its endpoint.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    all(feature = "config-drive", feature = "session-step")
+))]
+fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
+
+/// A loopback endpoint of `scheme` on a free port.
+#[cfg(any(
+    all(feature = "link-udp", feature = "udp-listen"),
+    feature = "tls-mbedtls",
+    all(feature = "config-drive", feature = "session-step")
+))]
+fn loopback(scheme: &str) -> std::ffi::CString {
+    std::ffi::CString::new(format!(
+        "{scheme}/127.0.0.1:{}",
+        wz_runtime_tokio_test_support::free_port()
+    ))
+    .expect("no NUL in an endpoint")
+}
+
+/// Two sessions over UDP on the loopback.
+#[cfg(all(feature = "link-udp", feature = "udp-listen"))]
+unsafe fn open_udp() -> SocketPair {
+    SocketPair::open(&loopback("udp"), &nothing_given, &nothing_given, false)
+}
+
+/// Two sessions over TLS on the loopback: the listener presents the fixture's certificate for
+/// `localhost`, which the dialler trusts, the name left unchecked as the address is dialled.
+#[cfg(feature = "tls-mbedtls")]
+unsafe fn open_tls() -> SocketPair {
+    use base64::Engine;
+    use wz_capi_pico::{
+        z_config_loan_mut, zp_config_insert, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY,
+        Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
+        Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
+    };
+    let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+    let base64 = |pem: &str| {
+        std::ffi::CString::new(base64::engine::general_purpose::STANDARD.encode(pem))
+            .expect("no NUL in base64")
+    };
+    let (cert, key) = (base64(&cert), base64(&key));
+    let insert = |config: &mut wz_capi_pico::z_owned_config_t, key: u8, value: &CStr| {
+        assert_eq!(
+            zp_config_insert(z_config_loan_mut(config), key, value.as_ptr()),
+            Z_OK
+        );
+    };
+    let listening = |config: &mut wz_capi_pico::z_owned_config_t| {
+        insert(config, Z_CONFIG_TLS_LISTEN_CERTIFICATE_BASE64_KEY, &cert);
+        insert(config, Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, &key);
+    };
+    let dialling = |config: &mut wz_capi_pico::z_owned_config_t| {
+        insert(config, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY, &cert);
+        insert(config, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, c"false");
+    };
+    SocketPair::open(&loopback("tls"), &listening, &dialling, false)
+}
+
+/// Two sessions over TCP on the loopback, the dialler driven by the program's steps on this
+/// thread, which opened it and is its drive thread.
+#[cfg(all(feature = "config-drive", feature = "session-step"))]
+unsafe fn open_driven() -> SocketPair {
+    let driven = |config: &mut wz_capi_pico::z_owned_config_t| {
+        use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
+        assert_eq!(
+            zext_config_set_drive(
+                wz_capi_pico::z_config_loan_mut(config),
+                ZEXT_DRIVE_APPLICATION
+            ),
+            Z_OK,
+            "the dialler is driven by the program"
+        );
+    };
+    SocketPair::open(&loopback("tcp"), &nothing_given, &driven, true)
+}
+
+/// The program's time the time base pairs' sessions run on, in nanoseconds: it moves only when a
+/// round moves it.
 #[cfg(feature = "time-base")]
 static PROGRAM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2869,8 +4650,13 @@ impl TimeBasePair {
 
     /// One round: the program's time moves on and the program says so.
     unsafe fn advance(&self) {
+        self.advance_by(PROGRAM_STEP_NS);
+    }
+
+    /// The program's time moves on by `ns` and the program says so.
+    unsafe fn advance_by(&self, ns: u64) {
         use wz_capi_pico::time_base::{zext_time_base_advanced, zext_time_base_loan};
-        PROGRAM_NS.fetch_add(PROGRAM_STEP_NS, Ordering::SeqCst);
+        PROGRAM_NS.fetch_add(ns, Ordering::SeqCst);
         assert_eq!(
             zext_time_base_advanced(zext_time_base_loan(&*self.time_base)),
             Z_OK,
@@ -2888,6 +4674,725 @@ impl TimeBasePair {
         let closed = pair.close();
         zext_time_base_drop(zext_time_base_move(&mut *time_base));
         closed
+    }
+}
+
+/// How far a round of the `lease-expiry-close` family moves the program's time: an hour, past the
+/// lease the measured profile states (`PICO_LEASE_MS`, ten seconds by default), so each session
+/// finds its peer's lease expired once the word wakes it.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const LEASE_PASSED_NS: u64 = 3_600_000_000_000;
+
+/// How far the program's time moves at each look while a round of the `lease-expiry-close`
+/// family waits for the link to end: the window a session in Closing waits for its peer to close
+/// before it lets the link go itself (`SessionTimeouts`, `closing.timeout`, 100 ms by default).
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const CLOSING_STEP_NS: u64 = 100_000_000;
+
+/// How far the program's time moves for the dialler to dial its lost link again: past the 1000 ms
+/// after which a session whose dial found no answer dials again, as zenoh-pico's client reopens
+/// its session.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const REDIAL_PASSED_NS: u64 = 1_001_000_000;
+
+/// How long a round of the `lease-expiry-close` family waits once neither session holds a link,
+/// so that what the end of the link left to either read task is counted in the round.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const EXPIRY_TAIL: Duration = Duration::from_millis(10);
+
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+impl TimeBasePair {
+    /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
+    /// time moves past the lease, so each session finds its peer's lease expired and writes the
+    /// peer a Close, then on past the closing window, so each lets the link go; the round ends once
+    /// neither session holds a link. Carried, a
+    /// side's keepalive could reach the other before its lease is read, and neither would expire.
+    /// The dial the dialler makes at once is refused, so the round holds the end of the link
+    /// alone. Standing the link up again for the next round is not counted: the pipe carries and
+    /// answers dials again, the time moves on to the redial, and a put and a get cross the new
+    /// link.
+    unsafe fn expire_and_redial(&self) {
+        let pipe = &self.pair.pipe;
+        pipe.mute(true);
+        pipe.refuse_dials(true);
+        self.advance_by(LEASE_PASSED_NS);
+        // A session that wrote its Close lets the link go once its closing window has passed on
+        // the same clock, which the program moves on until both have.
+        let ended = wait_for(WAIT_BOUND, || {
+            let ended = !pipe.paired() && self.links_up() == (0, 0);
+            if !ended {
+                self.advance_by(CLOSING_STEP_NS);
+            }
+            ended
+        });
+        assert!(
+            ended,
+            "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
+             sends carried nowhere {:?}, program time {} ns",
+            pipe.paired(),
+            self.links_up(),
+            pipe.swallowed(),
+            PROGRAM_NS.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(EXPIRY_TAIL);
+        uncounted(|| {
+            pipe.mute(false);
+            pipe.refuse_dials(false);
+            self.advance_by(REDIAL_PASSED_NS);
+            self.pair.converge();
+        });
+    }
+
+    /// The links up: those the dialler dialled, and those the listener accepted.
+    unsafe fn links_up(&self) -> (usize, usize) {
+        use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+        let read = |session: &wz_capi_pico::z_owned_session_t| {
+            let mut links = zext_session_links_t {
+                struct_size: std::mem::size_of::<zext_session_links_t>(),
+                ..Default::default()
+            };
+            assert_eq!(
+                zext_session_get_links(z_session_loan(session), &mut links),
+                Z_OK,
+                "a session's links are read"
+            );
+            links
+        };
+        (
+            read(self.pair.dialler()).dialled,
+            read(self.pair.listener()).accepted,
+        )
+    }
+}
+
+/// Run `f` with the window's count paused and no site recorded: what a round does to stand its
+/// pair up again for the next round, which is no part of the operation the round measures.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+fn uncounted(f: impl FnOnce()) {
+    let round = SITE_ROUND.swap(NO_ROUND, Ordering::SeqCst);
+    let open = pipe_pair::pause_window();
+    f();
+    pipe_pair::resume_window(open);
+    SITE_ROUND.store(round, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The pairs whose configs state what their sessions are opened with.
+
+/// The key a declaration the dialling session's link table gives a set to is made on, which the
+/// table's one row includes. Synthetic.
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
+const TABLE_KEY: &CStr = c"noheap/table/sub";
+
+/// The dialling session's link to the listener: the first it dials, its slot 0.
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table"
+    )
+))]
+const DIALLED_LINK: u64 = 1;
+
+/// The link table of the stated pair's sessions: an entity on a key under `noheap/table` is
+/// declared on the dialled link. A static wrapper, since a config borrows its rows for as long as
+/// a session opened from it stands.
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
+struct TableRows([wz_capi_pico::link_table::zext_entity_links_row_t; 1]);
+
+// SAFETY: the rows are never written, and their keys point to static text.
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
+unsafe impl Sync for TableRows {}
+
+#[cfg(all(feature = "config-policy", feature = "entity-link-table"))]
+static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_links_row_t {
+    keyexpr: c"noheap/table/**".as_ptr(),
+    reserved_keyexpr: [0; 8 - std::mem::size_of::<*const std::ffi::c_char>()],
+    links: wz_capi_pico::link_sets::zext_link_set_t {
+        slots: DIALLED_LINK,
+    },
+}]);
+
+/// State `policy` `value` on a config.
+#[cfg(feature = "config-policy")]
+unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            wz_capi_pico::z_config_loan_mut(config),
+            policy.as_ptr(),
+            value.as_ptr()
+        ),
+        Z_OK,
+        "the test build's domain of {policy:?} holds {value:?}"
+    );
+}
+
+/// Turn on, for a session of the stated pair, the policies under which its doors take what they
+/// state: a set of links, a retry, a destination of a publication and of a get, and hand it the
+/// link table.
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options",
+        feature = "get-to-peer",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table"
+    )
+))]
+unsafe fn state_statements(config: &mut wz_capi_pico::z_owned_config_t) {
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table"
+    ))]
+    state_policy(config, c"entity-link-restriction", c"on");
+    #[cfg(feature = "publish-retry")]
+    state_policy(config, c"publisher-admission-retry", c"on");
+    #[cfg(feature = "publication-options")]
+    state_policy(config, c"targeted-publication", c"on");
+    #[cfg(feature = "get-to-peer")]
+    state_policy(config, c"targeted-query", c"on");
+    #[cfg(feature = "entity-link-table")]
+    assert_eq!(
+        wz_capi_pico::link_table::zext_config_set_entity_links(
+            wz_capi_pico::z_config_loan_mut(config),
+            TABLE_ROWS.0.as_ptr(),
+            TABLE_ROWS.0.len()
+        ),
+        Z_OK,
+        "the config holds the link table"
+    );
+}
+
+/// Two sessions over the program's pipe whose policies take what the wz doors of a put, a get and
+/// a declaration state beside their upstream twins', and the listening session's id, which a
+/// publication or a get is addressed to.
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options",
+        feature = "get-to-peer",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table"
+    )
+))]
+struct Stated {
+    pair: Pair,
+    #[cfg(any(feature = "publication-options", feature = "get-to-peer"))]
+    listener_id: wz_capi_pico::zid::z_id_t,
+}
+
+#[cfg(all(
+    feature = "config-policy",
+    any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options",
+        feature = "get-to-peer",
+        feature = "keyexpr-on-links",
+        feature = "entity-link-table"
+    )
+))]
+impl Stated {
+    unsafe fn open() -> Self {
+        let pair = Pair::open_shaped(true, state_statements);
+        #[cfg(any(feature = "publication-options", feature = "get-to-peer"))]
+        let listener_id = wz_capi_pico::zid::z_info_zid(z_session_loan(pair.listener()));
+        Self {
+            pair,
+            #[cfg(any(feature = "publication-options", feature = "get-to-peer"))]
+            listener_id,
+        }
+    }
+
+    /// Run one round of `round`, a round of the stated pair's stage.
+    unsafe fn run(&self, round: Round) {
+        match round {
+            Round::SwitchDoors => {
+                #[cfg(feature = "switch-doors")]
+                self.put_stated(wz_capi_pico::publication::zext_put_options_t {
+                    links: wz_capi_pico::link_sets::zext_link_set_t {
+                        slots: DIALLED_LINK,
+                    },
+                    ..Default::default()
+                });
+            }
+            Round::PublishRetry => {
+                #[cfg(feature = "publish-retry")]
+                self.put_stated(wz_capi_pico::publication::zext_put_options_t {
+                    retry: wz_capi_pico::publication::zext_retry_t {
+                        attempts: 1,
+                        delay_ms: 1,
+                    },
+                    ..Default::default()
+                });
+            }
+            Round::PublicationOptions => {
+                #[cfg(feature = "publication-options")]
+                self.put_addressed();
+            }
+            Round::GetToPeer => {
+                #[cfg(all(feature = "get-to-peer", feature = "query"))]
+                self.get_addressed();
+            }
+            Round::KeyexprOnLinks => {
+                #[cfg(feature = "keyexpr-on-links")]
+                self.keyexpr_on_links();
+            }
+            Round::EntityLinkTable => {
+                #[cfg(feature = "entity-link-table")]
+                self.declared_by_the_table();
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+    }
+
+    /// Put through the wz door with `ext` stated, and wait for the listener to hear it.
+    #[cfg(any(
+        feature = "switch-doors",
+        feature = "publish-retry",
+        feature = "publication-options"
+    ))]
+    unsafe fn put_stated(&self, ext: wz_capi_pico::publication::zext_put_options_t) {
+        let counts = &self.pair.counts;
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let ke = view(DATA_KEY);
+        let mut bytes = payload();
+        assert_eq!(
+            wz_capi_pico::publication::zext_put(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                z_bytes_move(&mut bytes),
+                &delivered_put_options(),
+                &ext,
+            ),
+            Z_OK,
+            "a put with its statements is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
+            "a put with its statements did not cross within {WAIT_BOUND:?}"
+        );
+    }
+
+    /// Put with a priority of its own, addressed to the listening session and reported, and wait
+    /// for the listener to hear it.
+    #[cfg(feature = "publication-options")]
+    unsafe fn put_addressed(&self) {
+        use wz_capi_pico::publication::{
+            zext_put_options_t, zext_qos_t, zext_send_report_t, ZEXT_QOS_PRIORITY, ZEXT_SEND_SENT,
+        };
+        let mut report = zext_send_report_t {
+            struct_size: std::mem::size_of::<zext_send_report_t>(),
+            outcome: u8::MAX,
+            reserved: [0; 7],
+        };
+        self.put_stated(zext_put_options_t {
+            qos: zext_qos_t {
+                stated: ZEXT_QOS_PRIORITY,
+                priority: 4,
+                ..Default::default()
+            },
+            destination: &self.listener_id,
+            report: &mut report,
+            ..Default::default()
+        });
+        assert_eq!(report.outcome, ZEXT_SEND_SENT, "the put is reported sent");
+    }
+
+    /// Ask the listener's queryable through a get addressed to the listening session, and wait
+    /// for the answer and the get's end.
+    #[cfg(all(feature = "get-to-peer", feature = "query"))]
+    unsafe fn get_addressed(&self) {
+        use wz_capi_pico::get_end::{zext_get, zext_get_options_t};
+        let counts = &self.pair.counts;
+        let replies = counts.replies.load(Ordering::SeqCst);
+        let over = counts.gets_over.load(Ordering::SeqCst);
+        let ke = view(pipe_pair::ASK_KEY);
+        let mut closure = reply_closure(counts);
+        let mut options: wz_capi_pico::z_get_options_t = std::mem::zeroed();
+        wz_capi_pico::z_get_options_default(&mut options);
+        options.timeout_ms = pipe_pair::GET_TIMEOUT_MS;
+        let ext = zext_get_options_t {
+            destination: &self.listener_id,
+            ..Default::default()
+        };
+        assert_eq!(
+            zext_get(
+                z_session_loan(self.pair.dialler()),
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+                wz_capi_pico::z_closure_reply_move(&mut closure),
+                &mut options,
+                &ext,
+            ),
+            Z_OK,
+            "a get addressed to the listener is taken"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
+                > over),
+            "a get addressed to the listener did not end within {WAIT_BOUND:?}"
+        );
+        assert!(
+            counts.replies.load(Ordering::SeqCst) > replies,
+            "the listener a get is addressed to answers it"
+        );
+    }
+
+    /// Declare a key expression on the dialled link, read the set it was declared on, and
+    /// undeclare it.
+    #[cfg(feature = "keyexpr-on-links")]
+    unsafe fn keyexpr_on_links(&self) {
+        use wz_capi_pico::link_reads::{zext_entity_links_t, zext_keyexpr_get_link_set};
+        use wz_capi_pico::link_sets::{zext_declare_keyexpr, zext_keyexpr_options_t};
+        let session = z_session_loan(self.pair.dialler());
+        let ke = view(DECLARED);
+        let ext = zext_keyexpr_options_t {
+            links: wz_capi_pico::link_sets::zext_link_set_t {
+                slots: DIALLED_LINK,
+            },
+            ..Default::default()
+        };
+        let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+        assert_eq!(
+            zext_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&ke), &ext),
+            Z_OK,
+            "a key expression is declared on a link"
+        );
+        let mut links: zext_entity_links_t = std::mem::zeroed();
+        links.struct_size = std::mem::size_of::<zext_entity_links_t>();
+        assert_eq!(
+            zext_keyexpr_get_link_set(wz_capi_pico::z_keyexpr_loan(&declared), &mut links),
+            Z_OK
+        );
+        assert_eq!(
+            links.links.slots, DIALLED_LINK,
+            "the set it was declared on"
+        );
+        assert_eq!(
+            z_undeclare_keyexpr(session, z_keyexpr_move(&mut declared)),
+            Z_OK,
+            "a key expression declared on a link is undeclared"
+        );
+    }
+
+    /// Declare a subscriber stating no set on a key the link table gives a set to, and
+    /// undeclare it.
+    #[cfg(feature = "entity-link-table")]
+    unsafe fn declared_by_the_table(&self) {
+        let mut closure = pipe_pair::sample_closure(&self.pair.counts);
+        let mut subscriber: wz_capi_pico::z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            pipe_pair::declare_subscriber(
+                self.pair.dialler(),
+                TABLE_KEY,
+                &mut closure,
+                &mut subscriber
+            ),
+            Z_OK,
+            "a subscriber the table gives a set to is declared"
+        );
+        assert_eq!(
+            wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber)),
+            Z_OK
+        );
+    }
+}
+
+/// The keys of the closed set the key set pair's sessions are handed, sorted by bytes:
+/// `ASK_KEY` then `DATA_KEY`, each ending where `KEY_SET_ENDS` says.
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_TEXT: &[u8] = b"faults/askfaults/data";
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_ENDS: [u16; 2] = [10, 21];
+/// The set's entities, by kind and then key: the listener's subscriber on `DATA_KEY` and its
+/// queryable on `ASK_KEY`.
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_ENTITIES: [wz_capi_pico::key_set::zext_key_set_entity_t; 2] = [
+    wz_capi_pico::key_set::zext_key_set_entity_t {
+        kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER,
+        reserved: 0,
+        key: 1,
+    },
+    wz_capi_pico::key_set::zext_key_set_entity_t {
+        kind: wz_capi_pico::entity_kind::ZEXT_ENTITY_QUERYABLE,
+        reserved: 0,
+        key: 0,
+    },
+];
+/// Where each cell's entities start in `KEY_SET_MEMBERS`, a cell a key's and a kind's in the
+/// order publisher, subscriber, queryable, querier, token: the queryable of the first key and the
+/// subscriber of the second.
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_OFFSETS: [u16; 11] = [0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2];
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+static KEY_SET_MEMBERS: [u16; 2] = [1, 0];
+
+/// Close a config's key set and hand it the set of the pair's two keys.
+#[cfg(all(feature = "config-policy", feature = "key-set-closed"))]
+unsafe fn state_key_set(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::key_set::{zext_config_set_key_set, zext_key_set_t};
+    state_policy(config, c"key-set", c"closed");
+    let set = zext_key_set_t {
+        struct_size: std::mem::size_of::<zext_key_set_t>(),
+        text: KEY_SET_TEXT.as_ptr().cast(),
+        text_len: KEY_SET_TEXT.len(),
+        ends: KEY_SET_ENDS.as_ptr(),
+        key_count: KEY_SET_ENDS.len(),
+        offsets: KEY_SET_OFFSETS.as_ptr(),
+        offset_count: KEY_SET_OFFSETS.len(),
+        members: KEY_SET_MEMBERS.as_ptr(),
+        member_count: KEY_SET_MEMBERS.len(),
+        entities: KEY_SET_ENTITIES.as_ptr(),
+        entity_count: KEY_SET_ENTITIES.len(),
+    };
+    assert_eq!(
+        zext_config_set_key_set(wz_capi_pico::z_config_loan_mut(config), &set),
+        Z_OK,
+        "the config holds the key set"
+    );
+}
+
+/// The first sequence number the link settings pair's links announce: short of the end of a
+/// 16-bit ring, so its rounds' frames number across the ring's end.
+#[cfg(feature = "link-settings")]
+const NEAR_THE_RING_END: u64 = 0x3FFF - 8;
+
+/// State 16-bit sequence numbers starting near the end of their ring for the pipe's link.
+#[cfg(feature = "link-settings")]
+unsafe fn state_link_settings(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::link_settings::{
+        zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
+        ZEXT_SN_RESOLUTION_BITS_16,
+    };
+    let mut settings: zext_link_settings_t = std::mem::zeroed();
+    settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
+    zext_link_settings_default(&mut settings);
+    settings.sn_resolution = ZEXT_SN_RESOLUTION_BITS_16;
+    settings.initial_sn_stated = 1;
+    settings.initial_sn = NEAR_THE_RING_END;
+    assert_eq!(
+        zext_config_set_link_settings(
+            wz_capi_pico::z_config_loan_mut(config),
+            pipe_pair::LISTEN.as_ptr(),
+            &settings
+        ),
+        Z_OK,
+        "the config holds the link's settings"
+    );
+}
+
+/// Bound the run of expiries a session holds through, so each message it pushes ends a run.
+#[cfg(feature = "tx-expiry-run")]
+unsafe fn state_expiry_run(config: &mut wz_capi_pico::z_owned_config_t) {
+    assert_eq!(
+        wz_capi_pico::zp_config_insert(
+            wz_capi_pico::z_config_loan_mut(config),
+            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+            c"TX_EXPIRY_CLOSE_AFTER=3".as_ptr()
+        ),
+        Z_OK,
+        "the sessions state the run of expiries they hold through"
+    );
+}
+
+/// Each region a session of the region pair lays its arena in, listener's first; and the next of
+/// them a config is handed. Leaked when made, so each outlives the session laid in it.
+#[cfg(feature = "object-pool-region")]
+static REGIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+#[cfg(feature = "object-pool-region")]
+static REGION_BYTES: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "object-pool-region")]
+static NEXT_REGION: AtomicUsize = AtomicUsize::new(0);
+
+/// A block of a region, aligned as a region's base is.
+#[cfg(feature = "object-pool-region")]
+#[derive(Clone, Copy)]
+#[repr(C, align(16))]
+struct Block([u8; 16]);
+
+/// A region of at least `bytes`, zero, leaked.
+#[cfg(feature = "object-pool-region")]
+fn leaked_region(bytes: usize) -> *mut u8 {
+    vec![Block([0; 16]); bytes.div_ceil(16)]
+        .leak()
+        .as_mut_ptr()
+        .cast()
+}
+
+/// What a session's arena asks of its region, read from an open refused for a region too short,
+/// twice over and with room to spare: the probe listens on a socket and carries no pipe, whose
+/// link may ask more of the arena.
+#[cfg(feature = "object-pool-region")]
+unsafe fn region_bytes() -> usize {
+    use wz_capi_pico::session_region::{
+        zext_config_set_session_region, zext_session_region_get_state, zext_session_region_state_t,
+        ZEXT_SESSION_REGION_HEAD_BYTES,
+    };
+    use wz_capi_pico::{
+        z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+        zp_config_insert, Z_CONFIG_LISTEN_KEY,
+    };
+    let short_len = ZEXT_SESSION_REGION_HEAD_BYTES + 1024;
+    let short = leaked_region(short_len);
+    let endpoint = std::ffi::CString::new(format!(
+        "tcp/127.0.0.1:{}",
+        wz_runtime_tokio_test_support::free_port()
+    ))
+    .expect("no NUL in an endpoint");
+    let mut config: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut config), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut config),
+            Z_CONFIG_LISTEN_KEY,
+            endpoint.as_ptr()
+        ),
+        Z_OK
+    );
+    assert_eq!(
+        zext_config_set_session_region(z_config_loan_mut(&mut config), short.cast(), short_len),
+        Z_OK
+    );
+    let mut session: wz_capi_pico::z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut config), std::ptr::null()),
+        wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
+        "an arena asks more than a short region holds"
+    );
+    let mut state = zext_session_region_state_t {
+        struct_size: std::mem::size_of::<zext_session_region_state_t>(),
+        ..Default::default()
+    };
+    assert_eq!(
+        zext_session_region_get_state(short.cast(), &mut state),
+        Z_OK
+    );
+    2 * state.asked_bytes + (16 << 20)
+}
+
+/// Hand a config of the region pair the next of the regions.
+#[cfg(feature = "object-pool-region")]
+unsafe fn in_the_next_region(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::session_region::zext_config_set_session_region;
+    let next = NEXT_REGION.fetch_add(1, Ordering::SeqCst) % REGIONS.len();
+    let base = REGIONS[next].load(Ordering::SeqCst) as *mut std::ffi::c_void;
+    assert_eq!(
+        zext_config_set_session_region(
+            wz_capi_pico::z_config_loan_mut(config),
+            base,
+            REGION_BYTES.load(Ordering::SeqCst)
+        ),
+        Z_OK,
+        "the config holds its region"
+    );
+}
+
+/// Two sessions over the pipe, each laying its arena in a region of the program's.
+#[cfg(feature = "object-pool-region")]
+unsafe fn open_in_regions() -> Pair {
+    let bytes = region_bytes();
+    REGION_BYTES.store(bytes, Ordering::SeqCst);
+    for region in &REGIONS {
+        region.store(leaked_region(bytes) as usize, Ordering::SeqCst);
+    }
+    NEXT_REGION.store(0, Ordering::SeqCst);
+    Pair::open_shaped(true, in_the_next_region)
+}
+
+/// One round of the region pair: the listener's region read, and a put heard.
+#[cfg(feature = "object-pool-region")]
+unsafe fn region_round(pair: &Pair) {
+    use wz_capi_pico::session_region::{
+        zext_session_region_get_state, zext_session_region_state_t,
+    };
+    let mut state = zext_session_region_state_t {
+        struct_size: std::mem::size_of::<zext_session_region_state_t>(),
+        ..Default::default()
+    };
+    let base = REGIONS[0].load(Ordering::SeqCst) as *const std::ffi::c_void;
+    assert_eq!(zext_session_region_get_state(base, &mut state), Z_OK);
+    assert!(
+        state.held_bytes > 0,
+        "the listener's arena lies in its region"
+    );
+    pair_put_and_hear(pair);
+}
+
+/// The pipe pair with the listening session's read task stopped, so the program steps it.
+#[cfg(feature = "session-step")]
+unsafe fn open_stepped() -> Pair {
+    let mut pair = Pair::open(true);
+    assert_eq!(
+        wz_capi_pico::zp_stop_read_task(wz_capi_pico::z_session_loan_mut(&mut pair.listener)),
+        Z_OK,
+        "the listening session's read task stops"
+    );
+    pair
+}
+
+/// Put from the dialler, and step the listening session until it hears it.
+#[cfg(feature = "session-step")]
+unsafe fn put_and_step(pair: &Pair) {
+    let counts = &pair.counts;
+    let heard = counts.heard.load(Ordering::SeqCst);
+    let mut bytes = payload();
+    assert_eq!(
+        put_delivered(pair.dialler(), &mut bytes),
+        Z_OK,
+        "a put is taken"
+    );
+    step_until(pair.listener(), || {
+        counts.heard.load(Ordering::SeqCst) > heard
+    });
+}
+
+/// Step `session` until `done`, at most `WAIT_BOUND`.
+#[cfg(feature = "session-step")]
+unsafe fn step_until(session: &wz_capi_pico::z_owned_session_t, done: impl Fn() -> bool) {
+    use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
+    let deadline = std::time::Instant::now() + WAIT_BOUND;
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a step did not bring it within {WAIT_BOUND:?}"
+        );
+        let mut report = zext_session_step_report_t::default();
+        assert_eq!(
+            zext_session_step(z_session_loan(session), 1, &mut report),
+            Z_OK,
+            "a step is taken"
+        );
     }
 }
 
@@ -3086,7 +5591,7 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
         let heard = counts.heard.load(Ordering::SeqCst);
         let mut short = payload();
         assert_eq!(
-            put(pair.dialler(), &mut short),
+            put_delivered(pair.dialler(), &mut short),
             Z_OK,
             "a short put is taken"
         );
@@ -3108,7 +5613,11 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
             Z_OK
         );
         let heard = counts.heard.load(Ordering::SeqCst);
-        assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a long put is taken");
+        assert_eq!(
+            put_delivered(pair.dialler(), &mut bytes),
+            Z_OK,
+            "a long put is taken"
+        );
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a put of frames that each fill the receiving link's queue crosses"

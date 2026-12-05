@@ -232,6 +232,15 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     );
 }
 
+/// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
+/// it returns: room for a text whose length is known only once it has been counted
+/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
+/// `NoRoom` when there is no block that large.
+#[cfg(feature = "admin-space")]
+pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
+    Block::lend_room(len, use_area).ok_or(NoRoom)
+}
+
 /// One holder's share of a block: a payload's storage, or a string's or a slice's that payloads
 /// made over it share, or an encoding's kept schema. The last share let go runs the caller's
 /// release, for the record of an alias, and gives the block back.
@@ -276,18 +285,43 @@ impl Block {
     /// what was lent to it, which then reads its parts there. `None` when there is no room for
     /// all of them.
     pub(crate) fn kept_parts(parts: &[&[u8]], starts: &mut [*const u8]) -> Option<Self> {
+        let block = Self::copy_of_parts(parts)?;
+        let mut at = 0usize;
+        for (part, start) in parts.iter().zip(starts.iter_mut()) {
+            *start = block.contents().wrapping_add(at).cast_const();
+            at = at.saturating_add(part.len());
+        }
+        Some(block)
+    }
+
+    /// One block holding each of `parts` copied one after another; `None` when there is no room
+    /// for all of them.
+    fn copy_of_parts(parts: &[&[u8]]) -> Option<Self> {
         let room = parts
             .iter()
             .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
         let mut block = Self::with_room(room)?;
         let mut at = 0usize;
-        for (part, start) in parts.iter().zip(starts.iter_mut()) {
+        for part in parts {
             // SAFETY: a new block, of one holder, with room for every part after the ones before.
             unsafe { block.write(at, part) };
-            *start = block.contents().wrapping_add(at).cast_const();
             at = at.saturating_add(part.len());
         }
         Some(block)
+    }
+
+    /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
+    /// returns.
+    #[cfg(feature = "admin-space")]
+    fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+        let block = Self::with_room(len)?;
+        // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
+        // written before they are read and lent only for the call, which the block outlives.
+        let area = unsafe {
+            core::ptr::write_bytes(block.contents(), 0, len);
+            core::slice::from_raw_parts_mut(block.contents(), len)
+        };
+        Some(use_area(area))
     }
 
     /// A block holding the record of the caller's `len` bytes at `start`, which `release` lets
@@ -578,6 +612,22 @@ impl ByteBuf {
         }
         let block = Block::copy_of(bytes).ok_or(NoRoom)?;
         Ok(Self::over(block, bytes.len()))
+    }
+
+    /// A payload holding each of `parts` copied one after another in one block of its own: a
+    /// message a sender writes in parts, a header beside a chunk lent from the caller's bytes,
+    /// made one payload with no area to join them in first.
+    #[cfg(feature = "segment-sender")]
+    pub(crate) fn copy_of_parts(parts: &[&[u8]]) -> Result<Self, NoRoom> {
+        let len = parts
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+            .ok_or(NoRoom)?;
+        if len == 0 {
+            return Ok(Self::new());
+        }
+        let block = Block::copy_of_parts(parts).ok_or(NoRoom)?;
+        Ok(Self::over(block, len))
     }
 
     /// A payload that DESCRIBES the caller's `len` bytes at `start` and lets
@@ -1318,6 +1368,17 @@ unsafe fn store_bytes(dst: *mut z_owned_bytes_t, made: Result<ByteBuf, NoRoom>) 
             no_room.code()
         }
     }
+}
+
+/// Fill `dst` with a payload holding each of `parts` one after another
+/// ([`ByteBuf::copy_of_parts`]). `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst` null, when there
+/// was no room for its bytes.
+///
+/// # Safety
+/// `dst` is valid and writable.
+#[cfg(feature = "segment-sender")]
+pub(crate) unsafe fn bytes_copy_from_parts(dst: *mut z_owned_bytes_t, parts: &[&[u8]]) -> ZResult {
+    store_bytes(dst, ByteBuf::copy_of_parts(parts))
 }
 
 /// Put a slice over the payload `made` in `dst`. `Z_OK`; `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, `dst`
@@ -3285,6 +3346,31 @@ mod slice_from_tests {
             z_slice_drop(z_slice_move(&mut slice));
             z_string_drop(z_string_move(&mut string));
             z_string_drop(z_string_move(&mut string_str));
+        }
+    }
+
+    /// A payload made of parts holds each part's bytes one after another, copied, and parts of
+    /// no bytes make an empty payload. Turned red by a part left out, written over another, or
+    /// described rather than copied.
+    #[cfg(feature = "segment-sender")]
+    #[test]
+    fn a_payload_of_parts_holds_a_copy_of_each_part_in_order() {
+        // SAFETY: each owned payload is dropped once.
+        unsafe {
+            let mut head = *b"ab";
+            let mut bytes = z_owned_bytes_t::null_value();
+            assert_eq!(
+                bytes_copy_from_parts(&mut bytes, &[&head, b"", b"cde"]),
+                Z_OK
+            );
+            core::ptr::write_volatile(head.as_mut_ptr(), b'x');
+            assert_eq!(payload_of(&bytes), b"abcde");
+            let mut empty = z_owned_bytes_t::null_value();
+            assert_eq!(bytes_copy_from_parts(&mut empty, &[b"", b""]), Z_OK);
+            assert_eq!(payload_of(&empty), b"");
+            for owned in [&mut bytes, &mut empty] {
+                z_bytes_drop(z_bytes_move(owned));
+            }
         }
     }
 
