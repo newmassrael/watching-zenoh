@@ -35,6 +35,8 @@ use core::sync::atomic::AtomicBool;
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
+#[cfg(feature = "quic")]
+use wz_session_core::qos::Priority;
 
 use crate::datagram_loss::DatagramLoss;
 #[cfg(feature = "serial")]
@@ -119,6 +121,10 @@ pub struct SocketOps {
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A stream's.
     write: unsafe fn(&SocketPlace, &[u8]) -> Result<usize, SocketFault>,
+    // A frame written where its priority goes, for a stream that carries each apart; a build with
+    // no such stream carries none of it (`quic`).
+    #[cfg(feature = "quic")]
+    write_lane: unsafe fn(&SocketPlace, &[u8], Priority) -> Result<usize, SocketFault>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
@@ -199,6 +205,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: stream_input_wait::<S>,
             write: stream_write::<S>,
+            #[cfg(feature = "quic")]
+            write_lane: stream_write_lane::<S>,
             wait_writable: stream_wait_writable::<S>,
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -250,6 +258,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: datagram_input_wait::<S>,
             write: no_write,
+            #[cfg(feature = "quic")]
+            write_lane: no_write_lane,
             wait_writable: no_room,
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
@@ -304,6 +314,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
         write: line_write::<S>,
+        #[cfg(feature = "quic")]
+        write_lane: line_write_lane::<S>,
         wait_writable: line_wait_writable::<S>,
         try_read: line_try_read::<S>,
         #[cfg(feature = "posted-reads")]
@@ -523,6 +535,14 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     pub fn write(&self, bytes: &[u8]) -> Result<usize, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.write)(self.place(), bytes) }
+    }
+
+    /// Write `bytes`, a frame sent at the priority `lane`, as far as the stream takes them
+    /// (`StreamSocket::write_lane`).
+    #[cfg(feature = "quic")]
+    pub fn write_lane(&self, bytes: &[u8], lane: Priority) -> Result<usize, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.write_lane)(self.place(), bytes, lane) }
     }
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
@@ -750,6 +770,18 @@ unsafe fn stream_write<S: StreamSocket>(
         .map_err(stream_fault::<S>)
 }
 
+#[cfg(feature = "quic")]
+unsafe fn stream_write_lane<S: StreamSocket>(
+    place: &SocketPlace,
+    bytes: &[u8],
+    lane: Priority,
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write_lane(bytes, lane)
+        .map_err(stream_fault::<S>)
+}
+
 unsafe fn stream_wait_writable<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -841,6 +873,17 @@ unsafe fn line_write<S: SerialDevice>(
     unsafe { socket::<S>(place) }
         .write(bytes)
         .map_err(line_fault::<S>)
+}
+
+// A line carries one stream of bytes, every priority's.
+#[cfg(all(feature = "serial", feature = "quic"))]
+unsafe fn line_write_lane<S: SerialDevice>(
+    place: &SocketPlace,
+    bytes: &[u8],
+    _lane: Priority,
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { line_write::<S>(place, bytes) }
 }
 
 #[cfg(feature = "serial")]
@@ -953,6 +996,11 @@ unsafe fn datagram_lend_recv<S: DatagramSocket>(
 // The other flow's calls, one body each for every table: none reads the place.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(feature = "quic")]
+unsafe fn no_write_lane(_: &SocketPlace, _: &[u8], _: Priority) -> Result<usize, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 
