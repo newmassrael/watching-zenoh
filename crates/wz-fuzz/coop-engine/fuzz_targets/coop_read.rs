@@ -193,7 +193,7 @@ fn config() -> CoopConfig {
         reply_keys: Default::default(),
         namespace: None,
         gossip: None,
-        transport_mode: wz_session_core::transport_mode::TransportMode::Universal,
+        transport_mode: None,
     }
 }
 

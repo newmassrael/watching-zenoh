@@ -106,8 +106,7 @@ use wz_session_core::session_tables::{
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(feature = "transport-qos")]
-use wz_session_core::transport_mode::SessionOffer;
-use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
+use wz_session_core::transport_mode::{SessionOffer, TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -649,13 +648,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
-    /// The unicast transport every link of the session offers in its handshake: the universal
-    /// one, the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for each
-    /// priority, in a build with `transport-qos`) or the lean one (`transport/unicast/lowlatency`),
-    /// one choice, as upstream refuses the two together. What a link runs is what both ends
-    /// offered. A mode the build does not carry is refused at the open
-    /// ([`OpenError::TransportMode`]).
-    pub transport_mode: TransportMode,
+    /// The unicast transport every link of the session offers in its handshake, `None` for the
+    /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
+    /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
+    /// refuses the two together. What a link runs is what both ends offered. A mode the build does
+    /// not carry is refused at the open (`OpenError::TransportMode`). Always `None` in a build
+    /// without `transport-qos`, whose [`SessionTransport`] has no value.
+    pub transport_mode: Option<SessionTransport>,
 }
 
 impl CoopConfig {
@@ -871,6 +870,19 @@ pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 #[derive(Debug, Clone, Copy)]
 pub enum GossipAsk {}
 
+/// What [`CoopConfig::transport_mode`] holds: the unicast transport the session's links offer
+/// (`transport-qos`).
+#[cfg(feature = "transport-qos")]
+pub type SessionTransport = wz_session_core::transport_mode::TransportMode;
+
+/// What [`CoopConfig::transport_mode`] holds in a build without `transport-qos`: the session's
+/// links offer the universal transport, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`. Uninhabited rather than left out, so a config written for
+/// one build is written for the other, and the field takes no room and no drop of the config's.
+#[cfg(not(feature = "transport-qos"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTransport {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -911,26 +923,17 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     })
 }
 
-/// Whether this build of the engine carries the transport `mode` names: the universal one in
-/// every build, the QoS transport with `transport-qos`. The lean transport frames a stream's
-/// batches with a prefix of four bytes once its link is established, which no link of this engine
-/// writes yet, so it is refused in every build.
-fn admit_transport_mode(mode: TransportMode) -> Result<(), OpenError> {
-    let unsupported = |capability, feature| {
-        Err(OpenError::TransportMode(UnsupportedCapability {
-            capability,
-            feature,
-        }))
-    };
+/// Whether this build of the engine carries the transport `mode` names: the universal one and the
+/// QoS transport. The lean transport frames a stream's batches behind a length of four bytes once
+/// its link is established, which no link of this engine writes, so it is refused.
+#[cfg(feature = "transport-qos")]
+fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError> {
     match mode {
-        TransportMode::Universal => Ok(()),
-        #[cfg(feature = "transport-qos")]
-        TransportMode::Qos => Ok(()),
-        #[cfg(not(feature = "transport-qos"))]
-        TransportMode::Qos => unsupported("TransportMode::Qos", "transport-qos"),
-        TransportMode::LowLatency => {
-            unsupported("TransportMode::LowLatency", "transport-lowlatency")
-        }
+        None | Some(TransportMode::Universal | TransportMode::Qos) => Ok(()),
+        Some(TransportMode::LowLatency) => Err(OpenError::TransportMode(UnsupportedCapability {
+            capability: "TransportMode::LowLatency",
+            feature: "transport-lowlatency",
+        })),
     }
 }
 
@@ -1045,6 +1048,7 @@ pub enum OpenError {
     NamespaceKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
     /// engine does not carry, named with the feature that would carry it.
+    #[cfg(feature = "transport-qos")]
     TransportMode(UnsupportedCapability),
 }
 
@@ -10037,10 +10041,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         admit_sn_widths(&config)?;
+        #[cfg(feature = "transport-qos")]
         admit_transport_mode(config.transport_mode)?;
         // What every link offers in its handshake, the transport mode the open admitted.
         #[cfg(feature = "transport-qos")]
-        let offer = SessionOffer::universal().with_mode(config.transport_mode);
+        let offer = SessionOffer::universal().with_mode(config.transport_mode.unwrap_or_default());
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
