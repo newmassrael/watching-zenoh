@@ -124,7 +124,7 @@ impl<T> Slot<T> {
     /// The lender is written in the place as it is lent, so the slot is the place alone and its
     /// fill writes the object only.
     #[cfg(not(feature = "engine-tokio"))]
-    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
+    #[cfg(any(feature = "advanced", test))]
     pub(crate) fn take_entity(engine: &crate::session::EngineHold, kind: Kind) -> Option<Self> {
         let place = Lender::lend_into(
             engine,
@@ -224,7 +224,7 @@ impl Lender {
     /// and the lender's offset are values, and no declare carries a copy of the take or moves the
     /// lender to its object's fill.
     #[inline(never)]
-    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
+    #[cfg(any(feature = "advanced", test))]
     fn lend_into(
         engine: &crate::session::EngineHold,
         kind: Kind,
@@ -285,7 +285,7 @@ struct InSession<T> {
 #[cfg(not(feature = "engine-tokio"))]
 impl<T> InSession<T> {
     /// The layout a place of the session's arena is laid out by for a `T`.
-    #[cfg(any(feature = "connectivity", feature = "advanced", test))]
+    #[cfg(any(feature = "advanced", test))]
     const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<Self>();
     /// How many bytes past the start of the place its lender lies.
     const LENDER_AT: usize = core::mem::offset_of!(InSession<T>, lender);
@@ -388,14 +388,9 @@ pub(crate) unsafe fn entity_engine<'a, T: SessionEntity + 'a>(
 /// ([`Slot::take_entity`]) read. `None` for a kind that is no entity.
 #[cfg(not(feature = "engine-tokio"))]
 const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::alloc::Layout)> {
-    #[cfg(any(feature = "connectivity", feature = "advanced"))]
+    #[cfg(feature = "advanced")]
     use wz_capi_port::EntityKind;
     match kind {
-        #[cfg(feature = "connectivity")]
-        Kind::TransportEventsListener => Some((
-            EntityKind::TransportEventsListener,
-            InSession::<crate::connectivity::ListenerPlace>::LAYOUT,
-        )),
         #[cfg(feature = "advanced")]
         Kind::AdvancedPublisher => Some((
             EntityKind::AdvancedPublisher,
@@ -410,13 +405,6 @@ const fn entity_place(kind: Kind) -> Option<(wz_capi_port::EntityKind, core::all
     }
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "connectivity"))]
-const CONNECTIVITY: [Option<Kind>; 2] = [
-    Some(Kind::TransportEventsListener),
-    Some(Kind::LinkEventsListener),
-];
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "connectivity")))]
-const CONNECTIVITY: [Option<Kind>; 2] = [None, None];
 #[cfg(all(not(feature = "engine-tokio"), feature = "advanced"))]
 const ADVANCED: [Option<Kind>; 2] = [
     Some(Kind::AdvancedPublisher),
@@ -427,10 +415,10 @@ const ADVANCED: [Option<Kind>; 2] = [None, None];
 
 /// Each kind of entity the build keeps a place of, `None` for one it keeps none of: the one list
 /// the open's places ([`held_places`]) are laid out from. A publisher, a subscriber, a queryable,
-/// a liveliness token, a liveliness subscriber, a matching listener and a declaration watch keep
-/// none: their handles are their engine and their row
-/// ([`wz_capi_port::EntityKind::keeps_place`]). Nor does a pending get, a program's or an advanced
-/// subscriber's: the engine's row of it holds its callback and how its end is told.
+/// a liveliness token, a liveliness subscriber, a matching listener, a declaration watch, a
+/// querier and the transport and link events listeners keep none: their handles are their engine
+/// and their row ([`wz_capi_port::EntityKind::keeps_place`]). Nor does a pending get, a program's
+/// or an advanced subscriber's: the engine's row of it holds its callback and how its end is told.
 #[cfg(not(feature = "engine-tokio"))]
 const BUILT_KINDS: [Option<Kind>; wz_capi_port::ENTITY_KINDS] = {
     let [advanced_publisher, advanced_subscriber] = ADVANCED;
@@ -1599,8 +1587,9 @@ mod tests {
     /// and a declaration watch keep no place of the session's arena: their handles are their
     /// engine and their row ([`crate::entity_handle::EntityHandle`]), so the open lays none out
     /// for them and no kind of the build names their entity kinds; nor do a publisher and a
-    /// querier, whose handles name their filter's row. The CONTROL is a transport events
-    /// listener, which keeps one. Turned red by a place laid out for any of the eight.
+    /// querier, whose handles name their filter's row, nor a transport or a link events listener,
+    /// whose handles name their row of their session's hub. The CONTROL is an advanced publisher,
+    /// which keeps one. Turned red by a place laid out for any of the ten.
     #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_kind_whose_handle_is_its_row_keeps_no_place() {

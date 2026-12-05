@@ -284,8 +284,6 @@ pub enum ArenaPart {
     LinkCells,
     SessionHandleFlag,
     SessionHandle,
-    TransportEventsListenerPlaceFlags,
-    TransportEventsListenerPlaces,
     AdvancedPublisherPlaceFlags,
     AdvancedPublisherPlaces,
     AdvancedSubscriberPlaceFlags,
@@ -349,14 +347,6 @@ impl ArenaPart {
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
             Self::SessionHandle => ("session handle", ""),
-            Self::TransportEventsListenerPlaceFlags => (
-                "transport events listener place flags",
-                "MAX_TRANSPORT_EVENTS_LISTENERS",
-            ),
-            Self::TransportEventsListenerPlaces => (
-                "transport events listener places",
-                "MAX_TRANSPORT_EVENTS_LISTENERS",
-            ),
             Self::AdvancedPublisherPlaceFlags => {
                 ("advanced publisher place flags", "MAX_ADVANCED_PUBLISHERS")
             }
@@ -570,11 +560,9 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::PendingLivelinessGet
         | EntityKind::Querier
         | EntityKind::MatchingListener
-        | EntityKind::DeclWatch => return None,
-        EntityKind::TransportEventsListener => [
-            ArenaPart::TransportEventsListenerPlaceFlags,
-            ArenaPart::TransportEventsListenerPlaces,
-        ],
+        | EntityKind::DeclWatch
+        | EntityKind::TransportEventsListener
+        | EntityKind::LinkEventsListener => return None,
         EntityKind::AdvancedPublisher => [
             ArenaPart::AdvancedPublisherPlaceFlags,
             ArenaPart::AdvancedPublisherPlaces,
