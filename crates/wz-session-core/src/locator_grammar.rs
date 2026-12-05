@@ -24,6 +24,25 @@ pub(crate) const LOCATOR_CONFIG_SEPARATOR: u8 = b'#';
 const PAIR_SEPARATOR: u8 = b';';
 const KEY_SEPARATOR: u8 = b'=';
 
+/// Where `part`, a view of `whole`, lies in it: the byte offsets a value read from `whole` keeps
+/// in place of a copy of `part`, so the text it was read from stays its one copy. `None` for a
+/// view of another text, or one past what a `u16` counts.
+pub(crate) fn span_in(whole: &str, part: &str) -> Option<(u16, u16)> {
+    let start = (part.as_ptr() as usize).checked_sub(whole.as_ptr() as usize)?;
+    let end = start.checked_add(part.len())?;
+    if end > whole.len() {
+        return None;
+    }
+    Some((u16::try_from(start).ok()?, u16::try_from(end).ok()?))
+}
+
+/// The text `span` ([`span_in`]) names in `whole`: empty for a span that names none of it.
+pub(crate) fn span_text(whole: &str, (start, end): (u16, u16)) -> &str {
+    whole
+        .get(usize::from(start)..usize::from(end))
+        .unwrap_or_default()
+}
+
 /// `text` before and after its first `byte`, an ASCII byte, which neither half keeps; `None`
 /// when it holds none. The one cut of every reader of a locator's text: the halves are taken
 /// without asking again whether the cut lies between two characters, since an ASCII byte is a
