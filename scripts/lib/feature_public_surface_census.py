@@ -506,7 +506,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "TLS of the dial and the listener made from a config's material, and the re-exports of "
         "`wz-link-quic`'s host and connection and the runtime's `QuicLinks`), which the pico "
         "ABI's `transport-link-quic` builds the session's links from and the module's own "
-        "`quic::tests` run over loopback sockets",
+        "`quic::tests` run over loopback sockets; `transport-compression` gates "
+        "`SessionCompression`, the batch compression `CoopConfig::compression` offers on each "
+        "link (an empty enum of the same name without it), which the crate's own "
+        "`tests::compression` runs between two sessions of the simulated world and reads off "
+        "the stream they write",
         frozenset(
             {
                 "advanced-cache",
@@ -532,6 +536,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-compression",
                 "transport-lowlatency",
                 "transport-qos",
                 "transport-stats",

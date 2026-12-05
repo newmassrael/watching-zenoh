@@ -311,7 +311,10 @@ struct NetState {
     wakes: BTreeMap<usize, bool>,
     /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
     #[cfg(all(
-        feature = "transport-lowlatency",
+        any(
+            feature = "transport-lowlatency",
+            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+        ),
         feature = "listen",
         feature = "connectivity"
     ))]
@@ -322,7 +325,10 @@ struct NetState {
 /// the bytes written to the end that holds the address, and those its peers were written, each
 /// in the order the stream took them.
 #[cfg(all(
-    feature = "transport-lowlatency",
+    any(
+        feature = "transport-lowlatency",
+        all(feature = "transport-compression", not(feature = "tx-lend-only"))
+    ),
     feature = "listen",
     feature = "connectivity"
 ))]
@@ -512,7 +518,10 @@ impl NetState {
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
         #[cfg(all(
-            feature = "transport-lowlatency",
+            any(
+                feature = "transport-lowlatency",
+                all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            ),
             feature = "listen",
             feature = "connectivity"
         ))]
@@ -2257,7 +2266,10 @@ impl Sim {
     /// capture on a host's port reads it: what a test that asserts the framing of a stream reads
     /// ([`Self::tapped`]). One address at a time; tapping another starts over.
     #[cfg(all(
-        feature = "transport-lowlatency",
+        any(
+            feature = "transport-lowlatency",
+            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+        ),
         feature = "listen",
         feature = "connectivity"
     ))]
@@ -2270,7 +2282,10 @@ impl Sim {
 
     /// What the streams of the tapped address carried so far ([`Self::tap_streams_at`]).
     #[cfg(all(
-        feature = "transport-lowlatency",
+        any(
+            feature = "transport-lowlatency",
+            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+        ),
         feature = "listen",
         feature = "connectivity"
     ))]
