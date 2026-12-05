@@ -7,8 +7,8 @@
 //! shared memory and hold the counters the peer named to acknowledge it by; a link either end of
 //! which offers none runs without it, as upstream ANDs the two offers.
 //!
-//! A put of a buffer of shared memory (`SessionEngine::publish_shm_on_wire_all`), plain or by
-//! passes of an admission retry, and a get whose value is one (`SessionEngine::get_shm_on_wire`),
+//! A put of a buffer of shared memory (`SessionApi::publish_shm_on_wire_all`), plain or by
+//! passes of an admission retry, and a get whose value is one (`SessionApi::get_shm_on_wire`),
 //! then go to a peer that negotiated it as the buffer's descriptor, which the peer reads the buffer
 //! through, and to any other as the bytes.
 //!
@@ -20,7 +20,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;
@@ -43,7 +43,7 @@ fn offering() -> CoopConfig {
 /// What the two ends of a link said of shared memory once a put of each reached the other, the
 /// listener's first: whether each face reports it, what each face's tables read of it
 /// (`CoopEngine::faces_read_shm`), and whether each session says some peer of its negotiated it
-/// (`SessionEngine::has_shm_peer`).
+/// (`SessionApi::has_shm_peer`).
 #[derive(Debug, PartialEq, Eq)]
 struct Ends {
     reported: [Vec<bool>; 2],
