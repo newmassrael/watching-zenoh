@@ -1464,28 +1464,27 @@ fn dispatch_unit<
     // The lean transport frames nothing (zenoh's lean receive, `codec/transport/mod.rs`): a unit
     // is a bare network message batch, or a KeepAlive or a Close, whose wire form is the same in
     // both modes and which the control arm reads as on any session. An empty unit is no batch.
+    // Each arm is reached from one place, the lean session's control included, so a build that
+    // inlines the dispatch carries one copy of each.
     #[cfg(feature = "transport-lowlatency")]
-    if actions.is_lowlatency() && actions.is_established() {
-        return match unit.first().map(|header| header & 0x1F) {
-            None | Some(wire_const::T_MID_KEEP_ALIVE) => (
-                DatagramPath::Control,
-                control_unit(unit, actions, engine, on_event),
-                false,
-            ),
-            #[cfg(feature = "codec-close")]
-            Some(wire_const::T_MID_CLOSE) => (
-                DatagramPath::Control,
-                control_unit(unit, actions, engine, on_event),
-                false,
-            ),
-            Some(_) => (
-                lean_in_place(unit, actions, engine, step.received_ms, on_event),
-                unit.len(),
-                false,
-            ),
-        };
+    let lean = actions.is_lowlatency() && actions.is_established();
+    #[cfg(feature = "transport-lowlatency")]
+    if lean && !lean_control(unit) {
+        return (
+            lean_in_place(unit, actions, engine, step.received_ms, on_event),
+            unit.len(),
+            false,
+        );
     }
-    match crate::unit_walk::read_head(actions.chain_rules(), unit) {
+    #[cfg(feature = "transport-lowlatency")]
+    let head = if lean {
+        Ok(Head::Control)
+    } else {
+        crate::unit_walk::read_head(actions.chain_rules(), unit)
+    };
+    #[cfg(not(feature = "transport-lowlatency"))]
+    let head = crate::unit_walk::read_head(actions.chain_rules(), unit);
+    match head {
         Ok(Head::Frame(head, payload_at)) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
@@ -1515,6 +1514,19 @@ fn dispatch_unit<
             refused_unit(error, actions, engine, on_event);
             (DatagramPath::Refused(refused), unit.len(), false)
         }
+    }
+}
+
+/// Whether `unit`, on an established lean session, is a transport message its control arm reads
+/// (a KeepAlive or a Close, whose wire form is the same in both modes) or empty, and not a bare
+/// network message batch.
+#[cfg(all(feature = "codec-frame", feature = "transport-lowlatency"))]
+fn lean_control(unit: &[u8]) -> bool {
+    match unit.first().map(|header| header & 0x1F) {
+        None | Some(wire_const::T_MID_KEEP_ALIVE) => true,
+        #[cfg(feature = "codec-close")]
+        Some(wire_const::T_MID_CLOSE) => true,
+        Some(_) => false,
     }
 }
 
@@ -4198,5 +4210,25 @@ mod end_cause_tests {
         );
         assert_eq!(end_cause_of(E::LinkLost), None);
         assert_eq!(end_cause_of(E::SessionClose), None);
+    }
+}
+
+#[cfg(all(test, feature = "codec-frame", feature = "transport-lowlatency"))]
+mod lean_unit_tests {
+    use super::lean_control;
+    use wz_codecs::wire_const;
+
+    /// On a lean session a KeepAlive, a Close (where the build reads one) and an empty unit are
+    /// the control arm's, and any other first byte opens a bare batch; the CONTROL is a Frame's
+    /// header, which a lean session reads as a batch and not as a frame. Turned red by a control
+    /// message read as a batch or a batch read as control.
+    #[test]
+    fn a_lean_units_control_is_told_from_its_batch_by_its_id() {
+        assert!(lean_control(&[]));
+        assert!(lean_control(&[wire_const::T_MID_KEEP_ALIVE]));
+        #[cfg(feature = "codec-close")]
+        assert!(lean_control(&[wire_const::T_MID_CLOSE, 0]));
+        assert!(!lean_control(&[0x1d, 0]), "a network message's first byte");
+        assert!(!lean_control(&[wire_const::T_MID_FRAME, 0]), "CONTROL");
     }
 }
