@@ -4095,9 +4095,12 @@ def cmd_selftest() -> int:
         not_pico = cmd_preset_arm(pathlib.Path("."), "zenoh-c", "nostd")
     expect("the parity's preset arm is built for an original of the pico ABI only, and refuses another unbuilt",
            not_pico == 2 and "no original built through the pico ABI" in said.getvalue())
+    # A ship rule of the selftest's own: reading a real one runs cargo metadata.
+    ship = cost.ShipRule(cost.SHIP_ARGS_DIR / "selftest.args", ())
     bare_plan = cost.case_build(bare, {}, "x86_64-unknown-linux-gnu",
-                                {"unix", 'target_os="linux"', 'target_env="gnu"', 'target_family="unix"'}, limits={})
-    tokio_plan = cost.case_build(on_tokio, {}, limits={})
+                                {"unix", 'target_os="linux"', 'target_env="gnu"', 'target_family="unix"'},
+                                limits={}, ship=ship)
+    tokio_plan = cost.case_build(on_tokio, {}, limits={}, ship=ship)
     expect("each form of arm W is built as the pico C library crate, the bench's features through the ABI",
            bare_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib") and tokio_plan.cmd[4:6] == ("-p", "wz-capi-pico-lib")
            and bare_plan.cmd[-1] == "abi/os-host,abi/link-udp"

@@ -258,14 +258,18 @@ the channel. Every build of a shipped C library takes it:
 
 - `pico_windows_package.py` `build`, release and debug;
 - `wz_package.py` for the pico row;
-- the pinning entry of 5.5.
+- the pinning entry of 5.5;
+- every size case the measurement gates build (`capability_cost_gate.case_build`, read by the size
+  gate, the size ledger, the inline-copies gate and the capacity-text gate), so the library they
+  measure is the one that ships, in one build.
 
-The measurement gates (the size gate, the size ledger, the inline-copies gate) do NOT build by it:
-they place each byte by the source path its line table names, which the rule takes away (applied to
-them on the first C1cs run, every byte read as `_/_<digest>`, owned by no area). The fact that the
-measured library is the shipped one is held instead: `capability_cost_gate.py` builds the case of
-`SHIP_EQUIVALENCE_CASES` a second time by the rule, and its code sections must be the measured
-build's bytes; another loaded section that differs is printed with its sizes.
+A case builds in a target directory of its own; the rule maps that directory as the target's
+(`_target`), so its bytes are those of a build in the workspace's. The measurement gates place each
+byte by the source path its line table names, which the rule takes away; they read the paths back
+through the rule's inverse (`ShipNames`, carried by the case's plan as `CaseBuild.names`), which
+gives the path a build by the gate's rule would hold. A name or a token the rule did not give
+refuses the reading, by name, so no byte is owned by no area. A case build whose compiler does not
+read the rule's argument file last is refused (`refuse_unshipped`).
 
 No C compiler is in the graph (M3), so no `-ffile-prefix-map` list is passed; the generator gives
 one from the same entries when a later graph has one.
