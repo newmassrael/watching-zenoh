@@ -1365,3 +1365,88 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
         "a package whose tests the lane builds is read whole: {whole:?}"
     );
 }
+
+/// The acceptance case of a change to test code alone, on this repository's own history: two
+/// commits that changed only `#[cfg(test)]` code in nine sources of five crates. Every unit the
+/// change selects must be opaque or read one of those sources; none moves through its spec or env.
+#[test]
+fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (base, head) = ("73421b56fe^", "f9506de29b");
+    let known = |rev: &str| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    if !known(base) || !known(head) {
+        eprintln!("this checkout does not hold {base} and {head}: the case is not read here");
+        return;
+    }
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let changed = [
+        "crates/wz-capi-coop/src/engine/registry.rs",
+        "crates/wz-runtime-coop/src/owned_session.rs",
+        "crates/wz-runtime-coop/src/session_drive.rs",
+        "crates/wz-runtime-coop/src/session_runtime.rs",
+        "crates/wz-runtime-coop/src/stream_link.rs",
+        "crates/wz-session-lwip/src/session_drive.rs",
+        "crates/wz-session-mcu/src/app_layer.rs",
+        "crates/wz-session-mcu/src/dial.rs",
+        "crates/wz-switchboard-example/src/lib.rs",
+    ];
+    let mut dg = Digester::new(&root);
+    let units = dg
+        .lanes(head, &Tables::default(), None, true)
+        .expect("the units of the head");
+    let selected = dg
+        .select(base, head, Some(reader), &Tables::default())
+        .expect("a selection");
+    let mut wrong = vec![];
+    for id in &selected {
+        let why = dg
+            .explain(base, head, id, Some(reader))
+            .expect("an explanation");
+        let opaque = why.contains("opaque");
+        let through = why
+            .lines()
+            .any(|l| l.contains("files changed") && changed.iter().any(|p| l.contains(p)));
+        let elsewhere = why.lines().any(|l| {
+            l.contains("spec differs")
+                || l.contains("env differs")
+                || l.contains("added (")
+                || l.contains("removed (")
+                || l.contains("gitlinks")
+                || l.contains("lock")
+        });
+        if !opaque && (!through || elsewhere) {
+            wrong.push(why);
+        }
+    }
+    eprintln!("{} of {} unit(s) selected", selected.len(), units.len());
+    assert!(
+        wrong.is_empty(),
+        "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
+        wrong.len(),
+        selected.len(),
+        wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
