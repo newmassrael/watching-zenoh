@@ -22,12 +22,12 @@
 
 use std::ffi::c_void;
 
-use wz_runtime_tokio::locality::Locality;
-use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::PublishOptions;
+use wz_session_core::locality::Locality;
+use wz_session_core::sample::SampleKind;
 
 use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_encoding_t};
-use crate::bytes::{publish_outbound, take_outbound, take_payload};
+use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
 use crate::ffi::guarded;
 use crate::keyexpr::keyexpr_str;
 use crate::publisher::{
@@ -36,10 +36,8 @@ use crate::publisher::{
 };
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_RELIABLE};
-#[cfg(feature = "router-node")]
-use crate::result::Z_EUNAVAILABLE;
 use crate::result::{publish_refusal, ZResult, Z_ENULL, Z_OK};
-use crate::session::{session_handle, SessionHandle};
+use crate::session::session_handle;
 use crate::statement::PublishStatement;
 
 /// Options for `z_put` (`zenoh_commons.h:927-970`).
@@ -204,7 +202,7 @@ unsafe fn resolve_put_options(
     // SAFETY: the caller's contract for the pointer.
     let taken_source_info = unsafe { crate::source_info::borrowed_source_info(opts.source_info) };
     #[cfg(feature = "zenoh-c-no-unstable-api")]
-    let taken_source_info: Option<wz_runtime_tokio::sample::SourceInfo> = None;
+    let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
     let with_source_info = match taken_source_info {
         Some(info) => with_timestamp.with_source_info(info),
         None => with_timestamp,
@@ -367,44 +365,10 @@ pub(crate) unsafe fn put_stated(
         ) else {
             return Z_ENULL;
         };
-        // The QoS the configuration gives the key, over what the call states.
-        let publish = held.publication_options(keyexpr, publish);
-        // A large plain payload the session copies into its provider, so that a peer that
-        // negotiated shared memory is sent its descriptor.
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        let promoted = crate::shm::promoted_put(held, &payload);
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            SessionHandle::Registry(state) => state,
-            // A node names every key whole on the wire, so a declared key is published by its
-            // text, and a payload in shared memory goes out as its descriptor to a face that
-            // negotiated shared memory.
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
-                // The node writes to its faces by its own tables and reads none of what a
-                // statement asks of the links, so it answers that it does not carry the call
-                // instead of sending it as if it had not been stated.
-                if statement != PublishStatement::default() {
-                    return Z_EUNAVAILABLE;
-                }
-                #[cfg(all(
-                    feature = "zenoh-c-shared-memory",
-                    not(feature = "zenoh-c-no-unstable-api")
-                ))]
-                if let Some(handle) = promoted {
-                    return node_publish_handle(node, keyexpr, handle, &publish);
-                }
-                return node_publish_payload(node, keyexpr, &payload, &publish);
-            }
-        };
-        let publish = statement.apply(publish);
+        // The QoS the configuration gives the key, over what the call states, and what the call
+        // states beside it. An engine that does not carry a statement (a node, which writes to its
+        // faces by its own tables) refuses the publish by name before anything is sent.
+        let publish = statement.apply(held.publication_options(keyexpr, publish));
         // R311y564 — a keyexpr that carries a DECLARATION publishes aliased, the
         // bandwidth saving `z_declare_keyexpr` exists to enable. Undeclared
         // views take the literal path, which is every keyexpr this crate could
@@ -412,18 +376,19 @@ pub(crate) unsafe fn put_stated(
         // shared memory goes out as its descriptor on either (R3059).
         // SAFETY: the caller's contract for the handle.
         let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
+        // A large plain payload the session copies into its provider, so that a peer that
+        // negotiated shared memory is sent its descriptor.
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        if let Some(handle) = promoted {
-            return match publish_promoted(&state.shared, keyexpr, mapping, handle, &publish) {
+        if let Some(handle) = crate::shm::promoted_put(held, &payload) {
+            return match publish_promoted(held.engine_ref(), keyexpr, mapping, handle, &publish) {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };
         }
-        let sent = publish_outbound(&state.shared, keyexpr, mapping, payload, &publish);
-        match sent {
+        match publish_outbound(held.engine_ref(), keyexpr, mapping, payload, &publish) {
             Ok(_) => Z_OK,
             // The only fan-out failure is a message too large to send (a payload
             // past the session's cap, or a key the bounded codec cannot carry): a
@@ -434,90 +399,22 @@ pub(crate) unsafe fn put_stated(
     })
 }
 
-/// [`node_publish`] for a payload as a put holds it: the bytes, or a chunk of shared memory, which
-/// the node sends as its descriptor to a face that negotiated shared memory and as its bytes to
-/// any other (`RouterState::publish_shm`).
-#[cfg(feature = "router-node")]
-pub(crate) fn node_publish_payload(
-    node: &wz_capi_core::drive::RouterState,
-    keyexpr: &str,
-    payload: &crate::bytes::Outbound,
-    options: &wz_runtime_tokio::session::PublishOptions,
-) -> ZResult {
-    match payload {
-        crate::bytes::Outbound::Bytes(bytes) => {
-            node_publish(node.forwarder(), keyexpr, bytes, options)
-        }
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        crate::bytes::Outbound::Chunk(chunk) => {
-            match node.publish_shm(keyexpr, chunk.send_handle(), options) {
-                Ok(()) => Z_OK,
-                Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
-            }
-        }
-    }
-}
-
-/// Publish a put whose payload the session copied into its provider, as the node publishes a
+/// Publish a put whose payload the session copied into its provider, as the port publishes a
 /// buffer of shared memory: its descriptor to a face that negotiated shared memory, and its bytes
-/// to any other and to the node's own subscribers (`RouterState::publish_shm`).
-#[cfg(all(
-    feature = "router-node",
-    feature = "zenoh-c-shared-memory",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
-pub(crate) fn node_publish_handle(
-    node: &wz_capi_core::drive::RouterState,
-    keyexpr: &str,
-    handle: wz_session_core::extshm::ShmSendHandle,
-    options: &wz_runtime_tokio::session::PublishOptions,
-) -> ZResult {
-    match node.publish_shm(keyexpr, handle, options) {
-        Ok(()) => Z_OK,
-        Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
-    }
-}
-
-/// Publish a put whose payload the session copied into its provider, on the registry: the
-/// descriptor to each face that negotiated shared memory, the bytes to every other face and to
-/// the session's own subscribers, under the declared id where the key was declared (`mapping`).
+/// to any other and to the session's own subscribers, under the declared id where the key was
+/// declared (`mapping`).
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub(crate) fn publish_promoted(
-    shared: &wz_capi_core::faces::SharedSession,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
-) -> Result<usize, wz_capi_core::faces::FanoutError> {
-    let wire = mapping.map_or_else(
-        wz_capi_core::faces::WireKey::literal,
-        wz_capi_core::faces::WireKey::aliased_whole,
-    );
-    shared.publish_shm_handle_on_wire_all(keyexpr, &wire, handle, options)
-}
-
-/// Publish `payload` on `keyexpr` as the session of `node`: to the subscribers it hosts and to
-/// the faces whose subscriptions match, as the partition of its south lets the message pass. The
-/// node's refusal (a codec that cannot build the message, or a message longer than the node may
-/// send, both decided before any face is sent it) is the one the registry reports, a message too
-/// large to send.
-#[cfg(feature = "router-node")]
-pub(crate) fn node_publish(
-    forwarder: &wz_runtime_tokio::router_forward::RouterForwarder,
-    keyexpr: &str,
-    payload: &[u8],
-    options: &wz_runtime_tokio::session::PublishOptions,
-) -> ZResult {
-    match forwarder.publish_with(keyexpr, payload, options) {
-        Ok(()) => Z_OK,
-        Err(_) => publish_refusal(wz_capi_core::faces::FanoutError::ExceedsCapacity),
-    }
+) -> Result<usize, wz_capi_port::FanoutError> {
+    engine.publish_shm_on_wire_all(keyexpr, &crate::bytes::wire_key(mapping), handle, options)
 }
 
 /// Delete the data behind `key_expr` (zenoh-c `z_delete`).
@@ -572,35 +469,13 @@ pub(crate) unsafe fn delete_stated(
         };
         // SAFETY: the caller's contract for the options struct.
         let publish = unsafe { resolve_delete_options(options) };
-        // The QoS the configuration gives the key, over what the call states, as on a put.
-        let publish = held.publication_options(keyexpr, publish);
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            SessionHandle::Registry(state) => state,
-            // A delete takes the route a put to its key would.
-            #[cfg(feature = "router-node")]
-            SessionHandle::Node(node) => {
-                // As a put: the node reads no statement about links.
-                if statement != PublishStatement::default() {
-                    return Z_EUNAVAILABLE;
-                }
-                return node_publish(node.forwarder(), keyexpr, &[], &publish);
-            }
-        };
-        let publish = statement.apply(publish);
+        // The QoS the configuration gives the key, over what the call states, as on a put, and
+        // what the call states beside it, which an engine that does not carry it refuses.
+        let publish = statement.apply(held.publication_options(keyexpr, publish));
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
-        let sent = match unsafe { crate::keyexpr::keyexpr_mapping(key_expr) } {
-            Some(mapping) => state
-                .shared
-                .publish_aliased_all(mapping, None, &[], &publish),
-            None => state.shared.publish_all(keyexpr, &[], &publish),
-        };
-        match sent {
+        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
+        match delete_outbound(held.engine_ref(), keyexpr, mapping, &publish) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
         }
@@ -755,7 +630,7 @@ mod tests {
         let (resolved, _) = unsafe { resolve_put_options(&mut o) };
         assert_eq!(
             resolved.reliability,
-            wz_runtime_tokio::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         );
 
         let d = z_delete_options_t {
@@ -770,7 +645,7 @@ mod tests {
         let resolved = unsafe { resolve_delete_options(&d) };
         assert_eq!(
             resolved.reliability,
-            wz_runtime_tokio::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         );
     }
 }

@@ -921,7 +921,7 @@ pub enum GroupRoom {
 
 /// R3069 -- how a chunk publish holds the payload it hands to its LOCAL leg: borrowed from a
 /// caller that goes on holding it, or handed over by one that gave it up. See
-/// [`Session::deliver_shm_local_owned`] for why the second exists.
+/// [`Session::deliver_shm_local_handle`] for why the second exists.
 ///
 /// Gated on `pubsub-allow-loop` as well as `transport-shm`, because that is where it is READ:
 /// a session without the loopback has no local leg, so a value of this type there would be
@@ -930,7 +930,7 @@ pub enum GroupRoom {
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
 enum ShmHand<'a> {
     Borrowed(&'a dyn crate::shm_buffer::ShmPublishable),
-    Handed(std::sync::Arc<crate::shm_buffer::IssuedBuffer>),
+    Handed(wz_session_core::extshm::ShmSendHandle),
 }
 
 #[cfg(all(feature = "transport-shm", feature = "pubsub-allow-loop"))]
@@ -939,14 +939,14 @@ impl ShmHand<'_> {
     fn payload(&self) -> &dyn crate::shm_buffer::ShmPublishable {
         match self {
             ShmHand::Borrowed(payload) => *payload,
-            ShmHand::Handed(payload) => &**payload,
+            ShmHand::Handed(payload) => payload,
         }
     }
 
     /// The view a local subscriber is handed, built before a handed payload's reference is
-    /// given back. `self` is consumed, so a handed `Arc` is released when this returns, which
+    /// given back. `self` is consumed, so a handed handle is released when this returns, which
     /// is BEFORE the callbacks run: the view is then the chunk's sole holder, unless another
-    /// `Arc` of it is alive, which keeps the owner alive and is a holder.
+    /// handle of it is alive, which keeps the owner alive and is a holder.
     fn into_view(self) -> Option<wz_session_core::link::RxBytes> {
         match self {
             ShmHand::Borrowed(payload) => payload.receiver_view(),
@@ -5068,7 +5068,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     }
 
     /// transport-shm -- [`Self::publish_shm`] on a DECLARED keyexpr: the wire names the key
-    /// by `mapping_id` (and `inline_suffix` after the declared prefix), and the loopback leg
+    /// by `mapping_id` (and `inline_suffix` after the declared prefix) while the link holds the
+    /// declaration and by its whole text, `loopback_keyexpr`, otherwise, and the loopback leg
     /// fires on `loopback_keyexpr`, as [`Self::publish_aliased`] does for bytes.
     ///
     /// A payload that lives in shared memory and a key that was declared are independent
@@ -5093,12 +5094,27 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
             |descriptor, meta| {
-                wz_session_core::push_build::build_push_shm_aliased(
-                    mapping_id,
-                    inline_suffix,
-                    descriptor,
-                    meta,
-                )
+                // Named as the bytes are, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
+                        mapping_id,
+                        suffix: inline_suffix,
+                    },
+                );
+                match wire.mapping_id {
+                    0 => wz_session_core::push_build::build_push_shm_literal(
+                        loopback_keyexpr,
+                        descriptor,
+                        meta,
+                    ),
+                    mapping_id => wz_session_core::push_build::build_push_shm_aliased(
+                        mapping_id,
+                        wire.suffix,
+                        descriptor,
+                        meta,
+                    ),
+                }
             },
             |remote| {
                 self.publish_aliased(
@@ -5193,24 +5209,43 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         delivered
     }
 
-    /// transport-shm -- the LOCAL leg of an SHM publish alone, for a caller that GIVES UP the
-    /// payload: a subscriber of this session is handed the chunk, and when `payload` is the
-    /// chunk's only `Arc` the subscriber's view is its SOLE holder, so a callback that asks
-    /// whether it may write the buffer again is told yes.
-    ///
-    /// R3069 -- the real library moves a put's buffer into the sample, and with the
-    /// callback now running inside the put (`LocalDeliveryDrain::Caller`) the difference is
-    /// visible: a borrowed owner leaves two holders and the buffer reads `SHM (IMMUT)` where
-    /// the real library's reads `SHM (MUT)`. The remote legs of the same publish are the
-    /// caller's, made first with the borrowing form, so a descriptor in flight is still a
-    /// holder when there is one. The caller's `Arc` is released after the view is built and
-    /// before the callbacks run; where another `Arc` of the chunk is alive the owner stays
-    /// alive with it, which is the answer that other holder is owed.
+    /// transport-shm -- [`Self::deliver_shm_local_handle`] for a buffer this crate's provider
+    /// issued: `payload` becomes the handle without a second reference, so when it is the
+    /// chunk's only `Arc` the subscriber's view is still its sole holder.
     #[cfg(feature = "transport-shm")]
     pub fn deliver_shm_local_owned(
         &self,
         keyexpr: &str,
         payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
+        opts: PublishOptions,
+    ) -> usize {
+        self.deliver_shm_local_handle(
+            keyexpr,
+            crate::shm_buffer::IssuedBuffer::into_send_handle(payload),
+            opts,
+        )
+    }
+
+    /// transport-shm -- the LOCAL leg of an SHM publish alone, for a caller that GIVES UP the
+    /// payload: a subscriber of this session is handed the chunk, and when `payload` is the
+    /// chunk's only handle the subscriber's view is its SOLE holder, so a callback that asks
+    /// whether it may write the buffer again is told yes.
+    ///
+    /// R3069 -- the real library moves a put's buffer into the sample, and with the
+    /// callback now running inside the put (`LocalDeliveryDrain::Caller`) the difference is
+    /// visible: a borrowed owner leaves two holders and the buffer reads `SHM (IMMUT)` where
+    /// the real library's reads `SHM (MUT)` (`zenoh/src/api/session.rs` @
+    /// `callbacks.call(`, whose first argument consumes the message for the last callback).
+    /// The remote legs of the same publish are the caller's, made first with the borrowing
+    /// form, so a descriptor in flight is still a holder when there is one. The caller's handle
+    /// is released after the view is built and before the callbacks run; where another handle
+    /// of the chunk is alive the owner stays alive with it, which is the answer that other
+    /// holder is owed.
+    #[cfg(feature = "transport-shm")]
+    pub fn deliver_shm_local_handle(
+        &self,
+        keyexpr: &str,
+        payload: wz_session_core::extshm::ShmSendHandle,
         opts: PublishOptions,
     ) -> usize {
         #[cfg(feature = "pubsub-allow-loop")]
@@ -5226,28 +5261,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             let _ = (keyexpr, payload, opts);
             0
         }
-    }
-
-    /// transport-shm -- [`Self::deliver_shm_local_owned`] on a DECLARED keyexpr: the loopback
-    /// literal is resolved from the outbound mapping table, as
-    /// [`Self::publish_shm_aliased_auto`] does. An id no prior declaration registered fires
-    /// nothing.
-    #[cfg(feature = "transport-shm")]
-    pub fn deliver_shm_local_aliased_owned(
-        &self,
-        mapping_id: wz_session_core::wire_id::ExprId,
-        inline_suffix: Option<&str>,
-        payload: std::sync::Arc<crate::shm_buffer::IssuedBuffer>,
-        opts: PublishOptions,
-    ) -> Result<usize, PublishAliasError> {
-        let mut loopback_keyexpr = self
-            .actions()
-            .resolve_outbound_mapping(mapping_id)
-            .ok_or(PublishAliasError::UnknownMapping(mapping_id))?;
-        if let Some(suffix) = inline_suffix {
-            loopback_keyexpr.push_str(suffix);
-        }
-        Ok(self.deliver_shm_local_owned(&loopback_keyexpr, payload, opts))
     }
 
     // R311mn (B2) — `observer` / `drain_deferred_fires` are
@@ -5773,22 +5786,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 false
             };
             if !sent_plain {
-                let push = match opts.kind {
-                    SampleKind::Put => wz_session_core::push_build::build_push_aliased_with_meta(
+                // Named as the plain lane names it, by what the link holds.
+                let wire = self.named_on_link(
+                    loopback_keyexpr,
+                    GroupKey {
                         mapping_id,
-                        inline_suffix,
-                        payload,
-                        &meta,
-                    ),
-                    SampleKind::Del => {
-                        wz_session_core::push_build::build_push_del_aliased_with_meta(
-                            mapping_id,
-                            inline_suffix,
-                            &meta,
-                        )
-                    }
-                }
-                .map_err(SendWireError::Codec)?;
+                        suffix: inline_suffix,
+                    },
+                );
+                let push = build_publish_push(opts.kind, loopback_keyexpr, wire, payload, &meta)?;
                 // R311y-item3 — route through the QoS send seam with the band
                 // derived from the SINGLE `opts.qos` source, so an aliased publish
                 // rides the matching per-priority conduit exactly like the literal
@@ -5909,8 +5915,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.probe_wire(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::publish_probe`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_probe`] on a key named by the declaration `mapping_id` and the rest of the
+    /// key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`] names it:
+    /// by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -5921,6 +5928,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
     ) -> Result<WireProbe, PublishError> {
@@ -5929,7 +5937,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_probe requires a non-zero mapping id; use publish_probe for a literal",
         );
         self.probe_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -5957,7 +5965,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_probe(mapping_id, inline_suffix, payload, opts)?)
+        // The link holds the declaration, so the key goes as the caller names it and its text
+        // is not asked for.
+        Ok(self.probe_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the probing publishes: build the Push as the waiting publish does, put it
@@ -5997,6 +6015,23 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
     }
 
+    /// `wire`, a key whose whole text is `keyexpr`, as this session's link names it: by the
+    /// declaration while the link holds it (its own record of the session's declarations, or the
+    /// dictionary of shared key ids) and it begins the key, and whole otherwise, as zenoh names a
+    /// put on each face by the best declaration that face holds
+    /// (`zenoh/src/net/routing/dispatcher/resource.rs` @
+    /// `.unwrap_or_else(|| [&self.expr, suffix].concat().into())`). A caller with no text
+    /// (`keyexpr` empty) found the link holds the declaration, and `wire` is sent as it is.
+    #[cfg(any(feature = "codec-push", feature = "transport-shm"))]
+    fn named_on_link<'k>(&self, keyexpr: &'k str, wire: GroupKey<'k>) -> GroupKey<'k> {
+        if wire.mapping_id == 0 {
+            return wire;
+        }
+        self.actions()
+            .named_by(keyexpr, wire.mapping_id)
+            .map_or(wire, |named| named.wire().into())
+    }
+
     /// The part of a publish's wire leg that comes before the link: the Push the options and the
     /// key name, put through the egress policy and the routing namespace. `None` when nothing is
     /// owed to the link, because the publish may not go remote or the policy consumed the message,
@@ -6020,6 +6055,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         let meta = opts.push_metadata();
         let express = meta.is_express();
         let priority = opts.priority_band();
+        let wire = self.named_on_link(keyexpr, wire);
         let push = build_publish_push(opts.kind, keyexpr, wire, payload, &meta)?;
         let Some((msg, express, priority)) = self.egress_stage(
             NetworkMessage::Push(Box::new(push)),
@@ -6091,7 +6127,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         self.reserve_staged(keyexpr, GroupKey::literal(keyexpr), payload, opts)
     }
 
-    /// [`Self::reserve_wire_chain`] on a key the far side holds a declaration for, named as
+    /// [`Self::reserve_wire_chain`] on a key named by a declaration, as
     /// [`Self::publish_aliased_reserved`] names it.
     ///
     /// # Panics
@@ -6102,6 +6138,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
     ) -> Result<WireRoom, PublishError> {
@@ -6110,7 +6147,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "reserve_wire_chain_aliased requires a non-zero mapping id; use reserve_wire_chain for a literal",
         );
         self.reserve_staged(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6118,6 +6155,36 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             payload,
             opts,
         )
+    }
+
+    /// [`Self::reserve_wire_chain_aliased`] on an id this session's outbound table must hold, as
+    /// [`Self::publish_aliased_auto`] requires: an id it does not know is
+    /// [`PublishAliasError::UnknownMapping`] and nothing is reserved.
+    #[cfg(all(feature = "transport-unicast", feature = "codec-push"))]
+    pub fn reserve_wire_chain_aliased_auto(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<WireRoom, PublishAliasError> {
+        if self
+            .actions()
+            .resolve_outbound_mapping(mapping_id)
+            .is_none()
+        {
+            return Err(PublishAliasError::UnknownMapping(mapping_id));
+        }
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserve_staged(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+        )?)
     }
 
     /// The one body of the two chain reservations.
@@ -6184,8 +6251,9 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         )
     }
 
-    /// [`Self::publish_reserved`] on a key the far side holds a declaration for: `mapping_id` and
-    /// the rest of the key, `inline_suffix`, as [`Self::publish_aliased`] names it.
+    /// [`Self::publish_reserved`] on a key named by the declaration `mapping_id` and the rest of
+    /// the key, `inline_suffix`, whose whole text is `keyexpr`, as [`Self::publish_aliased`]
+    /// names it: by the declaration while the link holds it, whole otherwise.
     ///
     /// # Panics
     ///
@@ -6195,6 +6263,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         mapping_id: wz_session_core::wire_id::ExprId,
         inline_suffix: Option<&str>,
+        keyexpr: &str,
         payload: &[u8],
         opts: PublishOptions,
         reservation: WireReservation,
@@ -6204,7 +6273,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             "publish_aliased_reserved requires a non-zero mapping id; use publish_reserved for a literal",
         );
         self.reserved_wire(
-            "",
+            keyexpr,
             GroupKey {
                 mapping_id,
                 suffix: inline_suffix,
@@ -6235,7 +6304,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             return Err(PublishAliasError::UnknownMapping(mapping_id));
         }
-        Ok(self.publish_aliased_reserved(mapping_id, inline_suffix, payload, opts, reservation)?)
+        // The link holds the declaration: see `Self::publish_aliased_auto_probe`.
+        Ok(self.reserved_wire(
+            "",
+            GroupKey {
+                mapping_id,
+                suffix: inline_suffix,
+            },
+            payload,
+            opts,
+            reservation,
+        )?)
     }
 
     /// The one body of the reserved publishes: build the Push as the waiting and the probing

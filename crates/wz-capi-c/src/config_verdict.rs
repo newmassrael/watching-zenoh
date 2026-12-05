@@ -1187,9 +1187,9 @@ pub(crate) mod tests {
     /// read whole.
     #[test]
     fn the_resolved_emit_keeps_the_wz_member_the_config_states() {
-        use wz_runtime_tokio::json5;
-        use wz_runtime_tokio::policy::SessionPolicy;
-        use wz_runtime_tokio::policy_document::resolve_document;
+        use wz_session_core::json5;
+        use wz_session_core::policy::SessionPolicy;
+        use wz_session_core::policy_document::resolve_document;
 
         // A value of the one policy the build allows whatever its domain: its own default.
         let value = SessionPolicy::defaults().subscriber_overload().id();
@@ -1267,7 +1267,7 @@ pub(crate) mod tests {
     /// on two empty leaf sets.
     #[test]
     fn the_two_emit_doors_differ_by_what_they_resolve() {
-        use wz_runtime_tokio::json5;
+        use wz_session_core::json5;
 
         const STATED: &[(&str, &str)] = &[
             ("mode", "\"router\""),

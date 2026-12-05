@@ -318,7 +318,7 @@ pub unsafe extern "C" fn z_id_to_string(zid: *const z_id_t, dst: *mut z_owned_st
         }
         // SAFETY: the caller's contract.
         let bytes = unsafe { &(*zid).id };
-        let text = wz_runtime_tokio::zid_hex::zid_to_zenoh_hex(bytes);
+        let text = wz_session_core::zid_hex::zid_to_zenoh_hex(bytes);
         // SAFETY: the caller's contract.
         unsafe { *dst = owned_string_from(text.as_bytes()) };
     });

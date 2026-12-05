@@ -533,6 +533,16 @@ impl SessionEngine for SharedSession {
         SharedSession::publish_on_wire_all(self, keyexpr, wire, payload, opts)
     }
 
+    fn put_plain_declared(
+        &self,
+        keyexpr: &str,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        payload: &[u8],
+        params: &PlainPutParams,
+    ) -> Option<Result<usize, FanoutError>> {
+        SharedSession::put_plain_declared(self, keyexpr, mapping_id, payload, params)
+    }
+
     #[cfg(feature = "transport-shm")]
     fn has_shm_peer(&self) -> bool {
         SharedSession::has_shm_peer(self)
