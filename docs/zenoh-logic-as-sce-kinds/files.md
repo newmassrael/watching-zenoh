@@ -1288,6 +1288,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/transport_refusal.rs` | S1 | |
 | `crates/wz-session-core/src/transport_timers.rs` | S1 | |
 | `crates/wz-session-core/src/transport_tx.rs` | S1 | |
+| `crates/wz-session-core/src/transport_tx/link_place.rs` | S1 | |
 | `crates/wz-session-core/src/ts_stack.rs` | S2 | |
 | `crates/wz-session-core/src/tx_buf.rs` | S1 | |
 | `crates/wz-session-core/src/tx_buf/encode.rs` | S1 | |
