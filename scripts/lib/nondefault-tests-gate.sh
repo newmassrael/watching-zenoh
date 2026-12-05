@@ -1471,6 +1471,8 @@ tests::arena::"
     # What a link states apart from the session's (`link-settings`): an origin past the session's
     # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
     "wz-capi-coop|hook|link-settings|tests::redial_heap::"
+    # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
+    "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
     "wz-capi-coop|hook|key-set-closed|tests::key_set::"
@@ -1938,6 +1940,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # Either stack and both at once (`link-settings`: the program's transport beside the system's
     # sockets), each link opened over the stack its endpoint states (`either_links::`).
     "wz-runtime-coop|hook|alloc,link-settings,session-unicast|either_links::"
+    # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
+    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd|auth::"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.
