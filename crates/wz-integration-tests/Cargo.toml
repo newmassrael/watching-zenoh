@@ -129,8 +129,9 @@ wz-codecs = { path = "../wz-codecs", features = ["codec-serial"] }
 # pico + demo legs it is compared against (rlib crate-type makes this linkable).
 # The tokio engine's build, named: the crate's default is the cooperative engine, whose lent-only
 # selectors `wz-runtime-tokio` (a dependency of this crate) refuses to share a graph with. These are
-# the features the crate's default named before the cooperative engine became it; phase P5 moves
-# this measurement to the cooperative engine with the tokio engine's removal from the C library.
+# the features the crate's default named before the cooperative engine became it, but gossip, which
+# runs on the cooperative engine alone and which the tokio engine's library is refused; phase P5
+# moves this measurement to the cooperative engine with the tokio engine's removal from the C library.
 wz-capi-pico = { path = "../wz-capi-pico", default-features = false, features = [
     "engine-tokio",
     "link-udp",
@@ -142,7 +143,6 @@ wz-capi-pico = { path = "../wz-capi-pico", default-features = false, features = 
     "liveliness",
     "liveliness-get",
     "advanced",
-    "gossip",
     "multi-thread",
     "unstable-api",
     "connectivity",
