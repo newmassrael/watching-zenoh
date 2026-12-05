@@ -5218,6 +5218,9 @@ unsafe fn open_on_coop(
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
+                // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
+                // lean transport.
+                transport_mode: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

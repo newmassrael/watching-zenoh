@@ -264,6 +264,8 @@ pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_c
 #[cfg(feature = "group-host")]
 pub mod host_group;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
+#[cfg(feature = "open-plan")]
+pub mod open_plan;
 pub mod open_source;
 #[cfg(feature = "scout")]
 pub mod scout;
@@ -313,7 +315,7 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, Refusal, SessionNamespace,
-    StepReport,
+    SessionTransport, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

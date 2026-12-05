@@ -105,6 +105,8 @@ use wz_session_core::session_tables::{
     RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+use wz_session_core::transport_mode::{SessionOffer, TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -646,6 +648,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
+    /// The unicast transport every link of the session offers in its handshake, `None` for the
+    /// universal one: the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for
+    /// each priority) or the lean one (`transport/unicast/lowlatency`), one choice, as upstream
+    /// refuses the two together. What a link runs is what both ends offered. A mode the build does
+    /// not carry is refused at the open (`OpenError::TransportMode`). Always `None` in a build
+    /// with neither `transport-qos` nor `transport-lowlatency`, whose [`SessionTransport`] has no
+    /// value.
+    pub transport_mode: Option<SessionTransport>,
 }
 
 impl CoopConfig {
@@ -679,6 +689,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -708,6 +719,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         };
         (config, endpoints, listen)
     }
@@ -859,6 +871,20 @@ pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 #[derive(Debug, Clone, Copy)]
 pub enum GossipAsk {}
 
+/// What [`CoopConfig::transport_mode`] holds: the unicast transport the session's links offer
+/// (`transport-qos`, `transport-lowlatency`).
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+pub type SessionTransport = wz_session_core::transport_mode::TransportMode;
+
+/// What [`CoopConfig::transport_mode`] holds in a build with neither `transport-qos` nor
+/// `transport-lowlatency`: the session's
+/// links offer the universal transport, so the type has no value and the field is `None`, as
+/// [`GossipAsk`] is without `gossip`. Uninhabited rather than left out, so a config written for
+/// one build is written for the other, and the field takes no room and no drop of the config's.
+#[cfg(not(any(feature = "transport-qos", feature = "transport-lowlatency")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTransport {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -897,6 +923,33 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     config.groups.iter().try_for_each(|group| {
         sn_resolution_admitted(group.profile.seq_num_res).map_err(OpenError::SnResolution)
     })
+}
+
+/// Whether this build of the engine carries the transport `mode` names: the universal one in
+/// every build, the QoS transport with `transport-qos` and the lean one with
+/// `transport-lowlatency`.
+#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError> {
+    #[cfg(not(all(feature = "transport-qos", feature = "transport-lowlatency")))]
+    let unsupported = |capability, feature| {
+        Err(OpenError::TransportMode(UnsupportedCapability {
+            capability,
+            feature,
+        }))
+    };
+    match mode {
+        None | Some(TransportMode::Universal) => Ok(()),
+        #[cfg(feature = "transport-qos")]
+        Some(TransportMode::Qos) => Ok(()),
+        #[cfg(not(feature = "transport-qos"))]
+        Some(TransportMode::Qos) => unsupported("TransportMode::Qos", "transport-qos"),
+        #[cfg(feature = "transport-lowlatency")]
+        Some(TransportMode::LowLatency) => Ok(()),
+        #[cfg(not(feature = "transport-lowlatency"))]
+        Some(TransportMode::LowLatency) => {
+            unsupported("TransportMode::LowLatency", "transport-lowlatency")
+        }
+    }
 }
 
 /// Whether the transport `config` states is one this build holds. Without
@@ -1008,6 +1061,10 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
+    /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
+    /// engine does not carry, named with the feature that would carry it.
+    #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+    TransportMode(UnsupportedCapability),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -8331,8 +8388,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
         let prefix = prefix?;
         let row = tables(&self.session.app)
-            .keyexprs()
-            .get(prefix)
+            .keyexpr(prefix)
             .filter(|row| row.holds() <= 1)?;
         Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
     }
@@ -9999,6 +10055,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         admit_sn_widths(&config)?;
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        admit_transport_mode(config.transport_mode)?;
+        // What every link offers in its handshake, the transport mode the open admitted.
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        let offer = SessionOffer::universal().with_mode(config.transport_mode.unwrap_or_default());
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
@@ -10400,6 +10461,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
+            #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+            addr_of_mut!((*transport).offer).write(offer);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10514,6 +10577,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
+                                #[cfg(any(
+                                    feature = "transport-qos",
+                                    feature = "transport-lowlatency"
+                                ))]
+                                    offer: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -11423,8 +11491,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
         let core = self.core.lock();
-        let Some(row) = row_of(filter)
-            .and_then(|handle| tables(&core.0.session.app).write_filters().get(handle))
+        let Some(row) =
+            row_of(filter).and_then(|handle| tables(&core.0.session.app).write_filter(handle))
         else {
             return (false, false, None);
         };
@@ -12974,7 +13042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keyexpr: &'p str = unsafe { &*core::ptr::from_ref::<str>(row.key()) };
         let declared = row
             .own()
-            .and_then(|own| Some((own, tables(&core.session.app).keyexprs().get(own)?.id())));
+            .and_then(|own| Some((own, tables(&core.session.app).keyexpr(own)?.id())));
         let wire = match declared {
             Some((own, id)) => WireKey::aliased_tail(id, 0).at_row(Some(own)),
             None => WireKey::literal(),
@@ -13010,7 +13078,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .filter_rows
             .set(core.engine.filter_rows.get() + 1);
-        tables(&core.session.app).write_filters().get(handle)
+        tables(&core.session.app).write_filter(handle)
     }
 
     /// What a leg of `put` answers when the put was dropped before anything of the session was
@@ -14784,6 +14852,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = held;
     }
 
+    /// The drop of a row the close took, counted as under way until it is dropped, after the
+    /// lock, so an undeclaration of the row that waits reads it out of its table then
+    /// ([`Self::undeclare_row`]).
+    #[cfg(feature = "threads")]
+    #[inline(always)]
+    fn under_way(&self) -> wz_session_core::round::Releasing<'_> {
+        self.releases().releasing()
+    }
+
+    /// See the build with threads: where every call runs on one thread no undeclaration waits
+    /// ([`Self::join`]), so no drop is counted.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn under_way(&self) {}
+
     /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
     /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
     /// runner still lets go of, a column's let-go deferred behind a delivery in flight. Joined as
@@ -14855,19 +14938,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     let row = DeclaredRow { table, row };
                     let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                    // A row taken now is counted as under way until it is dropped, after the
-                    // lock: an undeclaration of it that waits reads it out of its table then.
                     tables.undeclare_row(row).map(|undeclared| {
-                        let taken = undeclared
-                            .taken
-                            .map(|taken| (taken, self.releases().releasing()));
+                        let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
                         (row, taken, joined)
                     })
                 };
                 match undeclared {
-                    Some((_, Some((taken, releasing)), _)) => {
+                    Some((_, Some((taken, _releasing)), _)) => {
                         drop(taken);
-                        drop(releasing);
+                        #[cfg(feature = "threads")]
+                        drop(_releasing);
                         #[cfg(feature = "threads")]
                         self.deliveries.tell_let_go();
                     }
@@ -14875,7 +14955,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         self.let_go_when_joined(joined, |tables| {
                             tables
                                 .release_entity(row)
-                                .map(|taken| (taken, self.releases().releasing()))
+                                .map(|taken| (taken, self.under_way()))
                         });
                         #[cfg(feature = "threads")]
                         self.deliveries.tell_let_go();
@@ -16268,7 +16348,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         published: Published<'_>,
         id: FilterId,
     ) -> Option<wz_capi_port::FilterLinks> {
-        let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
+        let row = tables(&core.session.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
         let declared = FilterMatch::counting(plane, keyexpr);
         let reach = Reach::new(
@@ -16704,7 +16784,7 @@ fn lent_key<Abi: EngineCallbacks>(tables: &CoopTables<Abi>, key: RowKey) -> KeyV
     // may name the key on any link, is lent the text alone.
     match key
         .held
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| link_sets::states_no_set(row.links()))
     {
         // SAFETY: the session's rows lie in its region, in the span lent at its open, or in the
@@ -16753,7 +16833,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.holds.fetch_add(1, Ordering::Relaxed);
             Ok(())
-        } else if tables.keyexprs().get(row).is_some() {
+        } else if tables.keyexpr(row).is_some() {
             Err(HoldRefused::Full)
         } else {
             Err(HoldRefused::Gone)
@@ -17325,8 +17405,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.key_loan())
     }
 
@@ -17340,8 +17419,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.facts())
     }
 
@@ -17352,8 +17430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .and_then(|row| row.schema())
             .map(wz_capi_port::BytesView::of)
     }
@@ -17434,8 +17511,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // a key it refuses is not declared, as no face would take it.
                 let gate = core.engine.outbound_gate();
                 let refused = tables(&core.session.app)
-                    .keyexprs()
-                    .get(declared.handle)
+                    .keyexpr(declared.handle)
                     .is_some_and(|row| gate.judge(row.key()).is_err());
                 if refused {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
@@ -17657,9 +17733,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "set-reads")]
     fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
         let core = self.live()?;
-        let row = tables(&core.0.session.app)
-            .write_filters()
-            .get(row_of(id)?)?;
+        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
         Some(row.links().restriction())
     }
 
@@ -17913,8 +17987,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or(Declined::NotBuilt)?;
         let guard = self.live().ok_or(Declined::Closed)?;
         let subscriber = tables(&guard.0.session.app)
-            .subscribers()
-            .get(handle)
+            .subscriber(handle)
             .and_then(|entity| entity.callback().samples())
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
@@ -17944,8 +18017,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             tables(&core.0.session.app)
-                .subscribers()
-                .get(handle)
+                .subscriber(handle)
                 .and_then(|entity| entity.callback().samples())
                 .and_then(RowCallback::begin)
                 .map(SubscriberCall::new)

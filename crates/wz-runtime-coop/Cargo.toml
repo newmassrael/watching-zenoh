@@ -370,6 +370,11 @@ transport-batching = ["dep:wz-session-core", "wz-session-core/transport-batching
 # no_std session core (proves the `[..; Priority::NUM]` conduit arrays
 # cross-compile no-alloc on the MCU targets; the array shape is compile-time).
 transport-qos = ["dep:wz-session-core", "wz-session-core/transport-qos"]
+# The lean transport (zenoh's `transport/unicast/lowlatency`): once a link's session establishes
+# it, the link frames each batch it writes and reads on a stream behind a length of four bytes
+# (`SessionDatagramLink::lean_framing`); the session core's feature of the same name sends and
+# reads the lean units.
+transport-lowlatency = ["dep:wz-session-core", "wz-session-core/transport-lowlatency"]
 # R311jf — keyexpr matching composition toggles, forwarded to the
 # runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-

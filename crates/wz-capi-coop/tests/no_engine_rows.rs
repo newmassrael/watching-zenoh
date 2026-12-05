@@ -86,6 +86,7 @@ fn config() -> CoopConfig {
         reply_keys: Default::default(),
         namespace: None,
         gossip: None,
+        transport_mode: None,
     }
 }
 

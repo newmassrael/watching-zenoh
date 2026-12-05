@@ -753,7 +753,7 @@ codec-join = ["wz-codecs/codec-join", "wz-session-core/codec-join"]
 # session_glue.rs send/build/encode_frame_with/NetworkMessage variant/
 # parse arm cluster. Feature-off: queryable can't emit the terminator;
 # requesting peer's z_get hangs until per-call timeout fires.
-codec-response-final = ["wz-codecs/codec-response-final", "wz-session-core/codec-response-final", "wz-codecs-test-support/codec-response-final"]
+codec-response-final = ["wz-codecs/codec-response-final", "wz-session-core/codec-response-final", "wz-codecs-test-support/codec-response-final", "wz-router-core/codec-response-final"]
 # R311f — codec-fragment forwards wz-codecs. session_glue.rs doesn't
 # import Fragment types; gate stays at wz-codecs level only.
 # R2448 — it now ALSO forwards wz-session-core, the same widening R311kt made
@@ -1166,7 +1166,7 @@ transport-link-udp-reliable = ["transport-link-quic", "transport-link-udp", "dep
 #
 # The accept loop opens the sessions it accepts, which is the machine's accept path
 # (`session-unicast-accept`), so the loop cannot be built without it.
-routing-accept = ["transport-link-tcp", "transport-unicast", "session-unicast-accept", "codec-request", "dep:futures-util"]
+routing-accept = ["transport-link-tcp", "transport-unicast", "session-unicast-accept", "codec-request", "dep:futures-util", "wz-router-core/routing-regions"]
 # R2912 — the routes a node computes: data and query routes per source, cached
 # until a table they read changes (`route_cache`, the mesh forwarders' route
 # cores). Upstream computes and caches them inside every hat, which is why this
@@ -1199,6 +1199,11 @@ routing-peer = [
     "routing-accept",
     # The tables the forwarder keeps, in their own crate.
     "wz-router-core/routing-peer",
+    # A routing build installs chains on its forwarders (`interceptor`), which are the router
+    # core's.
+    "wz-router-core/interceptors",
+    # The document's compile into that configuration (`interceptor::document`).
+    "wz-open-plan/interceptors",
     # R2386 — a routing peer ANSWERS interests: `router_forward` closes a
     # CURRENT dump with
     # `build_declare_final_reply`, and that builder is now gated on the atom
@@ -1358,6 +1363,7 @@ link-interfaces = ["dep:libc", "dep:windows-sys", "dep:wz-host-net"]
 # core compiles only when asked (`reply-egress-gate`).
 access-acl = [
     "wz-open-plan/access-acl",
+    "wz-router-core/access-acl",
     "link-interfaces",
     "transport-unicast",
     "dep:wz-access-control",
@@ -1379,6 +1385,7 @@ access-acl = [
 # dispatcher builds it.
 access-acl-multicast = [
     "access-acl",
+    "wz-router-core/access-acl-multicast",
     "transport-multicast",
     "wz-session-core/multicast-ingress-gate",
 ]
@@ -1394,6 +1401,7 @@ routing-interceptor-hotreload = ["routing-peer"]
 # the identity type whichever enforcer is compiled in.
 access-downsampling = [
     "wz-open-plan/access-downsampling",
+    "wz-router-core/access-downsampling",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",
@@ -1416,6 +1424,7 @@ access-downsampling = [
 # that is a decision of its own.
 access-quota = [
     "wz-open-plan/access-quota",
+    "wz-router-core/access-quota",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",
@@ -1433,6 +1442,7 @@ access-quota = [
 # session-core features, for the same reason. It composes none of the other access knobs.
 access-qos-overwrite = [
     "wz-open-plan/access-qos-overwrite",
+    "wz-router-core/access-qos-overwrite",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",

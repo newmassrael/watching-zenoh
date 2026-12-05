@@ -571,10 +571,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/configured_zid.rs` | S7 | |
 | `crates/wz-open-plan/src/declaration_aggregation.rs` | S4 | |
 | `crates/wz-open-plan/src/gossip_policy.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/downsampling.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/low_pass.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/mod.rs` | S4 | |
-| `crates/wz-open-plan/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
 | `crates/wz-open-plan/src/node_role.rs` | S7 | |
@@ -611,12 +607,23 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/counter.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/access_control.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/downsampling.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/keyexpr.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/low_pass.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/mod.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor/qos_overwrite.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/downsampling.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/low_pass.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/mod.rs` | S4 | |
+| `crates/wz-router-core/src/interceptor_rules/qos_overwrite.rs` | S4 | |
 | `crates/wz-router-core/src/interest_broker.rs` | S4 | |
 | `crates/wz-router-core/src/keyexpr_index.rs` | S4 | |
 | `crates/wz-router-core/src/lib.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
+| `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-routing-graph/src/autoconnect.rs` | S4 | |
 | `crates/wz-routing-graph/src/lib.rs` | S4 | |
 | `crates/wz-routing-graph/src/versioned.rs` | S4 | |
@@ -741,13 +748,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/frame_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/gossip_plane.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/group.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/access_control.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/document.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/downsampling.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/keyexpr.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/low_pass.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/interceptor/mod.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/interceptor/qos_overwrite.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/keepalive_pacer.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/lib.rs` | S4, S5, S10, S12 | |
 | `crates/wz-runtime-tokio/src/lifecycle_seal.rs` | S4 | |
@@ -814,7 +816,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/tables_cell.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/routing_policy.rs` | S4 | |
-| `crates/wz-runtime-tokio/src/routing_region.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/runtime_pool.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/scouting_autoconnect.rs` | S4 | |

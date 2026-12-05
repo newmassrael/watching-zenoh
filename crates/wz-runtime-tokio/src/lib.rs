@@ -2550,9 +2550,10 @@ pub mod peer_board;
 // R2864 (open-debt item 751) — the pin's region-keyed routing structure
 // (`RegionMap`, the `Auto` region set, the hat per region), ported before any
 // forwarder routes on it. Gated on `routing-accept`, the lowest routing atom,
-// because every node kind builds regions in the pin.
+// because every node kind builds regions in the pin. The router core's
+// (docs/design/t5-router-on-coop.md, step R1), named here at its old path.
 #[cfg(feature = "routing-accept")]
-pub mod routing_region;
+pub use wz_router_core::routing_region;
 
 // R2844 — the stats registry of a node, recorded by whatever drives its
 // sessions (the face loop, the storage host) where a transport opens and
@@ -2656,7 +2657,9 @@ pub mod capacity_control;
 // — and `access-acl`'s residual named this gate as the reason wz could not.
 // `routing-peer` stays in the list because a routing build installs chains on
 // its forwarders whether or not it enables a knob: the forwarder fields are
-// unconditional and name the chain type.
+// unconditional and name the chain type. The chain itself is the router core's
+// (`wz_router_core::interceptor`, docs/design/tokio-engine-exit.md step T1 (c)):
+// this module names it at its old path and holds the document's compile.
 #[cfg(any(
     feature = "routing-peer",
     feature = "access-acl",

@@ -521,6 +521,11 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.keep();
     }
 
+    #[cfg(feature = "transport-lowlatency")]
+    fn lean_framing(&self) {
+        self.0.lean_framing();
+    }
+
     fn lends_until_next_receive(&self) -> bool {
         self.0.lends_until_next_receive()
     }
