@@ -6,7 +6,8 @@
 //!
 //! The transport is an in-memory pipe (no socket), so every allocation a window counts is the
 //! library's or the test's own. The allocator counts every allocation made while a window is
-//! open, keeps the part the calling thread made apart, and can fail one of them on request. A
+//! open, keeps the part the calling thread made apart, follows the blocks the window made until
+//! they are let go of, and can fail one of them on request. A
 //! test file includes this module and installs the allocator as its executable's own:
 //!
 //! ```text
@@ -80,10 +81,21 @@ thread_local! {
     static CALLING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Count one allocation of `size` bytes; true when it is the one the window fails.
-fn fails_here(size: usize) -> bool {
+/// What the window makes of one allocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Counted {
+    /// No window is open.
+    Outside,
+    /// Counted by the open window.
+    Inside,
+    /// Counted, and the one the window fails.
+    Fails,
+}
+
+/// Count one allocation of `size` bytes.
+fn count_one(size: usize) -> Counted {
     if !WINDOW_OPEN.load(Ordering::SeqCst) {
-        return false;
+        return Counted::Outside;
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
     WINDOW_BYTES.fetch_add(size as u64, Ordering::SeqCst);
@@ -93,9 +105,80 @@ fn fails_here(size: usize) -> bool {
     }
     if n == FAIL_AT.load(Ordering::SeqCst) {
         FIRED.store(true, Ordering::SeqCst);
-        return true;
+        return Counted::Fails;
+    }
+    Counted::Inside
+}
+
+// ---------------------------------------------------------------------------------------------
+// The blocks the window made that are still live, followed by address, so what a call leaves
+// behind is told from what the process makes once for its life outside the call (a runtime's
+// threads, a lock table grown to their number), which a count of every live block takes in too.
+
+/// Open addressing over the block's address: a slot is `EMPTY`, `GONE` (a block let go, kept so
+/// the probe of an address placed past it goes on) or a live block's address. Atomics only, so the
+/// allocator allocates nothing to follow a block.
+const BORN_BITS: u32 = 13;
+const BORN_SLOTS: usize = 1 << BORN_BITS;
+const EMPTY: usize = 0;
+const GONE: usize = 1;
+static BORN: [AtomicUsize; BORN_SLOTS] = [const { AtomicUsize::new(EMPTY) }; BORN_SLOTS];
+/// Blocks the window made that no slot was left for.
+static BORN_UNFOLLOWED: AtomicU64 = AtomicU64::new(0);
+
+/// The slot an address's probe starts at: the address without its alignment bits, spread over
+/// the slots (Fibonacci hashing).
+fn born_home(address: usize) -> usize {
+    ((address as u64 >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - BORN_BITS)) as usize
+}
+
+/// Follow `ptr`, a block the window made.
+fn born_keep(ptr: *mut u8) {
+    let address = ptr as usize;
+    let home = born_home(address);
+    for step in 0..BORN_SLOTS {
+        let slot = &BORN[(home + step) % BORN_SLOTS];
+        let mut seen = slot.load(Ordering::SeqCst);
+        while seen == EMPTY || seen == GONE {
+            match slot.compare_exchange(seen, address, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return,
+                Err(now) => seen = now,
+            }
+        }
+    }
+    BORN_UNFOLLOWED.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Stop following `ptr`: whether it was a block the window made.
+fn born_let_go(ptr: *mut u8) -> bool {
+    let address = ptr as usize;
+    let home = born_home(address);
+    for step in 0..BORN_SLOTS {
+        let slot = &BORN[(home + step) % BORN_SLOTS];
+        match slot.load(Ordering::SeqCst) {
+            EMPTY => return false,
+            seen if seen == address => {
+                return slot
+                    .compare_exchange(address, GONE, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            }
+            _ => {}
+        }
     }
     false
+}
+
+/// The blocks the last window made that are still live, wherever they were let go of since.
+pub(crate) fn window_blocks_live() -> u64 {
+    BORN.iter()
+        .filter(|slot| !matches!(slot.load(Ordering::SeqCst), EMPTY | GONE))
+        .count() as u64
+}
+
+/// The blocks the last window made that `window_blocks_live` could not follow: more than it has
+/// slots for.
+pub(crate) fn window_blocks_unfollowed() -> u64 {
+    BORN_UNFOLLOWED.load(Ordering::SeqCst)
 }
 
 /// The allocator a test file installs as its executable's own (`#[global_allocator]`).
@@ -105,38 +188,55 @@ pub(crate) struct Injecting;
 // fails, which returns null as an allocator out of memory does, and touches nothing.
 unsafe impl GlobalAlloc for Injecting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if fails_here(layout.size()) {
+        let counted = count_one(layout.size());
+        if counted == Counted::Fails {
             return std::ptr::null_mut();
         }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            if counted == Counted::Inside {
+                born_keep(ptr);
+            }
         }
         ptr
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if fails_here(layout.size()) {
+        let counted = count_one(layout.size());
+        if counted == Counted::Fails {
             return std::ptr::null_mut();
         }
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             LIVE_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+            if counted == Counted::Inside {
+                born_keep(ptr);
+            }
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // Before the system takes the block back: past that its address may be another
+        // thread's new block.
+        born_let_go(ptr);
         unsafe { System.dealloc(ptr, layout) };
         LIVE_ALLOCATIONS.fetch_sub(1, Ordering::Relaxed);
     }
 
-    // A failed reallocation leaves the block where it was, as the system's does.
+    // A failed reallocation leaves the block where it was, as the system's does. A block the
+    // window made stays one where it moves; one made before is not made by the move.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if fails_here(new_size) {
+        if count_one(new_size) == Counted::Fails {
             return std::ptr::null_mut();
         }
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let born = born_let_go(ptr);
+        let moved = unsafe { System.realloc(ptr, layout, new_size) };
+        if born {
+            born_keep(if moved.is_null() { ptr } else { moved });
+        }
+        moved
     }
 }
 
@@ -146,7 +246,7 @@ pub(crate) fn mark_calling_thread() {
     CALLING.with(|calling| calling.set(true));
 }
 
-/// Open the window, failing its `fail_at`-th allocation (none for 0).
+/// Open the window, failing its `fail_at`-th allocation (none for 0), with no block followed yet.
 pub(crate) fn open_window(fail_at: u64) {
     FIRED.store(false, Ordering::SeqCst);
     WINDOW_SEEN.store(0, Ordering::SeqCst);
@@ -154,6 +254,10 @@ pub(crate) fn open_window(fail_at: u64) {
     WINDOW_CALLING_SEEN.store(0, Ordering::SeqCst);
     WINDOW_CALLING_BYTES.store(0, Ordering::SeqCst);
     FAIL_AT.store(fail_at, Ordering::SeqCst);
+    for slot in &BORN {
+        slot.store(EMPTY, Ordering::SeqCst);
+    }
+    BORN_UNFOLLOWED.store(0, Ordering::SeqCst);
     WINDOW_OPEN.store(true, Ordering::SeqCst);
 }
 
@@ -270,6 +374,57 @@ pub(crate) struct Pipe {
     swallowed: [AtomicUsize; 2],
     /// The transports whose drop has run.
     drops: AtomicUsize,
+    /// What the listening side did with the link it accepted, and where its stream stands.
+    listening: Mutex<(ListeningAnswer, StreamReading)>,
+}
+
+/// What the listening side did with the link it accepted, read as the dialling end reads it: what
+/// a dial that failed is laid to the listening side by, when the failure is that side's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListeningAnswer {
+    /// The dialling side handed the listening one bytes.
+    pub(crate) asked: bool,
+    /// The listening side handed the dialling one bytes.
+    pub(crate) answered: bool,
+    /// One of the batches it handed over opened with a Close.
+    pub(crate) closed: bool,
+    /// It let its end of the link go while the dialling end was still open.
+    pub(crate) let_go: bool,
+}
+
+/// Where the listening side's stream stands, read as the dialling end reads it: each batch behind
+/// its two-byte length (zext/transport.h), its first byte the header of its first message.
+#[derive(Default)]
+struct StreamReading {
+    prefix: [u8; 2],
+    prefix_read: usize,
+    batch_left: usize,
+    at_header: bool,
+}
+
+impl StreamReading {
+    /// Read `bytes` on; whether a batch among them opened with a Close.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        let mut closed = false;
+        for &byte in bytes {
+            if self.batch_left == 0 {
+                self.prefix[self.prefix_read] = byte;
+                self.prefix_read += 1;
+                if self.prefix_read == self.prefix.len() {
+                    self.batch_left = usize::from(u16::from_le_bytes(self.prefix));
+                    self.prefix_read = 0;
+                    self.at_header = self.batch_left != 0;
+                }
+                continue;
+            }
+            if self.at_header {
+                closed |= byte & 0x1f == wz_codecs::wire_const::T_MID_CLOSE;
+                self.at_header = false;
+            }
+            self.batch_left -= 1;
+        }
+        closed
+    }
 }
 
 impl Pipe {
@@ -313,6 +468,24 @@ impl Pipe {
         self.connect_wake.notify_all();
         drop(guard);
         thread.join().expect("the pipe's thread ends");
+    }
+
+    /// What the listening side has done with the link it accepted so far.
+    pub(crate) fn listening_answer(&self) -> ListeningAnswer {
+        self.listening.lock().unwrap().0
+    }
+
+    /// `side` handed the other side `bytes`.
+    fn handed(&self, side: Side, bytes: &[u8]) {
+        let mut listening = self.listening.lock().unwrap();
+        let (answer, reading) = &mut *listening;
+        match side {
+            Side::Dialling => answer.asked = true,
+            Side::Listening => {
+                answer.answered = true;
+                answer.closed |= reading.read(bytes);
+            }
+        }
     }
 
     /// Run `f` with a loan of `side`'s transport, counted inside it until `f` returns: a null
@@ -460,6 +633,10 @@ unsafe extern "C" fn on_send(
             )
         });
         if rc == Z_OK {
+            pipe.handed(
+                side,
+                std::slice::from_raw_parts(data.wrapping_add(taken), part),
+            );
             taken += part;
             if taken == len {
                 break;
@@ -490,6 +667,10 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
         let _ = pipe
             .listener
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+        // Still paired, so the dialling end had not let it go first.
+        if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
+            pipe.listening.lock().unwrap().0.let_go = true;
+        }
     }
     pipe.unpair(ctx.side, link);
 }

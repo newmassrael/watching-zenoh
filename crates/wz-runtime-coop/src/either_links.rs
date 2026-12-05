@@ -485,6 +485,14 @@ where
             Self::Made(dial) => dial.poll(),
         }
     }
+
+    fn answered_between_steps(&self) -> bool {
+        match self {
+            Self::Left(dial) => dial.answered_between_steps(),
+            Self::Right(dial) => dial.answered_between_steps(),
+            Self::Made(dial) => dial.answered_between_steps(),
+        }
+    }
 }
 
 /// A link made at once is a dial answered already.

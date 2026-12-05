@@ -62,7 +62,9 @@ use wz_session_core::transport_refusal::{EndpointAt, Refusal};
 pub type FaceId = u64;
 
 /// How long a read waits, at most, before it asks a dial under way again, in milliseconds: the
-/// stack gives no wait for a connection being made, so the dial is looked at on this tick.
+/// stack gives no wait for a connection being made, so the dial is looked at on this tick. A dial
+/// answered between the session's steps is asked at each step instead
+/// ([`PendingDial::answered_between_steps`]).
 pub const DIAL_LOOK_MS: u64 = 1;
 
 /// What the driver asks of the session's half of a link.
@@ -3376,6 +3378,19 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         at: usize,
     ) -> Option<&'a Dial<L::Dial>> {
         faces.place(at)?.dials.as_ref()
+    }
+
+    /// Whether the dial under way of the face at `at` is answered between the session's steps
+    /// ([`PendingDial::answered_between_steps`]), so its face's life is looked at by the next
+    /// step rather than at the pace of a dial under way: `false` for a face that holds no dial
+    /// and for one past the table.
+    pub fn dial_answered_between_steps<P: FacePlaces<F, N, Dial = L::Dial>>(
+        &self,
+        faces: &P,
+        at: usize,
+    ) -> bool {
+        self.face_dial(faces, at)
+            .is_some_and(|dial| dial.pending.answered_between_steps())
     }
 
     /// Let go of the dial of the face at `at`, which is over: the endpoint it dialled, the

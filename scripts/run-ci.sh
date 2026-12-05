@@ -22675,19 +22675,20 @@ layer_s_pico_stability() {
     # counts the allocations of the call, and then every point of it fails in a run of its own (a
     # process started from the test, `WZ_ALLOC_FAULT_JOBS` at once); and the allocations of puts
     # and gets between open sessions are counted. A heap build is held to what every build owes
-    # (no run ends but by returning or in the allocation-failure handler, no panic, nothing left
-    # behind by a call that returned) and prints its counts; a build that takes its memory at open
+    # (no run ends but by returning or in the allocation-failure handler, no panic, no block the
+    # call made live once closed after a call that returned) and prints its counts;
+    # a put is held to no allocation on either engine; a build that takes its memory at open
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
     local tokio_args
     tokio_args="$(pico_tokio_args "$features")" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test "S allocation faults, tokio engine" 8 \
+    _runci_guarded_test "S allocation faults, tokio engine" 10 \
         cargo test -p wz-capi-pico $tokio_args \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 8 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1

@@ -22,6 +22,7 @@ use crate::e2e::{
     adopt, behind, bytes_arg, clear_refusal, locked, release, utf8_arg, write_refusal,
 };
 use crate::ffi::{guard_val, guarded};
+use crate::option_defaults::{preset, write_defaults, Defaults};
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
@@ -171,15 +172,22 @@ pub(crate) unsafe fn take_sender(sender: *mut zext_moved_e2e_sender_t) -> Option
     Some(crate::e2e::unlocked(held))
 }
 
+/// The defaults [`zext_e2e_sender_options_default`] writes.
+static SENDER_DEFAULTS: Defaults = Defaults::sized::<zext_e2e_sender_options_t>(&[
+    preset!(zext_e2e_sender_options_t, streams: usize = 1),
+    preset!(zext_e2e_sender_options_t, rollover: zext_e2e_rollover_t = ZEXT_E2E_ROLLOVER_REFUSE),
+]);
+
 /// Fill in the default sender options: one stream, a first counter of 0, refuse after the largest
 /// value, no CRC cache.
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than
-/// (`crate::sized_options::write_default`).
+/// (`crate::option_defaults::write_defaults`).
 #[no_mangle]
 pub unsafe extern "C" fn zext_e2e_sender_options_default(this_: *mut zext_e2e_sender_options_t) {
-    crate::sized_options::write_default(this_, &zext_e2e_sender_options_t::default());
+    // SAFETY: the caller's.
+    unsafe { write_defaults(this_.cast(), &SENDER_DEFAULTS) };
 }
 
 /// A sender for the profile `profile_json` describes, whose fixed header values are `values_json`
@@ -468,6 +476,7 @@ mod sized_tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
+            &SENDER_DEFAULTS,
             &zext_e2e_sender_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
