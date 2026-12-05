@@ -127,7 +127,7 @@ where
     catch_unwind(AssertUnwindSafe(body)).unwrap_or(fallback)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod closure_tests {
     use super::CClosure;
     use std::ffi::c_void;

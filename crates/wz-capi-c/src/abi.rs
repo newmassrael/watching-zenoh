@@ -1980,7 +1980,7 @@ fn session_key_answer(path: &str) -> Option<i32> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
@@ -2248,7 +2248,7 @@ mod config_disposition_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod layout_tests {
     use super::*;
 

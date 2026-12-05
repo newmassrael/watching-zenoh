@@ -18,7 +18,7 @@
 //!
 //! A missing example is a failure and not a skip: a test that passes by not running would say a
 //! stripped build connects when nothing has shown it.
-#![cfg(not(feature = "peer"))]
+#![cfg(all(feature = "engine-tokio", not(feature = "peer")))]
 
 use std::collections::BTreeSet;
 use std::ffi::{c_void, CStr, CString};

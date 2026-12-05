@@ -853,6 +853,7 @@ mod tests {
     /// An encoding read as its parts renders as the hint of the same parts does: a table id with
     /// and without a schema, the sentinel id whose schema renders alone, and a schema that is not
     /// UTF-8.
+    #[cfg(feature = "engine-tokio")]
     #[test]
     fn an_encoding_read_as_parts_renders_as_its_hint() {
         let text_plain = wz_codecs::encoding_ids::lookup_id("text/plain")
@@ -1029,11 +1030,15 @@ mod tests {
             );
             z_encoding_drop(&mut *(&mut parsed as *mut _ as *mut z_moved_encoding_t));
         }
-        let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
-        assert_eq!(
-            EncodingState::from_hint(&arrived).label,
-            "text/plain;unknown(non-utf8)"
-        );
+        // What arrives is read by the tokio engine's receive alone.
+        #[cfg(feature = "engine-tokio")]
+        {
+            let arrived = wz_session_core::encoding_hint::hint_from_schema_bytes(4, raw);
+            assert_eq!(
+                EncodingState::from_hint(&arrived).label,
+                "text/plain;unknown(non-utf8)"
+            );
+        }
     }
 
     /// Equality is over the WIRE projection, in the ZENOH-C dialect: the

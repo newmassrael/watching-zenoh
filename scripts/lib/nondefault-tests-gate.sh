@@ -624,6 +624,13 @@ object-pool|files::ext_handles_across_threads::"
     # The refusal of an open whose document asks for the program's transport while the config is
     # handed none: it needs the document reader and the program's transport together.
     "wz-capi-pico|hook|config-document,app-transport|config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused"
+    # A peer's gossip on the cooperative engine (`gossip`): the policy the open resolves for the
+    # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
+    # which only the document door reads (`config_policy::tests::gossip::`).
+    "wz-capi-pico|hook|gossip,config-document|gossip::"
+    # Two peers that each dial a third come to hold a link to each other, and stay apart under a
+    # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
+    "wz-capi-pico|hook|gossip,config-document,object-pool|files::coop_gossip_mesh::"
     # The cooperative engine's dispatch in a build with the program's transport: the host's links
     # and the program's are one type of links, so the engine is built once
     # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
@@ -937,9 +944,10 @@ files::decl_watch_doors::"
     # carries, and by its kind without one, the one test only that feature compiles. The whole
     # crate.
     "wz-link-cause|hook|std|"
-    # The router's tables (`wz-router-core`'s `routing-peer`): every table module and its unit
-    # tests, which a build without the feature compiles none of. The whole crate.
-    "wz-router-core|hook|routing-peer|"
+    # The router's tables (`wz-router-core`'s `routing-peer`) and a peer's gossip (its `gossip`):
+    # every table module, the gossip core and their unit tests, which a build without the features
+    # compiles none of. The whole crate.
+    "wz-router-core|hook|routing-peer,gossip|"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -1048,6 +1056,13 @@ files::decl_watch_doors::"
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
     "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
+    # and each OAM a face reads, what it answers kept until the session's turn carries it out
+    # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
+    # to each other in the simulated world, and staying apart where gossip introduces neither
+    # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
+    # row above.
+    "wz-capi-coop|hook|gossip|gossip::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

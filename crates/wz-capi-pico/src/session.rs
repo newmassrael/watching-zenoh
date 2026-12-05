@@ -1316,6 +1316,10 @@ pub(crate) struct OpenReading<'cfg> {
     /// build's engine (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// How the session gossips, resolved for its role (`crate::gossip::policy_at_open`); `None`
+    /// for one that does not.
+    #[cfg(feature = "gossip")]
+    gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
 /// The step of [`read_open`] that refused a config, with the code `z_open` answers. `z_open`
@@ -1387,6 +1391,10 @@ pub(crate) enum OpenRefused {
     /// A listen locator of a group that names no interface ([`is_unpinned_group_endpoint`]),
     /// refused as pico's listen refuses it.
     UnpinnedGroup,
+    /// A gossip target, for the session's role, that names `client`
+    /// (`crate::gossip::policy_at_open`), which zenoh refuses to open.
+    #[cfg(feature = "gossip")]
+    GossipTarget,
 }
 
 impl OpenRefused {
@@ -1423,6 +1431,8 @@ impl OpenRefused {
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
             Self::UnpinnedGroup => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            #[cfg(feature = "gossip")]
+            Self::GossipTarget => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         }
     }
 }
@@ -1520,6 +1530,10 @@ pub(crate) fn read_open<'cfg>(
         wz_session_core::diag_warn!("z_open: the open refuses this config: {}", NO_OWNED_ADDRESS);
         return Err(OpenRefused::NoOwnedAddress);
     }
+    // How the session gossips, from the keys its document states for its role.
+    #[cfg(feature = "gossip")]
+    let gossip = crate::gossip::policy_at_open(&cfg.policies.document_gossip(), open.dial_whatami)
+        .map_err(|_| OpenRefused::GossipTarget)?;
     // The key-wire form, judged for the engine the session opens on, and the key ids every
     // node shares that the config states (`crate::key_ids`).
     #[cfg(feature = "shared-key-ids")]
@@ -1594,6 +1608,8 @@ pub(crate) fn read_open<'cfg>(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     })
 }
 
@@ -1649,6 +1665,8 @@ unsafe fn open_request(
         key_ids,
         #[cfg(feature = "link-settings")]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
     // The tokio engine opens no link apart from the session's: its reading refused any statement
     // (`crate::link_settings::admit_at_open`).
@@ -1793,6 +1811,8 @@ unsafe fn open_request(
         key_set,
         #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
         link_settings,
+        #[cfg(feature = "gossip")]
+        gossip,
     })
 }
 
@@ -3065,6 +3085,9 @@ pub(crate) struct OpenRequest {
     /// it makes each link (`crate::link_settings`).
     #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
     link_settings: wz_session_core::link_settings::LinkStatements,
+    /// How the session gossips, which the cooperative engine runs.
+    #[cfg(feature = "gossip")]
+    gossip: Option<wz_router_core::gossip::GossipPolicy>,
 }
 
 /// Whether a session of this ABI ends the declarations it tells a new face with the
@@ -5187,6 +5210,12 @@ unsafe fn open_on_coop(
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // How the session gossips, from its document's `scouting/gossip` keys.
+                #[cfg(feature = "gossip")]
+                gossip: request.gossip,
+                // zenoh-pico has no gossip: its peers are introduced by scouting alone.
+                #[cfg(not(feature = "gossip"))]
+                gossip: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads

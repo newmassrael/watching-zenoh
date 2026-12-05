@@ -80,7 +80,7 @@ use wz_runtime_tokio::declare::LivelinessSample;
 #[cfg(feature = "liveliness")]
 use wz_runtime_tokio::declare::LivelinessSampleKind;
 #[cfg(feature = "gossip")]
-use wz_runtime_tokio::gossip_plane::{FaceIdentity, GossipPlane, Outbound};
+use wz_runtime_tokio::gossip_plane::{face_identity, GossipPlane, Outbound};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
@@ -4373,7 +4373,7 @@ impl SharedSession {
         // FIFO: whoever learns a declaration of this node has already learned its links.
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &self.gossip {
-            let outbound = gossip.face_up(id, &FaceIdentity::of(actions));
+            let outbound = gossip.face_up(id, &face_identity(actions));
             #[cfg(feature = "liveliness-get")]
             {
                 let mut ids: Vec<u64> = outbound

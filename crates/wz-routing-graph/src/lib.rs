@@ -65,13 +65,22 @@
 //! without a logger backend; an operator who installs one sees why a peer or
 //! edge silently failed to appear.
 //!
-//! This crate is pulled only by wz-runtime-tokio's `routing-peer` feature
-//! (AP/full-node mesh routing; absent from the MCU footprint). Backed by
-//! `petgraph` 0.6 (`StableUnGraph`, matching zenoh's own petgraph), so node
-//! indices stay stable across removals.
+//! This crate is pulled by wz-runtime-tokio's `routing-peer` feature (AP/full-node mesh routing)
+//! and by the gossip plane of `wz-router-core`, which a cooperative engine runs; it needs an
+//! allocator and no `std`. Backed by `petgraph`'s `StableUnGraph`, so node indices stay
+//! stable across removals and a freed one is handed out again as zenoh's petgraph 0.6.5 hands it
+//! out (`node_indices_are_reused_as_petgraph_0_6_5_reuses_them`).
 
-use std::collections::HashMap;
-use std::num::NonZeroU16;
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use alloc::{format, vec};
+use core::num::NonZeroU16;
+
+use hashbrown::HashMap;
 
 use petgraph::dot::Dot;
 use petgraph::graph::NodeIndex;
@@ -420,7 +429,7 @@ impl core::fmt::Display for ZidError {
     }
 }
 
-impl std::error::Error for ZidError {}
+impl core::error::Error for ZidError {}
 
 impl TryFrom<&[u8]> for Zid {
     type Error = ZidError;
@@ -548,6 +557,13 @@ pub struct LinkInfo {
     pub actual_weight: u16,
 }
 
+/// The weight each link is configured or advertised at, by the zid at its far end. The graph's maps
+/// are `hashbrown`'s, which need no `std`, so a caller names them by these aliases.
+pub type LinkWeights = HashMap<Zid, LinkEdgeWeight>;
+
+/// What [`LinkstateNetwork::links_info`] reports, by the zid at each link's far end.
+pub type LinksInfo = HashMap<Zid, LinkInfo>;
+
 /// One CONFIGURED link weight: the weight this node advertises on its link to
 /// `dst_zid`. Mirrors zenoh `TransportWeight`
 /// (`commons/zenoh-config/src/lib.rs` @ `pub struct TransportWeight`), the row
@@ -590,7 +606,7 @@ pub struct DuplicateLinkWeight {
 /// collision is caught.
 pub fn link_weights_from_config(
     rows: &[TransportWeight],
-) -> Result<HashMap<Zid, LinkEdgeWeight>, DuplicateLinkWeight> {
+) -> Result<LinkWeights, DuplicateLinkWeight> {
     let mut out = HashMap::with_capacity(rows.len());
     for row in rows {
         if out
@@ -617,7 +633,7 @@ pub struct Node {
     pub whatami: Option<WhatAmI>,
     pub locators: Option<Vec<String>>,
     pub sn: u64,
-    pub links: HashMap<Zid, LinkEdgeWeight>,
+    pub links: LinkWeights,
     /// R2878 (open-debt item 751, step 4) — whether the node is a region
     /// gateway, as the node itself advertised it (the G bit); several nodes of
     /// one net may carry it (`zenoh/src/net/protocol/network.rs`
@@ -755,7 +771,7 @@ struct LocalLinkState {
     sn: u64,
     zid: Zid,
     whatami: WhatAmI,
-    links: HashMap<Zid, LinkEdgeWeight>,
+    links: LinkWeights,
     locators: Option<Vec<String>>,
     is_gateway: bool,
 }
@@ -862,7 +878,7 @@ pub struct LinkstateNetwork {
     /// advertises, or [`LinkEdgeWeight::DEFAULT`]. Read by
     /// [`add_link`](Self::add_link) and replaced by
     /// [`update_link_weights`](Self::update_link_weights). Empty by default.
-    link_weights: HashMap<Zid, LinkEdgeWeight>,
+    link_weights: LinkWeights,
     /// R2893 (open-debt item 751, rule 8d) — WHICH of the pin's two gossiping
     /// objects this graph stands for. The two agree whenever links are
     /// flooded, and diverge in single-hop gossip; see [`NetObject`].
@@ -1178,7 +1194,7 @@ impl LinkstateNetwork {
     /// does. That is NOT always the configured number: the stored value carries
     /// the sub-1% tie-break jitter, so a weight above ~100 can truncate a whole
     /// unit high. The cast is upstream's, and mirroring it is the point.
-    pub fn links_info(&self) -> HashMap<Zid, LinkInfo> {
+    pub fn links_info(&self) -> LinksInfo {
         use petgraph::visit::EdgeRef;
 
         let self_idx = self.self_idx();
@@ -1357,7 +1373,7 @@ impl LinkstateNetwork {
     /// link-state — zenoh does that inside this function
     /// (`zenoh/src/net/protocol/network.rs` @ `fn send_on_links`); this graph owns no transports,
     /// so the driver does it on the return value.
-    pub fn update_link_weights(&mut self, link_weights: HashMap<Zid, LinkEdgeWeight>) -> bool {
+    pub fn update_link_weights(&mut self, link_weights: LinkWeights) -> bool {
         let mut dests_to_update = Vec::new();
         for (dst_zid, weight) in &mut self.graph[self.idx].links {
             let old_weight = self.link_weights.get(dst_zid);
@@ -2344,15 +2360,18 @@ impl LinkstateNetwork {
     /// zid produces the byte-identical jitter zenohd computes — otherwise
     /// a mixed wz/zenohd mesh could pick different equal-cost next hops and
     /// loop. Cross-process reproducibility relies on `DefaultHasher::new()`
-    /// being fixed-seed (std's SipHash with constant keys) — the same
-    /// implementation detail zenoh depends on, so wz and zenohd agree.
+    /// being fixed-seed (std's SipHash-1-3 with zero keys) — the same
+    /// implementation detail zenoh depends on, so wz and zenohd agree. The
+    /// hasher here is that one without `std` (`siphasher`'s `SipHasher13`
+    /// under zero keys); `edge_jitter_hashes_16_byte_padded_zid` holds it to
+    /// std's `DefaultHasher`.
     fn update_edge(&mut self, idx1: NodeIndex, idx2: NodeIndex) {
-        use std::hash::Hasher;
+        use core::hash::Hasher;
 
         let zid1 = self.graph[idx1].zid;
         let zid2 = self.graph[idx2].zid;
 
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
         if zid1 > zid2 {
             hasher.write(&zid2.le16());
             hasher.write(&zid1.le16());
@@ -2653,8 +2672,8 @@ impl LinkstateNetwork {
         // zenoh's custom-`Debug` `Node` label. A plain `String` would `Debug`
         // as `"\"<hex>\""` (double-quoted), so the newtype is required.
         struct DotLabel(String);
-        impl std::fmt::Debug for DotLabel {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl core::fmt::Debug for DotLabel {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 write!(f, "{}", self.0)
             }
         }
@@ -5795,6 +5814,38 @@ mod tests {
             "neighbour is psid 1"
         );
         assert_eq!(net.local_psid_of(&zid(0xFF)), None, "unknown zid -> None");
+    }
+
+    #[test]
+    fn node_indices_are_reused_as_petgraph_0_6_5_reuses_them() {
+        // A node's psid is its index in the stable graph, so the numbering a peer puts on the
+        // wire is the graph's: an index a removed node freed goes to the next node added, the
+        // latest freed first, and a fresh index only when none is free. zenoh's petgraph 0.6.5
+        // numbers so in its stable graph (src/graph_impl/stable_graph/mod.rs of that release:
+        // `add_node` takes the head of the free list, `remove_node` pushes the freed index on
+        // it), and 0.8.3's `try_add_node` and `remove_node` are the same code.
+        let mut net = LinkstateNetwork::new(zid(0x01), WhatAmI::Peer);
+        net.set_full_linkstate(false);
+        let psids = |net: &LinkstateNetwork, zids: &[u8]| -> Vec<Option<u64>> {
+            zids.iter().map(|z| net.local_psid_of(&zid(*z))).collect()
+        };
+        net.add_link(zid(0x0A), WhatAmI::Peer);
+        let b = net.add_link(zid(0x0B), WhatAmI::Peer);
+        let c = net.add_link(zid(0x0C), WhatAmI::Peer);
+        assert_eq!(
+            psids(&net, &[0x01, 0x0A, 0x0B, 0x0C]),
+            [Some(0), Some(1), Some(2), Some(3)]
+        );
+        assert_eq!(net.remove_link(b), vec![zid(0x0B)]);
+        assert_eq!(net.remove_link(c), vec![zid(0x0C)]);
+        net.add_link(zid(0x0D), WhatAmI::Peer);
+        net.add_link(zid(0x0E), WhatAmI::Peer);
+        net.add_link(zid(0x0F), WhatAmI::Peer);
+        assert_eq!(
+            psids(&net, &[0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]),
+            [Some(1), None, None, Some(3), Some(2), Some(4)],
+            "D takes C's index (freed last), E takes B's, F a fresh one"
+        );
     }
 
     #[test]

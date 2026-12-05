@@ -513,7 +513,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Core::dial_named`] with the read's row of the face's place made and the face held by the
     /// read where the read steps each face itself; a build whose links are tasks makes neither.
-    fn dial_named(
+    pub(super) fn dial_named(
         &self,
         core: &mut Core<L, C, Abi>,
         named: LocatorText,
