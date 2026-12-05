@@ -4008,6 +4008,17 @@ def selftest() -> int:
         # Red if no change of a Rust source leaves an analysis standing, so the case above holds
         # nothing.
         expect("a change of a test body carries the analyses of the lanes that build it", bool(stood), stood)
+        guarded = {}
+        for name, tests_dir, unmoved in (("held", "crates/core/tests", "G"), ("moved", "crates/core/tests", "O"),
+                                         ("none", "crates/none", "G")):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                guarded[name] = (_guard_selection(fx3.root, context(fx3.root, revs3[-1]), tests_dir=tests_dir,
+                                                  unmoved=unmoved, tables=tables), said.getvalue())
+        # Red if the guard finds nothing where the unit it holds unmoved moves or there is no test
+        # to change, or finds something where a lane builds the tests and the unit stays.
+        expect("the selection guard holds a unit unmoved by a test change, and wants tests to change",
+               [n for n, _ in guarded.values()] == [0, 1, 1] and "moves O, which reads no Rust source"
+               in guarded["moved"][1] and "has none" in guarded["none"][1], guarded)
         sources3 = _rust_sources(ctx3)
         lane_graph._SCANS.clear()
         _prescan(ctx3, 2, floor=1)
@@ -4196,17 +4207,19 @@ _GUARD_TESTS = "crates/wz-session-mcu/tests"
 _GUARD_UNMOVED = "C0:python_floor_lint"
 
 
-def _guard_selection(root: Path, ctx: Ctx) -> int:
-    """Plans `_GUARD_TESTS`'s change at HEAD and prints what it moves and how long the plan took;
-    the number of findings: no test file to change, nothing moved, or `_GUARD_UNMOVED` moved."""
-    tests = sorted(p for p in ctx.tree.under(_GUARD_TESTS) if p.endswith(".rs"))
+def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS, unmoved: str = _GUARD_UNMOVED,
+                     tables: dict | None = None) -> int:
+    """Plans a line added to each Rust source under `tests_dir` at ctx's commit and prints what it
+    moves and how long the plan took; the number of findings: no source to change, nothing moved,
+    or `unmoved` moved."""
+    tests = sorted(p for p in ctx.tree.under(tests_dir) if p.endswith(".rs"))
     if not tests:
-        print(f"lane_digest: FAIL -- the selection guard changes the integration tests under {_GUARD_TESTS}, "
-              f"and HEAD has none: name another crate's", file=sys.stderr)
+        print(f"lane_digest: FAIL -- the selection guard changes the integration tests under {tests_dir}, "
+              f"and the tree has none: name another crate's", file=sys.stderr)
         return 1
     start = time.monotonic()
     try:
-        moved, total = plan_for_paths(root, "HEAD", tests)
+        moved, total = plan_for_paths(root, ctx.tree.commit, tests, tables=tables)
     except (DigestError, lane_graph.GraphError, GitError) as err:
         print(f"lane_digest: FAIL -- the selection guard could not plan: {err}", file=sys.stderr)
         return 1
@@ -4214,12 +4227,12 @@ def _guard_selection(root: Path, ctx: Ctx) -> int:
     findings = []
     if not moved:
         findings.append("it moves no unit, so no lane builds those tests")
-    if _GUARD_UNMOVED in moved:
-        findings.append(f"it moves {_GUARD_UNMOVED}, which reads no Rust source")
+    if unmoved in moved:
+        findings.append(f"it moves {unmoved}, which reads no Rust source")
     for finding in findings:
-        print(f"lane_digest: FAIL -- a line added to {len(tests)} test file(s) under {_GUARD_TESTS}: {finding}",
+        print(f"lane_digest: FAIL -- a line added to {len(tests)} test file(s) under {tests_dir}: {finding}",
               file=sys.stderr)
-    print(f"lane_digest: a line added to {len(tests)} test file(s) under {_GUARD_TESTS} moves {len(moved)} of "
+    print(f"lane_digest: a line added to {len(tests)} test file(s) under {tests_dir} moves {len(moved)} of "
           f"{total} unit(s), planned in {seconds:.1f} s", file=sys.stderr)
     return len(findings)
 
