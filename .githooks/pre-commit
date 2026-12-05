@@ -407,10 +407,14 @@ fi
 # header already records that shape ("Check 4 is blind to the schema
 # case in the shape that has actually fired") — this line makes it a
 # declaration the gate holds rather than a note in a neighbour.
+#
+# Through scripts/lib/validate_once.py, which replays a pass recorded for the
+# same checkout, index, committed store and program, and runs the validator
+# otherwise; its docstring lists what the key holds.
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-commit: mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2
     exit 1
 fi
 
-exec mnemosyne-cli validate-workspace
+exec python3 -I scripts/lib/validate_once.py

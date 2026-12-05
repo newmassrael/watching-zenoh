@@ -112,6 +112,9 @@ WORKTREE_CMD = (
     re.compile(r"cargo\s+fmt"),
     re.compile(r"cargo\s+clippy"),
     re.compile(r"mnemosyne-cli\s+validate-workspace"),
+    # The door the hooks validate the store through: it runs the line above over the
+    # checkout, or replays a pass recorded for the same checkout.
+    re.compile(r"\bvalidate_once\.py\b"),
     re.compile(r"\brustfmt\b"),
     # R3013 — Layer L resolves every committed Cargo.lock with `cargo metadata`,
     # which reads the manifests and locks of the CHECKOUT and has no index mode.
@@ -287,6 +290,8 @@ _CASES = [
      _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer L 2>&1)\"\n")),
     ("worktree declared over a layer that is not the lockfile one", False,
      _sec("Check 1", "worktree", "lock_out=\"$(bash scripts/run-ci.sh --layer M 2>&1)\"\n")),
+    ("worktree declared over the store's validator door", True,
+     _sec("Check 1", "worktree", "exec python3 -I scripts/lib/validate_once.py\n")),
     ("not-a-file, and it really is not", True,
      _sec("Check 1", "not-a-file", _IDENT)),
     ("not-a-file while touching the index", False,
