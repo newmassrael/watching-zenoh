@@ -135,7 +135,10 @@ fn a_watch_asked_for_during_a_write_is_made_after_it_and_reads_the_face_it_broug
         let fwd = router(sharing);
         let (actions, _sink) = client(zid(0xC0));
         let mut held = fwd.on_tables_mut();
-        held.register(FaceId(0), &actions);
+        held.register(
+            FaceId(0),
+            &crate::router_forward::TokioFace::new(Arc::clone(&actions)),
+        );
         let (made_tx, made) = mpsc::channel();
         let watcher = {
             let fwd = Arc::clone(&fwd);

@@ -72,7 +72,8 @@ impl EntityKind {
     /// of them (a key's loan) lies in the row's own words. Nor do a publisher and a querier, whose
     /// handles are their engine and their write filter, whose row keeps their key, its loan, their
     /// facts and a publisher's schema, nor a pending get of either kind, whose row holds its
-    /// callback and how its end is told.
+    /// callback and how its end is told, nor a transport and a link events listener, whose handles
+    /// are their engine and their id on their session's hub, whose row keeps their callback.
     pub const fn keeps_place(self) -> bool {
         !matches!(
             self,
@@ -86,6 +87,8 @@ impl EntityKind {
                 | Self::PendingLivelinessGet
                 | Self::MatchingListener
                 | Self::DeclWatch
+                | Self::TransportEventsListener
+                | Self::LinkEventsListener
         )
     }
 }

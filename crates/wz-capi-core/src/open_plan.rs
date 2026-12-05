@@ -259,10 +259,6 @@ pub fn session_defaults_of(node: &ZenohNodeConfig) -> Result<SessionDefaults, Op
         // The key ids the document's `zext/key-ids` states, read with its policies.
         #[cfg(feature = "shared-key-ids")]
         key_ids: node.key_ids.clone(),
-        // A document states no time base: one is the program's object, which only a door that
-        // takes it from the program hands an open.
-        #[cfg(feature = "time-base")]
-        time_base: None,
         // The node's own address the document's `zext/owned-address` states, read with its
         // policies.
         owned_address: node.owned_address,
@@ -1659,6 +1655,10 @@ impl OpenPlan {
                 gateway_south: self.gateway_south,
                 groups,
                 session_defaults: self.session,
+                // A document states no time base: one is the program's object, which only a door
+                // that takes it from the program hands an open.
+                #[cfg(feature = "time-base")]
+                time_base: None,
                 session_policy: self.session_policy,
                 session_limits: self.session_limits,
                 runtime_limits: self.runtime_limits,
@@ -3792,7 +3792,7 @@ mod tests {
             groups_report_shm: false,
         });
         assert_eq!(arguments.router_refusal(), None, "CONTROL: none handed");
-        arguments.stance.session_defaults.time_base = Some(TimeBaseHold::new(Box::new(Stopped)));
+        arguments.stance.time_base = Some(TimeBaseHold::new(Box::new(Stopped)));
         assert_eq!(
             arguments.router_refusal(),
             Some("a time base the program supplies")

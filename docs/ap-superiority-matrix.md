@@ -129,7 +129,7 @@ no harness. A full run exits 3 while any cell has no harness: such a cell is a d
 |---|---|---|
 | `api/complete/z8-tests/0/shortfall` | files of upstream's `zenoh/tests` and of its ecosystem crate that neither pass against wz-zenoh nor run no test upstream either (`fail`, `no-compile`, `unmeasured`) | `docs/z8-expected.tsv`, the table `z8_expectation_gate.py` grades Z8's runs against |
 | `api/complete/z8-examples/0/shortfall` | scenarios of upstream's example programs that do not show the same on wz-zenoh as on upstream | `docs/z8-examples-expected.tsv` |
-| `router/complete/config-keys/0/shortfall` | keys of zenohd's configuration the wz reader does not honour | `UNHONOURED_UPSTREAM_CONFIG_KEYS` in `crates/wz-runtime-tokio/src/zenoh_config.rs`, read by `deepenable_audit.rust_const`; Layer Z's `upstream_carries_the_surface.py` holds that the list names keys zenohd carries |
+| `router/complete/config-keys/0/shortfall` | keys of zenohd's configuration the wz reader does not honour | `UNHONOURED_UPSTREAM_CONFIG_KEYS` in `crates/wz-open-plan/src/zenoh_config.rs`, read by `deepenable_audit.rust_const`; Layer Z's `upstream_carries_the_surface.py` holds that the list names keys zenohd carries |
 | `router/complete/plugin-storage-manager/0/shortfall` | checks of zenohd's storage manager configuration the wz router answers unlike zenohd | a run's probe (below) |
 | `router/complete/plugin-rest/0/shortfall` | the same for the REST plugin | a run's probe (below) |
 
@@ -170,7 +170,7 @@ a router document. `--config` hosts a storage manager only on the storage host, 
 document that declares a storage selects, and on a router document reports `plugins` as not run
 (withheld from the run-mode, or without a sink in a build that has no storage host); and the
 REST bridge (`wz-rest`) is a library no run-mode starts from `plugins.rest`, whose leaves the reader
-declares unhonoured (`plugins_leaf_disposition` in `crates/wz-runtime-tokio/src/zenoh_config.rs`). So
+declares unhonoured (`plugins_leaf_disposition` in `crates/wz-open-plan/src/zenoh_config.rs`). So
 every check but `starts` is expected short until the router run-mode hosts both; the probe measures
 that, it does not assume it.
 

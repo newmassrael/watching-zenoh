@@ -1,0 +1,1014 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A secure channel as a stream over a stream, whatever library seals its records: [`TlsStream`]
+//! is a [`StreamSocket`] over another one, [`TlsDial`] the [`StreamDial`] that connects the
+//! stream under it and completes the handshake before the link sees a byte, and [`TlsListener`]
+//! the [`StreamListen`] that takes a connection and completes the handshake as the accepting end.
+//! A dial begun without waiting ([`StreamDial::dial_started`]) runs the same handshake one step
+//! for each ask of [`StreamSocket::connected`], so whoever holds the session while it asks never
+//! waits on the peer's records. The stream link's framing, loss handling and lent-slot send
+//! ([`crate::stream_link`]) stay written once: they run over this stream as over a plain
+//! connection.
+//!
+//! What a library does is behind two traits: [`SealedChannel`], one session and the ciphertext it
+//! holds on each side, and [`ChannelPolicy`], what makes one for a dial or an accept and says who
+//! the peer is. The stream below is never reached from inside a channel call: a call is a
+//! computation over memory that answers want-write on full ciphertext and want-read on none and
+//! cannot wait. The stream's own calls (the write the link hands a frame to, the read its receive
+//! makes, the handshake's turns) move bytes between the channel and the stream below without
+//! waiting, outside every channel call, and the waits between them are the stream below's. So a
+//! channel's lock guards memory alone and is never held across a call on the stream below: two
+//! peers whose streams fill each other at once each go on reading what the other sent, and neither
+//! holds the session the other's progress needs.
+
+use core::cell::{Cell, RefCell};
+use core::ffi::c_int;
+use core::fmt::Debug;
+use core::net::{IpAddr, SocketAddr};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::transport_refusal::LinkOpenError;
+
+use crate::session_drive::LinkProto;
+use crate::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket};
+use crate::ClockSource;
+
+/// The zid a peer's key names it by (decision D1).
+pub type Zid = [u8; CREDENTIAL_ZID_BYTES];
+
+/// Which end of the handshake a session is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The end that dialled.
+    Client,
+    /// The end that accepted.
+    Server,
+}
+
+/// A call that cannot finish until the transport moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Want {
+    /// The call needs bytes from the peer.
+    Read,
+    /// The call needs the transport to take bytes.
+    Write,
+}
+
+/// What a session call came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step<T> {
+    /// Done, with this result.
+    Done(T),
+    /// Call again once the transport can move.
+    Wait(Want),
+}
+
+/// A channel's failure, as the stream over it needs to read it.
+pub trait ChannelError: Copy + Debug {
+    /// The failure the channel states when the stream under it failed.
+    const TRANSPORT: Self;
+    /// The channel's memory ran out: what a listener records for a connection it had no room for.
+    const OUT_OF_MEMORY: Self;
+
+    /// The failure as a stack's dial states it: memory with no room is worth a later try as a full
+    /// table is, a policy that cannot make a session is permanent, anything else is the other end
+    /// not taking the link.
+    fn link_open(self) -> LinkOpenError;
+}
+
+/// One session of a secure channel and the ciphertext it holds on each side: what it sealed for
+/// the stream below and what the stream below delivered that it has not opened. Every call is a
+/// computation over that memory: none reaches the stream below. The calls take `&self` because a
+/// link's read and a send on it reach the channel from two threads at once; an implementation
+/// keeps two calls from overlapping, and a build of one thread may refuse a call made inside
+/// another.
+pub trait SealedChannel {
+    /// Why a call failed.
+    type Error: ChannelError;
+
+    /// The most bytes one move between the channel's ciphertext and the stream below carries,
+    /// through the caller's stack, so that no lock is held while the stream below is called;
+    /// [`PUMP_BYTES_MAX`] at most.
+    const PUMP_BYTES: usize;
+
+    /// Advance the handshake: done once the session is open and its last flight is sealed.
+    fn handshake(&self) -> Result<Step<()>, Self::Error>;
+
+    /// Seal the next record of `bytes`, of which `taken` have reached the stream below, behind
+    /// the outbound ciphertext, which the caller has just found empty: what the last call sealed
+    /// is on the stream below then, and is counted into `taken`. `false` once every byte of
+    /// `bytes` is taken.
+    fn seal(&self, bytes: &[u8], taken: &mut usize) -> Result<bool, Self::Error>;
+
+    /// Open application data into `buf`: how many bytes, 0 when the peer ended the session.
+    fn open(&self, buf: &mut [u8]) -> Result<Step<usize>, Self::Error>;
+
+    /// Whether the channel holds bytes a read can use without the stream below: opened data not
+    /// read, or ciphertext not opened.
+    fn holds_unread(&self) -> bool;
+
+    /// Seal the notice that the session ends; best effort.
+    fn close_notify(&self);
+
+    /// Copy the oldest sealed bytes into `into`, keeping them until [`Self::consume_out`] says
+    /// how many the stream took: how many were copied, 0 when nothing is sealed.
+    fn peek_out(&self, into: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// The stream below took the oldest `n` sealed bytes.
+    fn consume_out(&self, n: usize) -> Result<(), Self::Error>;
+
+    /// How many bytes of the stream below the inbound ciphertext has room for: none once the
+    /// stream ended.
+    fn in_room(&self) -> Result<usize, Self::Error>;
+
+    /// Put bytes the stream below delivered behind the inbound ciphertext: how many it had room
+    /// for.
+    fn push_in(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
+
+    /// The stream below ended: once its bytes are opened the session reads the end.
+    fn end_in(&self) -> Result<(), Self::Error>;
+
+    /// The zid of the key the peer's certificate carries, once the handshake is done.
+    fn peer_zid(&self) -> Result<Zid, Self::Error>;
+
+    /// The negotiated cipher suite, once the handshake is done.
+    fn suite(&self) -> Option<&'static str>;
+}
+
+/// The most bytes [`SealedChannel::PUMP_BYTES`] may name: the size of the chunk a move holds on
+/// the stack.
+pub const PUMP_BYTES_MAX: usize = 512;
+
+/// The error of a policy's channel.
+pub type PolicyError<P> = <<P as ChannelPolicy>::Channel as SealedChannel>::Error;
+
+/// Why a policy made no channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused<E> {
+    /// The memory the channel's ciphertext lies in was not there, as a stack's dial states it.
+    Link(LinkOpenError),
+    /// The library refused the session.
+    Channel(E),
+}
+
+impl<E: ChannelError> Refused<E> {
+    /// The refusal as a stack's dial states it.
+    pub fn link_open(self) -> LinkOpenError {
+        match self {
+            Refused::Link(e) => e,
+            Refused::Channel(e) => e.link_open(),
+        }
+    }
+}
+
+/// What makes the session of a dial or an accept, and how it answers "who is the peer".
+pub trait ChannelPolicy {
+    /// The session it makes.
+    type Channel: SealedChannel;
+
+    /// A session of `role`, for a dial of the server `name` when it is the client. The memory
+    /// the session needs is claimed first, so a dial with no room for a stream never connects.
+    fn open(
+        &self,
+        role: Role,
+        name: Option<DialName<'_>>,
+    ) -> Result<Self::Channel, Refused<PolicyError<Self>>>;
+
+    /// Whether the peer's key is its credential: then a handshake that names no key is no
+    /// handshake, and the stream reports the key's zid as the peer's.
+    fn pinned(&self) -> bool;
+
+    /// Whether the policy has the memory to open any session: a listener is refused without it.
+    fn can_open(&self) -> bool {
+        true
+    }
+}
+
+/// Why a [`TlsStream`] call failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsStreamError<E, C> {
+    /// The stream under the channel failed, for this reason.
+    Transport(E),
+    /// The channel failed.
+    Tls(C),
+}
+
+/// The channel's failure as the channel states it: the stream below failing is its transport's.
+fn tls_error<E, C: ChannelError>(e: TlsStreamError<E, C>) -> C {
+    match e {
+        TlsStreamError::Tls(e) => e,
+        TlsStreamError::Transport(_) => C::TRANSPORT,
+    }
+}
+
+/// A secure channel over the connected stream `S`, its handshake done: the bytes the link
+/// writes leave as records the channel `C` sealed and the bytes it reads arrive from them, and
+/// the peer is the holder of the key whose zid [`TlsStream::peer_zid`] names.
+///
+/// It moves to another thread and is shared between threads wherever `S` and `C` are, as a
+/// link whose regions' flags are atomic asks of the socket it holds.
+pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
+    socket: S,
+    channel: C,
+    /// Whether a call is moving the outbound ciphertext onto the stream below. One at a time, so
+    /// that a byte is written once: the send half is the one mover once the stream is open, and a
+    /// shutdown beside it leaves the move to it. Only ever tried, never waited for.
+    flushing: AtomicBool,
+    /// The zid of the key the peer's certificate carries: always there for a pinned stream, and
+    /// for a chain stream whenever the peer presented a certificate (a server that asked for no
+    /// client certificate has none to name).
+    peer_zid: Option<Zid>,
+    /// Whether that zid is the peer's credential (pinned), or only the key's name (chain).
+    pinned: bool,
+    /// How far a stream begun without waiting is in its opening; `Open` for one handed out whole.
+    opening: Opening,
+}
+
+/// Where a [`TlsStream`] is in its opening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// The stream under the channel is still connecting.
+    Connecting,
+    /// Connected; the handshake has not finished.
+    Handshaking,
+    /// The handshake is done and the peer is known.
+    Open,
+}
+
+impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
+    /// The channel over `socket` whose session is `channel`, made under a policy that is
+    /// `pinned` or not, at `opening`.
+    fn over(socket: S, channel: C, pinned: bool, opening: Opening) -> Self {
+        Self {
+            socket,
+            channel,
+            flushing: AtomicBool::new(false),
+            peer_zid: None,
+            pinned,
+            opening,
+        }
+    }
+
+    /// The channel `channel` over the connected `socket`, its handshake not begun: it runs one
+    /// turn for each ask of [`StreamSocket::connected`], as a dial begun without waiting does once
+    /// its stream is connected.
+    pub fn handshaking(socket: S, channel: C, pinned: bool) -> Self {
+        Self::over(socket, channel, pinned, Opening::Handshaking)
+    }
+
+    /// The stream under the channel.
+    pub fn below(&self) -> &S {
+        &self.socket
+    }
+
+    /// The zid of the key the peer proved in the handshake (decision D1).
+    pub fn peer_zid(&self) -> Option<Zid> {
+        self.peer_zid
+    }
+
+    /// The negotiated cipher suite.
+    pub fn suite(&self) -> Option<&'static str> {
+        self.channel.suite()
+    }
+
+    /// Move what the outbound ciphertext holds onto the stream below, as far as it takes it
+    /// without waiting: `true` once none is left. A move another call is making is left to it,
+    /// and answered `false`, as a stream below with no room is.
+    fn flush(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
+        if self.flushing.swap(true, Ordering::Acquire) {
+            return Ok(false);
+        }
+        let drained = self.drain();
+        self.flushing.store(false, Ordering::Release);
+        drained
+    }
+
+    /// [`Self::flush`], made by its one mover.
+    ///
+    /// Out of line, as [`Self::fill`] is: the chunk each moves through is then in a frame of its
+    /// own, beneath which only the stream below is called, and not in the frame of the dial or the
+    /// accept that turns the handshake, beneath which the session's deeper calls run.
+    #[inline(never)]
+    fn drain(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
+        let mut chunk = [0u8; PUMP_BYTES_MAX];
+        let chunk = &mut chunk[..C::PUMP_BYTES.min(PUMP_BYTES_MAX)];
+        loop {
+            let held = self.channel.peek_out(chunk).map_err(TlsStreamError::Tls)?;
+            if held == 0 {
+                return Ok(true);
+            }
+            let taken = self
+                .socket
+                .write(&chunk[..held])
+                .map_err(TlsStreamError::Transport)?;
+            if taken == 0 {
+                return Ok(false);
+            }
+            self.channel
+                .consume_out(taken)
+                .map_err(TlsStreamError::Tls)?;
+        }
+    }
+
+    /// Bring what the stream below has queued into the inbound ciphertext, as far as it has room
+    /// and without waiting: whether anything came (bytes, or the end of the stream, seen once).
+    /// Reads are made one at a time (the link's receive is one), so the room found is still there
+    /// when the bytes are put in it.
+    #[inline(never)]
+    fn fill(&self) -> Result<bool, TlsStreamError<S::Error, C::Error>> {
+        let mut chunk = [0u8; PUMP_BYTES_MAX];
+        let room = self.channel.in_room().map_err(TlsStreamError::Tls)?;
+        let into = &mut chunk[..room.min(C::PUMP_BYTES.min(PUMP_BYTES_MAX))];
+        if into.is_empty() {
+            return Ok(false);
+        }
+        match self
+            .socket
+            .try_read(into)
+            .map_err(TlsStreamError::Transport)?
+        {
+            None => Ok(false),
+            Some(0) => {
+                self.channel.end_in().map_err(TlsStreamError::Tls)?;
+                Ok(true)
+            }
+            Some(n) => {
+                let came = &into[..n];
+                let kept = self.channel.push_in(came).map_err(TlsStreamError::Tls)?;
+                debug_assert_eq!(kept, n, "a read beside the read took the room it was given");
+                Ok(true)
+            }
+        }
+    }
+
+    /// One turn of the handshake, as far as it goes without waiting: the stream below is moved both
+    /// ways between the session's steps. Done once the session is and its last flight has reached
+    /// the stream below, which the peer waits for; otherwise what the turn waits for. A turn after
+    /// the session is done only moves what is left of that flight.
+    fn open_turn(&self) -> Result<Step<()>, TlsStreamError<S::Error, C::Error>> {
+        loop {
+            if !self.flush()? {
+                return Ok(Step::Wait(Want::Write));
+            }
+            match self.channel.handshake().map_err(TlsStreamError::Tls)? {
+                Step::Done(()) => {
+                    return Ok(if self.flush()? {
+                        Step::Done(())
+                    } else {
+                        Step::Wait(Want::Write)
+                    });
+                }
+                // The outbound ciphertext is full: the next pass moves it on.
+                Step::Wait(Want::Write) => {}
+                Step::Wait(Want::Read) => {
+                    if !self.fill()? {
+                        return Ok(Step::Wait(Want::Read));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keep the peer the finished handshake names, and open: refused when it is not who the policy
+    /// needs, the stream still not open.
+    fn learn_peer(&mut self) -> Result<(), C::Error> {
+        self.peer_zid = if self.pinned {
+            // A pinned peer is known by its key: a handshake that gave none is no handshake.
+            Some(self.channel.peer_zid()?)
+        } else {
+            // A chain peer was verified by its chain; the key is only named when it presented one.
+            self.channel.peer_zid().ok()
+        };
+        self.opening = Opening::Open;
+        Ok(())
+    }
+}
+
+impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, C> {
+    type Error = TlsStreamError<S::Error, C::Error>;
+
+    /// The stream under the channel tells its own number; the channel's failure has none.
+    fn lost_cause_of(error: &Self::Error) -> wz_session_core::link::LostCause {
+        match error {
+            TlsStreamError::Transport(below) => S::lost_cause_of(below),
+            TlsStreamError::Tls(_) => wz_session_core::link::LostCause::OsError(0),
+        }
+    }
+
+    // The channel takes what the stream below takes: over one that writes without waiting, a
+    // record it has no room for waits in the outbound ciphertext and in the session, and the write
+    // answers what reached the stream below before it.
+    const WRITES_NOW: bool = S::WRITES_NOW;
+
+    // The channel's ends are the connection's, under its own protocol.
+    fn ends(&self) -> StreamEnds<'_> {
+        self.socket.ends().speaking(LinkProto::Tls)
+    }
+
+    // A write's bytes are taken once the records they were sealed into have reached the stream
+    // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
+    // session is held to seal a record, never while the stream below is written.
+    fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error> {
+        let mut taken = 0;
+        loop {
+            if !self.flush()? {
+                return Ok(taken);
+            }
+            let more = self
+                .channel
+                .seal(bytes, &mut taken)
+                .map_err(TlsStreamError::Tls)?;
+            if !more {
+                return Ok(taken);
+            }
+        }
+    }
+
+    // Bytes the session opened and the link has not read, and ciphertext the stream delivered
+    // that the session has not opened, lie in the channel where the socket's wait does not see
+    // them: the socket is waited on only when there are none.
+    fn wait_readable(&self, timeout_ms: c_int) {
+        if !self.channel.holds_unread() {
+            self.socket.wait_readable(timeout_ms);
+        }
+    }
+
+    // A write takes bytes only as far as their records reach the stream below, so that stream's
+    // room is the channel's.
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        self.socket.wait_writable(timeout_us)
+    }
+
+    // The same room, waited on from another thread: the stream's own wait, handed out.
+    crate::with_heap_link_seams! {
+        fn room_wait(&self) -> Option<crate::session_drive::WaitOn> {
+            self.socket.room_wait()
+        }
+
+    }
+
+    /// A stream begun without waiting connects the stream under it, then runs one turn of its
+    /// handshake for each ask: a turn that waits for the peer's records (or for room) answers
+    /// `Ok(false)` and is taken up again at the next ask. The stream keeps no deadline of its
+    /// own; whoever asks gives the dial up (the engine at its open deadline), and dropping the
+    /// stream ends the connection.
+    fn connected(&mut self) -> Result<bool, Self::Error> {
+        if self.opening == Opening::Connecting {
+            match self.socket.connected() {
+                Ok(false) => return Ok(false),
+                Ok(true) => self.opening = Opening::Handshaking,
+                Err(e) => return Err(TlsStreamError::Transport(e)),
+            }
+        }
+        if self.opening == Opening::Handshaking {
+            if let Step::Wait(_) = self.open_turn()? {
+                return Ok(false);
+            }
+            // Done, but the peer is not who the policy needs.
+            if let Err(e) = self.learn_peer() {
+                self.socket.shutdown();
+                return Err(TlsStreamError::Tls(e));
+            }
+        }
+        Ok(true)
+    }
+
+    // The session opens what the inbound ciphertext holds; when that is no whole record the stream
+    // below is read into it, without waiting, and the session asked again.
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error> {
+        loop {
+            if let Step::Done(n) = self.channel.open(buf).map_err(TlsStreamError::Tls)? {
+                return Ok(Some(n));
+            }
+            if !self.fill()? {
+                return Ok(None);
+            }
+        }
+    }
+
+    // The notice is sealed as any record is and leaves as far as the stream below takes it now;
+    // it is not waited for, and a move the send half is making is left to it.
+    fn shutdown(&self) {
+        self.channel.close_notify();
+        let _ = self.flush();
+        self.socket.shutdown();
+    }
+
+    fn peer_credential_zid(&self) -> Option<Zid> {
+        // A pinned stream's key names the peer, so the session can report the peer's zid as
+        // verified against it. A chain stream's peer is vouched for by an authority, and its zid
+        // is whatever it states.
+        self.peer_zid.filter(|_| self.pinned)
+    }
+}
+
+/// How long a dial waits for the peer during the handshake: `waits` waits of `wait_ms` each, for
+/// its records or for the room it makes by reading, after which the peer is taken as not
+/// answering and the dial is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandshakeBudget {
+    /// One wait on the stream, in milliseconds.
+    pub wait_ms: c_int,
+    /// How many waits the handshake may spend on the peer.
+    pub waits: u32,
+}
+
+impl HandshakeBudget {
+    /// Ten seconds in waits of 100 ms: zenoh's own link open timeout, and well past a software
+    /// P-256 handshake on the kit (about 1.5 s per role, Round 3495).
+    pub const DEFAULT: Self = Self {
+        wait_ms: 100,
+        waits: 100,
+    };
+}
+
+/// The name a dial knows its server by: the host name its endpoint writes, which is the server's
+/// at every address the name resolved to, as zenoh-pico sets it
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`); or the address it
+/// connects to, for an endpoint that writes an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialName<'a> {
+    /// The host name the endpoint writes.
+    Host(&'a str),
+    /// The address the dial connects to.
+    Address(IpAddr),
+}
+
+impl<'a> DialName<'a> {
+    /// The name of a dial of `to` as an address of `peer`.
+    pub fn of(to: SocketAddr, peer: DialPeer<'a>) -> Self {
+        peer.host_name()
+            .map_or(DialName::Address(to.ip()), DialName::Host)
+    }
+}
+
+/// How a listener times one inbound handshake: the time now, on the clock the deadline is kept
+/// on, and how long a handshake may take on that clock. The accept never blocks on the network
+/// (the node's loop is what waits), so a handshake that is waiting for its peer is looked at
+/// again on the next accept and ends by this deadline, not by a count of waits.
+///
+/// The clock is the one the listener's sessions run on, so that a program that moves its
+/// session's time itself (paused, or faster than the wall) moves this deadline with it:
+/// [`AcceptBudget`] reads a clock an image supplies as a function, [`ClockedAccept`] reads the
+/// clock source a session of the cooperative runtime is driven by.
+pub trait AcceptTimer: Clone {
+    /// The time now, in milliseconds of a monotonic clock.
+    fn now_ms(&self) -> u64;
+
+    /// The time one inbound handshake may take, in milliseconds of that clock.
+    fn timeout_ms(&self) -> u64;
+}
+
+/// How long a listener lets one inbound handshake take before it drops the connection, on a
+/// clock the deploy supplies as a function: an image whose sessions run on the platform's own
+/// monotonic clock.
+#[derive(Clone, Copy)]
+pub struct AcceptBudget {
+    /// A monotonic clock, in milliseconds.
+    pub clock: fn() -> u64,
+    /// The time one inbound handshake may take, in milliseconds.
+    pub timeout_ms: u64,
+}
+
+impl AcceptTimer for AcceptBudget {
+    fn now_ms(&self) -> u64 {
+        (self.clock)()
+    }
+
+    fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+}
+
+/// How long a listener lets one inbound handshake take, on the clock source its sessions are
+/// driven by: the same clock their lease, keepalive and handshake deadlines read, whether the
+/// host's or one a program moves.
+#[derive(Clone, Copy)]
+pub struct ClockedAccept<C> {
+    /// The sessions' clock source.
+    pub clock: C,
+    /// The time one inbound handshake may take, in milliseconds of that clock.
+    pub timeout_ms: u64,
+}
+
+impl<C: ClockSource + Clone> AcceptTimer for ClockedAccept<C> {
+    fn now_ms(&self) -> u64 {
+        self.clock.now_us() / 1_000
+    }
+
+    fn timeout_ms(&self) -> u64 {
+        self.timeout_ms
+    }
+}
+
+/// The dial of a secure channel: the stream `D` connects, then a handshake under the policy `P`
+/// the dial was made with. The link sees the stream only once the peer is known by it. The same
+/// value listens (`StreamDial::listen`, which a build without the heap link seams does not have,
+/// and [`TlsDial::listener`]) once it has an [`AcceptTimer`] (`A`), an [`AcceptBudget`] unless
+/// it was given another.
+#[derive(Clone, Copy)]
+pub struct TlsDial<D, P, A = AcceptBudget> {
+    inner: D,
+    policy: P,
+    budget: HandshakeBudget,
+    accept: Option<A>,
+}
+
+impl<D, P> TlsDial<D, P> {
+    /// The channel `policy` makes, over the streams `inner` connects.
+    pub const fn new(inner: D, policy: P) -> Self {
+        Self {
+            inner,
+            policy,
+            budget: HandshakeBudget::DEFAULT,
+            accept: None,
+        }
+    }
+}
+
+impl<D, P, A> TlsDial<D, P, A> {
+    /// The dial with another handshake budget.
+    #[must_use]
+    pub const fn with_budget(mut self, budget: HandshakeBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// The dial that can also listen, dropping an inbound handshake that outlasts `accept`.
+    #[must_use]
+    pub fn with_accept<B: AcceptTimer>(self, accept: B) -> TlsDial<D, P, B> {
+        TlsDial {
+            inner: self.inner,
+            policy: self.policy,
+            budget: self.budget,
+            accept: Some(accept),
+        }
+    }
+
+    /// The policy the dial and the listener it makes open their sessions under.
+    pub fn policy_mut(&mut self) -> &mut P {
+        &mut self.policy
+    }
+}
+
+impl<D, P: ChannelPolicy + Clone, A: AcceptTimer> TlsDial<D, P, A> {
+    /// The listener over the one `inner` a platform opened, under this dial's policy. A dial with
+    /// no [`AcceptTimer`] does not listen, nor one whose policy has no memory to open a session:
+    /// [`LinkOpenError::Unsupported`].
+    pub fn listener<L: StreamListen>(&self, inner: L) -> Result<TlsListener<L, P, A>, LinkOpenError>
+    where
+        L::Stream: 'static,
+    {
+        let accept = self.accept.clone().ok_or(LinkOpenError::Unsupported)?;
+        if !self.policy.can_open() {
+            return Err(LinkOpenError::Unsupported);
+        }
+        Ok(TlsListener {
+            inner,
+            policy: self.policy.clone(),
+            accept,
+            pending: RefCell::new(None),
+            dropped: Cell::new(0),
+            last_drop: Cell::new(None),
+        })
+    }
+}
+
+impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> StreamDial
+    for TlsDial<D, P, A>
+where
+    D::Stream: 'static,
+{
+    type Stream = TlsStream<D::Stream, P::Channel>;
+
+    // The channel connects over the dial it wraps, so it reaches the families that dial does.
+    const IPV6: bool = D::IPV6;
+
+    fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_for(to, DialPeer::NONE)
+    }
+
+    /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
+    /// is, or else by `to`'s address.
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        // The session first: a dial with no room for a stream, or a policy that cannot make a
+        // session, never connects.
+        let channel = self
+            .policy
+            .open(Role::Client, Some(DialName::of(to, peer)))
+            .map_err(Refused::link_open)?;
+        let mut stream = TlsStream::over(
+            self.inner.dial(to)?,
+            channel,
+            self.policy.pinned(),
+            Opening::Handshaking,
+        );
+        let wait_us = u64::try_from(self.budget.wait_ms)
+            .unwrap_or(0)
+            .saturating_mul(1_000);
+        let mut idle = 0;
+        loop {
+            match stream.open_turn().map_err(|e| tls_error(e).link_open())? {
+                Step::Done(()) => break,
+                Step::Wait(want) => {
+                    if idle == self.budget.waits {
+                        stream.socket.shutdown();
+                        return Err(LinkOpenError::Refused);
+                    }
+                    idle += 1;
+                    match want {
+                        Want::Read => stream.socket.wait_readable(self.budget.wait_ms),
+                        Want::Write => {
+                            stream.socket.wait_writable(wait_us);
+                        }
+                    }
+                }
+            }
+        }
+        match stream.learn_peer() {
+            Ok(()) => Ok(stream),
+            Err(e) => {
+                stream.socket.shutdown();
+                Err(e.link_open())
+            }
+        }
+    }
+
+    /// The session is made under the policy and the connection under it begun without waiting
+    /// (the wrapped dial's `dial_started`); the stream is returned at once and completes its
+    /// handshake as it is asked ([`StreamSocket::connected`]). The [`HandshakeBudget`] bounds
+    /// the waiting [`Self::dial`] only: a begun dial is given up by whoever asks it.
+    fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_started_for(to, DialPeer::NONE)
+    }
+
+    /// [`Self::dial_started`], naming the server as [`Self::dial_for`] does.
+    fn dial_started_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let channel = self
+            .policy
+            .open(Role::Client, Some(DialName::of(to, peer)))
+            .map_err(Refused::link_open)?;
+        Ok(TlsStream::over(
+            self.inner.dial_started(to)?,
+            channel,
+            self.policy.pinned(),
+            Opening::Connecting,
+        ))
+    }
+
+    // The trait declares the method where the runtime has its heap link layer, and this module's
+    // own form of it is the typed `listen_counted`.
+    crate::with_heap_link_seams! {
+        fn listen(
+            &self,
+            at: SocketAddr,
+        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+            Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+        }
+    }
+}
+
+/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the dial's own
+/// listener, kept boxed as the trait's `listen` keeps it, and typed so its counts can be read.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type CountedTlsListener<S, P, A> =
+    TlsListener<alloc::boxed::Box<dyn StreamListen<Stream = S>>, P, A>;
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> TlsDial<D, P, A>
+where
+    D::Stream: 'static,
+{
+    /// [`StreamDial::listen`] with the listener left typed, so its [`TlsListener::dropped`] and
+    /// [`TlsListener::last_drop`] can be read by the program that holds it (the boxed form of
+    /// `listen` hides them).
+    pub fn listen_counted(
+        &self,
+        at: SocketAddr,
+    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+        // Checked before the port is bound, so a dial that cannot accept does not take the port.
+        if self.accept.is_none() {
+            return Err(LinkOpenError::Unsupported);
+        }
+        let inner = self.inner.listen(at)?;
+        self.listener(inner)
+    }
+}
+
+/// An inbound connection whose handshake is not done.
+struct Pending<S: StreamSocket + 'static, C: SealedChannel> {
+    stream: TlsStream<S, C>,
+    /// The listener's clock when the connection was taken.
+    since_ms: u64,
+}
+
+/// The listening end of a secure channel over the listener `L`: a connection `L` takes is not
+/// handed on until its handshake is done, so the link above sees only streams whose peer the
+/// policy accepted.
+///
+/// One handshake runs at a time, and each [`StreamListen::accept`] advances it without blocking
+/// on the network: a connection arriving behind it waits in `L`'s own queue, the channel holds
+/// one inbound session and not a table of them, and a peer that stalls is dropped by the
+/// [`AcceptTimer`]. A handshake that fails (a peer that is not trusted, a plain TCP client, a
+/// reset) is dropped and is not the listener's failure, but it is counted: [`Self::dropped`] and
+/// [`Self::last_drop`] are how a program sees that the channel had no room for a handshake,
+/// which the caller of `accept` otherwise sees only as nothing to accept.
+pub struct TlsListener<L: StreamListen, P: ChannelPolicy, A = AcceptBudget>
+where
+    L::Stream: 'static,
+{
+    inner: L,
+    policy: P,
+    accept: A,
+    pending: RefCell<Option<Pending<L::Stream, P::Channel>>>,
+    dropped: Cell<u32>,
+    last_drop: Cell<Option<PolicyError<P>>>,
+}
+
+impl<L: StreamListen, P: ChannelPolicy, A> TlsListener<L, P, A>
+where
+    L::Stream: 'static,
+{
+    /// End the inbound connection and look for the next.
+    fn drop_pending(&self, pending: Pending<L::Stream, P::Channel>, why: Option<PolicyError<P>>) {
+        pending.stream.socket.shutdown();
+        self.dropped.set(self.dropped.get().saturating_add(1));
+        self.last_drop.set(why);
+    }
+
+    /// The listener the connections are taken from.
+    pub fn inner(&self) -> &L {
+        &self.inner
+    }
+
+    /// How many inbound connections this listener took and ended without a stream: a handshake
+    /// that failed, a peer the policy did not accept, a peer that stalled past the
+    /// [`AcceptTimer`]. Saturates at `u32::MAX`.
+    pub fn dropped(&self) -> u32 {
+        self.dropped.get()
+    }
+
+    /// The channel's error for the latest drop, `None` when that drop had none (a stall past the
+    /// budget) or when there has been none. Memory the channel had no room in is
+    /// [`ChannelError::OUT_OF_MEMORY`].
+    pub fn last_drop(&self) -> Option<PolicyError<P>> {
+        self.last_drop.get()
+    }
+}
+
+impl<L: StreamListen, P: ChannelPolicy, A: AcceptTimer> StreamListen for TlsListener<L, P, A>
+where
+    L::Stream: 'static,
+{
+    type Stream = TlsStream<L::Stream, P::Channel>;
+
+    fn local(&self) -> SocketAddr {
+        self.inner.local()
+    }
+
+    fn accept(&self) -> Result<Option<Self::Stream>, LinkOpenError> {
+        let mut slot = self
+            .pending
+            .try_borrow_mut()
+            .map_err(|_| LinkOpenError::Unsupported)?;
+        if slot.is_none() {
+            let Some(socket) = self.inner.accept()? else {
+                return Ok(None);
+            };
+            match self.policy.open(Role::Server, None) {
+                Ok(channel) => {
+                    *slot = Some(Pending {
+                        stream: TlsStream::over(
+                            socket,
+                            channel,
+                            self.policy.pinned(),
+                            Opening::Handshaking,
+                        ),
+                        since_ms: self.accept.now_ms(),
+                    });
+                }
+                Err(refused) => {
+                    // Taken off the port and not served, as a node with no buffer for a link
+                    // closes it: the peer sees the close. The caller is told by the error, and the
+                    // drop is counted as any other is. No room for the stream's ciphertext (every
+                    // cell of its table lent) is the channel's memory running out, as a session
+                    // the library had no room for is.
+                    socket.shutdown();
+                    self.dropped.set(self.dropped.get().saturating_add(1));
+                    self.last_drop.set(match refused {
+                        Refused::Link(e) => (e == LinkOpenError::Exhausted)
+                            .then_some(<PolicyError<P> as ChannelError>::OUT_OF_MEMORY),
+                        Refused::Channel(e) => Some(e),
+                    });
+                    return Err(refused.link_open());
+                }
+            }
+        }
+        let Some(mut pending) = slot.take() else {
+            return Ok(None);
+        };
+        match pending.stream.open_turn() {
+            Ok(Step::Done(())) => match pending.stream.learn_peer() {
+                Ok(()) => Ok(Some(pending.stream)),
+                // Done, but the peer is not who the policy needs.
+                Err(e) => {
+                    self.drop_pending(pending, Some(e));
+                    Ok(None)
+                }
+            },
+            // Waiting for the peer's records, or for the room it makes by reading.
+            Ok(Step::Wait(_)) => {
+                let waited = self.accept.now_ms().saturating_sub(pending.since_ms);
+                if waited > self.accept.timeout_ms() {
+                    self.drop_pending(pending, None);
+                } else {
+                    *slot = Some(pending);
+                }
+                Ok(None)
+            }
+            Err(e) => {
+                self.drop_pending(pending, Some(tls_error(e)));
+                Ok(None)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::net::Ipv4Addr;
+
+    /// A dial knows its server by the host name its endpoint writes, at every address the name
+    /// resolved to, and by the address it connects to when the endpoint writes an address or no
+    /// endpoint is given.
+    #[test]
+    fn a_dial_names_its_server_by_its_endpoints_host_name_else_its_address() {
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let at = DialName::Address(to.ip());
+        for (peer, named) in [
+            (
+                DialPeer::of("tls/router.example:7447"),
+                DialName::Host("router.example"),
+            ),
+            (DialPeer::of("tls/127.0.0.1:7447"), at),
+            (DialPeer::of("tls/[::1]:7447"), at),
+            (DialPeer::NONE, at),
+        ] {
+            assert_eq!(DialName::of(to, peer), named, "{peer:?}");
+        }
+    }
+
+    /// A clock source that stands at the microsecond it was made with.
+    #[derive(Clone, Copy)]
+    struct At(u64);
+
+    impl ClockSource for At {
+        fn now_us(&self) -> u64 {
+            self.0
+        }
+    }
+
+    /// A listener's deadline reads the clock its timer was given: an image's function as it
+    /// answers, and a session's clock source in whole milliseconds of its microseconds, so a
+    /// handshake is timed on the clock the session runs on and on no other.
+    #[test]
+    fn an_accept_timer_reads_the_clock_it_was_given() {
+        fn seven() -> u64 {
+            7
+        }
+        let budget = AcceptBudget {
+            clock: seven,
+            timeout_ms: 30,
+        };
+        assert_eq!(budget.now_ms(), 7);
+        assert_eq!(AcceptTimer::timeout_ms(&budget), 30);
+
+        let clocked = ClockedAccept {
+            clock: At(2_500_999),
+            timeout_ms: 40,
+        };
+        assert_eq!(
+            clocked.now_ms(),
+            2_500,
+            "microseconds read as whole milliseconds"
+        );
+        assert_eq!(AcceptTimer::timeout_ms(&clocked), 40);
+        let later = ClockedAccept {
+            clock: At(2_541_000),
+            ..clocked
+        };
+        assert_eq!(
+            later.now_ms() - clocked.now_ms(),
+            41,
+            "the time waited is the session clock's"
+        );
+    }
+}

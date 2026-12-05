@@ -11363,6 +11363,30 @@ pico_tokio_args() {
     echo "${words//abi\//}"
 }
 
+# The words of the cooperative engine's reference build of the pico drop-in, from the reference
+# header `$1`: its features (`wz_config.py --features pico --engine coop`) with the host's secure
+# channel, rustls (`transport-link-tls`), in the place of the Mbed TLS one that the header's
+# `Z_FEATURE_LINK_TLS` maps to (`tls-mbedtls`, the channel of the MCU images): a host's tls/ link
+# is rustls's (docs/design/tokio-engine-exit.md, decision 3). Layers E and Z build one artifact
+# path from it, so the two name one channel; a header without the link names neither.
+pico_coop_reference_features() {
+    local words head feature
+    local -a features kept=()
+    words="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
+    head="${words%%--features *}"
+    if [[ "$head" == "$words" ]]; then
+        echo "$words"
+        return 0
+    fi
+    IFS=, read -ra features <<< "${words#*--features }"
+    for feature in "${features[@]}"; do
+        [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
+        kept+=("$feature")
+    done
+    local IFS=,
+    echo "${head}--features ${kept[*]}"
+}
+
 # The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
 # the ABI crate (`--no-default-features --features a,b`, as `wz_config.py --features pico`
 # prints them): each feature named through the library's dependency on the ABI crate (`abi/`).
@@ -13485,7 +13509,7 @@ layer_c1cg_cargo_test_runtime_partition() {
 # a build reports what it can READ, out of its own dispatch. Configuration had
 # no counterpart, so a consumer -- or a checker -- asking which keys THIS build
 # honours had one route left: parse
-# `crates/wz-runtime-tokio/src/zenoh_config.rs`. That fails in the direction
+# `crates/wz-open-plan/src/zenoh_config.rs`. That fails in the direction
 # this repository keeps paying for: a parser aimed at a module that MOVED does
 # not go red, it matches nothing and reports an empty set.
 #
@@ -13943,6 +13967,15 @@ layer_c1co_pico_client_dials_a_listener() {
     _runci_guarded_test "C1co tls os-host" 12 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
+        "${WZ_TEST_ARGS[@]}" || return 1
+    # The same twelve over the other secure channel the cooperative engine takes on a host, rustls
+    # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
+    # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
+    # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.
+    wz_test_args wz-capi-pico tls_coop_roundtrip
+    _runci_guarded_test "C1co tls rustls os-host" 12 \
+        cargo test -p wz-capi-pico --no-default-features \
+        --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
     # The same listener tells the node's event log when it ends a connection without a stream
     # (`crates/wz-capi-pico/tests/tls_handshake_drop_event.rs`): a client that is not speaking TLS
@@ -20726,7 +20759,7 @@ layer_e_ap_demo_round_trip() {
         # crate default keeps the no-TLS build a real, tested configuration (the
         # feature-arm builds in Layer C1bm), while the ONE artifact this lane's legs
         # link carries every scheme they exercise. It is the tokio engine's channel (rustls), so the
-        # build names that engine; the cooperative engine's reference build carries `tls-mbedtls` below.
+        # build names that engine; the cooperative engine's reference build carries it too, below.
         local tls_args
         tls_args="$(pico_lib_tokio_args transport-link-tls)" || return 1
         # shellcheck disable=SC2086 # the cargo arguments are words on purpose
@@ -21009,10 +21042,11 @@ layer_e_ap_demo_round_trip() {
     #     zenohd.
     #   * `header_arms` -- the positive control of the header trees, which no engine changes; it
     #     runs the two TLS programs too, and the sweep above has held it.
-    # The reference build of the library carries the cooperative engine's secure channel
-    # (`tls-mbedtls`, step T4 of L6), as the tokio engine's carries `transport-link-tls` above: the
+    # The reference build of the library carries the host's secure channel, rustls
+    # (`transport-link-tls`, `pico_coop_reference_features`), as the tokio engine's does above: the
     # two TLS programs open `tls/` endpoints, and without the feature the scheme parses and then
-    # fails at bind and dial as unsupported. The header arms below do not carry it, as the tokio
+    # fails at bind and dial as unsupported. Mbed TLS on the cooperative engine is held by C1co
+    # and by zenoh-pico's own programs over the release profiles (`pico_upstream_programs.py`). The header arms below do not carry it, as the tokio
     # engine's do not, and the programs of the TLS pair link the reference build.
     # Each header arm is built for the cooperative engine as it is for the tokio one: its
     # features are read off the arm's own config.h, with the engine changed
@@ -21029,8 +21063,7 @@ layer_e_ap_demo_round_trip() {
         # built from it runs (`--env pico`), as the header arms below do; Layer Z builds the same
         # path with the same environment.
         reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
-        coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-            "$reference_header")" || return 1
+        coop_features="$(pico_coop_reference_features "$reference_header")" || return 1
         reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
         read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
         # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
@@ -24328,18 +24361,17 @@ layer_z_zenohd_interop() {
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-integration-coop" --quiet) || return 1
     # And the reference arm's build for the cooperative engine, which Layer E builds too: the
     # drop-in legs below that need a router run against it as well
-    # (`docs/capi-pico-on-coop-engine.md`, step L4). It carries `tls-mbedtls`, the cooperative
-    # engine's secure channel, exactly as Layer E's line does and for the reason stated above for
-    # `transport-link-tls`: the two lanes build ONE artifact path, and a build at another feature
-    # set would replace the one the TLS legs of Layer E link. For the same reason it runs the
+    # (`docs/capi-pico-on-coop-engine.md`, step L4). It carries the host's secure channel, rustls,
+    # from the same helper as Layer E's line (`pico_coop_reference_features`) and for the reason
+    # stated above for `transport-link-tls`: the two lanes build ONE artifact path, and a build at
+    # another feature set would replace the one the TLS legs of Layer E link. For the same reason it runs the
     # policies of its header (`--env pico`) in the environment Layer E's line gives it.
     local reference_header coop_features reference_env
     local -a coop_lib_args
     reference_header="$WZ_ARTIFACTS/target/zenoh-pico-build/zenohpico/include/zenoh-pico/config.h"
-    coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
-        "$reference_header")" || return 1
+    coop_features="$(pico_coop_reference_features "$reference_header")" || return 1
     reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-    read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
+    read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
     (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
         $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1

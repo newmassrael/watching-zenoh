@@ -435,14 +435,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     "wz-capi-coop": (
         "the cooperative engine behind a wz C ABI: a workspace-internal rlib the C ABI crate "
         "selects as its engine, with no path a C program names; its features that gate a "
-        "public items, `scout`, `scout-datagram`, `listen` and `tls-mbedtls`, are the blocking "
+        "public items, `scout`, `scout-datagram`, `listen`, `tls-mbedtls` and `tls-rustls`, are the "
+        "blocking "
         "scouting window, the window over one datagram socket of the stack the engine runs on "
         "(`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and "
         "`run_scout` and `scout_first` over it), the listening role's `CoopEngine::listening` and the host's `tls/` link "
-        "(`tls::HostTls`), and all four are run by this crate's own tests: the second by "
-        "`scout_datagram`'s unit tests, the others over loopback sockets "
-        "(`tests/tls_provider.rs` for the last, and again through the pico ABI's "
-        "`tls_coop_roundtrip`); `shared-key-ids` gates `OpenKeyIds::shared` and "
+        "(`tls::HostTls`) over Mbed TLS (`tls::MbedTls`) or rustls (`tls::RustlsTls`), and all "
+        "five are run: the second by `scout_datagram`'s unit tests, the others over loopback "
+        "sockets (`tests/tls_provider.rs` for Mbed TLS, and both channels through the pico "
+        "ABI's `tls_coop_roundtrip`, under its `tls-mbedtls` and `transport-link-tls`); `shared-key-ids` gates `OpenKeyIds::shared` and "
         "`OpenKeyIds::new`, the dictionary and the endpoints' key-wire forms an open hands the "
         "session, which `tests/shared_key_ids.rs` runs over loopback; `app-transport` gates the "
         "`app_link` re-export of the runtime's links over a transport the program supplies, "
@@ -508,6 +509,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "shared-key-ids",
                 "time-base",
                 "tls-mbedtls",
+                "tls-rustls",
                 "transport-stats",
                 "udp-listen",
             }
@@ -1155,6 +1157,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to "
         "this sentence",
         frozenset({"std"}),
+    ),
+    "wz-router-core": (
+        "the router's tables, lifted out of the tokio engine: its one non-default feature gates "
+        "every table module at the crate root, which a consumer meets at the paths they had in "
+        "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`. Held to "
+        "`AXIS_REACHABLE` below rather than to this sentence",
+        frozenset({"routing-peer"}),
     ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
@@ -1886,6 +1895,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
+    # `routing-peer` gates crate-root `pub mod`s under a simple cfg, the shape the derivation
+    # probes, so the row is excused only while the axis could take it for free.
+    "wz-router-core": frozenset({"routing-peer"}),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while

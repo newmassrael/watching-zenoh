@@ -72,6 +72,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-msvc-runtime` | excluded: binding | The C runtime symbols an MSVC-target library without `std` links in place of Visual Studio's (the memory functions, the stack probe, the DLL entry, x86's 64-bit helpers): the platform's floor under the pico C library, no protocol runs through it. |
 | `wz-node-time` | S7, S9 | |
 | `wz-oa-tc6` | S9 | |
+| `wz-open-plan` | S4, S5, S7, S10 | |
 | `wz-packet-fixtures` | excluded: test | Checksum arithmetic for hand-laid test packets. |
 | `wz-packet-socket` | S9 | |
 | `wz-platform` | S7 | |
@@ -79,6 +80,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
 | `wz-rest` | S10 | |
+| `wz-router-core` | S4, S5 | |
 | `wz-routing-graph` | S4 | |
 | `wz-runtime-coop` | S5, S7, S10, S12 | |
 | `wz-runtime-core` | S9 | |

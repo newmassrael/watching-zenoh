@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "scout")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -74,95 +75,9 @@ use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
 
-/// How the dial half of an open treats an attempt that fails — zenoh's
-/// `connect/timeout_ms` and `connect/exit_on_failure` ([`PhasePolicy`]) with the
-/// `connect/retry` schedule that paces it ([`RetryPolicy`]), already resolved
-/// for the role the session dials as.
-///
-/// The two halves are the runtime's own types and the loop that runs
-/// them is [`drive_connect_phase_on`], the runtime's transcription of upstream's
-/// `connect_peers` fork (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `async fn connect_peers_single_link(&self, peers: &[EndPoints]) -> ZResult<()> {`).
-/// Nothing here re-derives the arithmetic, so a C open cannot drift from the
-/// router's connect phase.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DialPhase {
-    /// `connect/timeout_ms` + `connect/exit_on_failure`.
-    pub policy: PhasePolicy,
-    /// `connect/retry`.
-    pub schedule: RetryPolicy,
-    /// R2948 — the schedule the session RE-DIALS on after an established link
-    /// is lost, or `None` for a session that ends with its link. zenoh re-dials
-    /// a closed session's configured endpoints
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `.peers_connector_retry(peers, runtime.whatami() == WhatAmI::Client)`),
-    /// and pico does too, by default (`Z_FEATURE_AUTO_RECONNECT`), on its own
-    /// constant delay; each ABI names its own.
-    pub redial: Option<RetryPolicy>,
-    /// R2950 — how long a PEER's open waits for the endpoints it connects in
-    /// the background before returning without them, or `None` for an open
-    /// that does not wait: `scouting/delay` under
-    /// `open/return_conditions/connect_scouted` (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`).
-    pub start_window: Option<std::time::Duration>,
-    /// R3125 -- how long a ROUTER's open is held after its halves have started: `scouting/delay`,
-    /// slept in full whether or not the router scouts and whatever its connects did, as upstream's
-    /// `start_router` ends (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `tokio::time::sleep(delay).await;`). A peer's wait is [`Self::start_window`], which ends as
-    /// soon as its start conditions are met; a router has none and waits the delay out. Read only
-    /// for a session that dials as a router; zero for an ABI that has no router role.
-    pub router_hold: std::time::Duration,
-    /// `open/return_conditions/declares` (`zenoh/src/net/protocol/gossip.rs` @
-    /// `((!wait_declares) || whatami != WhatAmI::Peer)`): whether a PEER's open also waits, within
-    /// its start window, for the initial declarations of the peers it connected to, which each
-    /// ends with the `DeclareFinal` of the initial interest, and for the peers its gossip made it
-    /// dial. Upstream's default is true. With it clear the open is met when the node it dialled
-    /// is connected and has told it the topology, which is before the declarations of a remote
-    /// peer have arrived, so a subscriber declared right after the open is told of what was
-    /// already there.
-    pub wait_declares: bool,
-    /// `transport/unicast/open_timeout`: how long one open of an endpoint, its dial and its
-    /// handshake, may take ([`wz_runtime_tokio::session_open::open_within`]).
-    pub open_timeout: std::time::Duration,
-}
-
-impl DialPhase {
-    /// One attempt, and a failure fails the open: upstream's client column,
-    /// and what every open here did before the connect keys were read.
-    pub const ONCE: Self = Self {
-        policy: PhasePolicy::CONNECT_CLIENT_DEFAULT,
-        schedule: RetryPolicy::ZENOH_DEFAULT,
-        redial: None,
-        start_window: None,
-        router_hold: std::time::Duration::ZERO,
-        wait_declares: true,
-        open_timeout: wz_runtime_tokio::session_open::OPEN_TIMEOUT,
-    };
-}
-
-/// How the bind half of an open treats an endpoint that cannot be bound -- zenoh's
-/// `listen/timeout_ms` and `listen/exit_on_failure` ([`PhasePolicy`]) with the `listen/retry`
-/// schedule that paces it ([`RetryPolicy`]), already resolved for the role the session plays.
-///
-/// R3089 -- the bind twin of [`DialPhase`], and run by the runtime's own transcription of
-/// upstream's `bind_listeners`
-/// ([`drive_bind_phase`](wz_runtime_tokio::startup_phase::drive_bind_phase)), so a C open cannot drift from the node's.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ListenPhase {
-    /// `listen/timeout_ms` + `listen/exit_on_failure`.
-    pub policy: PhasePolicy,
-    /// `listen/retry`.
-    pub schedule: RetryPolicy,
-}
-
-impl ListenPhase {
-    /// What upstream ships for every role: one attempt per endpoint, and a failure fails the
-    /// open. What every open here did before the listen keys were read.
-    pub const SHIPPED: Self = Self {
-        policy: PhasePolicy::LISTEN_DEFAULT,
-        schedule: RetryPolicy::ZENOH_DEFAULT,
-    };
-}
+// How an open's two phases treat an endpoint that fails is the document's, read by the open plan
+// (`wz-open-plan`); the phases are run here and by the runtime.
+pub use wz_open_plan::startup_phase::{DialPhase, ListenPhase};
 
 /// Everything ONE dial attempt needs, owned, so a peer's per-endpoint faces
 /// can each hold it on their own task.
@@ -1220,6 +1135,10 @@ pub struct SessionState {
     /// What the session applies itself above its links, as its open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
+    /// The time base the session's clock reads, held for as long as the session runs
+    /// ([`OpenStance::time_base`]).
+    #[cfg(feature = "time-base")]
+    _time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
 }
 
 impl SessionState {
@@ -1328,10 +1247,6 @@ impl Drop for SessionState {
     }
 }
 
-/// pico's `Z_ZID_LENGTH` (`~/zenoh-pico/include/zenoh-pico/config.h.in:184`;
-/// `ZENOH_ID_SIZE` = 16, `protocol/core.h:59-62`).
-const ZID_LENGTH: usize = 16;
-
 /// A fresh session zid, mirroring pico's default.
 ///
 /// pico generates one per session: `_z_session_get_zid` takes the zid from
@@ -1390,7 +1305,7 @@ fn fresh_zid() -> Option<[u8; ZID_LENGTH]> {
 /// held by a test that has no peer to look at the INIT.
 fn session_zids(configured: Option<ConfiguredZid>) -> Option<([u8; ZID_LENGTH], SessionZid)> {
     match configured {
-        Some(configured) => Some((configured.padded(), configured.wire)),
+        Some(configured) => Some((configured.padded(), configured.into_wire())),
         None => minted_zids(fresh_zid()?),
     }
 }
@@ -1460,67 +1375,8 @@ fn minted_zids(minted: [u8; ZID_LENGTH]) -> Option<([u8; ZID_LENGTH], SessionZid
     Some((minted, wire))
 }
 
-/// The zid a config STATES for its session, checked and in the form zenoh puts
-/// on the wire.
-///
-/// A value of this type cannot be built from text zenoh refuses, so a caller that
-/// holds one has nothing left to validate and [`open_blocking`] has no invalid
-/// length to report. The reading of the text is `zid_hex::zenoh_hex_to_zid`
-/// and nothing here restates it: a lowercase hex `u128`, the id's little-endian
-/// bytes with the trailing zeros trimmed, no leading `0`, at most sixteen bytes.
-/// That rule was measured against the pinned zenohd and is the one the command
-/// line and the `--zid` parse already use, so a config's `id` and a flag's value
-/// name the same node.
-///
-/// # Two forms of one id
-///
-/// The WIRE form is what an INIT carries: one to sixteen bytes, trailing zeros
-/// trimmed, so `c11e47c11e49` is six bytes. The STATE form is what `z_info_zid`
-/// reports: sixteen bytes, the same id zero-padded. Both come from this one
-/// value, so the session cannot say one identity on the wire and another to its
-/// own caller, which is the property the random path gets from minting once.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfiguredZid {
-    wire: SessionZid,
-}
-
-impl ConfiguredZid {
-    /// The id a config's text names, or `None` for text zenoh refuses.
-    pub fn from_zenoh_text(text: &str) -> Option<Self> {
-        let wire = wz_runtime_tokio::zid_hex::zenoh_hex_to_zid(text)?;
-        // `zenoh_hex_to_zid` answers one to sixteen bytes for every text it
-        // accepts, and the `SessionZid` is the one place that is relied on.
-        Some(Self {
-            wire: SessionZid::new(&wire).ok()?,
-        })
-    }
-
-    /// The id whose INIT form is `wire`: one to sixteen bytes, the last of them not zero (zenoh
-    /// writes an id up to its last non-zero byte, and refuses one of no bytes), or `None`.
-    ///
-    /// For an ABI whose config names the id in a form of its own: zenoh-pico's key is a UUID
-    /// (`wz-capi-pico`), where [`Self::from_zenoh_text`] reads zenoh's `u128` text.
-    pub fn from_wire(wire: &[u8]) -> Option<Self> {
-        if wire.last() == Some(&0) {
-            return None;
-        }
-        Some(Self {
-            wire: SessionZid::new(wire).ok()?,
-        })
-    }
-
-    /// The form an INIT carries.
-    pub fn wire(&self) -> &[u8] {
-        self.wire.as_slice()
-    }
-
-    /// The form `z_info_zid` reports: sixteen bytes, zero-padded.
-    fn padded(&self) -> [u8; ZID_LENGTH] {
-        let mut zid = [0u8; ZID_LENGTH];
-        zid[..self.wire.len()].copy_from_slice(&self.wire);
-        zid
-    }
-}
+// The identity a document states is read by the open plan (`wz-open-plan`).
+pub use wz_open_plan::configured_zid::ConfiguredZid;
 
 /// What a session's links are told about transmitting: the queue model the calling ABI stands
 /// for, and the batch size the session ADVERTISES in its InitSyn or InitAck.
@@ -1576,13 +1432,8 @@ pub struct LinkConf {
     pub key_gate: OutboundKeyGate,
 }
 
-/// The batch size a session advertises when its config states none: zenoh's own default
-/// (`transport/link/tx/batch_size`, 65535).
-pub const DEFAULT_BATCH_SIZE: u16 = 65535;
-
-/// The lease a session advertises when nothing states another: zenoh's own default
-/// (`transport/link/tx/lease`, 10000 ms), which is also zenoh-pico's `Z_TRANSPORT_LEASE`.
-pub const DEFAULT_LEASE_MS: u64 = 10_000;
+// The defaults a document plans from where it states none are the reader's (`wz-open-plan`).
+pub use wz_open_plan::node_defaults::{DEFAULT_BATCH_SIZE, DEFAULT_LEASE_MS};
 
 /// Fixed session-init parameters (mirrors the wz-ap-demo defaults), with a
 /// per-session [`fresh_zid`].
@@ -4780,6 +4631,12 @@ pub struct OpenStance {
     /// API compile it from their configuration; zenoh-pico's reads no such keys and says the
     /// default, which applies nothing.
     pub session_defaults: crate::session_defaults::SessionDefaults,
+    /// The time base the program supplies (`time-base`): the session's clock reads and waits on
+    /// it in place of the system's, and the session holds it for as long as it runs. `None` times
+    /// the session by the system's clock. The calling ABI's, not the document's: a plan leaves it
+    /// `None`.
+    #[cfg(feature = "time-base")]
+    pub time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
     /// The snapshot of the policies the session runs under, resolved once by the open that
     /// created it (`open_plan::resolve_snapshot` for a plan, the ABI's own open otherwise). Every
     /// session, link and face the open makes is handed it; none reads the build.
@@ -5034,6 +4891,8 @@ pub fn open_blocking(
         namespace,
         groups,
         session_defaults,
+        #[cfg(feature = "time-base")]
+        time_base,
         session_policy,
         session_limits,
         runtime_limits,
@@ -5114,7 +4973,7 @@ pub fn open_blocking(
     // base when the defaults name one, held by the session's state for as long as it runs, and the
     // system's otherwise.
     #[cfg(feature = "time-base")]
-    let clock = match &session_defaults.time_base {
+    let clock = match &time_base {
         Some(time_base) => TokioTime::on_time_base(time_base.time()),
         None => TokioTime::new(),
     };
@@ -5372,6 +5231,8 @@ pub fn open_blocking(
                 abi_extension: std::sync::OnceLock::new(),
                 read_gate,
                 session_defaults,
+                #[cfg(feature = "time-base")]
+                _time_base: time_base,
             })
         }
         // Open failed (bind / link / handshake error), and the drive role said why. Join the
@@ -5617,65 +5478,6 @@ mod tests {
         assert_eq!(rx_busy_poll_budget(Some("25")), Duration::from_micros(25));
         assert_eq!(rx_busy_poll_budget(Some(" 7 ")), Duration::from_micros(7));
         assert_eq!(rx_busy_poll_budget(Some("0")), Duration::ZERO);
-    }
-
-    /// A configured id is read the way zenoh reads it, in both forms it takes.
-    ///
-    /// The expected bytes come from the documented reading and from nothing in
-    /// this crate: the text is a `u128` in big-endian hex, the id's little-endian
-    /// bytes are what `z_id_t` holds, and the INIT carries them with the trailing
-    /// zeros trimmed. A parser that read the text per byte in written order
-    /// would give `c1 1e 47 c1 1e 49` for the first case and fail here.
-    ///
-    /// The refused list is the one `libzenohc.so` 1.10.0 refused when the same
-    /// text was inserted as the config's `id`, and the accepted list includes the
-    /// two that look wrong and are taken (an odd number of digits, a leading `+`).
-    #[test]
-    fn a_configured_id_is_read_as_zenoh_reads_it() {
-        let expected = |text: &str| -> ([u8; ZID_LENGTH], Vec<u8>) {
-            let bytes = u128::from_str_radix(text, 16).expect("hex").to_le_bytes();
-            let mut trimmed = bytes.to_vec();
-            while trimmed.last() == Some(&0) {
-                trimmed.pop();
-            }
-            (bytes, trimmed)
-        };
-        for text in [
-            "1",
-            "c11e47c11e49",
-            "abc",
-            "ffffffffffffffffffffffffffffffff",
-            "+1",
-        ] {
-            let configured = ConfiguredZid::from_zenoh_text(text)
-                .unwrap_or_else(|| panic!("zenoh accepts `{text}`"));
-            let (padded, wire) = expected(text);
-            assert_eq!(configured.padded(), padded, "state form of `{text}`");
-            assert_eq!(configured.wire(), wire.as_slice(), "wire form of `{text}`");
-        }
-        // The two forms of the id the probe configures.
-        let six = ConfiguredZid::from_zenoh_text("c11e47c11e49").expect("accepted");
-        assert_eq!(six.wire(), &[0x49, 0x1e, 0xc1, 0x47, 0x1e, 0xc1]);
-        assert_eq!(
-            &six.padded()[6..],
-            &[0u8; 10],
-            "zero padding is part of the state form"
-        );
-
-        for text in [
-            "",
-            "0",
-            "01",
-            "0a0b",
-            "ABC",
-            "zz",
-            "1ffffffffffffffffffffffffffffffff",
-        ] {
-            assert!(
-                ConfiguredZid::from_zenoh_text(text).is_none(),
-                "zenoh refuses `{text}`, so no configured id can be built from it"
-            );
-        }
     }
 
     /// An id built from its wire bytes is the same value as one read from text, and a wire form
@@ -6983,6 +6785,8 @@ mod tests {
             gateway_south: wz_session_core::region_partition::SouthPartition::Auto,
             groups: Vec::new(),
             session_defaults: Default::default(),
+            #[cfg(feature = "time-base")]
+            time_base: None,
             session_policy: SessionPolicy::of_original(
                 wz_session_core::policy::Original::ZenohPico,
             ),

@@ -133,8 +133,6 @@ wz-codecs = { path = "../wz-codecs", features = ["codec-serial"] }
 # this measurement to the cooperative engine with the tokio engine's removal from the C library.
 wz-capi-pico = { path = "../wz-capi-pico", default-features = false, features = [
     "engine-tokio",
-    "serial-drive-own-thread",
-    "rx-busy-poll",
     "link-udp",
     "peer",
     "multicast-transport",

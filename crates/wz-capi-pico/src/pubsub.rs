@@ -4640,6 +4640,7 @@ static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 unsafe fn declare_publisher_into(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
+    _callback: *mut c_void,
     options: *const c_void,
     out: *mut c_void,
     links: DoorLinks,

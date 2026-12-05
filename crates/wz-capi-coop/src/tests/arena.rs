@@ -2777,64 +2777,41 @@ fn a_querier_keeps_no_place_beside_its_filters_row() {
     );
 }
 
-/// The ABI's places of transport events listeners are as many as
-/// `MAX_TRANSPORT_EVENTS_LISTENERS` admits in a build with `connectivity`, and none without it.
-/// Turned red by places counted by another limit, or laid out in a build with no listener to hold.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
+/// A transport and a link events listener keep no place of the ABI's, their handles being their
+/// engine and their id on their session's hub, whose row keeps the rest of them: an ABI that names a
+/// place for either kind is laid out none, while the session still counts its rows of each kind by
+/// its limit in a build with `connectivity`, and none without it. Turned red by places laid out for
+/// either kind (`EntityKind::keeps_place` or `place_parts` naming parts for it), or rows no longer
+/// counted by their limits.
 #[cfg(not(wz_on_use))]
 #[test]
-fn the_places_of_transport_events_listeners_are_counted_by_their_limit() {
+fn an_events_listener_keeps_no_place_beside_its_hubs_row() {
     use crate::arena::{EntityKind, HeldPlaces};
     let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default().with_entity(EntityKind::TransportEventsListener, place);
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    let rows = plan.entities().of_kind(EntityKind::TransportEventsListener);
-    let laid = plan
-        .rows()
-        .find(|row| row.part() == "transport events listener places")
-        .map(|row| (row.basis(), row.count));
-    if cfg!(feature = "connectivity") {
+    for (kind, limit) in [
+        (
+            EntityKind::TransportEventsListener,
+            "MAX_TRANSPORT_EVENTS_LISTENERS",
+        ),
+        (EntityKind::LinkEventsListener, "MAX_LINK_EVENTS_LISTENERS"),
+    ] {
+        let held = HeldPlaces::default().with_entity(kind, place);
+        assert_eq!(held, HeldPlaces::default(), "{kind:?}: no place named");
+        let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
+            .expect("the build's limits lay an arena out");
+        plan.holding(&held)
+            .expect("the build's limits lay the places out");
+        let rows = plan.entities().of_kind(kind);
+        if cfg!(feature = "connectivity") {
+            assert!(rows > 0, "{kind:?}: the build's limits admit listeners");
+        } else {
+            assert_eq!(rows, 0, "{kind:?}: a build without connectivity holds none");
+        }
         assert!(
-            rows > 0,
-            "the build's limits admit transport events listeners"
+            plan.rows()
+                .all(|row| row.basis() != limit || !row.part().contains("place")),
+            "{kind:?}: no place is laid out"
         );
-        assert_eq!(laid, Some(("MAX_TRANSPORT_EVENTS_LISTENERS", rows)));
-    } else {
-        assert_eq!(rows, 0, "a build without connectivity holds none");
-        assert_eq!(laid, None, "and lays no place out for one");
-    }
-}
-
-/// The ABI's places of link events listeners are as many as `MAX_LINK_EVENTS_LISTENERS` admits in
-/// a build with `connectivity`, and none without it, apart from the transport events listeners'.
-/// Turned red by places counted by another limit, or laid out in a build with no listener to hold.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
-#[cfg(not(wz_on_use))]
-#[test]
-fn the_places_of_link_events_listeners_are_counted_by_their_limit() {
-    use crate::arena::{EntityKind, HeldPlaces};
-    let place = core::alloc::Layout::new::<u64>();
-    let held = HeldPlaces::default().with_entity(EntityKind::LinkEventsListener, place);
-    let mut plan = ArenaPlan::of(&client_config(), &SessionLimits::defaults())
-        .expect("the build's limits lay an arena out");
-    plan.holding(&held)
-        .expect("the build's limits lay the places out");
-    let rows = plan.entities().of_kind(EntityKind::LinkEventsListener);
-    let laid = plan
-        .rows()
-        .find(|row| row.part() == "link events listener places")
-        .map(|row| (row.basis(), row.count));
-    if cfg!(feature = "connectivity") {
-        assert!(rows > 0, "the build's limits admit link events listeners");
-        assert_eq!(laid, Some(("MAX_LINK_EVENTS_LISTENERS", rows)));
-    } else {
-        assert_eq!(rows, 0, "a build without connectivity holds none");
-        assert_eq!(laid, None, "and lays no place out for one");
     }
 }
 

@@ -49,7 +49,7 @@ use crate::interceptor::{InterceptorFlow, InterceptorKind};
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
 use crate::route_cache::{RouteCache, RouteInputs};
-use crate::session_glue::SessionLinkActions;
+use wz_router_core::face_io::FaceIo;
 
 /// A read-only, `Rc`-backed handle to a link-state graph, exposing ONLY the
 /// adminspace render seam (§5.23 `adminspace-router-linkstate`): the GraphViz
@@ -262,8 +262,8 @@ impl<N: NetHandle> LinkstateNetView<N> {
 /// derives for the network counters. Deriving it once, in one place, is what
 /// keeps a dropped Put's bytes measured the same way as a delivered Put's.
 #[cfg(feature = "transport-stats")]
-pub(crate) fn charge_interceptor_drop(
-    actions: &SessionLinkActions,
+pub(crate) fn charge_interceptor_drop<F: FaceIo>(
+    face: &F,
     msg: &NetworkMessage,
     kind: InterceptorKind,
     flow: InterceptorFlow,
@@ -283,8 +283,8 @@ pub(crate) fn charge_interceptor_drop(
     let class = wz_session_core::network_message::stats_class(msg, |_id| None);
     let pl_bytes = class.payload.map_or(0, |p| p.pl_bytes);
     match flow {
-        InterceptorFlow::Ingress => actions.tx.stats.inc_rx_drop(reason, 1, pl_bytes),
-        InterceptorFlow::Egress => actions.tx.stats.inc_tx_drop(reason, 1, pl_bytes),
+        InterceptorFlow::Ingress => face.transport_stats().inc_rx_drop(reason, 1, pl_bytes),
+        InterceptorFlow::Egress => face.transport_stats().inc_tx_drop(reason, 1, pl_bytes),
     }
 }
 
@@ -292,8 +292,8 @@ pub(crate) fn charge_interceptor_drop(
 /// forwarder's own witness, and nothing else. Kept as a real function rather
 /// than a `cfg` at each of the two call sites so the two flows cannot drift.
 #[cfg(not(feature = "transport-stats"))]
-pub(crate) fn charge_interceptor_drop(
-    _actions: &SessionLinkActions,
+pub(crate) fn charge_interceptor_drop<F: FaceIo>(
+    _face: &F,
     _msg: &NetworkMessage,
     _kind: InterceptorKind,
     _flow: InterceptorFlow,
@@ -363,13 +363,17 @@ pub(crate) fn emit_current_interest_replies<V>(
     }
 }
 
-/// R2702 — the two peer-identity readers MOVED to [`crate::peer_identity`], and
-/// this re-export is how every caller keeps its unqualified name. Both have two
-/// consumers with different lifetimes — routing keys its graph on the zid, the
-/// §5.16 enforcer reads both as subject axes — and while they lived here the
-/// enforcer could only exist in a routing build. See that module for why the
-/// conversion is host-side at all.
-pub(crate) use crate::peer_identity::{peer_acl_username, peer_zid_routing};
+/// The routing identity of the peer of `face`: the zid its handshake named, through the one
+/// session-to-routing conversion every reader of it goes through
+/// ([`crate::peer_identity::zid_of_wire`]).
+pub(crate) fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
+    crate::peer_identity::zid_of_wire(face.peer_zid())
+}
+
+/// The name the peer of `face` authenticated as ([`FaceIo::acl_username`]).
+pub(crate) fn peer_acl_username<F: FaceIo>(face: &F) -> Option<String> {
+    face.acl_username()
+}
 
 /// The neighbour's [`WhatAmI`] role for [`add_link`](LinkstateNetwork::add_link),
 /// derived from the handshake (R311td "F1"). Mirrors [`peer_zid_routing`]: the
@@ -387,8 +391,8 @@ pub(crate) use crate::peer_identity::{peer_acl_username, peer_zid_routing};
 ///
 /// An all-peer deployment hits neither branch (wire Peer -> Peer), so it is
 /// behaviour-unchanged.
-pub(crate) fn peer_whatami_routing(actions: &SessionLinkActions) -> WhatAmI {
-    match actions.peer_whatami_wire() {
+pub(crate) fn peer_whatami_routing<F: FaceIo>(face: &F) -> WhatAmI {
+    match face.peer_whatami_wire() {
         None => WhatAmI::Peer,
         Some(wire) => WhatAmI::from_wire(wire).unwrap_or_else(|| {
             log::warn!("face handshake whatami wire={wire} non-conforming; recording as peer");

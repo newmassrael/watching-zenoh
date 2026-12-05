@@ -323,6 +323,10 @@ transfer-sender = ["e2e-sender"]
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
 # `e2e-sender`'s does.
 session-memory = []
+# The panic report formatted whole (`wz-capi-pico/panic-report-formatted`): the handler is the
+# pico ABI's own library runtime on a host, and this engine's library takes `std`'s, so this
+# feature only carries the capability's name.
+panic-report-formatted = []
 # The instance a sample of a message is, read from fields of its payload. The model has nothing
 # behind it: the doors are the pico ABI's own (`wz-capi-pico/instance-key`) over the keyer of
 # `wz-app-frame`, so this feature only carries the capability's name, as `e2e-receiver`'s does.
@@ -758,6 +762,7 @@ shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-runtime-tokio/shared-key-ids",
     "wz-capi-port/shared-key-ids",
+    "wz-open-plan/shared-key-ids",
 ]
 # What one link is opened with apart from the session's (`deploy/wz-config.toml`, off by default:
 # a stock peer offers the session's width and derives the origin). The statements and their rules
@@ -912,6 +917,12 @@ wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # method needs the trait in scope, and depending on it implicitly through
 # another crate's re-export would break the moment that re-export moved.
 wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
+# What a document plans for an open, read once for every engine (docs/design/tokio-engine-exit.md,
+# step T1a): the startup phases, the identity, the accept bounds and the scouting plan an open
+# carries, and what a session applies itself above its links. `transport-unicast` for the dial
+# phase's handshake bound; every build here has it, and the publication QoS the session defaults
+# need.
+wz-open-plan = { path = "../wz-open-plan", features = ["transport-unicast", "session-defaults"] }
 # R311y617 -- the ENCODING id table moved to `wz-codecs` so a no_std consumer
 # can reach it, and this crate re-exports it rather than holding a copy. NO
 # features named: the table and its lookup are ungated, and naming a feature

@@ -553,7 +553,8 @@ impl Node {
 
 /// What a frame carried and, for a `Request`, the request id it was sent with.
 pub(super) fn decode(frame: &[u8]) -> Vec<(Seen, Option<wz_session_core::wire_id::RequestId>)> {
-    use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+    use wz_session_core::network_message::parse_frame_payload;
     let Ok(InboundFrame::Frame { payload, .. }) = parse_inbound(frame) else {
         return vec![(Seen::Other("non-frame"), None)];
     };

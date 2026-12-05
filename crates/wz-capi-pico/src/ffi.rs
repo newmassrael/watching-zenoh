@@ -51,7 +51,7 @@ pub(crate) struct CClosure<C> {
     pub(crate) call: C,
     pub(crate) drop: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
     /// The owner it is counted in, none while it is counted in none ([`CClosure::uncounted`],
-    /// [`CClosure::count_in`]): told when its `drop(context)` has run, which takes no memory of
+    /// `CClosure::count_in`): told when its `drop(context)` has run, which takes no memory of
     /// its own. Let go of by [`release`] alone, so the drop of a closure is that one call and
     /// holds no test of its own of whether the hold is there.
     released: core::mem::ManuallyDrop<Option<HeldIn>>,
@@ -112,15 +112,7 @@ impl CountIn {
     /// Keep the owner's place until the hold is dropped, for what lies in it and is reached apart
     /// from the owner after it let go: the place stands, and the owner's close does not wait for
     /// it, as it is no closure.
-    #[cfg(any(
-        feature = "advanced",
-        all(
-            test,
-            not(feature = "engine-tokio"),
-            feature = "peer",
-            feature = "connectivity"
-        )
-    ))]
+    #[cfg(feature = "advanced")]
     pub(crate) fn keep(self) -> KeptIn {
         self.open().count_one(true);
         KeptIn(self)
@@ -148,26 +140,10 @@ impl CountIn {
 
 /// One keep of an owner's place ([`CountIn::keep`]): dropped, it tells the count, and the last of
 /// the holds and keeps let go of after the owner let go of its place gives the place back.
-#[cfg(any(
-    feature = "advanced",
-    all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "connectivity"
-    )
-))]
+#[cfg(feature = "advanced")]
 pub(crate) struct KeptIn(CountIn);
 
-#[cfg(any(
-    feature = "advanced",
-    all(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "connectivity"
-    )
-))]
+#[cfg(feature = "advanced")]
 impl Drop for KeptIn {
     fn drop(&mut self) {
         self.0.let_go(true);
@@ -229,7 +205,7 @@ impl Drop for HeldIn {
 impl<C> CClosure<C> {
     /// Adopt a moved C closure's fields. The caller nulls the source (pico's
     /// consume-on-all-paths contract): from here this value owns the
-    /// responsibility to run `drop(context)`. Counted in no owner until [`Self::count_in`], so a
+    /// responsibility to run `drop(context)`. Counted in no owner until `Self::count_in`, so a
     /// closure dropped before it (a call refused before its session is read) runs its
     /// `drop(context)` and tells nobody.
     pub(crate) fn uncounted(
@@ -268,7 +244,7 @@ impl<C> CClosure<C> {
 
     /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
     /// stands until then. A closure counted already is left as it is.
-    #[cfg(any(feature = "connectivity", test))]
+    #[cfg(test)]
     pub(crate) fn count_in(&mut self, owner: CountIn) {
         if self.released.is_none() {
             *self.released = Some(owner.hold());
@@ -312,7 +288,7 @@ fn release(
 }
 
 /// How many closures an owner answers for are still held: counted up as each is adopted under the
-/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner's place
+/// owner (`CClosure::count_in`) and down as each runs its `drop(context)`, so the owner's place
 /// goes back with the last of the owner and them, with no latch and no allocation for each
 /// closure. It lies inline in the owner's place. Nothing waits on it: the wait for the calls in
 /// flight and their drops, zenoh-pico's `_z_sync_group_wait`, is the engine's one join, made by
@@ -350,12 +326,7 @@ impl OpenClosures {
     // Built where a caller is: the cooperative engine's session tail, the answering places of
     // `object_slot` (`write_at`, `write_parts`) and this module's tests. A tokio-engine build
     // with none of those features makes no count in place.
-    #[cfg(any(
-        test,
-        not(feature = "engine-tokio"),
-        feature = "connectivity",
-        feature = "advanced"
-    ))]
+    #[cfg(any(test, not(feature = "engine-tokio"), feature = "advanced"))]
     pub(crate) unsafe fn init_at(at: core::ptr::NonNull<Self>) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),

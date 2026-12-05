@@ -3725,6 +3725,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-router-core"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.1.5",
+ "hashbrown 0.15.5",
+ "siphasher",
+ "wz-admin",
+ "wz-routing-graph",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
@@ -3773,6 +3785,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",

@@ -98,13 +98,9 @@ pub const ZEXT_OBJECT_POOL_KIND_GET: usize = 15;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET: usize = 16;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER: usize = 19;
-/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER: usize = 20;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER: usize = 21;
-/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
-pub const ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER: usize = 22;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
 pub const ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: usize = 23;
 /// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
@@ -116,10 +112,10 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`keyexprs`, `gets`, `liveliness_gets`, `transport_events_listeners`
-/// and `link_events_listeners`) are per session; the rest are for all sessions together, but for
-/// `publishers`, `subscribers`, `queryables`, `liveliness_tokens`, `liveliness_subscribers`,
-/// `queriers`, `matching_listeners`, `decl_watches` and `bytes`, which are of no effect.
+/// The entity counts (`keyexprs`, `gets` and `liveliness_gets`) are per session; the rest are for
+/// all sessions together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
+/// `liveliness_subscribers`, `queriers`, `matching_listeners`, `decl_watches`,
+/// `transport_events_listeners`, `link_events_listeners` and `bytes`, which are of no effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
 /// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
 /// count lies whole before `struct_size` or past it.
@@ -197,11 +193,15 @@ pub struct zext_object_pool_counts_t {
     /// its handle being its engine and its row, which its `MAX_DECL_WATCHES` bounds. Kept so that
     /// a program's struct keeps its layout and a program that states it is not refused.
     pub decl_watches: usize,
-    /// Transport events listeners of each session, at most its `MAX_TRANSPORT_EVENTS_LISTENERS`;
-    /// none taken in a build without `connectivity`.
+    /// Accepted with any value and of no effect: a transport events listener takes no slot of the
+    /// pools, its handle being its engine and its id on its session's hub, whose row, which its
+    /// `MAX_TRANSPORT_EVENTS_LISTENERS` bounds, keeps the rest of it. Kept so that a program's
+    /// struct keeps its layout and a program that states it is not refused.
     pub transport_events_listeners: usize,
-    /// Link events listeners of each session, at most its `MAX_LINK_EVENTS_LISTENERS`; none taken
-    /// in a build without `connectivity`.
+    /// Accepted with any value and of no effect: a link events listener takes no slot of the pools,
+    /// its handle being a transport events listener's, whose row its `MAX_LINK_EVENTS_LISTENERS`
+    /// bounds. Kept so that a program's struct keeps its layout and a program that states it is
+    /// not refused.
     pub link_events_listeners: usize,
     /// Blocks of `PAYLOAD_SMALL_BLOCK_BYTES` bytes, the smallest pool of payload blocks, for all
     /// sessions together.
@@ -273,12 +273,10 @@ impl zext_object_pool_counts_t {
             encodings: self.encodings,
             gets: self.gets,
             liveliness_gets: self.liveliness_gets,
-            transport_events_listeners: self.transport_events_listeners,
             // At the bound of the session's `MAX_ADVANCED_PUBLISHERS` and
             // `MAX_ADVANCED_SUBSCRIBERS`, which the program states no count of.
             advanced_publishers: 0,
             advanced_subscribers: 0,
-            link_events_listeners: self.link_events_listeners,
         }
     }
 }
@@ -599,7 +597,8 @@ mod tests {
 
     /// Each count a program states is read into the count of the same object, and the counts of
     /// payloads, publishers, subscribers, queryables, liveliness tokens, liveliness subscribers,
-    /// queriers, matching listeners and declaration watches, which take no slot, into none.
+    /// queriers, matching listeners, declaration watches and transport and link events listeners,
+    /// which take no slot, into none.
     #[test]
     fn every_count_the_program_states_is_read() {
         let stated = zext_object_pool_counts_t {
@@ -644,19 +643,17 @@ mod tests {
                 encodings: 16,
                 gets: 17,
                 liveliness_gets: 18,
-                transport_events_listeners: 21,
                 advanced_publishers: 0,
                 advanced_subscribers: 0,
-                link_events_listeners: 22,
             }
         );
     }
 
     /// The counts of payloads, publishers, subscribers, queryables, liveliness tokens, liveliness
-    /// subscribers, queriers, matching listeners and declaration watches are accepted whatever they
-    /// are and change nothing the counts make: none of those takes a slot. The CONTROL is the count
-    /// of declared key expressions, which does. Turned red by a `counts` that reads any of the nine
-    /// into a count.
+    /// subscribers, queriers, matching listeners, declaration watches and transport and link events
+    /// listeners are accepted whatever they are and change nothing the counts make: none of those
+    /// takes a slot. The CONTROL is the count of declared key expressions, which does. Turned red
+    /// by a `counts` that reads any of the eleven into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
@@ -669,6 +666,8 @@ mod tests {
             queriers: 0,
             matching_listeners: 0,
             decl_watches: 0,
+            transport_events_listeners: 0,
+            link_events_listeners: 0,
             ..every_count(size_of::<zext_object_pool_counts_t>())
         };
         let most = zext_object_pool_counts_t {
@@ -681,6 +680,8 @@ mod tests {
             queriers: usize::MAX,
             matching_listeners: usize::MAX,
             decl_watches: usize::MAX,
+            transport_events_listeners: usize::MAX,
+            link_events_listeners: usize::MAX,
             ..none
         };
         assert_eq!(most.counts(), none.counts());
@@ -1000,10 +1001,8 @@ mod tests {
             ZEXT_OBJECT_POOL_KIND_SESSION,
             ZEXT_OBJECT_POOL_KIND_GET,
             ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET,
-            ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER,
             ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER,
             ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER,
-            ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER,
         ] {
             assert_eq!(pool(in_arena), Err(KindNotReported::NotKept), "{in_arena}");
         }
@@ -1020,9 +1019,10 @@ mod tests {
             Ok(_) | Err(KindNotReported::NotKept)
         ));
         // A kind whose objects take no slot any longer leaves its number a gap: a querier's, whose
-        // handle is its engine and its write filter, and a matching listener's and a declaration
-        // watch's, whose handles are their engine and their row.
-        for gap in [12, 17, 18] {
+        // handle is its engine and its write filter, a matching listener's and a declaration
+        // watch's, whose handles are their engine and their row, and a transport and a link
+        // events listener's, whose handles are their engine and their id on their session's hub.
+        for gap in [12, 17, 18, 19, 22] {
             assert_eq!(pool(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
     }
