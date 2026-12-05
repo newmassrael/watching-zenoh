@@ -2833,6 +2833,85 @@ mod tests {
     /// sessions that could not be established, `Z_ENETWORK`, and the CONTROL, the right password,
     /// opens. Turned red by an open that leaves the document's dictionary or credential out of the
     /// engine's config (the CONTROL is refused, or every client is admitted).
+    /// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
+    /// joined to one group as two members, each come to see both in its view: the client's join
+    /// reaches the peer's event subscriber, and the peer, which joined first, is learned by the
+    /// client from its keep-alive and the get of its record. A wildcard member id is refused before
+    /// anything is declared. Turned red by a host whose entities reach no face (neither view
+    /// grows), or whose unknown member is never asked for its record (the client's view stays at
+    /// one).
+    #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn two_sessions_joined_to_one_group_see_each_other() {
+        use std::time::Duration;
+
+        use wz_ext_pubsub::group::{HostedGroup, HostedGroupError};
+        use wz_session_core::group_membership::Member;
+        use wz_session_core::qos::Priority;
+
+        use crate::abi::z_moved_session_t;
+
+        // A lease of one second, so the peer's keep-alive reaches the client within half of it.
+        let member = |mid: &str| {
+            let mut member = Member::new(mid);
+            member.lease = Duration::from_secs(1);
+            member
+        };
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every session is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let engine = |session: &z_owned_session_t| {
+                crate::session::session_handle(z_session_loan(session))
+                    .expect("an open session")
+                    .engine()
+            };
+            let gid = || "demo/group".to_owned();
+            let refused =
+                HostedGroup::join(engine(&peer), gid(), member("a/*"), Priority::DataHigh).err();
+            assert!(
+                matches!(refused, Some(HostedGroupError::Id(_))),
+                "a wildcard member id: {refused:?}"
+            );
+            let at_peer = HostedGroup::join(engine(&peer), gid(), member("a"), Priority::DataHigh)
+                .expect("the peer joins");
+            let at_client =
+                HostedGroup::join(engine(&client), gid(), member("b"), Priority::DataHigh)
+                    .expect("the client joins");
+            for (joined, what) in [(&at_peer, "the peer"), (&at_client, "the client")] {
+                assert!(
+                    joined
+                        .aggregate()
+                        .wait_for_view_size(2, Duration::from_secs(10)),
+                    "{what} sees both members"
+                );
+                let ids: Vec<String> = joined
+                    .aggregate()
+                    .view()
+                    .into_iter()
+                    .map(|member| member.mid)
+                    .collect();
+                assert_eq!(ids, ["a", "b"], "{what}");
+            }
+            drop(at_client);
+            drop(at_peer);
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     #[cfg(feature = "auth_usrpwd")]
     #[test]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {
