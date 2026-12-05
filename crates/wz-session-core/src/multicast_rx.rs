@@ -3185,7 +3185,7 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_frame_whose_own_chain_must_be_refused_is_lent_nothing() {
-        use crate::chain_staging::HeapStaging;
+        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
         use crate::face_rejoin::MemberRejoin;
 
         /// An empty reliable `Frame` at `sn` whose own chain is `chain`.
@@ -3251,7 +3251,7 @@ mod batch_walk_tests {
     #[test]
     #[cfg(feature = "reassembly")]
     fn a_members_two_frames_in_one_datagram_are_both_lent() {
-        use crate::chain_staging::HeapStaging;
+        use crate::chain_staging::{BuildsOwnStorage, HeapStaging};
         use crate::face_rejoin::MemberRejoin;
 
         let local = params(&[0x11; 4]);
