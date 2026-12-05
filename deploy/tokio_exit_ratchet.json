@@ -191,7 +191,6 @@
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
-        "liveliness-get",
         "local-queryable",
         "local-subscriber",
         "multicast-transport",
@@ -222,6 +221,7 @@
       ],
       "forward": [
         "liveliness",
+        "liveliness-get",
         "query",
         "queryable"
       ]
