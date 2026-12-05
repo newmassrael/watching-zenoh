@@ -313,6 +313,10 @@ impl InterceptorContext for HeldFaceContext<'_> {
             _ => None,
         }
     }
+
+    fn now(&self) -> core::time::Duration {
+        crate::interceptor_now()
+    }
 }
 
 #[cfg(test)]

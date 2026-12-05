@@ -11,7 +11,8 @@
 //! [`flow`](DownsamplingRule::flows), whose keyexpr a rule governs is admitted at
 //! most once per the rule's minimum interval — a later one arriving sooner is
 //! dropped (the wz analogue of zenoh's `intercept` comparing `Instant::now() -
-//! latest_message_timestamp >= threshold`, `downsampling.rs:242`). The timer is
+//! latest_message_timestamp >= threshold`, `downsampling.rs:242`, on the clock the
+//! caller reads through [`InterceptorContext::now`]). The timer is
 //! PER RULE, shared by every concrete keyexpr the rule governs (zenoh keys its
 //! state by rule id — `HashMap<usize, Timestate>` — not per concrete keyexpr), so
 //! the state is bounded by `rules.len()`, not by the set of seen keyexprs. A rule
@@ -93,8 +94,8 @@
 //! multicast ingress path (`route_mcast_ingress`) never reaches `admit`. The two
 //! agree, so this is not a gap.
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
 
 use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKind};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
@@ -112,18 +113,25 @@ pub use wz_open_plan::interceptor_rules::downsampling::{
 /// per-rule `Timestate` entry (`HashMap<usize, Timestate>` keyed by rule id).
 /// Interior mutability because [`Interceptor::intercept`] takes `&self`.
 ///
-/// R2701 — a `Mutex`, where this was a `Cell`, and upstream's own field is the
-/// same (`zenoh/src/net/routing/interceptor/downsampling.rs` @ `pub latest_message_timestamp: Mutex<std::time::Instant>,`).
-/// The `Cell` was the locally cheapest thing that satisfies `&self`, and its
-/// justification below argued correctly that nothing SHARES this state — but
-/// `Cell` is not `Sync` whatever it is shared with, so the choice narrowed the
-/// whole `Interceptor` seam to holders that are themselves task-local.
-/// The lesson is the direction of the inference: a field's interior-mutability
-/// choice is an assertion about who may hold the TYPE, not only about who writes
-/// the field.
+/// The instant must be `Sync`, because the `Interceptor` seam is `Send + Sync`
+/// and a chain is read from every thread that forwards. Upstream holds it under a
+/// lock (`zenoh/src/net/routing/interceptor/downsampling.rs` @ `pub latest_message_timestamp: Mutex<std::time::Instant>,`).
+/// It is one number here, so an atomic holds it and a compare-exchange makes the
+/// decision and its record one step, with no lock and no `std`.
 struct RuleState {
     rule: DownsamplingRule,
-    last_admitted: Mutex<Option<Instant>>,
+    /// The reading of the caller's clock at the last admission, in nanoseconds
+    /// plus one, or 0 when the rule has admitted nothing: see [`stamp_of`].
+    last_admitted: AtomicU64,
+}
+
+/// The stored form of a clock reading: its nanoseconds plus one, so that 0 is
+/// left to mean "never admitted" even for a reading taken at the clock's origin.
+/// Saturates past `u64::MAX` nanoseconds, which no monotonic clock reaches.
+fn stamp_of(reading: Duration) -> u64 {
+    u64::try_from(reading.as_nanos())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
 }
 
 /// The downsampling interceptor for ONE flow — holds the rules that apply to that
@@ -143,11 +151,9 @@ struct RuleState {
 /// red it. zenoh needs its per-rule timestate behind a lock because its factory
 /// hands the rule set to two interceptors; wz's config-to-chain shape does not.
 ///
-/// ⚠ R2701 — that last sentence is about SHARING and stays true, but it was
-/// being read as settling the interior-mutability CHOICE, which it never did.
-/// The timer is a `Mutex` now, for the orthogonal reason recorded on
-/// `RuleState`: a `Cell` is not `Sync`, so it decided what may hold the whole
-/// interceptor chain. Nothing about the per-flow-independence argument changed.
+/// That sentence is about SHARING; the timer is still `Sync`, for the separate
+/// reason recorded on `RuleState`: the `Interceptor` seam lets any thread hold
+/// the chain.
 pub struct DownsamplingInterceptor {
     rules: Vec<RuleState>,
 }
@@ -163,14 +169,15 @@ impl DownsamplingInterceptor {
             .filter(|r| r.flows.contains(&flow))
             .map(|rule| RuleState {
                 rule: rule.clone(),
-                last_admitted: Mutex::new(None),
+                last_admitted: AtomicU64::new(0),
             })
             .collect();
         (!rules.is_empty()).then_some(Self { rules })
     }
 
     /// Whether to admit a `message` of the given kind on `keyexpr` at time `now` —
-    /// the testable rate core (`intercept` calls it with `Instant::now()`).
+    /// the testable rate core (`intercept` calls it with the context's
+    /// [`now`](InterceptorContext::now)).
     /// Admits (and records the instant) when no rule governs the (kind, keyexpr)
     /// pair, or the governing rule's interval has elapsed since the last message
     /// IT admitted; otherwise drops. The FIRST rule whose keyexpr INTERSECTS the
@@ -179,7 +186,7 @@ impl DownsamplingInterceptor {
     /// matches).
     fn admit_at(
         &self,
-        now: Instant,
+        now: Duration,
         kinds: &[DownsamplingMessage],
         keyexpr: &str,
         link: Option<&LinkSubject>,
@@ -199,31 +206,33 @@ impl DownsamplingInterceptor {
         else {
             return true; // ungoverned (kind, keyexpr) — never rate-limited
         };
-        // R2701 — the guard is held ACROSS the decision and the record, so a
-        // rule cannot admit twice inside one interval when two threads publish
-        // together. That race is new with the R2701 `Sync` bound (the `Cell`
-        // this replaces could not be reached from two threads at all), so the
-        // lock is not a transliteration of the old read-then-write: it is what
-        // makes the sequence atomic now that it can be contended.
-        //
-        // Poison is absorbed rather than unwrapped, as
-        // `dynamic_volume.rs`'s registry lock does: a panic elsewhere must not
-        // turn a rate limiter into a data-plane panic, and the worst a
-        // recovered instant can be is one interval stale.
-        let mut last = state
-            .last_admitted
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match *last {
-            // The DROP-ALL rule (zenoh `freq == 0.0`): zenoh withholds the
-            // shift-back that makes the first message due, so the first is
-            // dropped too. Every LATER message is covered by the arm below, in
-            // which no real elapsed time can reach `Duration::MAX`.
-            None if state.rule.min_interval == Duration::MAX => false,
-            Some(prev) if now.saturating_duration_since(prev) < state.rule.min_interval => false,
-            _ => {
-                *last = Some(now);
-                true
+        // The record is made only if the value the decision read is still the
+        // one stored, so a rule cannot admit twice inside one interval when two
+        // threads publish together: the loser decides again on the winner's
+        // record. `Relaxed` suffices, as the stamp is the only datum and every
+        // thread sees one modification order of it.
+        let stamp = stamp_of(now);
+        let mut last = state.last_admitted.load(Ordering::Relaxed);
+        loop {
+            let due = match last {
+                // The DROP-ALL rule (zenoh `freq == 0.0`): zenoh withholds the
+                // shift-back that makes the first message due, so the first is
+                // dropped too. Every LATER message is covered by the arm below,
+                // in which no real elapsed time can reach `Duration::MAX`.
+                0 => state.rule.min_interval != Duration::MAX,
+                prev => Duration::from_nanos(stamp.saturating_sub(prev)) >= state.rule.min_interval,
+            };
+            if !due {
+                return false;
+            }
+            match state.last_admitted.compare_exchange_weak(
+                last,
+                stamp,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(seen) => last = seen,
             }
         }
     }
@@ -282,7 +291,7 @@ impl Interceptor for DownsamplingInterceptor {
         let Some(keyexpr) = ctx.full_keyexpr(facts) else {
             return true;
         };
-        let now = Instant::now();
+        let now = ctx.now();
         let mut admit = true;
         ctx.with_link_subject(&mut |link: Option<&LinkSubject>| {
             admit = self.admit_at(now, kinds, &keyexpr, link);
@@ -300,7 +309,7 @@ impl DownsamplingInterceptor {
     /// directly precisely so this shim cannot hide it.
     fn admit_one(
         &self,
-        now: Instant,
+        now: Duration,
         kind: DownsamplingMessage,
         keyexpr: &str,
         link: Option<&LinkSubject>,
@@ -340,7 +349,7 @@ mod tests {
     #[test]
     fn rate_limits_a_governed_keyexpr_by_the_minimum_interval() {
         let ds = ingress(vec![rule(&["demo/**"], Duration::from_millis(100))]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         let push = |at: Duration, ke| ds.admit_one(t0 + at, DownsamplingMessage::Put, ke, None);
         assert!(push(Duration::ZERO, "demo/data"), "first is admitted");
         assert!(
@@ -366,7 +375,7 @@ mod tests {
         // timer (zenoh keys state by rule id, not per concrete keyexpr), so a
         // demo/b right after a demo/a is rate-limited by the same rule.
         let ds = ingress(vec![rule(&["demo/**"], Duration::from_millis(100))]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         assert!(
             ds.admit_one(t0, DownsamplingMessage::Put, "demo/a", None),
             "first under the rule is admitted"
@@ -398,7 +407,7 @@ mod tests {
             link_protocols: Vec::new(),
             interfaces: Vec::new(),
         }]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         // The query plane IS governed — a second query inside the interval drops.
         assert!(query_only.admit_one(t0, DownsamplingMessage::Query, "demo/q", None));
         assert!(
@@ -440,7 +449,7 @@ mod tests {
             link_protocols: Vec::new(),
             interfaces: Vec::new(),
         }]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         // The Put plane is throttled by the rule's interval.
         assert!(puts_only.admit_one(t0, DownsamplingMessage::Put, "demo/x", None));
         assert!(
@@ -519,7 +528,7 @@ mod tests {
         );
 
         // ... and that is what a rule naming only ONE data kind acts on.
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         for listed in [DownsamplingMessage::Put, DownsamplingMessage::Delete] {
             let ds = ingress(vec![DownsamplingRule {
                 key_exprs: vec!["demo/**".to_owned()],
@@ -571,7 +580,7 @@ mod tests {
         }];
         let on_ingress = DownsamplingInterceptor::for_flow(&ingress_only, InterceptorFlow::Ingress)
             .expect("the ingress-scoped rule applies to ingress");
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         assert!(on_ingress.admit_one(t0, DownsamplingMessage::Put, "demo/x", None));
         assert!(
             !on_ingress.admit_one(
@@ -595,7 +604,7 @@ mod tests {
     #[test]
     fn a_zero_frequency_rule_drops_even_the_first_message() {
         let ds = ingress(vec![rule(&["demo/**"], interval_from_freq(0.0))]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         assert!(
             !ds.admit_one(t0, DownsamplingMessage::Put, "demo/x", None),
             "the FIRST message under a zero-frequency rule is already dropped"
@@ -631,7 +640,7 @@ mod tests {
             link_protocols: vec![InterceptorLink::Tcp],
             ..rule(&["demo/**"], Duration::from_millis(100))
         }]);
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
         let tcp = on(LinkKind::Tcp, "lo");
         let vsock = on(LinkKind::Vsock, "lo");
 
@@ -701,7 +710,7 @@ mod tests {
                 ..rule(&["demo/**"], Duration::from_millis(100))
             }])
         };
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
 
         // On the named NIC: governed.
         {
@@ -855,7 +864,7 @@ mod tests {
         use std::sync::Arc;
 
         let ds = Arc::new(ingress(vec![rule(&["demo/**"], Duration::from_secs(60))]));
-        let t0 = Instant::now();
+        let t0 = Duration::ZERO;
 
         // Thread A takes the rule's first admission and records the instant.
         let worker = {
@@ -877,6 +886,66 @@ mod tests {
                 None
             ),
             "the interval recorded on the other thread still governs this one"
+        );
+    }
+
+    /// A face whose clock reads a fixed time, so a test says when each message
+    /// arrived.
+    struct ClockedFace(Duration);
+
+    impl InterceptorContext for ClockedFace {
+        fn subject(&self) -> Option<wz_routing_graph::Zid> {
+            None
+        }
+        fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
+            Some("demo/x".to_owned())
+        }
+        fn username(&self) -> Option<String> {
+            None
+        }
+        fn now(&self) -> Duration {
+            self.0
+        }
+    }
+
+    /// The interval is measured on the clock the caller hands in through the
+    /// context: three messages a real clock would see inside one interval are
+    /// judged by the readings their faces give.
+    #[test]
+    fn the_interval_is_read_on_the_callers_clock() {
+        use wz_session_core::push_build::build_push_literal;
+
+        let ds = ingress(vec![rule(&["demo/**"], Duration::from_millis(100))]);
+        let put = NetworkMessage::Push(Box::new(
+            build_push_literal("demo/x", b"1").expect("build put"),
+        ));
+        let facts = JudgedFacts::of_message(&put, true);
+        let at = |ms| ClockedFace(Duration::from_millis(ms));
+        assert!(ds.intercept(&at(5_000), &facts), "the first is admitted");
+        assert!(
+            !ds.intercept(&at(5_099), &facts),
+            "a reading inside the interval drops"
+        );
+        assert!(
+            ds.intercept(&at(5_100), &facts),
+            "a reading one interval later admits"
+        );
+    }
+
+    /// A first admission at the clock's origin is recorded, not taken for "never
+    /// admitted", so the message after it is still inside the interval.
+    #[test]
+    fn an_admission_at_the_clock_origin_is_recorded() {
+        let ds = ingress(vec![rule(&["demo/**"], Duration::from_millis(100))]);
+        assert!(ds.admit_one(Duration::ZERO, DownsamplingMessage::Put, "demo/a", None));
+        assert!(
+            !ds.admit_one(
+                Duration::from_millis(1),
+                DownsamplingMessage::Put,
+                "demo/a",
+                None
+            ),
+            "the origin's admission governs the next reading"
         );
     }
 }

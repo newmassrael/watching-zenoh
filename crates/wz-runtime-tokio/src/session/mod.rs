@@ -1927,7 +1927,7 @@ fn acl_judges_group<R: SessionRuntime>(
     link: &wz_session_core::link::LinkSubject,
     facts: &crate::interceptor::JudgedFacts<'_>,
 ) -> bool {
-    let ctx = crate::interceptor::GroupContext::of_facts(link, facts);
+    let ctx = crate::interceptor::GroupContext::of_facts(link, facts, crate::interceptor_now);
     R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
 }
 
@@ -1962,6 +1962,12 @@ impl<R: SessionRuntime, T: TimeSource> crate::interceptor::InterceptorContext
     // the field is not a cache and this context is not reused.
     fn full_keyexpr(&self, _facts: &crate::interceptor::JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
+    }
+
+    // The process's interceptor clock, not the session's `TimeSource`: the group
+    // context of the same chain reads that one, and a rate compares the two.
+    fn now(&self) -> core::time::Duration {
+        crate::interceptor_now()
     }
 }
 

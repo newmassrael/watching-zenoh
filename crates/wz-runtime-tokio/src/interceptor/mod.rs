@@ -65,7 +65,8 @@ pub mod low_pass;
 #[cfg(feature = "access-qos-overwrite")]
 pub mod qos_overwrite;
 
-use std::any::Any;
+use core::any::Any;
+use core::time::Duration;
 // The policy engine's types, nameable from the seam that takes them: `InterceptorConfig::with_acl`
 // is public, and a caller that cannot name its argument cannot call it. Without this they are
 // reachable only through `routing_policy`, which is a routing build, so a host that governs a SESSION (the
@@ -172,6 +173,17 @@ pub trait InterceptorContext {
     /// not UTF-8 (upstream keeps no username then either), and every face this
     /// node DIALED, since only the accepting side learns who connected.
     fn username(&self) -> Option<String>;
+
+    /// When the message is judged, as the engine's monotonic clock reads it: the
+    /// time since an origin the engine fixes. The interceptors read no clock of
+    /// their own, so they run wherever the engine does, and a rate is measured on
+    /// the clock that also stamps everything else the engine times.
+    ///
+    /// Every context one chain is called with must read the same clock from the
+    /// same origin, since a rate compares a reading taken through one face with
+    /// one taken through another. Read only by an interceptor that times
+    /// messages, and only for a message a rule of it governs.
+    fn now(&self) -> Duration;
 }
 
 /// What an operator is told about a policy that is installed beside a multicast GROUP, or `None`
@@ -218,6 +230,8 @@ pub(crate) fn group_policy_notice(
 pub(crate) struct GroupContext<'a> {
     link: &'a LinkSubject,
     keyexpr: Option<String>,
+    /// The engine's clock, read only when an interceptor times the message.
+    clock: fn() -> Duration,
 }
 
 #[cfg(feature = "access-acl-multicast")]
@@ -226,10 +240,11 @@ impl<'a> GroupContext<'a> {
     /// Only the router's group face has the literal in hand, so only a build with that face
     /// compiles this.
     #[cfg(feature = "router-multicast-faces")]
-    pub(crate) fn resolved(link: &'a LinkSubject, keyexpr: &str) -> Self {
+    pub(crate) fn resolved(link: &'a LinkSubject, keyexpr: &str, clock: fn() -> Duration) -> Self {
         Self {
             link,
             keyexpr: Some(keyexpr.to_owned()),
+            clock,
         }
     }
 
@@ -237,13 +252,21 @@ impl<'a> GroupContext<'a> {
     /// has no alias table at the point it is judged (the dispatcher has already turned a member's
     /// declared aliases into literals, and a session sends literals), so a key that does not
     /// resolve is `None`, which the chain denies for a governed message, as everywhere in it.
-    pub(crate) fn of_facts(link: &'a LinkSubject, facts: &JudgedFacts<'_>) -> Self {
+    pub(crate) fn of_facts(
+        link: &'a LinkSubject,
+        facts: &JudgedFacts<'_>,
+        clock: fn() -> Duration,
+    ) -> Self {
         let no_aliases = hashbrown::HashMap::new();
         let keyexpr = keyexpr::resolve_governed_keyexpr_in(
             facts,
             wz_session_core::wireexpr_resolve::MappingSpaces::peer_only(&no_aliases),
         );
-        Self { link, keyexpr }
+        Self {
+            link,
+            keyexpr,
+            clock,
+        }
     }
 }
 
@@ -266,6 +289,10 @@ impl InterceptorContext for GroupContext<'_> {
     // Resolved at construction; one message per context, so the argument is ignored.
     fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
+    }
+
+    fn now(&self) -> Duration {
+        (self.clock)()
     }
 }
 

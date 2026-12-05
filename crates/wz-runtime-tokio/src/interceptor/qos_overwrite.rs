@@ -223,6 +223,9 @@ mod tests {
         fn username(&self) -> Option<String> {
             None
         }
+        fn now(&self) -> core::time::Duration {
+            core::time::Duration::ZERO
+        }
     }
 
     fn rule(
