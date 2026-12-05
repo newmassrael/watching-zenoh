@@ -116,7 +116,6 @@ tokio_only!(
     "transport_vsock",
     "stats",
     "zenoh-c-shared-memory",
-    "e2e-sender",
     "config-verdict",
     "clock-source",
     "event-ring",

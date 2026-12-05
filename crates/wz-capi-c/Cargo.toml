@@ -459,8 +459,8 @@ zenoh-c-shared-memory = [
 # The sending side of an end-to-end protected message (`wz_capi_c_e2e_sender_*`, eight wz-own
 # doors with no upstream counterpart). On by default so the library exports what it did; a build
 # that only queries leaves it out, and with it the frame writer of `wz-capture` (212 KB of that
-# build's 1.9 MB of symbols).
-e2e-sender = ["engine-tokio", "dep:wz-capture", "wz-capi-core/e2e-sender"]
+# build's 1.9 MB of symbols). The sender touches no session, so it selects neither engine.
+e2e-sender = ["dep:wz-capture", "wz-capi-core?/e2e-sender"]
 # A configuration judged, emitted and costed without opening it (`src/config_verdict.rs`,
 # `src/config_verdict_rows.rs` and `wz_capi_c_config_device_requires`), wz-own doors with no
 # upstream counterpart. On by default so the library exports what it did; a build that names its

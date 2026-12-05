@@ -179,7 +179,6 @@
         "clock-source",
         "config-verdict",
         "default",
-        "e2e-sender",
         "engine-tokio",
         "event-ring",
         "gossip",
@@ -216,6 +215,7 @@
         "zenoh-c-shared-memory"
       ],
       "forward": [
+        "e2e-sender",
         "lease-expiry-close",
         "lifecycle-doors",
         "liveliness",
