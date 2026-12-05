@@ -66,7 +66,8 @@ fn host(config: &CapiTlsConfig) -> QuicHost<PosixUdpSocket> {
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// Whether a dial of `dialler` reaches a listener of `listener` and the listener takes it, within
-/// five seconds: `Err` with the dial's failure.
+/// five seconds: `Err` with the dial's failure. The connection the listener takes is held until
+/// the dial is answered, as a link holds it: dropping it closes it under the dial.
 fn reaches(
     dialler: &QuicHost<PosixUdpSocket>,
     listener: &QuicHost<PosixUdpSocket>,
@@ -78,10 +79,13 @@ fn reaches(
         .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
         .expect("a dial");
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut taken = false;
+    let mut taken = None;
     loop {
-        taken |= listening.accept().expect("a sound listener").is_some();
-        if dial.connected()? && taken {
+        // Every call drives the listener's endpoint, which the connection it took shares.
+        if let Some(connection) = listening.accept().expect("a sound listener") {
+            taken = Some(connection);
+        }
+        if dial.connected()? && taken.is_some() {
             return Ok(());
         }
         assert!(Instant::now() < deadline, "no answer within the bound");
