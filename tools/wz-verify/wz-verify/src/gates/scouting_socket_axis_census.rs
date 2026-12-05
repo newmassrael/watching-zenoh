@@ -105,7 +105,7 @@ const VERDICTS: &[Verdict] = &[
         axis: "extra_joins",
         kind: Kind::Both,
         anchor: "a_responder_answers_on_an_extra_joined_group_and_only_because_it_joined_it",
-        why: "R2142: a wz responder given `#join=<g>` answers a Scout addressed to <g>, and the same responder without the list does not. The control is only meaningful because nothing else on the host holds <g> -- otherwise IP_MULTICAST_ALL, not the join, would deliver it.",
+        why: "R2142: a wz responder given <g> in its `#join=` list (`crates/wz-runtime-tokio/tests/it/files/scouting_socket_move_loopback.rs` @ `extra_joins: joins,`) answers a Scout addressed to <g>, and the same responder without the list does not. The control is only meaningful because nothing else on the host holds <g> -- otherwise IP_MULTICAST_ALL, not the join, would deliver it.",
     },
     Verdict {
         axis: "bind",

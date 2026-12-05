@@ -62,7 +62,7 @@ pub const DEFERRED: &[(&str, &str)] = &[
         concat!(
             "R3951 -- its subject is one BUILT ELF named on the command line, and no ",
             "lane builds an image for it. It reaches the round only through its ",
-            "import of `stack_frame_gate.py`, whose frame reader it runs over the ",
+            "import of `scripts/lib/stack_frame_gate.py`, whose frame reader it runs over the ",
             "disassembly. It is an instrument, run by hand on the images of the tree ",
             "before a change and the tree after, and it grades nothing, so a round ",
             "that moves its subject loses no verdict by no lane running it.",

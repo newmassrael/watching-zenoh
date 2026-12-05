@@ -229,8 +229,9 @@ const DEFERRED: &[Deferred] = &[
         why: "reads the releases snapshot the tree carries, not the network (1.7s, 2026-11-07), \
               and refuses only a pin moved without refreshing that snapshot, which seldom \
               happens; hosted CI runs it on every push. Whether upstream has published since is \
-              a fact about the world, judged by \x60--watch\x60 on a schedule (upstream-watch.yml) \
-              and by no push",
+              a fact about the world, judged on a schedule \
+              (\x60.github/workflows/upstream-watch.yml\x60 @ \
+              \x60upstream_release_distance.py --watch\x60) and by no push",
         lane: Some("U"),
         runs: "layer_u_upstream_release_distance",
     },
