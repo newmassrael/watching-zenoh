@@ -1400,7 +1400,7 @@ pub enum FilteredWrite<'a> {
     /// Options of its own: the write goes the general way, sent and judged by them.
     Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
     /// Nothing of its own: the write goes the plain way its filter's row keeps
-    /// ([`SessionEngine::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
+    /// ([`crate::SessionApi::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
     Bare(BareWrite),
 }
 
@@ -1866,7 +1866,7 @@ impl KeyView {
 
 /// Bytes an engine's record of an entity keeps, read where they lie: named by their start and
 /// length because they are lent past the engine's lock, the record keeping them at one address
-/// while the entity stands (a publisher's schema, [`SessionEngine::filter_schema`]).
+/// while the entity stands (a publisher's schema, [`crate::SessionApi::filter_schema`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BytesView {
     /// The first byte.

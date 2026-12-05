@@ -418,6 +418,78 @@ impl wz_capi_port::SessionApi for Script {
             _ => Err(Refusal::NotBuilt),
         }
     }
+
+    fn declare_matching_listener(
+        &self,
+        _plane: FilterPlane,
+        _keyexpr: &str,
+        _sink: MatchingSink,
+        _count_local: bool,
+    ) -> Result<MatchId, Refusal> {
+        Ok(0)
+    }
+
+    fn declare_filter_matching_listener(
+        &self,
+        _filter: FilterId,
+        _sink: MatchingSink,
+    ) -> Result<EntityRow, Refusal> {
+        Ok(EntityRow::of_matching(0))
+    }
+
+    fn undeclare_matching_listener(&self, _id: MatchId) {}
+
+    fn declare_write_filter(
+        &self,
+        _plane: FilterPlane,
+        _keyexpr: &str,
+        _wire: &WireKey,
+        _ask: Option<InterestAsk<'_>>,
+        _count_local: bool,
+        _schema: Option<&[u8]>,
+    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
+        // The script keeps no write filter's key.
+        Ok(wz_capi_port::Declared {
+            id: 0,
+            key: wz_capi_port::KeyView::ABSENT,
+        })
+    }
+
+    // The script keeps no write filter's words nor its schema.
+    fn filter_key_loan(
+        &self,
+        _id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        None
+    }
+
+    fn filter_facts(
+        &self,
+        _id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        None
+    }
+
+    fn filter_schema(&self, _id: FilterId) -> Option<wz_capi_port::BytesView> {
+        None
+    }
+
+    fn write_filter_active(&self, _id: FilterId) -> bool {
+        false
+    }
+
+    fn write_filter_holds_back(&self, _id: FilterId) -> bool {
+        false
+    }
+
+    fn undeclare_write_filter(&self, _id: FilterId) {}
+    fn keep_write_filter_plain(
+        &self,
+        _filter: FilterId,
+        _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
+    ) {
+    }
 }
 
 impl SessionEngine for Script {
@@ -576,62 +648,6 @@ impl SessionEngine for Script {
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
         Err(Refusal::NotBuilt)
     }
-    fn declare_matching_listener(
-        &self,
-        _plane: FilterPlane,
-        _keyexpr: &str,
-        _sink: MatchingSink,
-        _count_local: bool,
-    ) -> Result<MatchId, Refusal> {
-        Ok(0)
-    }
-    fn declare_filter_matching_listener(
-        &self,
-        _filter: FilterId,
-        _sink: MatchingSink,
-    ) -> Result<EntityRow, Refusal> {
-        Ok(EntityRow::of_matching(0))
-    }
-    fn undeclare_matching_listener(&self, _id: MatchId) {}
-    fn declare_write_filter(
-        &self,
-        _plane: FilterPlane,
-        _keyexpr: &str,
-        _wire: &WireKey,
-        _ask: Option<InterestAsk<'_>>,
-        _count_local: bool,
-        _schema: Option<&[u8]>,
-    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
-        // The script keeps no write filter's key.
-        Ok(wz_capi_port::Declared {
-            id: 0,
-            key: wz_capi_port::KeyView::ABSENT,
-        })
-    }
-    // The script keeps no write filter's words nor its schema.
-    fn filter_key_loan(
-        &self,
-        _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        None
-    }
-    fn filter_facts(
-        &self,
-        _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        None
-    }
-    fn filter_schema(&self, _id: FilterId) -> Option<wz_capi_port::BytesView> {
-        None
-    }
-    fn write_filter_active(&self, _id: FilterId) -> bool {
-        false
-    }
-    fn write_filter_holds_back(&self, _id: FilterId) -> bool {
-        false
-    }
-    fn undeclare_write_filter(&self, _id: FilterId) {}
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
@@ -640,12 +656,7 @@ impl SessionEngine for Script {
     ) -> FilteredPut {
         FilteredPut::NotPlain
     }
-    fn keep_write_filter_plain(
-        &self,
-        _filter: FilterId,
-        _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
-    ) {
-    }
+
     fn publish_filtered(
         &self,
         _filter: FilterId,
@@ -658,9 +669,11 @@ impl SessionEngine for Script {
             FilteredWrite::Bare(_) => FilteredPut::NotPlain,
         }
     }
+
     fn batch_all(&self, _step: BatchStep) -> usize {
         0
     }
+
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,

@@ -261,8 +261,8 @@ impl InterestRule {
     }
 }
 
-/// The write filter [`SessionEngine::declare_write_filter_on_link_set`] declares, as
-/// [`SessionEngine::declare_write_filter`]'s arguments name it: what it counts, its key, the
+/// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as
+/// [`crate::SessionApi::declare_write_filter`]'s arguments name it: what it counts, its key, the
 /// declaration the key is named by, its Interest, whether the session's own entities count, and
 /// the schema its record keeps.
 #[derive(Clone, Copy)]
@@ -296,16 +296,16 @@ pub struct FilteredRequest<'a> {
     /// Whether the session's own entities count too.
     pub count_local: bool,
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
-    /// ([`SessionEngine::filter_schema`]); `None` for none.
+    /// ([`crate::SessionApi::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
     /// The links every write of the entity is limited to (policy `entity-link-restriction`),
     /// which the door admitted by the session's policy and the filter's record keeps from its
-    /// declaration ([`SessionEngine::declare_write_filter_on_link_set`]): `Any` for a door that
+    /// declaration ([`crate::SessionApi::declare_write_filter_on_link_set`]): `Any` for a door that
     /// states none.
     pub links: LinkRestriction,
     /// The one node every write of the entity is addressed to (policy `targeted-publication`),
     /// which the door admitted by the session's policy and the filter's record keeps
-    /// ([`SessionEngine::address_write_filter`]): `None` for every node.
+    /// ([`crate::SessionApi::address_write_filter`]): `None` for every node.
     pub node: Option<SessionZid>,
 }
 

@@ -4099,11 +4099,11 @@ struct PutKey<'p> {
     /// `None` for a put no filter names, and under the other scopes.
     matching: Option<FilterMatch<'p>>,
     /// The links its publisher is limited to, as the filter's row keeps them
-    /// (`SessionEngine::limit_write_filter_links`), which a put that states no set of its own goes
+    /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     links: RowLinks,
     /// The one node its publisher is addressed to, as the filter's row keeps it
-    /// (`SessionEngine::address_write_filter`), which a put that names no node of its own goes to
+    /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
     /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     node: Option<SessionZid>,
 }
@@ -12959,7 +12959,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// destination admits no peer, or it was dropped before) or a leg waits for its link's room
     /// before it takes the session: read now by a take of its own, nothing sent
     /// (`Self::decide_put`). A closed session holds nothing back, as
-    /// `SessionEngine::write_filter_holds_back` answers, for a publish its caller names; a write
+    /// `wz_capi_port::SessionApi::write_filter_holds_back` answers, for a publish its caller names; a write
     /// of a filter's entity on one has no row to name its key, and sends nothing.
     // Out of line: a put whose take decided it takes none of this.
     #[inline(never)]
@@ -16506,7 +16506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         open.is_some_and(|open| !open)
     }
 
-    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// What write filter `id` answers link by link (`wz_capi_port::SessionApi::write_filter_links`): each
     /// face that is up and each group, by the slot it is numbered by, whose peers declared what
     /// the filter counts, and to which a write of its entity goes now, as a put reaches it: not at
     /// all while the filter holds the write back ([`Self::holds_back_in`]), else to the faces and
@@ -17130,6 +17130,276 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.declare_on(keyexpr, wire, links, retraction, order)
     }
+
+    /// The session's [`SessionApi::filter_key_loan`].
+    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
+    // line: each reader of a publisher's key inlined the hold and the lookup.
+    #[inline(never)]
+    pub fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .map(|row| row.key_loan())
+    }
+
+    /// The session's [`SessionApi::filter_facts`].
+    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
+    // by this one body.
+    #[inline(never)]
+    pub fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .map(|row| row.facts())
+    }
+
+    /// The session's [`SessionApi::filter_schema`].
+    // The schema lies where the session keeps its keys, held by the row until it is undeclared.
+    // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
+    #[inline(never)]
+    pub fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        let handle = row_of(id)?;
+        let guard = self.live()?;
+        tables(&guard.0.session.app)
+            .write_filter(handle)
+            .and_then(|row| row.schema())
+            .map(wz_capi_port::BytesView::of)
+    }
+
+    /// The session's [`SessionApi::declare_matching_listener`].
+    pub fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: Abi::Matching,
+        // The session's own subscribers count under the `local-subscriber` policy and its own
+        // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
+        // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
+        // locally.
+        count_local: bool,
+    ) -> Result<MatchId, Declined> {
+        // A build that keeps no filter rows for a listener on a key, or does not hold the plane,
+        // refuses it first, with nothing taken. Every refusal lets `sink` go as it returns, before
+        // the caller hears of it.
+        #[cfg(not(feature = "key-matching-listener"))]
+        {
+            let _ = (plane, keyexpr, sink, count_local);
+            Err(Declined::NotBuilt)
+        }
+        #[cfg(feature = "key-matching-listener")]
+        {
+            if !counts(plane) {
+                return Err(Declined::NotBuilt);
+            }
+            // The listener is a row of the session's tables on a write filter of its own, which
+            // holds an Interest: a full table, a key the session cannot hold or an Interest it
+            // cannot hold or number refuses it before anything is asked, as a listener that could
+            // ask no peer would never hear one.
+            self.matching_declared(|core| {
+                tables_mut(&mut core.session.app).declare_matching_listener_on(
+                    plane_of(plane),
+                    keyexpr,
+                    counts_own(plane, count_local, &core.engine.policy),
+                    MatchingCall { sink: Some(sink) },
+                )
+            })
+        }
+    }
+
+    /// The session's [`SessionApi::declare_filter_matching_listener`].
+    #[inline(never)]
+    pub fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: Abi::Matching,
+    ) -> Result<EntityRow, Declined> {
+        let handle = row_of(filter).ok_or(Declined::Closed)?;
+        // The listener is a callback of the filter's row, which it reads and goes with, and asks
+        // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
+        // named by its handle's word under a listener's tag, so the one undeclaration of every
+        // entity retracts it.
+        self.matching_declared(|core| {
+            tables_mut(&mut core.session.app)
+                .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
+                .map(|handle| Watching {
+                    handle,
+                    interest: None,
+                })
+        })
+        .map(EntityRow::of_matching)
+    }
+
+    /// The session's [`SessionApi::undeclare_matching_listener`].
+    pub fn undeclare_matching_listener(&self, id: MatchId) {
+        if let Some(handle) = row_of(id) {
+            self.undeclare_listener(handle);
+        }
+    }
+
+    /// The session's [`SessionApi::declare_write_filter`].
+    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
+    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
+    pub fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        // See `declare_matching_listener`: the session's own subscribers count with
+        // `local-subscriber`.
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<Declared<FilterId>, Declined> {
+        self.declare_filter_on(
+            wz_capi_port::FilterOrder {
+                plane,
+                keyexpr,
+                wire,
+                ask,
+                count_local,
+                schema,
+            },
+            LinkRestriction::Any,
+        )
+    }
+
+    /// The session's [`SessionApi::declare_write_filter_on_link_set`].
+    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
+    // set from its declaration, before its Interest is told to the faces the set admits.
+    pub fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        if links.is_restricted() && self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        self.declare_filter_on(filter, links)
+    }
+
+    /// The session's [`SessionApi::asks_write_filters_on_link_set`].
+    // Every build: one without sets refuses a set at the key's declaration, before anything is
+    // declared or told.
+    pub fn asks_write_filters_on_link_set(&self) -> bool {
+        true
+    }
+
+    /// The session's [`SessionApi::write_filter_active`].
+    pub fn write_filter_active(&self, id: FilterId) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        Self::filter_active_in(&core.0, id)
+    }
+
+    /// The session's [`SessionApi::write_filter_holds_back`].
+    pub fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        let Some(core) = self.live() else {
+            return false;
+        };
+        Self::holds_back_in(&core.0, self.core.published(), id)
+    }
+
+    /// The session's [`SessionApi::write_filter_links`].
+    // A build without the answer by link (`filter-links`, over `link-sets`) has none.
+    #[cfg(feature = "filter-links")]
+    pub fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let core = self.live()?;
+        Self::filter_links_in(&core.0, self.core.published(), id)
+    }
+
+    /// The session's [`SessionApi::write_filter_link_set`].
+    #[cfg(feature = "set-reads")]
+    pub fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        let core = self.live()?;
+        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
+        Some(row.links().restriction())
+    }
+
+    /// The session's [`SessionApi::undeclare_write_filter`].
+    // Out of line: each door that ends a filter calls this one reading of its row.
+    #[inline(never)]
+    pub fn undeclare_write_filter(&self, id: FilterId) {
+        if let Some(handle) = row_of(id) {
+            // Its listeners go first, each as its own undeclaration lets it go: its callback let
+            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
+            // it.
+            while let Some(listener) = self.listener_of(handle) {
+                self.undeclare_listener(listener);
+            }
+            let _ = self.unwatch(WatchedRow::Filter(handle));
+        }
+    }
+
+    /// The session's [`SessionApi::keep_write_filter_plain`].
+    #[inline(never)]
+    pub fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        let Some(core) = self.live() else {
+            return;
+        };
+        if let Some(handle) = row_of(filter) {
+            tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
+            // The way is written where a dropped put reads it as this hold lets the session go.
+            core.0.engine.verdicts_at.set(None);
+        }
+    }
+
+    /// The session's [`SessionApi::limit_write_filter_links`].
+    // A publisher's set, which every write of it that states none of its own is sent by
+    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
+    pub fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        if !links.is_restricted() {
+            return Ok(());
+        }
+        if self.refuses_links() {
+            return Err(Declined::NotHonoured(
+                wz_capi_port::StatementNotHonoured::Links,
+            ));
+        }
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter).is_some_and(|handle| {
+            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
+        });
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
+        }
+    }
+
+    /// The session's [`SessionApi::address_write_filter`].
+    // A publisher addressed to one node, which every write of it that names none of its own goes
+    // to alone (`Reach::of_row`) and whose answer and listeners count that node's face alone
+    // (`Core::peers`); a build without `publish-target` refuses it by name, as the port does.
+    #[cfg(feature = "publish-target")]
+    pub fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
+        let core = self.live().ok_or(Declined::Closed)?;
+        let kept = row_of(filter)
+            .is_some_and(|handle| tables(&core.0.session.app).address_write_filter(handle, node));
+        if kept {
+            Ok(())
+        } else {
+            Err(Declined::Closed)
+        }
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> SessionApi
@@ -17158,6 +17428,130 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, Declined> {
         CoopEngine::declare_entity_on_link_set(self, keyexpr, wire, links, retraction, order)
+    }
+
+    #[inline(always)]
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        CoopEngine::filter_key_loan(self, id)
+    }
+
+    #[inline(always)]
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
+        CoopEngine::filter_facts(self, id)
+    }
+
+    #[inline(always)]
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        CoopEngine::filter_schema(self, id)
+    }
+
+    #[inline(always)]
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: Abi::Matching,
+        count_local: bool,
+    ) -> Result<MatchId, Declined> {
+        CoopEngine::declare_matching_listener(self, plane, keyexpr, sink, count_local)
+    }
+
+    #[inline(always)]
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: Abi::Matching,
+    ) -> Result<EntityRow, Declined> {
+        CoopEngine::declare_filter_matching_listener(self, filter, sink)
+    }
+
+    #[inline(always)]
+    fn undeclare_matching_listener(&self, id: MatchId) {
+        CoopEngine::undeclare_matching_listener(self, id)
+    }
+
+    #[inline(always)]
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<Declared<FilterId>, Declined> {
+        CoopEngine::declare_write_filter(self, plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    #[inline(always)]
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: wz_capi_port::FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Declined> {
+        CoopEngine::declare_write_filter_on_link_set(self, filter, links)
+    }
+
+    #[inline(always)]
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        CoopEngine::asks_write_filters_on_link_set(self)
+    }
+
+    #[inline(always)]
+    fn write_filter_active(&self, id: FilterId) -> bool {
+        CoopEngine::write_filter_active(self, id)
+    }
+
+    #[inline(always)]
+    fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        CoopEngine::write_filter_holds_back(self, id)
+    }
+
+    #[cfg(feature = "filter-links")]
+    #[inline(always)]
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        CoopEngine::write_filter_links(self, id)
+    }
+
+    #[cfg(feature = "set-reads")]
+    #[inline(always)]
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        CoopEngine::write_filter_link_set(self, id)
+    }
+
+    #[inline(always)]
+    fn undeclare_write_filter(&self, id: FilterId) {
+        CoopEngine::undeclare_write_filter(self, id)
+    }
+
+    #[inline(always)]
+    fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        CoopEngine::keep_write_filter_plain(self, filter, plain)
+    }
+
+    #[inline(always)]
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Declined> {
+        CoopEngine::limit_write_filter_links(self, filter, links)
+    }
+
+    #[cfg(feature = "publish-target")]
+    #[inline(always)]
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
+        CoopEngine::address_write_filter(self, filter, node)
     }
 }
 
@@ -17601,46 +17995,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&guard.0.session.app).entity_key_loan(declared)
     }
 
-    // The filter's row holds the words, standing where it was put until it is undeclared. Out of
-    // line: each reader of a publisher's key inlined the hold and the lookup.
-    #[inline(never)]
-    fn filter_key_loan(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .map(|row| row.key_loan())
-    }
-
-    // As `filter_key_loan`. Out of line: a publisher's declaration and its id doors read the facts
-    // by this one body.
-    #[inline(never)]
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .map(|row| row.facts())
-    }
-
-    // The schema lies where the session keeps its keys, held by the row until it is undeclared.
-    // Out of line: every send of a publisher whose encoding has a schema reads it by this body.
-    #[inline(never)]
-    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
-        let handle = row_of(id)?;
-        let guard = self.live()?;
-        tables(&guard.0.session.app)
-            .write_filter(handle)
-            .and_then(|row| row.schema())
-            .map(wz_capi_port::BytesView::of)
-    }
-
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.longest_key
     }
@@ -17780,141 +18134,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(&self.ext_listeners)
     }
 
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: Abi::Matching,
-        // The session's own subscribers count under the `local-subscriber` policy and its own
-        // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
-        // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
-        // locally.
-        count_local: bool,
-    ) -> Result<MatchId, Declined> {
-        // A build that keeps no filter rows for a listener on a key, or does not hold the plane,
-        // refuses it first, with nothing taken. Every refusal lets `sink` go as it returns, before
-        // the caller hears of it.
-        #[cfg(not(feature = "key-matching-listener"))]
-        {
-            let _ = (plane, keyexpr, sink, count_local);
-            Err(Declined::NotBuilt)
-        }
-        #[cfg(feature = "key-matching-listener")]
-        {
-            if !counts(plane) {
-                return Err(Declined::NotBuilt);
-            }
-            // The listener is a row of the session's tables on a write filter of its own, which
-            // holds an Interest: a full table, a key the session cannot hold or an Interest it
-            // cannot hold or number refuses it before anything is asked, as a listener that could
-            // ask no peer would never hear one.
-            self.matching_declared(|core| {
-                tables_mut(&mut core.session.app).declare_matching_listener_on(
-                    plane_of(plane),
-                    keyexpr,
-                    counts_own(plane, count_local, &core.engine.policy),
-                    MatchingCall { sink: Some(sink) },
-                )
-            })
-        }
-    }
-
-    #[inline(never)]
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: Abi::Matching,
-    ) -> Result<EntityRow, Declined> {
-        let handle = row_of(filter).ok_or(Declined::Closed)?;
-        // The listener is a callback of the filter's row, which it reads and goes with, and asks
-        // nothing of its own, as zenoh-pico's is a callback of its entity's filter. Its row is
-        // named by its handle's word under a listener's tag, so the one undeclaration of every
-        // entity retracts it.
-        self.matching_declared(|core| {
-            tables_mut(&mut core.session.app)
-                .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
-                .map(|handle| Watching {
-                    handle,
-                    interest: None,
-                })
-        })
-        .map(EntityRow::of_matching)
-    }
-
-    fn undeclare_matching_listener(&self, id: MatchId) {
-        if let Some(handle) = row_of(id) {
-            self.undeclare_listener(handle);
-        }
-    }
-
-    // Left to inline into the key step's body (`SessionEngine::declare_filtered`), as
-    // `declare_entity_on_wire` is into `SessionEngine::declare_entity`'s.
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        ask: Option<InterestAsk<'_>>,
-        // See `declare_matching_listener`: the session's own subscribers count with
-        // `local-subscriber`.
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<Declared<FilterId>, Declined> {
-        self.declare_filter_on(
-            wz_capi_port::FilterOrder {
-                plane,
-                keyexpr,
-                wire,
-                ask,
-                count_local,
-                schema,
-            },
-            LinkRestriction::Any,
-        )
-    }
-
-    // Refused by name where the session honours no set, as an entity's is; else the row keeps the
-    // set from its declaration, before its Interest is told to the faces the set admits.
-    fn declare_write_filter_on_link_set(
-        &self,
-        filter: wz_capi_port::FilterOrder<'_>,
-        links: LinkRestriction,
-    ) -> Result<Declared<FilterId>, Declined> {
-        if links.is_restricted() && self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        self.declare_filter_on(filter, links)
-    }
-
-    // Every build: one without sets refuses a set at the key's declaration, before anything is
-    // declared or told.
-    fn asks_write_filters_on_link_set(&self) -> bool {
-        true
-    }
-
-    fn write_filter_active(&self, id: FilterId) -> bool {
-        let Some(core) = self.live() else {
-            return false;
-        };
-        Self::filter_active_in(&core.0, id)
-    }
-
-    fn write_filter_holds_back(&self, id: FilterId) -> bool {
-        let Some(core) = self.live() else {
-            return false;
-        };
-        Self::holds_back_in(&core.0, self.core.published(), id)
-    }
-
-    // A build without the answer by link (`filter-links`, over `link-sets`) has none.
-    #[cfg(feature = "filter-links")]
-    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
-        let core = self.live()?;
-        Self::filter_links_in(&core.0, self.core.published(), id)
-    }
-
     // Read off the row, which keeps the set only where the build keeps sets (`link-sets`), in a
     // build that reads one back (`set-reads`).
     #[cfg(feature = "set-reads")]
@@ -17936,27 +18155,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Self::token_state_in(&core.0, declared)
     }
 
-    #[cfg(feature = "set-reads")]
-    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
-        let core = self.live()?;
-        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
-        Some(row.links().restriction())
-    }
-
-    // Out of line: each door that ends a filter calls this one reading of its row.
-    #[inline(never)]
-    fn undeclare_write_filter(&self, id: FilterId) {
-        if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let
-            // go of after the lock and waited for, as zenoh-pico's filter takes its callbacks with
-            // it.
-            while let Some(listener) = self.listener_of(handle) {
-                self.undeclare_listener(listener);
-            }
-            let _ = self.unwatch(WatchedRow::Filter(handle));
-        }
-    }
-
     fn put_plain_filtered(
         &self,
         filter: FilterId,
@@ -17973,63 +18171,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 rides: wz_capi_port::BareWrite::of_plain(params),
             },
         })
-    }
-
-    #[inline(never)]
-    fn keep_write_filter_plain(
-        &self,
-        filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
-    ) {
-        let Some(core) = self.live() else {
-            return;
-        };
-        if let Some(handle) = row_of(filter) {
-            tables(&core.0.session.app).keep_write_filter_plain(handle, plain);
-            // The way is written where a dropped put reads it as this hold lets the session go.
-            core.0.engine.verdicts_at.set(None);
-        }
-    }
-
-    // A publisher's set, which every write of it that states none of its own is sent by
-    // (`Self::put_links`); refused by name where the session honours no set, as an entity's is.
-    fn limit_write_filter_links(
-        &self,
-        filter: FilterId,
-        links: LinkRestriction,
-    ) -> Result<(), Declined> {
-        if !links.is_restricted() {
-            return Ok(());
-        }
-        if self.refuses_links() {
-            return Err(Declined::NotHonoured(
-                wz_capi_port::StatementNotHonoured::Links,
-            ));
-        }
-        let core = self.live().ok_or(Declined::Closed)?;
-        let kept = row_of(filter).is_some_and(|handle| {
-            tables(&core.0.session.app).limit_write_filter_links(handle, link_sets::of_set(links))
-        });
-        if kept {
-            Ok(())
-        } else {
-            Err(Declined::Closed)
-        }
-    }
-
-    // A publisher addressed to one node, which every write of it that names none of its own goes
-    // to alone (`Reach::of_row`) and whose answer and listeners count that node's face alone
-    // (`Core::peers`); a build without `publish-target` refuses it by name, as the port does.
-    #[cfg(feature = "publish-target")]
-    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Declined> {
-        let core = self.live().ok_or(Declined::Closed)?;
-        let kept = row_of(filter)
-            .is_some_and(|handle| tables(&core.0.session.app).address_write_filter(handle, node));
-        if kept {
-            Ok(())
-        } else {
-            Err(Declined::Closed)
-        }
     }
 
     #[inline(never)]

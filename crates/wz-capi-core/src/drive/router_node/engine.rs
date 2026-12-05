@@ -137,7 +137,7 @@ pub(super) struct EngineState {
     next_filter_id: AtomicU32,
     subscriptions: Mutex<HashMap<SubId, Subscribed>>,
     /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
-    /// publisher or a querier is lent its key from ([`SessionEngine::declare_write_filter`]).
+    /// publisher or a querier is lent its key from ([`wz_capi_port::SessionApi::declare_write_filter`]).
     filters: Mutex<HashMap<FilterId, FilterRecord>>,
     /// The program's queryables, each with the id the node's data plane holds it under. That id is
     /// the data plane's key for its own face's declaration, which no peer reads; the program is
@@ -458,6 +458,153 @@ impl wz_capi_port::SessionApi for RouterState {
             _ => Err(Refusal::NotBuilt),
         }
     }
+
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        count_local: bool,
+    ) -> Result<MatchId, Refusal> {
+        // The node's own entities count only where its snapshot has its own put or get reach
+        // them, as a session's do.
+        let origin = if count_local && crate::faces::counts_own(self.session_policy(), plane) {
+            Locality::Any
+        } else {
+            Locality::Remote
+        };
+        let deliveries = self.engine.deliveries;
+        Ok(self.watch_matching(
+            plane_of(plane),
+            keyexpr,
+            origin,
+            Box::new(move |matching| deliveries.within(|| sink.call(matching))),
+        ))
+    }
+
+    fn declare_matching_listener_in(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        locality: Locality,
+    ) -> Result<MatchId, Refusal> {
+        let deliveries = self.engine.deliveries;
+        Ok(self.watch_matching(
+            plane_of(plane),
+            keyexpr,
+            locality,
+            Box::new(move |matching| deliveries.within(|| sink.call(matching))),
+        ))
+    }
+
+    fn matching_status(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Option<bool> {
+        Some(RouterState::matching_status(
+            self,
+            plane_of(plane),
+            keyexpr,
+            locality,
+        ))
+    }
+
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: MatchingSink,
+    ) -> Result<EntityRow, Refusal> {
+        // What the filter's record counts, on its key, as a listener of the key would; the record
+        // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
+        // callbacks with it.
+        let (plane, key, count_local) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
+        let id = wz_capi_port::SessionApi::declare_matching_listener(
+            self,
+            plane,
+            &key,
+            sink,
+            count_local,
+        )?;
+        if !self.engine.filter_holds_listener(filter, id) {
+            // The filter went meanwhile: the listener goes too.
+            self.end_matching_watch(id);
+            return Err(Refusal::Closed);
+        }
+        Ok(EntityRow::of_matching(id))
+    }
+
+    fn undeclare_matching_listener(&self, id: MatchId) {
+        self.engine.listener_retracted(id);
+        self.end_matching_watch(id);
+    }
+
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        _ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
+        // A node holds no write back: the router forwards by what the faces declared, and asks
+        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
+        // what it counts, which its matching listeners read, and its entity's schema.
+        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
+        Ok(self
+            .engine
+            .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
+    }
+
+    // The record's box holds the words, which stay where they are while the record moves.
+    fn filter_key_loan(&self, id: FilterId) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
+        self.engine.filter_record(id, |record| record.words.loan())
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        self.engine.filter_record(id, |record| record.words.facts())
+    }
+
+    // The record's boxed bytes stay where they are while the record moves.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        self.engine
+            .filter_record(id, |record| {
+                record.schema.as_deref().map(wz_capi_port::BytesView::of)
+            })
+            .flatten()
+    }
+
+    fn write_filter_active(&self, _id: FilterId) -> bool {
+        false
+    }
+
+    fn write_filter_holds_back(&self, _id: FilterId) -> bool {
+        false
+    }
+
+    fn undeclare_write_filter(&self, id: FilterId) {
+        if let Some(record) = self.engine.filter_retracted(id) {
+            for listener in record.listeners {
+                self.end_matching_watch(listener);
+            }
+        }
+    }
+
+    // The node keeps no plain form: every write goes its general publish.
+    fn keep_write_filter_plain(
+        &self,
+        _filter: FilterId,
+        _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
+    ) {
+    }
 }
 
 impl SessionEngine for RouterState {
@@ -711,139 +858,6 @@ impl SessionEngine for RouterState {
         Err(Refusal::NotBuilt)
     }
 
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        count_local: bool,
-    ) -> Result<MatchId, Refusal> {
-        // The node's own entities count only where its snapshot has its own put or get reach
-        // them, as a session's do.
-        let origin = if count_local && crate::faces::counts_own(self.session_policy(), plane) {
-            Locality::Any
-        } else {
-            Locality::Remote
-        };
-        let deliveries = self.engine.deliveries;
-        Ok(self.watch_matching(
-            plane_of(plane),
-            keyexpr,
-            origin,
-            Box::new(move |matching| deliveries.within(|| sink.call(matching))),
-        ))
-    }
-
-    fn declare_matching_listener_in(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        locality: Locality,
-    ) -> Result<MatchId, Refusal> {
-        let deliveries = self.engine.deliveries;
-        Ok(self.watch_matching(
-            plane_of(plane),
-            keyexpr,
-            locality,
-            Box::new(move |matching| deliveries.within(|| sink.call(matching))),
-        ))
-    }
-
-    fn matching_status(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        locality: Locality,
-    ) -> Option<bool> {
-        Some(RouterState::matching_status(
-            self,
-            plane_of(plane),
-            keyexpr,
-            locality,
-        ))
-    }
-
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: MatchingSink,
-    ) -> Result<EntityRow, Refusal> {
-        // What the filter's record counts, on its key, as a listener of the key would; the record
-        // then holds it, and retires it with the filter, as zenoh-pico's filter takes its
-        // callbacks with it.
-        let (plane, key, count_local) = self.engine.filter_facts(filter).ok_or(Refusal::Closed)?;
-        let id = SessionEngine::declare_matching_listener(self, plane, &key, sink, count_local)?;
-        if !self.engine.filter_holds_listener(filter, id) {
-            // The filter went meanwhile: the listener goes too.
-            self.end_matching_watch(id);
-            return Err(Refusal::Closed);
-        }
-        Ok(EntityRow::of_matching(id))
-    }
-
-    fn undeclare_matching_listener(&self, id: MatchId) {
-        self.engine.listener_retracted(id);
-        self.end_matching_watch(id);
-    }
-
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        _ask: Option<InterestAsk<'_>>,
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
-        // A node holds no write back: the router forwards by what the faces declared, and asks
-        // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
-        // what it counts, which its matching listeners read, and its entity's schema.
-        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
-        Ok(self
-            .engine
-            .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
-    }
-
-    // The record's box holds the words, which stay where they are while the record moves.
-    fn filter_key_loan(&self, id: FilterId) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        self.engine.filter_record(id, |record| record.words.loan())
-    }
-
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.engine.filter_record(id, |record| record.words.facts())
-    }
-
-    // The record's boxed bytes stay where they are while the record moves.
-    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
-        self.engine
-            .filter_record(id, |record| {
-                record.schema.as_deref().map(wz_capi_port::BytesView::of)
-            })
-            .flatten()
-    }
-
-    fn write_filter_active(&self, _id: FilterId) -> bool {
-        false
-    }
-
-    fn write_filter_holds_back(&self, _id: FilterId) -> bool {
-        false
-    }
-
-    fn undeclare_write_filter(&self, id: FilterId) {
-        if let Some(record) = self.engine.filter_retracted(id) {
-            for listener in record.listeners {
-                self.end_matching_watch(listener);
-            }
-        }
-    }
-
     fn put_plain_filtered(
         &self,
         _filter: FilterId,
@@ -852,14 +866,6 @@ impl SessionEngine for RouterState {
     ) -> FilteredPut {
         // The caller takes the general publish, which is the node's.
         FilteredPut::NotPlain
-    }
-
-    // The node keeps no plain form: every write goes its general publish.
-    fn keep_write_filter_plain(
-        &self,
-        _filter: FilterId,
-        _plain: Option<(PlainPutParams, wz_session_core::session_tables::KeyexprRef)>,
-    ) {
     }
 
     fn publish_filtered(

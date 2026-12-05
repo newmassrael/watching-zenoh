@@ -338,7 +338,7 @@ impl FilterOn<'_> {
         !self.filter.active(self.engine)
     }
 
-    /// What the filter answers link by link (`SessionEngine::write_filter_links`): `None` from an
+    /// What the filter answers link by link (`wz_capi_port::SessionApi::write_filter_links`): `None` from an
     /// engine with no such answer in this build, and once the filter's session is closed.
     #[cfg(feature = "matching-links")]
     pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
@@ -346,7 +346,7 @@ impl FilterOn<'_> {
     }
 
     /// The set of links every write of the filter's entity is limited to
-    /// (`SessionEngine::write_filter_link_set`): `None` from an engine that keeps no set in this
+    /// (`wz_capi_port::SessionApi::write_filter_link_set`): `None` from an engine that keeps no set in this
     /// build, and once the filter's session is closed.
     #[cfg(feature = "link-set-reads")]
     pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {

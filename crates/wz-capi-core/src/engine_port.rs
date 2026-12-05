@@ -411,6 +411,156 @@ impl wz_capi_port::SessionApi for SharedSession {
             _ => Err(Refusal::NotBuilt),
         }
     }
+
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        count_local: bool,
+    ) -> Result<MatchId, Refusal> {
+        Ok(SharedSession::declare_plane_matching_listener(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            sink,
+            count_local,
+        ))
+    }
+
+    fn declare_matching_listener_in(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: MatchingSink,
+        locality: Locality,
+    ) -> Result<MatchId, Refusal> {
+        Ok(SharedSession::declare_matching_listener_in(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            sink,
+            locality,
+        ))
+    }
+
+    fn matching_status(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Option<bool> {
+        Some(SharedSession::matching_verdict(
+            self, plane, keyexpr, locality,
+        ))
+    }
+
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: MatchingSink,
+    ) -> Result<EntityRow, Refusal> {
+        SharedSession::declare_filter_matching_listener(self, filter, sink)
+            .map(EntityRow::of_matching)
+    }
+
+    fn undeclare_matching_listener(&self, id: MatchId) {
+        SharedSession::undeclare_matching_listener(self, id)
+    }
+
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
+        // A closed session declares nothing: a filter on it would hold every write back for good.
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        let declared = SharedSession::declare_write_filter(
+            self,
+            plane,
+            keyexpr.to_owned(),
+            wire,
+            ask,
+            count_local,
+        )?;
+        // Stated before the filter's id is handed out, so nothing reads the entry without it.
+        SharedSession::keep_write_filter_schema(self, declared.id, schema);
+        Ok(declared)
+    }
+
+    // The entry's box holds the words, which stay where they are while the entries move.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
+        SharedSession::filter_key_loan(self, id)
+    }
+
+    // As `filter_key_loan`.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
+    {
+        SharedSession::filter_facts(self, id)
+    }
+
+    // The entry's boxed bytes stay where they are while the entries move.
+    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
+        SharedSession::filter_schema(self, id)
+    }
+
+    fn write_filter_active(&self, id: FilterId) -> bool {
+        SharedSession::write_filter_active(self, id)
+    }
+
+    fn write_filter_holds_back(&self, id: FilterId) -> bool {
+        SharedSession::write_filter_holds_back(self, id)
+    }
+
+    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        SharedSession::write_filter_links(self, id)
+    }
+
+    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        SharedSession::write_filter_link_set(self, id)
+    }
+
+    fn undeclare_write_filter(&self, id: FilterId) {
+        SharedSession::undeclare_write_filter(self, id)
+    }
+
+    // A publisher's set, which each write of it that states none of its own is sent on
+    // (`SharedSession::publish_through_filter`); the policy is its door's to apply.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Refusal> {
+        if !links.is_restricted() || SharedSession::limit_write_filter_links(self, filter, links) {
+            Ok(())
+        } else {
+            Err(Refusal::Closed)
+        }
+    }
+
+    fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    ) {
+        SharedSession::keep_write_filter_plain(
+            self,
+            filter,
+            plain.map(|(params, key)| (params, key.id)),
+        )
+    }
 }
 
 impl SessionEngine for SharedSession {
@@ -778,138 +928,14 @@ impl SessionEngine for SharedSession {
         self.declared(|| SharedSession::acquire_keyexpr_on(self, keyexpr.to_owned(), links))
     }
 
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        count_local: bool,
-    ) -> Result<MatchId, Refusal> {
-        Ok(SharedSession::declare_plane_matching_listener(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            sink,
-            count_local,
-        ))
-    }
-
-    fn declare_matching_listener_in(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: MatchingSink,
-        locality: Locality,
-    ) -> Result<MatchId, Refusal> {
-        Ok(SharedSession::declare_matching_listener_in(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            sink,
-            locality,
-        ))
-    }
-
-    fn matching_status(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        locality: Locality,
-    ) -> Option<bool> {
-        Some(SharedSession::matching_verdict(
-            self, plane, keyexpr, locality,
-        ))
-    }
-
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: MatchingSink,
-    ) -> Result<EntityRow, Refusal> {
-        SharedSession::declare_filter_matching_listener(self, filter, sink)
-            .map(EntityRow::of_matching)
-    }
-
-    fn undeclare_matching_listener(&self, id: MatchId) {
-        SharedSession::undeclare_matching_listener(self, id)
-    }
-
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        ask: Option<InterestAsk<'_>>,
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
-        // A closed session declares nothing: a filter on it would hold every write back for good.
-        if SharedSession::is_closed(self) {
-            return Err(Refusal::Closed);
-        }
-        let declared = SharedSession::declare_write_filter(
-            self,
-            plane,
-            keyexpr.to_owned(),
-            wire,
-            ask,
-            count_local,
-        )?;
-        // Stated before the filter's id is handed out, so nothing reads the entry without it.
-        SharedSession::keep_write_filter_schema(self, declared.id, schema);
-        Ok(declared)
-    }
-
-    // The entry's box holds the words, which stay where they are while the entries move.
-    fn filter_key_loan(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
-        SharedSession::filter_key_loan(self, id)
-    }
-
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        SharedSession::filter_facts(self, id)
-    }
-
-    // The entry's boxed bytes stay where they are while the entries move.
-    fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
-        SharedSession::filter_schema(self, id)
-    }
-
-    fn write_filter_active(&self, id: FilterId) -> bool {
-        SharedSession::write_filter_active(self, id)
-    }
-
-    fn write_filter_holds_back(&self, id: FilterId) -> bool {
-        SharedSession::write_filter_holds_back(self, id)
-    }
-
-    fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
-        SharedSession::write_filter_links(self, id)
-    }
-
     // The registry names its entities by their ids, which the rows it answers are.
     fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
         SharedSession::entity_link_set(self, row.as_id()?)
     }
 
-    fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
-        SharedSession::write_filter_link_set(self, id)
-    }
-
     #[cfg(feature = "liveliness")]
     fn token_state(&self, row: EntityRow) -> Option<wz_capi_port::TokenState> {
         SharedSession::token_state(self, row.as_id()?)
-    }
-
-    fn undeclare_write_filter(&self, id: FilterId) {
-        SharedSession::undeclare_write_filter(self, id)
     }
 
     fn put_plain_filtered(
@@ -922,32 +948,6 @@ impl SessionEngine for SharedSession {
         // session's declarations, which it keys by id: the filter's entry keeps the id its entity's
         // writes name the whole key by.
         SharedSession::put_plain_filtered(self, filter, payload, params)
-    }
-
-    // A publisher's set, which each write of it that states none of its own is sent on
-    // (`SharedSession::publish_through_filter`); the policy is its door's to apply.
-    fn limit_write_filter_links(
-        &self,
-        filter: FilterId,
-        links: LinkRestriction,
-    ) -> Result<(), Refusal> {
-        if !links.is_restricted() || SharedSession::limit_write_filter_links(self, filter, links) {
-            Ok(())
-        } else {
-            Err(Refusal::Closed)
-        }
-    }
-
-    fn keep_write_filter_plain(
-        &self,
-        filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
-    ) {
-        SharedSession::keep_write_filter_plain(
-            self,
-            filter,
-            plain.map(|(params, key)| (params, key.id)),
-        )
     }
 
     fn publish_filtered(

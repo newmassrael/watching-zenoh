@@ -313,7 +313,7 @@ queryable = [
 # `on` in the policy's domain (`wz-session-core`'s `carries-local-subscriber`).
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 # A matching listener declared on a key rather than on an entity's write filter
-# (`SessionEngine::declare_matching_listener`): it judges through a write filter of its own, so
+# (`wz_capi_port::SessionApi::declare_matching_listener`): it judges through a write filter of its own, so
 # the session's filter table and its Interests take one row more for each matching listener. The
 # pico C ABI declares every listener on its entity's filter and leaves it out, so its tables keep
 # no such rows; without it the engine refuses the listener as not built, and the session core's
@@ -390,13 +390,13 @@ link-admission = [
 # refuses every set by name and its rows and faces keep no byte of one, as the zenoh-pico preset
 # builds it.
 link-sets = ["wz-session-core/link-sets", "wz-session-core/publish-statements"]
-# `filter-links`: a write filter answered link by link (`SessionEngine::write_filter_links`): on
+# `filter-links`: a write filter answered link by link (`wz_capi_port::SessionApi::write_filter_links`): on
 # which faces and groups that are up a peer declared what the filter counts, and to which a write of
 # its entity goes now, each by the slot `link-sets` numbers it with. Without it the engine answers
 # none, as the port provides, and the build keeps no byte of the answer.
 filter-links = ["link-sets"]
 # `set-reads`: the set of links an entity, or a write filter's entity, was declared on, read off
-# its row (`SessionEngine::entity_link_set`, `SessionEngine::write_filter_link_set`). Without it
+# its row (`SessionEngine::entity_link_set`, `wz_capi_port::SessionApi::write_filter_link_set`). Without it
 # the engine reads none back, as the port provides.
 set-reads = ["link-sets"]
 # `admission-retry`: a publish that states a bounded retry for links with no room (policy

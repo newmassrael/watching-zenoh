@@ -251,6 +251,235 @@ pub trait SessionApi: Send + Sync + 'static {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
     }
+
+    /// Tell `sink` whether anything a write filter on `plane` counts matches `keyexpr`, now and
+    /// each time that changes: a peer's subscriber, or its queryable (only a complete one when
+    /// `plane` requires it); with `count_local`, the session's own too. It counts what that
+    /// filter counts, because zenoh-pico's matching listener is its entity's write filter's
+    /// callback (`vendor/zenoh-pico/src/api/api.c` @
+    /// `_z_matching_listener_register(&_listener_id, _Z_RC_IN_VAL(&sess_rc), &querier->_filter.ctx,`)
+    /// and zenoh's querier asks for complete queryables when its target is `ALL_COMPLETE`.
+    ///
+    /// A refused listener answers why, with `sink` already let go of and nothing asked of a peer:
+    /// the caller has no listener to retract.
+    fn declare_matching_listener(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
+        count_local: bool,
+    ) -> Result<MatchId, Refusal>;
+
+    /// [`Self::declare_matching_listener`] for an entity whose `locality` says whose declarations
+    /// count: the peers' (`Remote`), the session's own (`SessionLocal`), or both (`Any`), as
+    /// upstream's matching status reads an entity by the destination it was declared with. A
+    /// listener of the session's own entities alone asks no peer. [`Refusal::NotBuilt`] from an
+    /// engine with no such listener in this build, which is the provided answer.
+    fn declare_matching_listener_in(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
+        locality: Locality,
+    ) -> Result<MatchId, Refusal> {
+        let _ = (plane, keyexpr, sink, locality);
+        Err(Refusal::NotBuilt)
+    }
+
+    /// Whether anything `plane` counts matches `keyexpr`, from the declarations `locality` admits,
+    /// read now: the one-shot twin of [`Self::declare_matching_listener_in`], which never says
+    /// otherwise than its listener last did. `None` from an engine with no such status in this
+    /// build, which is the provided answer.
+    fn matching_status(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        locality: Locality,
+    ) -> Option<bool> {
+        let _ = (plane, keyexpr, locality);
+        None
+    }
+
+    /// [`Self::declare_matching_listener`] of what write filter `filter` counts, on its key and with
+    /// its count of the session's own, as the engine keeps them for the filter, so the filter's
+    /// holder keeps no copy of them. An engine that keeps the filter's answer reads it for the
+    /// listener and asks the peers nothing more, as zenoh-pico's listener is a callback of its
+    /// entity's filter; the holder stops its listeners before the filter.
+    /// [`Refusal::Closed`] when `filter` names no filter, as for anything of a closed session.
+    /// Answers the listener's row, which [`SessionEngine::undeclare_entity`] retracts as it retracts an
+    /// entity's, so an ABI's handle of it is an entity's.
+    fn declare_filter_matching_listener(
+        &self,
+        filter: FilterId,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
+    ) -> Result<EntityRow, Refusal>;
+
+    /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
+    fn undeclare_matching_listener(&self, id: MatchId);
+
+    /// Declare a write filter on `keyexpr` (named on the wire as `wire`) that counts the
+    /// declarations `plane` names, asking the peers as `ask` says or not at all; with
+    /// `count_local`, the session's own entities count too.
+    ///
+    /// The filter's Interest takes the session's next entity id whether it is sent or not, as
+    /// zenoh-pico's does (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `intr._id = _z_get_entity_id(zn);`), so it is refused once the session has handed out every
+    /// id ([`SessionEngine::next_entity_id`]): a filter that could not ask would hold every write back. A
+    /// refused filter answers why, with nothing held, asked or numbered. `ask` is lent: an engine
+    /// copies the rest of the key it names only where it keeps one of its own.
+    ///
+    /// The record of the filter keeps `keyexpr` and holds the declaration `wire` names, as a
+    /// subscriber's record holds its key's, until the filter is undeclared: the entity keeps no
+    /// copy of its key and lends it from the record, as the declaration answers it with the id
+    /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
+    /// by, when it holds one. The caller holds that declaration through the call; a count with no
+    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
+    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
+    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
+    /// full count for it; a refused filter leaves the hold with the caller.
+    ///
+    /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
+    /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema
+    /// the engine has no room for refuses the filter as its key would be refused.
+    fn declare_write_filter(
+        &self,
+        plane: FilterPlane,
+        keyexpr: &str,
+        wire: &WireKey,
+        ask: Option<InterestAsk<'_>>,
+        count_local: bool,
+        schema: Option<&[u8]>,
+    ) -> Result<Declared<FilterId>, Refusal>;
+
+    /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
+    /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. A loan written there is read back by [`SessionEngine::key_of_loan`] as an entity's is.
+    /// `None` for a filter undeclared and one of a closed session.
+    fn filter_key_loan(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
+
+    /// The words the ABI keeps of the entity holding write filter `id`
+    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
+    /// filter's record: zero until the ABI writes them, and at one address while the filter
+    /// stands. `None` as [`Self::filter_key_loan`] answers none.
+    fn filter_facts(
+        &self,
+        id: FilterId,
+    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
+
+    /// The schema the entity holding write filter `id` was declared with
+    /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
+    /// filter stands. `None` for an entity declared with none, a filter undeclared and one of a
+    /// closed session.
+    fn filter_schema(&self, id: FilterId) -> Option<crate::BytesView>;
+
+    /// Whether filter `id` says nothing matches, so a write is not sent (zenoh-pico's
+    /// `_z_write_filter_active`).
+    fn write_filter_active(&self, id: FilterId) -> bool;
+
+    /// Whether filter `id` holds a write back on this session: it says nothing matches and the
+    /// session has no group a write must reach regardless.
+    fn write_filter_holds_back(&self, id: FilterId) -> bool;
+
+    /// Drop write filter `id`.
+    fn undeclare_write_filter(&self, id: FilterId);
+
+    /// State how a write of the entity holding write filter `filter` that brings nothing of its
+    /// own goes the plain way: the facts it is sent from and the declaration naming its whole key,
+    /// or `None` for the general way. Stated once, when the entity is declared; the filter's row
+    /// keeps it, so no caller keeps a plain form of its own. Every engine states what it does
+    /// with it, so none sends a bare write the general way by omission.
+    fn keep_write_filter_plain(
+        &self,
+        filter: FilterId,
+        plain: Option<(PlainPutParams, KeyexprRef)>,
+    );
+
+    /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
+    /// `links`: the filter's record keeps the set, and each write of the entity that states no set
+    /// of its own is sent on those links only, as an entity declared on a set is declared to them
+    /// ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot honour is refused as that
+    /// statement ([`Refusal::NotHonoured`]) and the record is left as it was; no set is never
+    /// refused.
+    fn limit_write_filter_links(
+        &self,
+        filter: FilterId,
+        links: LinkRestriction,
+    ) -> Result<(), Refusal> {
+        let _ = filter;
+        LinksNotHonoured::unless_unrestricted(links)?;
+        Ok(())
+    }
+
+    /// Address every write of the entity holding write filter `filter` (a publisher) to the node
+    /// `node` names alone (policy `targeted-publication`, which the entry point admitted): the
+    /// filter's record keeps it, each write of the entity that names no node of its own is sent on
+    /// that node's link alone, to no group and to none of the session's own subscribers, and the
+    /// filter's answer and its matching listeners count what that node declared alone. The
+    /// provided answer is an engine's that keeps no such filter: refused as that statement
+    /// ([`Refusal::NotHonoured`]), the record left as it was.
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Refusal> {
+        let _ = (filter, node);
+        Err(Refusal::NotHonoured(
+            crate::StatementNotHonoured::TargetPeer,
+        ))
+    }
+
+    /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
+    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
+    /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
+    /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
+    /// set is declared to them ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot
+    /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
+    /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        let FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
+    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
+    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
+    /// that asks every link, the declaration told to every link, keeps the set after the filter is
+    /// declared ([`Self::limit_write_filter_links`]).
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        false
+    }
+
+    /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
+    /// that are up a peer declared what it counts on its key, and which of them a write of its
+    /// entity (a get, for a querier's) goes to now, the entity's set of links and the session's
+    /// `write-filter-scope` applied as a write applies them. `None` from an engine with no such
+    /// answer in this build, which is the provided answer, and for a filter the session does not
+    /// hold.
+    fn write_filter_links(&self, filter: FilterId) -> Option<FilterLinks> {
+        let _ = filter;
+        None
+    }
+
+    /// The set of links every write of the entity holding write filter `filter` is limited to
+    /// ([`Self::limit_write_filter_links`]), read off the filter's record:
+    /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
+    /// [`SessionEngine::entity_link_set`] answers none, and for a filter the session does not hold.
+    fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
+        let _ = filter;
+        None
+    }
 }
 
 /// The operations a C ABI's client surface makes on one session, whatever engine runs it.
@@ -579,14 +808,14 @@ pub trait SessionEngine:
     /// Declare the entity that writes through a write filter `request` names (a publisher, a
     /// querier), in zenoh-pico's order: the declaration of its whole key, as
     /// [`Self::declare_entity`] makes it, then its own id ([`Self::next_entity_id`]), then its
-    /// write filter ([`Self::declare_write_filter`]), named by that declaration, asking the peers
+    /// write filter ([`SessionApi::declare_write_filter`]), named by that declaration, asking the peers
     /// as the request's [`InterestRule`](crate::InterestRule) says on this session now, and whose
     /// record takes over the hold the key's declaration took.
     ///
     /// Refused with nothing held and nothing left declared: at the key
     /// ([`DeclareRefusal::Key`]) as [`Self::declare_entity`] is; for want of an id
     /// ([`DeclareRefusal::Id`]); at the filter ([`DeclareRefusal::Entity`]) as
-    /// [`Self::declare_write_filter`] refuses it, the key's declaration given back. Every engine
+    /// [`SessionApi::declare_write_filter`] refuses it, the key's declaration given back. Every engine
     /// carries it out with its own write filter, so none overrides it.
     ///
     /// Out of line, as [`Self::declare_entity`] is.
@@ -616,7 +845,7 @@ pub trait SessionEngine:
     /// another session it waits. The engine keeps this, so every ABI over it means the same. A
     /// token's retraction tells the peers' liveliness subscribers it is gone. A matching listener
     /// on a filter is retracted here too, by the row its declaration answered
-    /// ([`Self::declare_filter_matching_listener`]), and so is a declaration watch
+    /// ([`SessionApi::declare_filter_matching_listener`]), and so is a declaration watch
     /// ([`Self::declare_decl_watch`]), whose sink is let go of as a callback is. Retracting one
     /// already retracted, or one never declared, does nothing. What it found of the entity is
     /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
@@ -674,14 +903,14 @@ pub trait SessionEngine:
     fn entity_key(&self, row: EntityRow) -> crate::KeyView;
 
     /// The key of the entity whose record keeps the ABI's words at `words`
-    /// ([`Self::entity_key_loan`], [`Self::filter_key_loan`]), as its declaration lent it
+    /// ([`Self::entity_key_loan`], [`SessionApi::filter_key_loan`]), as its declaration lent it
     /// ([`Self::entity_key`]): the record found again from the words' address, so a loan handed
     /// out apart from the entity's handle reads its key and its declaration where the record holds
     /// them and names no record itself. [`KeyView::ABSENT`](crate::KeyView::ABSENT) for words of
     /// no standing record.
     ///
     /// # Safety
-    /// `words` are what [`Self::entity_key_loan`] or [`Self::filter_key_loan`] answered of an
+    /// `words` are what [`Self::entity_key_loan`] or [`SessionApi::filter_key_loan`] answered of an
     /// entity of this engine that still stands: an engine that keeps its records apart from a table
     /// of rows reads whose record they lie beside ([`IdentifiedLoan::owner_of`]).
     unsafe fn key_of_loan(
@@ -777,141 +1006,6 @@ pub trait SessionEngine:
         None
     }
 
-    /// Tell `sink` whether anything a write filter on `plane` counts matches `keyexpr`, now and
-    /// each time that changes: a peer's subscriber, or its queryable (only a complete one when
-    /// `plane` requires it); with `count_local`, the session's own too. It counts what that
-    /// filter counts, because zenoh-pico's matching listener is its entity's write filter's
-    /// callback (`vendor/zenoh-pico/src/api/api.c` @
-    /// `_z_matching_listener_register(&_listener_id, _Z_RC_IN_VAL(&sess_rc), &querier->_filter.ctx,`)
-    /// and zenoh's querier asks for complete queryables when its target is `ALL_COMPLETE`.
-    ///
-    /// A refused listener answers why, with `sink` already let go of and nothing asked of a peer:
-    /// the caller has no listener to retract.
-    fn declare_matching_listener(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
-        count_local: bool,
-    ) -> Result<MatchId, Refusal>;
-
-    /// [`Self::declare_matching_listener`] for an entity whose `locality` says whose declarations
-    /// count: the peers' (`Remote`), the session's own (`SessionLocal`), or both (`Any`), as
-    /// upstream's matching status reads an entity by the destination it was declared with. A
-    /// listener of the session's own entities alone asks no peer. [`Refusal::NotBuilt`] from an
-    /// engine with no such listener in this build, which is the provided answer.
-    fn declare_matching_listener_in(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
-        locality: Locality,
-    ) -> Result<MatchId, Refusal> {
-        let _ = (plane, keyexpr, sink, locality);
-        Err(Refusal::NotBuilt)
-    }
-
-    /// Whether anything `plane` counts matches `keyexpr`, from the declarations `locality` admits,
-    /// read now: the one-shot twin of [`Self::declare_matching_listener_in`], which never says
-    /// otherwise than its listener last did. `None` from an engine with no such status in this
-    /// build, which is the provided answer.
-    fn matching_status(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        locality: Locality,
-    ) -> Option<bool> {
-        let _ = (plane, keyexpr, locality);
-        None
-    }
-
-    /// [`Self::declare_matching_listener`] of what write filter `filter` counts, on its key and with
-    /// its count of the session's own, as the engine keeps them for the filter, so the filter's
-    /// holder keeps no copy of them. An engine that keeps the filter's answer reads it for the
-    /// listener and asks the peers nothing more, as zenoh-pico's listener is a callback of its
-    /// entity's filter; the holder stops its listeners before the filter.
-    /// [`Refusal::Closed`] when `filter` names no filter, as for anything of a closed session.
-    /// Answers the listener's row, which [`Self::undeclare_entity`] retracts as it retracts an
-    /// entity's, so an ABI's handle of it is an entity's.
-    fn declare_filter_matching_listener(
-        &self,
-        filter: FilterId,
-        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
-    ) -> Result<EntityRow, Refusal>;
-
-    /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).
-    fn undeclare_matching_listener(&self, id: MatchId);
-
-    /// Declare a write filter on `keyexpr` (named on the wire as `wire`) that counts the
-    /// declarations `plane` names, asking the peers as `ask` says or not at all; with
-    /// `count_local`, the session's own entities count too.
-    ///
-    /// The filter's Interest takes the session's next entity id whether it is sent or not, as
-    /// zenoh-pico's does (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `intr._id = _z_get_entity_id(zn);`), so it is refused once the session has handed out every
-    /// id ([`Self::next_entity_id`]): a filter that could not ask would hold every write back. A
-    /// refused filter answers why, with nothing held, asked or numbered. `ask` is lent: an engine
-    /// copies the rest of the key it names only where it keeps one of its own.
-    ///
-    /// The record of the filter keeps `keyexpr` and holds the declaration `wire` names, as a
-    /// subscriber's record holds its key's, until the filter is undeclared: the entity keeps no
-    /// copy of its key and lends it from the record, as the declaration answers it with the id
-    /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
-    /// by, when it holds one. The caller holds that declaration through the call; a count with no
-    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
-    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
-    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
-    /// full count for it; a refused filter leaves the hold with the caller.
-    ///
-    /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
-    /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema
-    /// the engine has no room for refuses the filter as its key would be refused.
-    fn declare_write_filter(
-        &self,
-        plane: FilterPlane,
-        keyexpr: &str,
-        wire: &WireKey,
-        ask: Option<InterestAsk<'_>>,
-        count_local: bool,
-        schema: Option<&[u8]>,
-    ) -> Result<Declared<FilterId>, Refusal>;
-
-    /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
-    /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. A loan written there is read back by [`Self::key_of_loan`] as an entity's is.
-    /// `None` for a filter undeclared and one of a closed session.
-    fn filter_key_loan(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
-
-    /// The words the ABI keeps of the entity holding write filter `id`
-    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. `None` as [`Self::filter_key_loan`] answers none.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
-
-    /// The schema the entity holding write filter `id` was declared with
-    /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
-    /// filter stands. `None` for an entity declared with none, a filter undeclared and one of a
-    /// closed session.
-    fn filter_schema(&self, id: FilterId) -> Option<crate::BytesView>;
-
-    /// Whether filter `id` says nothing matches, so a write is not sent (zenoh-pico's
-    /// `_z_write_filter_active`).
-    fn write_filter_active(&self, id: FilterId) -> bool;
-
-    /// Whether filter `id` holds a write back on this session: it says nothing matches and the
-    /// session has no group a write must reach regardless.
-    fn write_filter_holds_back(&self, id: FilterId) -> bool;
-
-    /// Drop write filter `id`.
-    fn undeclare_write_filter(&self, id: FilterId);
-
     /// Send a plain Put through write filter `filter` on its entity's key, as the filter's record
     /// keeps it and names it on the wire, sent from `params`.
     fn put_plain_filtered(
@@ -921,17 +1015,6 @@ pub trait SessionEngine:
         params: &PlainPutParams,
     ) -> FilteredPut;
 
-    /// State how a write of the entity holding write filter `filter` that brings nothing of its
-    /// own goes the plain way: the facts it is sent from and the declaration naming its whole key,
-    /// or `None` for the general way. Stated once, when the entity is declared; the filter's row
-    /// keeps it, so no caller keeps a plain form of its own. Every engine states what it does
-    /// with it, so none sends a bare write the general way by omission.
-    fn keep_write_filter_plain(
-        &self,
-        filter: FilterId,
-        plain: Option<(PlainPutParams, KeyexprRef)>,
-    );
-
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
     /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
@@ -940,7 +1023,7 @@ pub trait SessionEngine:
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
     /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
-    /// ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
+    /// ([`SessionApi::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
     /// caller to send it again with the options it is sent with the general way.
     fn publish_filtered(
         &self,
@@ -1152,80 +1235,6 @@ pub trait SessionEngine:
     // to apply, by the session's snapshot (`LinkRestriction::admit_by`), before a set reaches an
     // engine.
 
-    /// Limit every write of the entity holding write filter `filter` (a publisher) to the links of
-    /// `links`: the filter's record keeps the set, and each write of the entity that states no set
-    /// of its own is sent on those links only, as an entity declared on a set is declared to them
-    /// ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot honour is refused as that
-    /// statement ([`Refusal::NotHonoured`]) and the record is left as it was; no set is never
-    /// refused.
-    fn limit_write_filter_links(
-        &self,
-        filter: FilterId,
-        links: LinkRestriction,
-    ) -> Result<(), Refusal> {
-        let _ = filter;
-        LinksNotHonoured::unless_unrestricted(links)?;
-        Ok(())
-    }
-
-    /// Address every write of the entity holding write filter `filter` (a publisher) to the node
-    /// `node` names alone (policy `targeted-publication`, which the entry point admitted): the
-    /// filter's record keeps it, each write of the entity that names no node of its own is sent on
-    /// that node's link alone, to no group and to none of the session's own subscribers, and the
-    /// filter's answer and its matching listeners count what that node declared alone. The
-    /// provided answer is an engine's that keeps no such filter: refused as that statement
-    /// ([`Refusal::NotHonoured`]), the record left as it was.
-    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Refusal> {
-        let _ = (filter, node);
-        Err(Refusal::NotHonoured(
-            crate::StatementNotHonoured::TargetPeer,
-        ))
-    }
-
-    /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
-    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
-    /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
-    /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
-    /// set is declared to them ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot
-    /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
-    /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
-    fn declare_write_filter_on_link_set(
-        &self,
-        filter: FilterOrder<'_>,
-        links: LinkRestriction,
-    ) -> Result<Declared<FilterId>, Refusal> {
-        LinksNotHonoured::unless_unrestricted(links)?;
-        let FilterOrder {
-            plane,
-            keyexpr,
-            wire,
-            ask,
-            count_local,
-            schema,
-        } = filter;
-        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
-    }
-
-    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
-    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
-    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
-    /// that asks every link, the declaration told to every link, keeps the set after the filter is
-    /// declared ([`Self::limit_write_filter_links`]).
-    fn asks_write_filters_on_link_set(&self) -> bool {
-        false
-    }
-
-    /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
-    /// that are up a peer declared what it counts on its key, and which of them a write of its
-    /// entity (a get, for a querier's) goes to now, the entity's set of links and the session's
-    /// `write-filter-scope` applied as a write applies them. `None` from an engine with no such
-    /// answer in this build, which is the provided answer, and for a filter the session does not
-    /// hold.
-    fn write_filter_links(&self, filter: FilterId) -> Option<FilterLinks> {
-        let _ = filter;
-        None
-    }
-
     /// The set of links the entity `row` names was declared on
     /// ([`SessionApi::declare_entity_on_link_set`]), read off the engine's record of it:
     /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
@@ -1233,15 +1242,6 @@ pub trait SessionEngine:
     /// session.
     fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
         let _ = row;
-        None
-    }
-
-    /// The set of links every write of the entity holding write filter `filter` is limited to
-    /// ([`Self::limit_write_filter_links`]), read off the filter's record:
-    /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
-    /// [`Self::entity_link_set`] answers none, and for a filter the session does not hold.
-    fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
-        let _ = filter;
         None
     }
 
@@ -1284,7 +1284,7 @@ pub trait SessionEngine:
     }
 }
 
-/// A write filter's answer link by link ([`SessionEngine::write_filter_links`]): a bit for each
+/// A write filter's answer link by link ([`SessionApi::write_filter_links`]): a bit for each
 /// slot, as a set of links names a link by its slot, and a flag for the links no slot names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FilterLinks {

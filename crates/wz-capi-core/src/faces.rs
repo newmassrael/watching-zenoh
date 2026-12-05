@@ -8187,7 +8187,7 @@ impl SharedSession {
             && self.write_filter_active(id)
     }
 
-    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// What write filter `id` answers link by link (`wz_capi_port::SessionApi::write_filter_links`): each
     /// face, by its slot, whose peer declared what the filter counts, and to which a write of its
     /// entity goes now, as `fan_out_with` sends it: to none while the filter holds the write back
     /// ([`Self::write_filter_holds_back`]), else to the faces its set names, under
@@ -9547,7 +9547,7 @@ mod matching_aggregate_tests {
         .expect("test host entropy");
         let schema = [0xff_u8, 0x00, 0xc3, 0x28];
         let declare = |key: &str, schema: Option<&[u8]>| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
@@ -9562,15 +9562,17 @@ mod matching_aggregate_tests {
         let filter = declare("wz/wf/schema", Some(&schema));
         let plain = declare("wz/wf/plain", None);
         // SAFETY: the filter stands while its schema is read.
-        let kept = SessionEngine::filter_schema(&shared, filter)
+        let kept = wz_capi_port::SessionApi::filter_schema(&shared, filter)
             .map(|view| unsafe { view.bytes() }.to_vec());
         assert_eq!(kept.as_deref(), Some(&schema[..]), "schema");
         assert!(
-            SessionEngine::filter_schema(&shared, plain).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, plain).is_none(),
             "CONTROL"
         );
-        let loan = SessionEngine::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts = SessionEngine::filter_facts(&shared, filter).expect("the filter's facts");
+        let loan =
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
+        let facts =
+            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(*loan.as_ptr(), [0; KEY_LOAN_WORDS], "zero when declared");
@@ -9585,15 +9587,19 @@ mod matching_aggregate_tests {
         // SAFETY: the view names the entry's text, which stands while the entry does.
         let text = unsafe { core::slice::from_raw_parts(key.start, key.len) };
         assert_eq!(text, b"wz/wf/schema", "loan");
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
-            SessionEngine::filter_key_loan(&shared, filter),
+            wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
             None,
             "gone"
         );
-        assert_eq!(SessionEngine::filter_facts(&shared, filter), None, "gone");
+        assert_eq!(
+            wz_capi_port::SessionApi::filter_facts(&shared, filter),
+            None,
+            "gone"
+        );
         assert!(
-            SessionEngine::filter_schema(&shared, filter).is_none(),
+            wz_capi_port::SessionApi::filter_schema(&shared, filter).is_none(),
             "gone"
         );
     }
@@ -9602,7 +9608,7 @@ mod matching_aggregate_tests {
     /// and on a closed session, which the registry alone would still number a filter on.
     #[test]
     fn the_port_refuses_a_write_filter_by_its_cause() {
-        use wz_capi_port::{Refusal, SessionEngine};
+        use wz_capi_port::Refusal;
 
         let shared = SharedSession::new(
             TokioTime::new(),
@@ -9611,7 +9617,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |shared: &SharedSession| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 shared,
                 FilterPlane::Subscribers,
                 "wz/wf/port",
@@ -10557,8 +10563,6 @@ mod matching_aggregate_tests {
     /// (`put_filtered_plain`).
     #[test]
     fn the_port_keeps_a_publishers_set_in_its_filters_entry() {
-        use wz_capi_port::SessionEngine;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -10566,7 +10570,7 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let declare = |key: &str| {
-            SessionEngine::declare_write_filter(
+            wz_capi_port::SessionApi::declare_write_filter(
                 &shared,
                 FilterPlane::Subscribers,
                 key,
@@ -10582,11 +10586,15 @@ mod matching_aggregate_tests {
         let every = declare("wz/wf/every");
         let one = LinkRestriction::only([0]).expect("one slot");
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Ok(())
         );
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, every, LinkRestriction::Any),
+            wz_capi_port::SessionApi::limit_write_filter_links(
+                &shared,
+                every,
+                LinkRestriction::Any
+            ),
             Ok(()),
             "no set is never refused"
         );
@@ -10605,9 +10613,9 @@ mod matching_aggregate_tests {
             FilteredPut::Suppressed,
             "CONTROL"
         );
-        SessionEngine::undeclare_write_filter(&shared, limited);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, limited);
         assert_eq!(
-            SessionEngine::limit_write_filter_links(&shared, limited, one),
+            wz_capi_port::SessionApi::limit_write_filter_links(&shared, limited, one),
             Err(wz_capi_port::Refusal::Closed),
             "a filter gone keeps nothing"
         );
@@ -16991,11 +16999,11 @@ mod link_set_read_tests {
             )
             .expect("a session with ids left declares")
             .id;
-        let filtered = || SessionEngine::write_filter_link_set(&shared, filter);
+        let filtered = || wz_capi_port::SessionApi::write_filter_link_set(&shared, filter);
         assert_eq!(filtered(), Some(LinkRestriction::Any));
         assert!(shared.limit_write_filter_links(filter, two));
         assert_eq!(filtered(), Some(two));
-        SessionEngine::undeclare_write_filter(&shared, filter);
+        wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(filtered(), None, "an undeclared filter reads none");
     }
 
