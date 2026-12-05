@@ -381,15 +381,15 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
 
 #[test]
 fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
-    use super::local_token::{LocalTokenRegistry, TokenAnswers};
+    use super::local_token::{answer_messages, answer_record, LocalTokenRegistry};
     use crate::declare_reply_sink::Recorder;
     use crate::interest_build::{build_interest_final, build_interest_liveliness_get};
+    use crate::link_restriction::FaceLink;
 
     let mut registry = LocalTokenRegistry::new();
     registry.register(1, "live/a").expect("register");
     registry.register(2, "other/b").expect("register");
     let table: HashMap<u64, String> = HashMap::new();
-    let answers = TokenAnswers::default();
     for interest in [
         build_interest_liveliness_get(5, 0, Some("live/**")).expect("build"),
         build_interest_liveliness_get(6, 0, None).expect("build"),
@@ -404,14 +404,20 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
             .encode_to_vec();
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        answers.answer_messages(&registry, &owned_messages, &table, &owned_written);
+        answer_messages(
+            &registry,
+            FaceLink::UNNAMED,
+            &owned_messages,
+            &table,
+            &owned_written,
+        );
         let record = InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
             true,
             0,
             Priority::DEFAULT,
         );
-        answers.answer_record(&registry, &record, &table, &lent_written);
+        answer_record(&registry, FaceLink::UNNAMED, &record, &table, &lent_written);
         assert_eq!(
             lent_written.take(),
             owned_written.take(),
@@ -428,8 +434,9 @@ fn a_lent_interest_is_answered_by_the_local_tokens_as_the_owned_one_is() {
     let view =
         wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire)).expect("it decodes");
     let written = Recorder::default();
-    answers.answer_record(
+    answer_record(
         &registry,
+        FaceLink::UNNAMED,
         &InPlaceRecord::of_frame(
             crate::driver_loop::RecordView::Interest(&view),
             true,

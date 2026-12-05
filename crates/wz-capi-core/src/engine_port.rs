@@ -992,7 +992,7 @@ impl SessionEngine for SharedSession {
         // Refused past the session's pending gets, as `get`'s is.
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // Registered on its token, as `get`'s is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels, as
         // `get`'s is.
@@ -1190,7 +1190,7 @@ impl SharedSession {
         // callback let go of here (`crate::pending_gets`).
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // A get its callback names a token of is registered on it before any leg is asked.
-        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
@@ -1278,7 +1278,7 @@ impl SharedSession {
             .admit()
             .ok_or(Refusal::TableFull)?;
         // Registered on the token its callback names, as a query's is.
-        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let token_fan = wz_capi_port::cancellation::fan_on(token, crate::fan_undo::canceller())?;
         let fan = token_fan.as_deref();
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback: self.live_gets.counted(callback),

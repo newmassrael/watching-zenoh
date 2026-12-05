@@ -186,8 +186,9 @@ where
 }
 
 impl<P: SessionParts> SessionState<P> {
-    /// When the earliest pending get is due: a query's or a liveliness snapshot's, on any face,
-    /// read off the tables, whose rows the gets are.
+    /// At or before the earliest pending get's deadline: a query's or a liveliness snapshot's, on
+    /// any face, read off the tables, whose rows the gets are. A get that ended may leave it early;
+    /// the tables' walk of the expired gets settles it ([`SessionTables::next_expired_get`]).
     pub fn next_get_deadline_ms(&self) -> Option<u64> {
         self.tables().next_get_deadline()
     }

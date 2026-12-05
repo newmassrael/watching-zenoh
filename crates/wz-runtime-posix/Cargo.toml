@@ -91,8 +91,11 @@ critical-section = { version = "1", features = ["std"] }
 # profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the slot selector, every target.
-    { name = "heap", except = ["session-slot"] },
+    # The heap profile: every feature but the slot selector, every target. It keeps `alloc`,
+    # the one form of `wz-runtime-coop`'s task pool it holds: without it the runtime this crate
+    # always names has none, which that crate refuses, and a build without the heap is the slot
+    # profile.
+    { name = "heap", except = ["session-slot"], keeps = ["alloc"] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
 ]

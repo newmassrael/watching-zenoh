@@ -22,7 +22,7 @@ use crate::CoopConfig;
 
 /// A region of an engine that keeps no record of a face beside the face's row: what a test of the
 /// reservation alone opens, whose shape no engine's record changes.
-type Region = StateRegion<()>;
+type Region = StateRegion<(), wz_capi_port::PortCallbacks>;
 
 /// The allocator, counting its reservations and what it is given back, and keeping the bytes it
 /// was last asked for.

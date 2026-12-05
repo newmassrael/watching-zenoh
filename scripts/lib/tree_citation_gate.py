@@ -40,8 +40,8 @@ than by list:
 `--check` reads the COMMENTS of the tracked sources and scripts (`//` and
 `/* */` lines in Rust and C, `#` lines and docstrings in Python and shell, the
 hooks), not their code: a selftest fixture is a string literal that cites a
-line past the end on purpose. Markdown is not read: its tables are dated
-records (`docs/hosted-red-acks.md`) whose citations were true of their round.
+line past the end on purpose. Markdown is not read: its tables are often dated
+records whose citations were true of their round.
 
 `--prose FILE...` reads every line of a round's ledger prose before it
 freezes, and is what `scripts/append-round.sh` runs. It also lists backticked

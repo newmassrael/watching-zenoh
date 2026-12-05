@@ -80,8 +80,8 @@ const DECLARED: &[(&str, &str, &str)] = &[
     ),
     (
         "scripts/gc-build-artifacts.sh",
-        "garbage collection of a build host's target directory; the pre-push hook runs its installed-toolchain mode where cargo-sweep is present",
-        "runs on a push through the pre-push hook, and by hand around a full run-ci.sh",
+        "garbage collection of a build host's target directory, which changes the machine and grades nothing",
+        "run by hand around a full run-ci.sh",
     ),
     (
         "scripts/host-bench/heap_sites.py",
@@ -124,11 +124,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand on the samples kit-lane.sh writes with KIT_PROFILE_OUT set",
     ),
     (
-        "scripts/lib/previous-run-gate.sh",
-        "reads the previous hosted run's verdict; the pre-push hook sources it (gate 2c)",
-        "runs on every push through the pre-push hook",
-    ),
-    (
         "scripts/lib/schema-pin-gate.sh",
         "the store schema pin gate, sourced by the pre-commit and pre-push hooks",
         "runs on every commit and every push through the hooks",
@@ -137,11 +132,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/lib/test_build_size.sh",
         "measures one crate's test build into a fresh target directory, before and after a merge of its test executables",
         "run by hand on one host around a merge_tests.py move",
-    ),
-    (
-        "scripts/lib/workspace-check-gate.sh",
-        "the workspace type-check of the pre-push hook; the lanes build the crates themselves",
-        "runs on every push through the pre-push hook",
     ),
     (
         "scripts/measure-link-policies.sh",

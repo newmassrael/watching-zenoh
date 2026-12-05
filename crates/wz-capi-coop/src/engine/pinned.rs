@@ -23,6 +23,7 @@
 //! is the pump's, which a close leaves to the read that steps it.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
@@ -35,7 +36,9 @@ use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::registry::PeerRoom;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// Hand the Push `record` of face `face`, lent where its frame lies, under `held`, the hold
     /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
     /// reaches, one call at a time with the session let go of: the sample over the frame, or, for a
@@ -45,7 +48,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[inline(never)]
     pub(super) fn hand_lent_push_held(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
         record: &InPlaceRecord<'_, '_>,
     ) {
@@ -186,8 +189,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
         }
         let mut cursor = HistoryCursor::default();
-        let mut key = [0u8; caps::MAX_KEYEXPR_BYTES];
-        let mut calls = PinnedSubscribers::<CoopRows>::new();
+        // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
+        // key is compiled to the build's longest.
+        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         loop {
             let next = {
                 let Some(core) = self.live() else {
@@ -209,11 +214,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ) else {
                     break;
                 };
-                let bytes = text.as_bytes();
-                let Some(room) = key.get_mut(..bytes.len()) else {
+                key.clear();
+                if key.push_str(text).is_err() {
                     break;
-                };
-                room.copy_from_slice(bytes);
+                }
                 let Some(call) = tables.begin_liveliness_subscriber(handle) else {
                     break;
                 };
@@ -221,17 +225,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if calls.put(ListenerCall::Tokens(call)).is_err() {
                     break;
                 }
-                (at, token_id, bytes.len())
+                (at, token_id)
             };
-            let (at, token_id, len) = next;
+            let (at, token_id) = next;
             cursor = at;
-            // The key was a `&str` the registry held, copied whole.
-            let Some(keyexpr) = key
-                .get(..len)
-                .and_then(|bytes| core::str::from_utf8(bytes).ok())
-            else {
-                break;
-            };
+            let keyexpr = key.as_str();
             let sample = wz_session_core::declare::liveliness_sample::LivelinessSample {
                 kind: LivelinessSampleKind::Put,
                 keyexpr,
@@ -246,12 +244,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// many subscribers were handed a sample.
     fn pin_and_call(
         &self,
-        mut held: LiveCore<'_, L, C>,
+        mut held: LiveCore<'_, L, C, Abi>,
         handed: Handed<'_, '_>,
         fan: &mut PinnedFanOut<'_>,
         past_close: bool,
     ) -> usize {
-        let mut calls = PinnedSubscribers::<CoopRows>::new();
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
         drop(held);
         self.call_pinned(&mut calls, whole, handed, Some(fan), past_close)
@@ -280,7 +278,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
         // length of calls is made on the way (R4800).
-        calls: &mut PinnedSubscribers<CoopRows>,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
         handed: Handed<'_, '_>,
         mut fan: Option<&mut PinnedFanOut<'_>>,
@@ -375,7 +373,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The session's state for one pin of a walk: as [`Self::live`] hands it, `None` once the
     /// session is closed, or past the session's end when `past_close` (a build without liveliness
     /// hands nothing past it). One hold for every pin, so a walk pins its rows at one place.
-    fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C>> {
+    fn pin_hold(&self, past_close: bool) -> Option<LiveCore<'_, L, C, Abi>> {
         if !(cfg!(feature = "liveliness") && past_close) {
             return self.live();
         }

@@ -615,7 +615,7 @@ fn router_links(batch_size: u16) -> RouterLinks {
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, written into `sink` as the
 /// session core writes them where it answers a peer's Interest (`interest-answer`), through the
-/// same writer (`TokenAnswers::answer_record` for the Interest the receive lends), answered from
+/// same writer (`local_token::answer_record` for the Interest the receive lends), answered from
 /// the stand-in's tokens. The router stand-in's session is built with the session core of the
 /// engine under test, and a core built without `interest-answer` (`wz_interest_answer`, the
 /// zenoh-pico preset's peer that joins no group) answers none; a router answers every one, so the
@@ -626,12 +626,13 @@ fn answer_token_interests(
     event: IterationEvent<'_, '_>,
     sink: &dyn wz_session_core::response_sink::DeclareReplySink,
 ) {
-    use wz_session_core::declare::local_token::TokenAnswers;
+    use wz_session_core::declare::local_token::answer_record;
     // A lent Interest is taken by its kind, as the session core's own planes take it.
     if let IterationEvent::InPlace(record) = event {
         observer.read_parts(|app, face| {
-            TokenAnswers::default().answer_record(
+            answer_record(
                 app.local_tokens,
+                wz_session_core::link_restriction::FaceLink::UNNAMED,
                 &record,
                 face.subscribers.mapping_spaces(),
                 sink,

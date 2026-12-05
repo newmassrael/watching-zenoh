@@ -56,9 +56,9 @@ false RUN, the one error a census of this kind must not make.
 
 ## Why the git hooks are not a root
 
-The pre-push hook's round-fed sweep is opt-in (WZ_PREPUSH_EXTENDED=1, owner decision 2026-09-23),
-and a gate only the hook runs is not graded by any lane. A script that only a hook runs is
-therefore DECLARED, with the hook named in its row.
+The hooks run only the publication, pin and SSOT gates (owner decision 2026-12-05), and a gate
+only a hook runs is graded by no lane. A script that only a hook runs is therefore DECLARED, with
+the hook named in its row.
 
 ## What this does not see
 
@@ -134,9 +134,9 @@ DECLARED: dict[str, tuple[str, str]] = {
         "runs whenever scripts/capture-validation.sh runs",
     ),
     "scripts/gc-build-artifacts.sh": (
-        "garbage collection of a build host's target directory; the pre-push hook runs its "
-        "installed-toolchain mode where cargo-sweep is present",
-        "runs on a push through the pre-push hook, and by hand around a full run-ci.sh",
+        "garbage collection of a build host's target directory, which changes the machine and "
+        "grades nothing",
+        "run by hand around a full run-ci.sh",
     ),
     "scripts/host-bench/heap_sites.py": (
         "runs each arm's router of an ap_matrix.py run under valgrind's massif, alone and under "
@@ -184,10 +184,6 @@ DECLARED: dict[str, tuple[str, str]] = {
         "on the kit",
         "run by hand on the samples kit-lane.sh writes with KIT_PROFILE_OUT set",
     ),
-    "scripts/lib/previous-run-gate.sh": (
-        "reads the previous hosted run's verdict; the pre-push hook sources it (gate 2c)",
-        "runs on every push through the pre-push hook",
-    ),
     "scripts/lib/schema-pin-gate.sh": (
         "the store schema pin gate, sourced by the pre-commit and pre-push hooks",
         "runs on every commit and every push through the hooks",
@@ -196,10 +192,6 @@ DECLARED: dict[str, tuple[str, str]] = {
         "measures one crate's test build into a fresh target directory, before and after a "
         "merge of its test executables",
         "run by hand on one host around a merge_tests.py move",
-    ),
-    "scripts/lib/workspace-check-gate.sh": (
-        "the workspace type-check of the pre-push hook; the lanes build the crates themselves",
-        "runs on every push through the pre-push hook",
     ),
     "scripts/measure-link-policies.sh": (
         "builds the pico C library once per link policy row and runs the ignored measurement "

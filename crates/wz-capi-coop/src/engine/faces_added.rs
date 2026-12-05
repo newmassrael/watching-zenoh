@@ -6,6 +6,7 @@
 //! session that only dials holds its dial role's face alone, and its text has none of this.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::faces::{Dial, DialNamed};
 use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
@@ -44,7 +45,9 @@ impl Besides {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Core<L, C, Abi>
+{
     /// The row of the endpoint the dial role's face settled on, up or held, while the endpoints
     /// besides it are owed their faces ([`Besides::Owed`]); `None` before that face settles, and
     /// once they were dialled.
@@ -337,7 +340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     fn push_face(
         &mut self,
         held: HeldFace,
-        link: Link<FaceLink<C, L>, L::Dial>,
+        link: Link<FaceLink<C, L, Abi>, L::Dial>,
         life: (LinkTimes, LinkRole, usize),
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
@@ -393,9 +396,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    EngineHalf<L, C, Abi>
+{
     /// Count the face at `at` as come up where it is one dialled besides the dial role's.
-    pub(super) fn note_besides_up(&mut self, session: &SessionState<FaceRec<C, L>>, at: usize) {
+    pub(super) fn note_besides_up(
+        &mut self,
+        session: &SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+    ) {
         let added = session
             .faces
             .get(at)
@@ -414,7 +423,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     #[cfg(any(feature = "connectivity", feature = "liveliness"))]
     pub(super) fn keep_departed(
         &mut self,
-        session: &mut SessionState<FaceRec<C, L>>,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         at: usize,
     ) -> bool {
         let Some((id, owed)) = session
@@ -447,7 +456,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     /// Let go of the place at `at` of `session`, with its set, when it is a departed face's owed
     /// nothing (`registry::place_is_spent`).
     #[cfg(any(feature = "connectivity", feature = "liveliness"))]
-    pub(super) fn let_go_if_spent(&mut self, session: &mut SessionState<FaceRec<C, L>>, at: usize) {
+    pub(super) fn let_go_if_spent(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+    ) {
         let spent = session.faces.face(at).is_some()
             && session.faces.get(at).is_some_and(registry::place_is_spent);
         if spent {
@@ -460,14 +473,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
     /// retracted from, where it is owed nothing else: what a retraction that handed the last of a
     /// face's tokens leaves.
     #[cfg(feature = "liveliness")]
-    pub(super) fn let_go_retracted(&mut self, session: &mut SessionState<FaceRec<C, L>>) {
+    pub(super) fn let_go_retracted(&mut self, session: &mut SessionState<FaceRec<C, L, Abi>, Abi>) {
         for at in 1..session.faces.places() {
             self.let_go_if_spent(session, at);
         }
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// Dial `endpoint` as a face of its own, beside the dial role's, and return the id it is
     /// known by. What the session declares is declared over it once its handshake completes (the
     /// session steps it as it does the first face's), what is declared after goes to it too, a
@@ -498,7 +513,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// [`Core::dial_named`] with the read's row of the face's place made and the face held by the
     /// read where the read steps each face itself; a build whose links are tasks makes neither.
-    fn dial_named(&self, core: &mut Core<L, C>, named: LocatorText) -> Result<FaceId, Refusal> {
+    fn dial_named(
+        &self,
+        core: &mut Core<L, C, Abi>,
+        named: LocatorText,
+    ) -> Result<FaceId, Refusal> {
         {
             core.dial_named(
                 named,

@@ -10,15 +10,14 @@
 //!
 //! - what the peer's wire ids NAME: its keyexpr aliases
 //!   ([`crate::pubsub::SubscriberPeer`], bound by `MAX_PEER_KEYEXPR_ALIASES`) and
-//!   the subscribers, queryables and tokens it declared to us
-//!   ([`crate::declare::subscriber::RemoteSubscriberPeer`],
-//!   [`crate::declare::queryable::RemoteQueryablePeer`],
-//!   [`crate::declare::liveliness_subscriber::PeerTokens`], each
-//!   bound by `MAX_REMOTE_DECLS`), each held to the value the creator of the
+//!   the subscribers, queryables and tokens it declared to us, one record of every kind
+//!   ([`crate::declare::remote::RemoteDeclPeer`], each kind bound by its own
+//!   `MAX_REMOTE_DECLS`), each held to the value the creator of the
 //!   session states ([`crate::peer_tables::PeerTables::limit_to`]);
 //! - what it ASKED to be told: its subscriber interests
 //!   ([`crate::caps::MAX_INBOUND_SUB_INTERESTS`]), whose answers, and those of
-//!   the liveliness plane (`TokenAnswers`), are written where they are made;
+//!   the liveliness plane (`declare::local_token::answer_record`), are written where they are
+//!   made, for the face's link;
 //! - what its queries make us OWE it: the rows of the queries answered, each
 //!   held until its `Final` leaves ([`crate::query_rows::FinalHolds`],
 //!   [`crate::caps::MAX_PENDING_FINALS`]). A reply is written where its
@@ -48,9 +47,9 @@
 use crate::bounded::{
     Arena, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
 };
-use crate::declare::liveliness_subscriber::PeerTokens;
-use crate::declare::queryable::RemoteQueryablePeer;
-use crate::declare::subscriber::RemoteSubscriberPeer;
+use crate::declare::remote::{
+    kinds, DeclKind, RemoteDeclPeer, RemoteQueryables, RemoteSubscribers, RemoteTokens,
+};
 use crate::key_arena::{KeySpace, LentKeys};
 use crate::pubsub::SubscriberPeer;
 use crate::query::QueryPeer;
@@ -59,12 +58,9 @@ use crate::reply_stage::{ReplyBounds, ReplyRefusals};
 #[cfg(feature = "peer-row-pools")]
 use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use crate::session_tables::Presence;
-use crate::table_view::{TableView, TableViewMut};
+use crate::table_view::{SetLent, TableView, TableViewMut};
 use core::mem::MaybeUninit;
 use core::ptr::{self, addr_of_mut};
-
-#[cfg(feature = "liveliness-token")]
-use crate::declare::local_token::TokenAnswers;
 
 /// The tables of one session's peer. See the module documentation.
 ///
@@ -75,12 +71,10 @@ use crate::declare::local_token::TokenAnswers;
 pub struct PeerTables<P: Storage = Profile> {
     /// The peer's keyexpr aliases and its subscriber interests ([`Self::subscribers()`]).
     pub(crate) subscribers: SubscriberPeer<P>,
-    /// The subscribers the peer declared to us ([`Self::remote_subscribers()`]).
-    pub(crate) remote_subscribers: RemoteSubscriberPeer<P>,
-    /// The queryables the peer declared to us ([`Self::remote_queryables()`]).
-    pub(crate) remote_queryables: RemoteQueryablePeer<P>,
-    /// The liveliness tokens the peer declared to us ([`Self::tokens()`]).
-    pub(crate) tokens: PeerTokens<P>,
+    /// Everything the peer declared to us, of every kind: its subscribers
+    /// ([`Self::remote_subscribers()`]), queryables ([`Self::remote_queryables()`]) and liveliness
+    /// tokens ([`Self::tokens()`]).
+    pub(crate) remote: RemoteDeclPeer<P>,
     /// The rows of the peer's queries, each held from its Request's arrival until the Final it
     /// owes leaves: the session's one table of the queries it answers, as the slot is the
     /// session's; where the policy keeps a stage of them ([`Storage::PeerStages`]).
@@ -93,9 +87,6 @@ pub struct PeerTables<P: Storage = Profile> {
     reply_bounds: ReplyBounds,
     /// What the replies to the peer's queries were refused since the tables were made, by why.
     reply_refusals: ReplyRefusals,
-    /// The answers to the peer's liveliness interests, written where each Interest is read.
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: TokenAnswers,
     /// Where every table of the peer keeps its keys and the rows the peer writes by its own choice
     /// ([`Storage::Keys`]): the session's key arena on the lent and region policies. The set's one
     /// handle, lent to each table on every call that reaches its rows; it is changed only through
@@ -147,12 +138,7 @@ impl<P: Storage> PeerTables<P> {
         feature = "storage-profile"
     ))]
     pub(crate) fn count_refused(&mut self, kind: crate::declare::remote::DeclKind) {
-        use crate::declare::remote::DeclKind;
-        match kind {
-            DeclKind::Subscriber => self.remote_subscribers.count_refused(&self.keys),
-            DeclKind::Queryable => self.remote_queryables.count_refused(&self.keys),
-            DeclKind::Token => self.tokens.count_refused(&self.keys),
-        }
+        self.remote.count_refused(&self.keys, kind);
     }
 
     /// Empty tables, for a peer that has said nothing yet, written field by field into `place`,
@@ -172,15 +158,11 @@ impl<P: Storage> PeerTables<P> {
         let _every_field_is_written = |tables: &Self| {
             let Self {
                 subscribers: _,
-                remote_subscribers: _,
-                remote_queryables: _,
-                tokens: _,
+                remote: _,
                 finals: _,
                 queries: _,
                 reply_bounds: _,
                 reply_refusals: _,
-                #[cfg(feature = "liveliness-token")]
-                    token_answers: _,
                 keys: _,
             } = tables;
         };
@@ -191,15 +173,7 @@ impl<P: Storage> PeerTables<P> {
         // lent.
         unsafe {
             ptr::write(addr_of_mut!((*at).subscribers), SubscriberPeer::default());
-            ptr::write(
-                addr_of_mut!((*at).remote_subscribers),
-                RemoteSubscriberPeer::default(),
-            );
-            ptr::write(
-                addr_of_mut!((*at).remote_queryables),
-                RemoteQueryablePeer::default(),
-            );
-            ptr::write(addr_of_mut!((*at).tokens), PeerTokens::default());
+            ptr::write(addr_of_mut!((*at).remote), RemoteDeclPeer::default());
             ptr::write(
                 addr_of_mut!((*at).finals),
                 <P::PeerStages as Presence>::empty::<FinalHolds<P>>(),
@@ -207,32 +181,25 @@ impl<P: Storage> PeerTables<P> {
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
             ptr::write(addr_of_mut!((*at).reply_bounds), ReplyBounds::BUILD);
             ptr::write(addr_of_mut!((*at).reply_refusals), ReplyRefusals::default());
-            #[cfg(feature = "liveliness-token")]
-            ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
             ptr::write(addr_of_mut!((*at).keys), P::Keys::default());
             &mut *at
         }
     }
 }
 
-/// The set's tables lent at once, each that keeps rows with the set's key handle: what a caller
-/// that writes one table while it reads another is lent ([`PeerTables::views_mut`]).
+/// The set's tables lent at once, each that keeps rows with what the set lends ([`SetLent`]):
+/// what a caller that writes one table while it reads another is lent
+/// ([`PeerTables::views_mut`]). The peer's declarations are one table, which lends one kind's
+/// view at a time.
 pub struct PeerTablesMut<'a, P: Storage = Profile> {
     /// The peer's keyexpr aliases and its subscriber interests.
     pub subscribers: TableViewMut<'a, SubscriberPeer<P>>,
-    /// The subscribers the peer declared to us.
-    pub remote_subscribers: TableViewMut<'a, RemoteSubscriberPeer<P>>,
-    /// The queryables the peer declared to us.
-    pub remote_queryables: TableViewMut<'a, RemoteQueryablePeer<P>>,
-    /// The liveliness tokens the peer declared to us.
-    pub tokens: TableViewMut<'a, PeerTokens<P>>,
+    /// Everything the peer declared to us, of every kind.
+    pub remote: TableViewMut<'a, RemoteDeclPeer<P>>,
     /// The rows of the peer's queries ([`PeerTables::finals`]).
     pub finals: &'a mut PeerFinals<P>,
     /// What the peer's queries are judged by ([`PeerTables::queries`]).
     pub queries: &'a mut QueryPeer,
-    /// The answers to the peer's liveliness interests ([`PeerTables::token_answers`]).
-    #[cfg(feature = "liveliness-token")]
-    pub token_answers: &'a mut TokenAnswers,
 }
 
 /// A table that keeps rows is reached only through the set, paired with the set's one key handle:
@@ -277,42 +244,59 @@ impl<P: Storage> PeerTables<P> {
     /// core::mem::swap(&mut *one.subscribers_mut(), &mut *other.subscribers_mut());
     /// ```
     pub fn subscribers(&self) -> TableView<'_, SubscriberPeer<P>> {
-        TableView::new(&self.subscribers, &self.keys)
+        TableView::from_set(&self.subscribers, self.set_lent())
     }
 
     /// [`Self::subscribers()`], to write.
     pub fn subscribers_mut(&mut self) -> TableViewMut<'_, SubscriberPeer<P>> {
-        TableViewMut::new(&mut self.subscribers, &self.keys)
+        let face = self.face_link();
+        TableViewMut::from_set(&mut self.subscribers, SetLent::new(&self.keys, face))
     }
 
-    /// The subscribers the peer declared to us, lent the set's key handle.
-    pub fn remote_subscribers(&self) -> TableView<'_, RemoteSubscriberPeer<P>> {
-        TableView::new(&self.remote_subscribers, &self.keys)
+    /// Everything the peer declared to us, lent what the set lends: each kind's view.
+    pub fn remote(&self) -> TableView<'_, RemoteDeclPeer<P>> {
+        TableView::from_set(&self.remote, self.set_lent())
+    }
+
+    /// [`Self::remote()`], to write.
+    pub fn remote_mut(&mut self) -> TableViewMut<'_, RemoteDeclPeer<P>> {
+        let face = self.face_link();
+        TableViewMut::from_set(&mut self.remote, SetLent::new(&self.keys, face))
+    }
+
+    /// The subscribers the peer declared to us, lent what the set lends.
+    pub fn remote_subscribers(&self) -> TableView<'_, RemoteSubscribers<P>> {
+        self.remote().subscribers()
     }
 
     /// [`Self::remote_subscribers()`], to write.
-    pub fn remote_subscribers_mut(&mut self) -> TableViewMut<'_, RemoteSubscriberPeer<P>> {
-        TableViewMut::new(&mut self.remote_subscribers, &self.keys)
+    pub fn remote_subscribers_mut(&mut self) -> TableViewMut<'_, RemoteSubscribers<P>> {
+        self.remote_mut().into_subscribers()
     }
 
-    /// The queryables the peer declared to us, lent the set's key handle.
-    pub fn remote_queryables(&self) -> TableView<'_, RemoteQueryablePeer<P>> {
-        TableView::new(&self.remote_queryables, &self.keys)
+    /// The queryables the peer declared to us, lent what the set lends.
+    pub fn remote_queryables(&self) -> TableView<'_, RemoteQueryables<P>> {
+        self.remote().queryables()
     }
 
     /// [`Self::remote_queryables()`], to write.
-    pub fn remote_queryables_mut(&mut self) -> TableViewMut<'_, RemoteQueryablePeer<P>> {
-        TableViewMut::new(&mut self.remote_queryables, &self.keys)
+    pub fn remote_queryables_mut(&mut self) -> TableViewMut<'_, RemoteQueryables<P>> {
+        self.remote_mut().into_queryables()
     }
 
-    /// The liveliness tokens the peer declared to us, lent the set's key handle.
-    pub fn tokens(&self) -> TableView<'_, PeerTokens<P>> {
-        TableView::new(&self.tokens, &self.keys)
+    /// The liveliness tokens the peer declared to us, lent what the set lends.
+    pub fn tokens(&self) -> TableView<'_, RemoteTokens<P>> {
+        self.remote().tokens()
     }
 
     /// [`Self::tokens()`], to write.
-    pub fn tokens_mut(&mut self) -> TableViewMut<'_, PeerTokens<P>> {
-        TableViewMut::new(&mut self.tokens, &self.keys)
+    pub fn tokens_mut(&mut self) -> TableViewMut<'_, RemoteTokens<P>> {
+        self.remote_mut().into_tokens()
+    }
+
+    /// What the set lends each of its tables: its one key handle and the link of its face.
+    fn set_lent(&self) -> SetLent<'_, P::Keys> {
+        SetLent::new(&self.keys, self.face_link())
     }
 
     /// The bound a reply to the peer's queries is held to as its queryable makes it, as the
@@ -343,15 +327,12 @@ impl<P: Storage> PeerTables<P> {
 
     /// Every table of the set at once, each that keeps rows lent the set's key handle.
     pub fn views_mut(&mut self) -> PeerTablesMut<'_, P> {
+        let lent = SetLent::new(&self.keys, self.face_link());
         PeerTablesMut {
-            subscribers: TableViewMut::new(&mut self.subscribers, &self.keys),
-            remote_subscribers: TableViewMut::new(&mut self.remote_subscribers, &self.keys),
-            remote_queryables: TableViewMut::new(&mut self.remote_queryables, &self.keys),
-            tokens: TableViewMut::new(&mut self.tokens, &self.keys),
+            subscribers: TableViewMut::from_set(&mut self.subscribers, lent),
+            remote: TableViewMut::from_set(&mut self.remote, lent),
             finals: &mut self.finals,
             queries: &mut self.queries,
-            #[cfg(feature = "liveliness-token")]
-            token_answers: &mut self.token_answers,
         }
     }
 }
@@ -364,9 +345,6 @@ impl<P: Storage> PeerTables<P> {
     pub fn set_face_link(&mut self, face: crate::link_restriction::FaceLink) {
         self.subscribers.set_face_link(face);
         self.queries.set_face_link(face);
-        self.tokens.set_face_link(face);
-        #[cfg(feature = "liveliness-token")]
-        self.token_answers.set_face_link(face);
     }
 }
 
@@ -385,8 +363,7 @@ impl<P: Storage> PeerTables<P> {
     /// half, apart from every other face's peer.
     #[cfg(feature = "session-matching")]
     pub(crate) fn vote_apart(&mut self) {
-        self.remote_subscribers.vote_apart();
-        self.remote_queryables.vote_apart();
+        self.remote.vote_apart();
     }
 }
 
@@ -421,17 +398,13 @@ impl PeerTables<Static> {
     ) -> Self {
         Self {
             subscribers: SubscriberPeer::new_static(),
-            remote_subscribers: RemoteSubscriberPeer::new_static(),
-            remote_queryables: RemoteQueryablePeer::new_static(),
-            tokens: PeerTokens::new_static(),
+            remote: RemoteDeclPeer::new_static(),
             finals,
             queries,
             reply_bounds,
             reply_refusals: ReplyRefusals {
                 payload_too_large: 0,
             },
-            #[cfg(feature = "liveliness-token")]
-            token_answers: TokenAnswers::new(),
             keys: crate::bounded::InlineKeys,
         }
     }
@@ -946,14 +919,13 @@ impl<P: Storage> PeerTables<P> {
         self.subscribers
             .limit_interests_to(limits.max_inbound_sub_interests_held());
         let remote_decls = limits.max_remote_decls_held();
-        self.remote_subscribers.limit_to(remote_decls);
-        self.remote_queryables.limit_to(remote_decls);
-        self.tokens.limit_to(remote_decls);
         let keys = limits.max_keyexpr_bytes_held();
         self.subscribers.limit_keys_to(keys);
-        self.remote_subscribers.limit_keys_to(keys);
-        self.remote_queryables.limit_keys_to(keys);
-        self.tokens.limit_keys_to(keys);
+        // Each kind is held to the session's bound apart, as each preset bounds its own map.
+        for kind in [DeclKind::Subscriber, DeclKind::Queryable, DeclKind::Token] {
+            self.remote.limit_to(kind, remote_decls);
+            self.remote.limit_keys_to(kind, keys);
+        }
     }
 
     /// Keep the keys of every row the peer writes from here on in `keys` ([`Storage::Keys`]):
@@ -970,9 +942,7 @@ impl<P: Storage> PeerTables<P> {
     /// keeps itself are kept.
     fn release_rows(&mut self) {
         self.subscribers.release(&self.keys);
-        self.remote_subscribers.release(&self.keys);
-        self.remote_queryables.release(&self.keys);
-        self.tokens.release(&self.keys);
+        self.remote.release_all(&self.keys);
     }
 
     /// Forget everything the peer said and everything owed to it, in place: the
@@ -988,9 +958,10 @@ impl<P: Storage> PeerTables<P> {
         #[cfg(feature = "alloc")]
         self.subscribers.clear_own_mapping_space();
         self.subscribers.clear_own_zid();
-        self.remote_subscribers.forget(&self.keys);
-        self.remote_queryables.forget(&self.keys);
-        self.tokens.forget(&self.keys);
+        let keys = &self.keys;
+        self.remote.kind_mut::<kinds::Subscriber>().forget(keys);
+        self.remote.kind_mut::<kinds::Queryable>().forget(keys);
+        self.remote.kind_mut::<kinds::Token>().forget(keys);
         if let Some(finals) = <P::PeerStages as Presence>::get_mut(&mut self.finals) {
             finals.clear();
         }
@@ -1068,9 +1039,9 @@ mod tests {
         assert_eq!(
             (
                 tables.subscribers.alias_quota().get(),
-                tables.remote_subscribers.quota().get(),
-                tables.remote_queryables.quota().get(),
-                tables.tokens.quota().get(),
+                tables.remote_subscribers().quota().get(),
+                tables.remote_queryables().quota().get(),
+                tables.tokens().quota().get(),
             ),
             (two, two, two, two),
             "every table the peer fills is handed its quota"
@@ -1089,10 +1060,7 @@ mod tests {
                     None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
-                    crate::table_view::TableViewMut::new(
-                        &mut tables.remote_subscribers,
-                        &tables.keys,
-                    ),
+                    tables.remote_subscribers_mut(),
                     &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                         id,
                         0,
@@ -1105,14 +1073,77 @@ mod tests {
                 (
                     tables.subscribers.alias_count(&tables.keys),
                     tables.subscribers.alias_refusals(&tables.keys),
-                    tables.remote_subscribers.declared_count(&tables.keys),
-                    tables.remote_subscribers.refusals(&tables.keys),
+                    tables.remote_subscribers().declared_count(),
+                    tables.remote_subscribers().refusals(),
                 ),
                 (2, round + 1, 2, round + 1),
                 "round {round}: two held and the third refused, the counts kept across a forget"
             );
             tables.forget_peer();
         }
+    }
+
+    /// Each kind the peer declares is held to its own quota, as each preset bounds each kind's
+    /// map apart: tokens filling theirs leave the subscribers all of their room. Turned red by the
+    /// kinds counted against one quota (the subscribers declared after the tokens refused).
+    #[cfg(all(feature = "alloc", feature = "codec-declare"))]
+    #[test]
+    fn tokens_up_to_their_quota_leave_the_subscribers_their_room() {
+        use crate::limit_binding::{LimitSpec, Quota};
+        use crate::limits::{MaxRemoteDecls, SessionLimits};
+        use crate::transport_profile::owned::DeclareOwnedVariant;
+        use wz_session_core_test_support as fx;
+
+        let mut limits = SessionLimits::defaults();
+        let decls = limits.select_max_remote_decls(Quota::at_most(2));
+        if MaxRemoteDecls::DOMAIN.is_singleton() {
+            assert!(decls.is_err(), "a build of one value refuses two");
+            return;
+        }
+        decls.expect("two is inside the domain");
+        let mut tables = PeerTables::new();
+        tables.limit_to(&limits);
+        let mut tokens = crate::declare::liveliness_subscriber::LivelinessSubscriberTable::<
+            crate::declare::liveliness_sample::BoxedLivelinessSampleSink,
+        >::default();
+        let mut subscribers = crate::declare::subscriber::RemoteSubscriberTable::<
+            crate::decl_sink::BoxedDeclSink,
+            crate::decl_sink::BoxedUndeclSink,
+        >::default();
+        let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        for id in 1..=3u64 {
+            let key = std::format!("room/token/{id}");
+            tokens.dispatch_declare(
+                tables.tokens_mut(),
+                &DeclareOwnedVariant::CodecZenohDeclToken(fx::decl_token(id, 0, Some(&key))),
+                &none,
+            );
+        }
+        assert_eq!(
+            (tables.tokens().count(), tables.tokens().refusals()),
+            (2, 1),
+            "CONTROL: the tokens are held to their quota"
+        );
+        for id in 1..=2u64 {
+            let key = std::format!("room/subscriber/{id}");
+            subscribers.dispatch_declare(
+                tables.remote_subscribers_mut(),
+                &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
+                    id,
+                    0,
+                    Some(&key),
+                )),
+                &none,
+            );
+        }
+        assert_eq!(
+            (
+                tables.remote_subscribers().declared_count(),
+                tables.remote_subscribers().refusals(),
+            ),
+            (2, 0),
+            "a kind of tokens at its quota takes none of the subscribers' room"
+        );
     }
 
     /// The tables take the key bound their creator states: held to two bytes, a peer's alias
@@ -1139,9 +1170,9 @@ mod tests {
         assert_eq!(
             (
                 tables.subscribers.key_quota().get(),
-                tables.remote_subscribers.key_quota().get(),
-                tables.remote_queryables.key_quota().get(),
-                tables.tokens.key_quota().get(),
+                tables.remote_subscribers().key_quota().get(),
+                tables.remote_queryables().key_quota().get(),
+                tables.tokens().key_quota().get(),
             ),
             (two, two, two, two),
             "every table the peer fills is handed the key bound"
@@ -1159,10 +1190,7 @@ mod tests {
                     None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
-                    crate::table_view::TableViewMut::new(
-                        &mut tables.remote_subscribers,
-                        &tables.keys,
-                    ),
+                    tables.remote_subscribers_mut(),
                     &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                         id,
                         0,
@@ -1174,8 +1202,8 @@ mod tests {
             assert_eq!(
                 (
                     tables.subscribers.alias_count(&tables.keys),
-                    tables.remote_subscribers.declared_count(&tables.keys),
-                    tables.remote_subscribers.refusals(&tables.keys),
+                    tables.remote_subscribers().declared_count(),
+                    tables.remote_subscribers().refusals(),
                 ),
                 (1, 1, round + 1),
                 "round {round}: the key of two is held and the key of three refused"
@@ -1191,9 +1219,9 @@ mod tests {
         let mut tables = PeerTables::new();
         tables.forget_peer();
         assert_eq!(tables.subscribers.alias_count(&tables.keys), 0);
-        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 0);
-        assert_eq!(tables.remote_queryables.declared_count(&tables.keys), 0);
-        assert_eq!(tables.tokens.count(&tables.keys), 0);
+        assert_eq!(tables.remote_subscribers().declared_count(), 0);
+        assert_eq!(tables.remote_queryables().declared_count(), 0);
+        assert_eq!(tables.tokens().count(), 0);
     }
 }
 
@@ -1436,7 +1464,7 @@ mod lent_tests {
         let zeroed = unsafe { place.assume_init_mut() };
         assert_eq!(zeroed.finals.len(), 0);
         #[cfg(feature = "storage-profile")]
-        assert_eq!(zeroed.remote_subscribers.declared_count(&zeroed.keys), 0);
+        assert_eq!(zeroed.remote_subscribers().declared_count(), 0);
         zeroed
             .lend_rows(&mut memory, zero_keys, rows, &limits)
             .expect("the arena has the rows");
@@ -1460,10 +1488,8 @@ mod lent_tests {
             let mut table = RemoteSubscribers::default();
             for tables in [&mut *written, &mut *zeroed] {
                 declare_subscriber(&mut table, tables, 1, "demo/z/1");
-                assert!(tables
-                    .remote_subscribers
-                    .has_matching(&tables.keys, "demo/z/1"));
-                assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
+                assert!(tables.remote_subscribers().has_matching("demo/z/1"));
+                assert_eq!(tables.remote_subscribers().declared_count(), 1);
             }
             #[cfg(feature = "peer-row-pools")]
             for keys in [written_keys, zero_keys] {
@@ -1631,7 +1657,7 @@ mod lent_tests {
 
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
+            tables.remote_subscribers_mut(),
             &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(id, 0, Some(key))),
             &none,
         );
@@ -1686,12 +1712,8 @@ mod lent_tests {
                 .as_deref(),
             Some("demo/alias")
         );
-        assert!(tables
-            .remote_subscribers
-            .has_matching(&tables.keys, "demo/sub/x"));
-        assert!(!tables
-            .remote_subscribers
-            .has_matching(&tables.keys, "demo/other"));
+        assert!(tables.remote_subscribers().has_matching("demo/sub/x"));
+        assert!(!tables.remote_subscribers().has_matching("demo/other"));
         let blocks = block_bytes("demo/alias".len()).expect("short")
             + block_bytes("demo/sub/x".len()).expect("short");
         assert_eq!(keys.counts().used, blocks, "a block of each key's length");
@@ -1749,16 +1771,14 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
         assert_eq!(
             (
-                tables.remote_subscribers.declared_count(&tables.keys),
-                tables.remote_subscribers.refusals(&tables.keys),
+                tables.remote_subscribers().declared_count(),
+                tables.remote_subscribers().refusals(),
                 keys.counts().refused,
             ),
             (1, 1, 1),
             "(declarations held, refused by the table, keys the arena refused)"
         );
-        assert!(!tables
-            .remote_subscribers
-            .has_matching(&tables.keys, "demo/k/2"));
+        assert!(!tables.remote_subscribers().has_matching("demo/k/2"));
         declare_alias(&mut tables, 5, "demo/k/5");
         assert_eq!(
             (
@@ -1770,16 +1790,14 @@ mod lent_tests {
         );
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
+            tables.remote_subscribers_mut(),
             &DeclareOwnedVariant::CodecZenohUndeclSubscriber(fx::undecl_subscriber(1)),
             &none,
         );
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
-        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
+        assert_eq!(tables.remote_subscribers().declared_count(), 1);
         assert!(
-            tables
-                .remote_subscribers
-                .has_matching(&tables.keys, "demo/k/2"),
+            tables.remote_subscribers().has_matching("demo/k/2"),
             "the block the withdrawal gave back holds the next key"
         );
     }
@@ -1840,8 +1858,8 @@ mod lent_tests {
         );
         assert_eq!(
             (
-                faces[0].remote_subscribers.declared_count(&faces[0].keys),
-                faces[0].remote_subscribers.refusals(&faces[0].keys)
+                faces[0].remote_subscribers().declared_count(),
+                faces[0].remote_subscribers().refusals()
             ),
             (caps::MAX_REMOTE_DECLS, 1),
             "the face's own bound refuses the next"
@@ -1888,24 +1906,24 @@ mod lent_tests {
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
                 (
-                    tables.remote_subscribers.declared_count(&tables.keys),
-                    tables.remote_subscribers.refusals(&tables.keys)
+                    tables.remote_subscribers().declared_count(),
+                    tables.remote_subscribers().refusals()
                 ),
                 (2, 0),
                 "face {n} holds both of its peer's subscribers"
             );
             assert!(tables
-                .remote_subscribers
-                .has_matching(&tables.keys, &std::format!("demo/{n}/2")));
+                .remote_subscribers()
+                .has_matching(&std::format!("demo/{n}/2")));
             assert!(!tables
-                .remote_subscribers
-                .has_matching(&tables.keys, &std::format!("demo/{}/1", n + 1)));
+                .remote_subscribers()
+                .has_matching(&std::format!("demo/{}/1", n + 1)));
         }
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert_eq!(
             (
-                faces[3].remote_subscribers.declared_count(&faces[3].keys),
-                faces[3].remote_subscribers.refusals(&faces[3].keys),
+                faces[3].remote_subscribers().declared_count(),
+                faces[3].remote_subscribers().refusals(),
                 peer_pool_counts(keys)
                     .expect("shared pools")
                     .subscribers
@@ -1914,12 +1932,10 @@ mod lent_tests {
             (2, 1, 1),
             "(held, refused by the face's table, refused by the pool)"
         );
-        assert!(!faces[3]
-            .remote_subscribers
-            .has_matching(&faces[3].keys, "demo/3/3"));
+        assert!(!faces[3].remote_subscribers().has_matching("demo/3/3"));
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
-                tables.remote_subscribers.declared_count(&tables.keys),
+                tables.remote_subscribers().declared_count(),
                 2,
                 "face {n} kept its rows"
             );
@@ -1927,15 +1943,13 @@ mod lent_tests {
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         let face = &mut faces[6];
         table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut face.remote_subscribers, &face.keys),
+            face.remote_subscribers_mut(),
             &DeclareOwnedVariant::CodecZenohUndeclSubscriber(fx::undecl_subscriber(1)),
             &none,
         );
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert!(
-            faces[3]
-                .remote_subscribers
-                .has_matching(&faces[3].keys, "demo/3/3"),
+            faces[3].remote_subscribers().has_matching("demo/3/3"),
             "the row face 6's peer withdrew holds face 3's next subscriber"
         );
         assert_eq!(
@@ -2009,9 +2023,7 @@ mod lent_tests {
             (1, 1, 0),
             "the forgotten peer's rows went back, and only those"
         );
-        assert!(faces[1]
-            .remote_subscribers
-            .has_matching(&faces[1].keys, "demo/b/1"));
+        assert!(faces[1].remote_subscribers().has_matching("demo/b/1"));
         assert_eq!(
             faces[1]
                 .subscribers
@@ -2022,10 +2034,7 @@ mod lent_tests {
         for id in 1..=3u64 {
             declare_subscriber(&mut table, &mut faces[0], id, &std::format!("demo/c/{id}"));
         }
-        assert_eq!(
-            faces[0].remote_subscribers.declared_count(&faces[0].keys),
-            3
-        );
+        assert_eq!(faces[0].remote_subscribers().declared_count(), 3);
         assert_eq!(
             peer_pool_counts(keys)
                 .expect("shared pools")
@@ -2050,8 +2059,8 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 1, "demo/k/1");
         assert_eq!(
             (
-                tables.remote_subscribers.declared_count(&tables.keys),
-                tables.remote_subscribers.refusals(&tables.keys)
+                tables.remote_subscribers().declared_count(),
+                tables.remote_subscribers().refusals()
             ),
             (0, 1)
         );
@@ -2088,12 +2097,7 @@ mod lent_tests {
             peers.tokens_mut().parts().1,
         ];
         let mut views = peers.views_mut();
-        let together: [*const LentKeys; 4] = [
-            views.subscribers.parts().1,
-            views.remote_subscribers.parts().1,
-            views.remote_queryables.parts().1,
-            views.tokens.parts().1,
-        ];
+        let together: [*const LentKeys; 2] = [views.subscribers.parts().1, views.remote.parts().1];
         for (at, keys) in lent.iter().chain(&together).enumerate() {
             assert!(
                 core::ptr::eq(*keys, own),
@@ -2206,7 +2210,7 @@ mod on_use_tests {
         >::default();
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
+            tables.remote_subscribers_mut(),
             &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                 1,
                 0,
@@ -2221,9 +2225,7 @@ mod on_use_tests {
                 .as_deref(),
             Some("demo/alias")
         );
-        assert!(tables
-            .remote_subscribers
-            .has_matching(&tables.keys, "demo/sub/x"));
+        assert!(tables.remote_subscribers().has_matching("demo/sub/x"));
         let blocks = block_bytes("demo/alias".len()).expect("short")
             + block_bytes("demo/sub/x".len()).expect("short");
         assert_eq!(
@@ -2265,37 +2267,25 @@ mod on_use_tests {
             ))
         };
         let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
-            &first,
-            &none,
-        );
-        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
+        table.dispatch_declare(tables.remote_subscribers_mut(), &first, &none);
+        assert_eq!(tables.remote_subscribers().declared_count(), 1);
         crate::test_heap::refused(|| {
-            table.dispatch_declare(
-                crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
-                &repeat,
-                &none,
-            );
+            table.dispatch_declare(tables.remote_subscribers_mut(), &repeat, &none);
         });
         assert_eq!(
-            tables.remote_subscribers.declared_count(&tables.keys),
+            tables.remote_subscribers().declared_count(),
             1,
             "the repeat is not bound"
         );
         assert_eq!(
-            tables.remote_subscribers.refusals(&tables.keys),
+            tables.remote_subscribers().refusals(),
             1,
             "it is counted as refused"
         );
         assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_subscribers, &tables.keys),
-            &repeat,
-            &none,
-        );
+        table.dispatch_declare(tables.remote_subscribers_mut(), &repeat, &none);
         assert_eq!(
-            tables.remote_subscribers.declared_count(&tables.keys),
+            tables.remote_subscribers().declared_count(),
             2,
             "CONTROL: with the allocator's rows the repeat is bound"
         );
@@ -2324,37 +2314,25 @@ mod on_use_tests {
             ))
         };
         let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_queryables, &tables.keys),
-            &first,
-            &none,
-        );
-        assert_eq!(tables.remote_queryables.declared_count(&tables.keys), 1);
+        table.dispatch_declare(tables.remote_queryables_mut(), &first, &none);
+        assert_eq!(tables.remote_queryables().declared_count(), 1);
         crate::test_heap::refused(|| {
-            table.dispatch_declare(
-                crate::table_view::TableViewMut::new(&mut tables.remote_queryables, &tables.keys),
-                &repeat,
-                &none,
-            );
+            table.dispatch_declare(tables.remote_queryables_mut(), &repeat, &none);
         });
         assert_eq!(
-            tables.remote_queryables.declared_count(&tables.keys),
+            tables.remote_queryables().declared_count(),
             1,
             "the repeat is not bound"
         );
         assert_eq!(
-            tables.remote_queryables.refusals(&tables.keys),
+            tables.remote_queryables().refusals(),
             1,
             "it is counted as refused"
         );
         assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(
-            crate::table_view::TableViewMut::new(&mut tables.remote_queryables, &tables.keys),
-            &repeat,
-            &none,
-        );
+        table.dispatch_declare(tables.remote_queryables_mut(), &repeat, &none);
         assert_eq!(
-            tables.remote_queryables.declared_count(&tables.keys),
+            tables.remote_queryables().declared_count(),
             2,
             "CONTROL: with the allocator's rows the repeat is bound"
         );

@@ -934,9 +934,9 @@ fn digest_of_hashes_each_part_after_its_length() {
         ("env".into(), J::Dict(vec![])),
         ("inputs".into(), J::List(vec![])),
     ]);
-    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
+    // "wz-lane-digest/3" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
     let mut h = Sha256::new();
-    h.update("16:wz-lane-digest/2".as_bytes());
+    h.update("16:wz-lane-digest/3".as_bytes());
     h.update("16:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
     h.update("2:{}".as_bytes());
     h.update("2:[]".as_bytes());
@@ -1237,4 +1237,368 @@ fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
         [".github/workflows"],
         "a python pattern names no file and a plain string does"
     );
+}
+
+/// A package a lane builds only as a dependency: its tests, benches and examples, its test-only
+/// modules and its test-only items are no input of the lane, unless a file the lane compiles
+/// names one; a lane that builds the package's own tests reads them all.
+#[test]
+fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\n\n#[cfg(test)]\nmod unit;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        super::f();\n    }\n}\n";
+    let uses = "#[path = \"../../core/tests/support.rs\"]\nmod support;\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {}\n"),
+        (
+            "crates/core/tests/it.rs",
+            "#[test]\nfn it() {\n    core::f();\n}\n",
+        ),
+        ("crates/core/tests/support.rs", "pub fn s() {}\n"),
+        ("crates/app/tests/uses.rs", uses),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let tested = lib.replace("super::f();", "super::f();\n        super::f();");
+    let coded = tested.replace("pub fn f() {}", "pub fn f() {\n}");
+    let moved_uses = format!("{uses}// moved\n");
+    let steps = [
+        ("crates/core/src/lib.rs", tested.as_str()),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {\n}\n"),
+        ("crates/core/tests/it.rs", "#[test]\nfn it() {}\n"),
+        ("crates/core/tests/support.rs", "pub fn s() {\n}\n"),
+        ("crates/core/src/lib.rs", coded.as_str()),
+        ("crates/app/tests/uses.rs", moved_uses.as_str()),
+    ];
+    let mut revs = vec![first.clone()];
+    for (path, text) in steps {
+        revs.push(fx.commit(&[(path, Some(text))], &[]));
+    }
+    let mut dg = Digester::new(fx.root());
+    let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
+        ["C", "W"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(before, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(after, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let moved: Vec<Vec<&str>> = revs.windows(2).map(|w| movers(&w[0], &w[1])).collect();
+    // Red if a dependency's test module, test-only module file or tests directory is read again.
+    assert_eq!(
+        moved[..3],
+        [vec!["W"], vec!["W"], vec!["W"]],
+        "a dependency's test code moves only the lane that builds its tests"
+    );
+    // Red if a file a root's test names by #[path] is left out with its directory.
+    assert_eq!(
+        moved[3],
+        ["C", "W"],
+        "a dependency's test file a root names moves its lane"
+    );
+    assert_eq!(
+        moved[4],
+        ["C", "W"],
+        "a dependency's code moves every lane that builds it"
+    );
+    assert_eq!(moved[5], ["C", "W"], "a root's test code moves its lane");
+    let mut dg = Digester::new(fx.root());
+    let rows = |rec: &J| -> Vec<Vec<String>> {
+        match rec.get("inputs").and_then(|i| i.get("files")) {
+            Some(J::List(items)) => items
+                .iter()
+                .map(|f| match f {
+                    J::List(v) => v.iter().map(|x| py::py_str(Some(x))).collect(),
+                    _ => vec![],
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    let held = rows(
+        &dg.record(&first, "C", Some(reader), None)
+            .expect("a record"),
+    );
+    let whole = rows(
+        &dg.record(&first, "W", Some(reader), None)
+            .expect("a record"),
+    );
+    let row = |rows: &[Vec<String>], path: &str| rows.iter().find(|r| r[0] == path).cloned();
+    assert!(
+        row(&held, "crates/core/src/lib.rs")
+            .is_some_and(|r| r[2].starts_with(lane_graph::TEST_FREE)),
+        "a dependency's source is listed without its test items: {held:?}"
+    );
+    assert!(
+        row(&held, "crates/core/src/unit.rs").is_none()
+            && row(&held, "crates/core/tests/it.rs").is_none(),
+        "a dependency's test-only module and test target are no input: {held:?}"
+    );
+    assert!(
+        row(&whole, "crates/core/src/lib.rs")
+            .is_some_and(|r| !r[2].starts_with(lane_graph::TEST_FREE))
+            && row(&whole, "crates/core/src/unit.rs").is_some(),
+        "a package whose tests the lane builds is read whole: {whole:?}"
+    );
+}
+
+/// The acceptance case of a change to test code alone, on this repository's own history: two
+/// commits changed only `#[cfg(test)]` code in nine sources of five crates. Their change undone
+/// on this checkout's commit selects no opaque unit, and each unit it selects moves only through
+/// those sources; a unit of static gates does not move. It reads every lane of the tree twice,
+/// so it runs by name: `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
+#[test]
+#[ignore = "reads every lane of this repository twice"]
+fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let raw = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| -> Option<Vec<u8>> {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&root).args(args);
+        if let Some(index) = index {
+            cmd.env("GIT_INDEX_FILE", index)
+                .env("GIT_AUTHOR_NAME", "wz-plan")
+                .env("GIT_AUTHOR_EMAIL", "wz-plan@invalid")
+                .env("GIT_COMMITTER_NAME", "wz-plan")
+                .env("GIT_COMMITTER_EMAIL", "wz-plan@invalid");
+        }
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().ok()?;
+        if let Some(input) = input {
+            use std::io::Write;
+            child.stdin.take()?.write_all(input).ok()?;
+        }
+        drop(child.stdin.take());
+        let out = child.wait_with_output().ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let git = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| {
+        raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
+    };
+    let (done, undone) = ("f9506de29b", "73421b56fe^");
+    let Some(base) = git(
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        None,
+        None,
+    ) else {
+        eprintln!("this checkout has no commit: the case is not read here");
+        return;
+    };
+    let Some(patch) = raw(
+        &[
+            "diff",
+            "--binary",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            done,
+            undone,
+        ],
+        None,
+        None,
+    ) else {
+        eprintln!("this checkout does not hold {done} and {undone}: the case is not read here");
+        return;
+    };
+    let index = std::env::temp_dir().join(format!("wz-plan-accept-{}.index", std::process::id()));
+    let head = git(&["read-tree", &base], Some(&index), None)
+        .and_then(|_| git(&["apply", "--cached", "-"], Some(&index), Some(&patch)))
+        .and_then(|_| git(&["write-tree"], Some(&index), None))
+        .and_then(|tree| {
+            git(
+                &["commit-tree", &tree, "-p", &base, "-m", "accept"],
+                Some(&index),
+                None,
+            )
+        });
+    let _ = std::fs::remove_file(&index);
+    let head = head.expect("the change undone on this checkout's commit");
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let changed = [
+        "crates/wz-capi-coop/src/engine/registry.rs",
+        "crates/wz-runtime-coop/src/owned_session.rs",
+        "crates/wz-runtime-coop/src/session_drive.rs",
+        "crates/wz-runtime-coop/src/session_runtime.rs",
+        "crates/wz-runtime-coop/src/stream_link.rs",
+        "crates/wz-session-lwip/src/session_drive.rs",
+        "crates/wz-session-mcu/src/app_layer.rs",
+        "crates/wz-session-mcu/src/dial.rs",
+        "crates/wz-switchboard-example/src/lib.rs",
+    ];
+    let mut dg = Digester::new(&root);
+    let units = dg
+        .lanes(&head, &Tables::default(), None, true)
+        .expect("the units of the changed tree");
+    let selected = dg
+        .select(&base, &head, Some(reader), &Tables::default())
+        .expect("a selection");
+    let mut wrong = vec![];
+    for id in &selected {
+        let why = dg
+            .explain(&base, &head, id, Some(reader))
+            .expect("an explanation");
+        let moved: Vec<&str> = why.lines().skip(1).collect();
+        let through = moved.iter().all(|l| {
+            l.starts_with("  files changed (") && {
+                let named = l.split_once("): ").map_or("", |(_, rest)| rest);
+                named.split(", ").all(|p| changed.contains(&p))
+            }
+        });
+        if moved.is_empty() || !through {
+            wrong.push(why);
+        }
+    }
+    eprintln!("{} of {} unit(s) selected", selected.len(), units.len());
+    assert!(
+        !selected.iter().any(|id| id == "C0:python_floor_lint"),
+        "a unit of static gates moved: {selected:?}"
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
+        wrong.len(),
+        selected.len(),
+        wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+    );
+}
+
+/// The fixture's first commit, read by a new digester.
+fn first_commit() -> (Fixture, String) {
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    (fx, first)
+}
+
+#[test]
+fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let paths = vec!["docs/notes/a.md".to_string()];
+    let (base, changed) = dg
+        .paths_commit(&first, &paths, None)
+        .expect("a changed commit");
+    // Red if the commit holds the time it was written: the next plan would find no analysis.
+    assert_eq!(
+        dg.paths_commit(&first, &paths, None).expect("again").1,
+        changed
+    );
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    // Red if the change is not a line added to the path alone, or is made on another commit.
+    assert_eq!(
+        (base.as_str(), tree_of(&changed)),
+        (first.as_str(), tree_of(&noted))
+    );
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (moved, total) = dg
+        .plan_for_paths(&first, &paths, None, &tables)
+        .expect("a plan");
+    // Red if the plan is not `select` over the same two trees, or counts another tree's units.
+    assert_eq!(
+        moved,
+        dg.select(&first, &noted, Some(reader), &tables)
+            .expect("a selection")
+    );
+    assert_eq!(
+        total,
+        dg.lanes(&noted, &tables, None, true).expect("units").len()
+    );
+    // Red if the lane that declares the notes stays, or one that builds a crate moves.
+    assert!(
+        moved.iter().any(|id| id == "G") && !moved.iter().any(|id| id == "B"),
+        "{moved:?}"
+    );
+}
+
+#[test]
+fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
+    let (fx, first) = first_commit();
+    let dg = Digester::new(fx.root());
+    let tree_of =
+        |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let restored = dg
+        .paths_commit(&noted, &["docs/notes/a.md".to_string()], Some(&first))
+        .expect("a commit");
+    // Red if a path does not take its content at the source.
+    assert_eq!(tree_of(&restored.1), tree_of(&first));
+    let removed = fx.commit(&[("docs/other.md", None)], &[]);
+    let gone = dg
+        .paths_commit(&noted, &["docs/other.md".to_string()], Some(&removed))
+        .expect("a commit");
+    // Red if a path the source does not have is kept.
+    assert_eq!(tree_of(&gone.1), tree_of(&removed));
+    // Red if a submodule is given a line, which no pin can hold.
+    match dg.paths_commit(&first, &["vendor/sub".to_string()], None) {
+        Err(Error::Digest(m)) => assert!(m.contains("is a submodule"), "{m}"),
+        other => panic!("a submodule without a source was planned: {other:?}"),
+    }
+}
+
+#[test]
+fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let ctx = dg.context(&first, None).expect("a context");
+    let found: Vec<usize> = [
+        ("crates/core/src", "G"),
+        ("crates/core/src", "B"),
+        ("crates/none", "G"),
+    ]
+    .iter()
+    .map(|(dir, unmoved)| guard_selection(&mut dg, &ctx, dir, unmoved, &tables).expect("a guard"))
+    .collect();
+    // Red if the guard finds nothing where the unit it holds moves or no source is there to
+    // change, or finds something where the change moves units and leaves that one.
+    assert_eq!(found, vec![0, 1, 1]);
 }

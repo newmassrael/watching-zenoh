@@ -751,7 +751,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             let complete_required = self.complete_required();
             R::with_mutex_mut(&self.session.observer, |obs| {
                 #[cfg(feature = "declare-queryable")]
-                let remote = obs.face_ref().remote_queryables.has_matching_at(
+                let remote = obs.face_ref().remote.queryables().has_matching_at(
                     &self.keyexpr,
                     locality,
                     complete_required,
@@ -949,7 +949,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
             obs.with_parts(|app, face| {
                 app.admits_matching_listener().then(|| {
                     app.remote_queryables.declare_matching_listener_seeded(
-                        face.remote_queryables.shared(),
+                        face.remote.queryables(),
                         criterion,
                         local,
                         sink,
@@ -1204,7 +1204,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
             let complete_required = self.options.matching_needs_complete();
             R::with_mutex_mut(&self.session.observer, |obs| {
                 #[cfg(feature = "declare-queryable")]
-                let remote = obs.face_ref().remote_queryables.has_matching_at(
+                let remote = obs.face_ref().remote.queryables().has_matching_at(
                     &_effective_keyexpr,
                     locality,
                     complete_required,

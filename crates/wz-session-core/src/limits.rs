@@ -638,7 +638,7 @@ mod enforcement {
         observer.with_parts(|app_half, face_half| {
             app_half
                 .liveliness_subscribers
-                .register(face_half.tokens.shared(), index as u64, &key, false, sink)
+                .register(face_half.remote.tokens(), index as u64, &key, false, sink)
                 .map(|_| ())
         })
     }
@@ -1234,7 +1234,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1248,7 +1248,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                face_half.remote_subscribers.reborrow(),
+                face_half.remote.subscribers_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1257,7 +1257,7 @@ mod enforcement {
 
     #[cfg(feature = "declare-subscriber")]
     fn remote_subscriber_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let peer = observer.face_ref().remote_subscribers;
+        let peer = observer.face_ref().remote.subscribers();
         (peer.declared_count(), peer.refusals())
     }
 
@@ -1272,7 +1272,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1286,7 +1286,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                face_half.remote_queryables.reborrow(),
+                face_half.remote.queryables_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1295,7 +1295,7 @@ mod enforcement {
 
     #[cfg(feature = "declare-queryable")]
     fn remote_queryable_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
-        let peer = observer.face_ref().remote_queryables;
+        let peer = observer.face_ref().remote.queryables();
         (peer.declared_count(), peer.refusals())
     }
 
@@ -1306,7 +1306,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1320,7 +1320,7 @@ mod enforcement {
         );
         observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                face_half.tokens.reborrow(),
+                face_half.remote.tokens_mut(),
                 &body,
                 &no_aliases(),
             )
@@ -1330,8 +1330,8 @@ mod enforcement {
     #[cfg(feature = "liveliness-subscriber")]
     fn peer_token_tally(observer: &ApplicationLayerObserver) -> (usize, u32) {
         (
-            observer.face_ref().tokens.count(),
-            observer.face_ref().tokens.refusals(),
+            observer.face_ref().remote.tokens().count(),
+            observer.face_ref().remote.tokens().refusals(),
         )
     }
 
@@ -2320,14 +2320,14 @@ mod enforcement {
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(face_half.tokens.shared(), 1, "abc", false, sink())
+                            .register(face_half.remote.tokens(), 1, "abc", false, sink())
                             .err()),
                         too_long
                     );
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(face_half.tokens.shared(), 2, "ab", false, sink())),
+                            .register(face_half.remote.tokens(), 2, "ab", false, sink())),
                         Ok(true)
                     );
                     assert_eq!(

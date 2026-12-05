@@ -425,7 +425,7 @@ pub struct TakenAhead {
     /// (`QueryPeer::pin_request`).
     pub queries: bool,
     /// Every peer token, bound or unbound in the peer's table and handed to the liveliness
-    /// subscribers by the caller (`PeerTokens::take_token_view`): the plane keeps only the marks
+    /// subscribers by the caller (`RemoteTokens::take_token_view`): the plane keeps only the marks
     /// that end the subscribers' histories.
     pub tokens: bool,
     /// Every `Declare` of an owned frame, dispatched to the planes that tell what a peer declares
@@ -1521,22 +1521,6 @@ impl<K: ObserverSinks> SlotObserverOf<K> {
     }
 }
 
-/// The rows of a [`SlotObserverOf`] of the region policy apart from its application tables',
-/// which a region lays out beside it: the declaration watchers' lists, at the build's bound, lent
-/// to the observer ([`SlotObserverOf::lend_rows`]).
-pub struct ObserverRegionRows<K: ObserverSinks> {
-    #[cfg(feature = "declare-subscriber")]
-    remote_subscribers: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    #[cfg(feature = "declare-queryable")]
-    remote_queryables: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    #[cfg(feature = "liveliness-token")]
-    liveliness: crate::decl_sink::DeclObserverRows<K::Declared, K::Undeclared>,
-    _sinks: core::marker::PhantomData<K>,
-}
-
-// SAFETY: every field is rows of `MaybeUninit` (`ZeroEmpty`), holding no value until lent.
-unsafe impl<K: ObserverSinks> crate::bounded::ZeroEmpty for ObserverRegionRows<K> {}
-
 /// The lines a description holds for one [`SlotObserverOf`] apart from its application tables', at
 /// most: three watcher pairs'.
 pub const SLOT_OBSERVER_LINES: usize = 3 * crate::decl_sink::DECL_OBSERVER_LINES;
@@ -1553,10 +1537,11 @@ where
 {
 }
 
-impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserverOf<K, P, M> {
+impl<K: ObserverSinks, P: crate::bounded::Described, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// The description of an observer at `at`, apart from its application tables, which a
     /// description holds by their own type (`SessionTables::places` at the offset of
-    /// [`Self::tables`]): the lines of the watchers' lists the build keeps.
+    /// [`Self::tables`]): the lines of the watchers' lists the build keeps, each pair's handle
+    /// with them where its policy's sets lend by one.
     pub const fn places(at: usize) -> crate::bounded::RegionLines<SLOT_OBSERVER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY;
         #[cfg(feature = "declare-subscriber")]
@@ -1582,49 +1567,6 @@ impl<K: ObserverSinks, P: crate::bounded::LaidOut, M: MatchingReport> SlotObserv
         );
         let _ = at;
         lines
-    }
-}
-
-impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::Region, M> {
-    /// Lend the observer's watchers the rows at `rows`, each watcher pair its own among them
-    /// ([`crate::decl_sink::DeclObserverPair::lend_rows`]), for each to reach its rows through
-    /// from here on. The application's tables are lent theirs by their own set
-    /// ([`SessionTables::lend_rows`]).
-    ///
-    /// # Safety
-    /// `rows` points at the observer's rows, all zero bytes or the rows it was lent before, which
-    /// lie apart from the observer and from every value made `&mut` of while it stands, never move
-    /// while it stands, and are reached by nothing but its watchers; its provenance is that of the
-    /// block the rows lie in, made of no reference to the observer nor to what holds it.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<ObserverRegionRows<K>>) {
-        // Each watcher pair's rows are a field of the observer's: a field of a place that is not null
-        // is not null either, and keeps the place's provenance.
-        let at = rows.as_ptr();
-        #[cfg(feature = "declare-subscriber")]
-        // SAFETY: the caller's contract, for the subscribers' watchers' rows.
-        unsafe {
-            self.remote_subscribers
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).remote_subscribers
-                )));
-        }
-        #[cfg(feature = "declare-queryable")]
-        // SAFETY: the caller's contract, for the queryables' watchers' rows.
-        unsafe {
-            self.remote_queryables
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).remote_queryables
-                )));
-        }
-        #[cfg(feature = "liveliness-token")]
-        // SAFETY: the caller's contract, for the tokens' watchers' rows.
-        unsafe {
-            self.liveliness
-                .lend_rows(core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                    (*at).liveliness
-                )));
-        }
-        let _ = at;
     }
 }
 
@@ -2025,16 +1967,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let face = peers.face_link();
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_messages_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_subscribers(),
             messages,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_messages_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_queryables(),
             messages,
             peer_table,
             &own,
@@ -2157,8 +2109,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         let opened = answers.begin_answer();
         #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
-        peers.token_answers.answer_record(
+        crate::declare::local_token::answer_record(
             self.tables.held_tokens(),
+            peers.face_link(),
             record,
             peers
                 .subscribers
@@ -2291,7 +2244,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     );
                 }
             } else {
+                let face = peers.face_link();
                 let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
+                let mut tokens = crate::table_view::TableViewMut::from_set(
+                    &mut peers.remote,
+                    crate::table_view::SetLent::new(&peers.keys, face),
+                )
+                .into_tokens();
                 match subscribers {
                     Some(mut subscribers) => {
                         #[cfg(feature = "shared-application-half")]
@@ -2299,8 +2258,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                             subs: &mut subscribers,
                             holders: &mut self.token_holders,
                         };
-                        peers.tokens.dispatch_record_unclaimed(
-                            &peers.keys,
+                        tokens.dispatch_record_unclaimed(
                             &mut subscribers,
                             cx,
                             record,
@@ -2309,8 +2267,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         )
                     }
                     // Tables that keep no liveliness subscriber still keep the peer's tokens.
-                    None => peers.tokens.dispatch_record_unclaimed(
-                        &peers.keys,
+                    None => tokens.dispatch_record_unclaimed(
                         &mut crate::session_tables::AbsentTable::<
                             <K::Tables<P> as LivelinessTables<
                                 K::LivelinessSubscriber,
@@ -2342,16 +2299,26 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let own = |criterion: &crate::declare::remote::Criterion| {
             Self::own_half(own_tables, others, criterion)
         };
+        #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
+        let face = peers.face_link();
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_record_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_subscribers, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_subscribers(),
             record,
             peer_table,
             &own,
         );
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_record_of_kind(
-            crate::table_view::TableViewMut::new(&mut peers.remote_queryables, &peers.keys),
+            crate::table_view::TableViewMut::from_set(
+                &mut peers.remote,
+                crate::table_view::SetLent::new(&peers.keys, face),
+            )
+            .into_queryables(),
             record,
             peer_table,
             &own,
@@ -2454,15 +2421,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         holders: &mut self.token_holders,
                     };
                     peers
-                        .tokens
-                        .flush_on_link_loss_while(&peers.keys, &mut subscribers, cx, &mut || true)
+                        .tokens_mut()
+                        .flush_on_link_loss_while(&mut subscribers, cx, &mut || true)
                         .0
                 }
                 None => {
                     peers
-                        .tokens
+                        .tokens_mut()
                         .flush_on_link_loss_while(
-                            &peers.keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2494,7 +2460,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         {
-            let (tokens, keys) = (&mut peers.tokens, &peers.keys);
+            let mut tokens = peers.tokens_mut();
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(mut subscribers) => {
@@ -2504,13 +2470,12 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         holders: &mut self.token_holders,
                     };
                     tokens
-                        .flush_on_link_loss_while(keys, &mut subscribers, cx, room)
+                        .flush_on_link_loss_while(&mut subscribers, cx, room)
                         .1
                 }
                 None => {
                     tokens
                         .flush_on_link_loss_while(
-                            keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2561,26 +2526,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         {
             dropped = dropped.saturating_add(
                 self.remote_subscribers
-                    .flush_declarations_on_link_loss_of_kind(
-                        crate::table_view::TableViewMut::new(
-                            &mut peers.remote_subscribers,
-                            &peers.keys,
-                        ),
-                        &own,
-                    ),
+                    .flush_declarations_on_link_loss_of_kind(peers.remote_subscribers_mut(), &own),
             );
         }
         #[cfg(feature = "declare-queryable")]
         {
             dropped = dropped.saturating_add(
                 self.remote_queryables
-                    .flush_declarations_on_link_loss_of_kind(
-                        crate::table_view::TableViewMut::new(
-                            &mut peers.remote_queryables,
-                            &peers.keys,
-                        ),
-                        &own,
-                    ),
+                    .flush_declarations_on_link_loss_of_kind(peers.remote_queryables_mut(), &own),
             );
         }
         let _ = (&peers, others);
@@ -3153,7 +3106,7 @@ mod tests {
             panic!("one more new id than the member's rows is refused");
         };
         let mut f = fixture(false);
-        let refused = f.peers.remote_subscribers.refusals(&f.peers.keys);
+        let refused = f.peers.remote_subscribers().refusals();
         let record = |refused: bool| {
             let record = crate::driver_loop::InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(&declare),
@@ -3178,7 +3131,7 @@ mod tests {
             &crate::declare_reply_sink::Unanswered,
         );
         assert_eq!(
-            f.peers.remote_subscribers.refusals(&f.peers.keys),
+            f.peers.remote_subscribers().refusals(),
             refused + 1,
             "the refused declaration is counted with the subscribers' table's refusals"
         );
@@ -4295,14 +4248,14 @@ mod tests {
                     log.0.is_empty(),
                     "a token the caller took is told to no row"
                 );
-                assert_eq!(peers.tokens.count(&peers.keys), 0, "nor bound by the plane");
+                assert_eq!(peers.tokens().count(), 0, "nor bound by the plane");
             } else {
                 assert_eq!(
                     log.0,
                     vec![(asked.handle, LivelinessSampleKind::Put)],
                     "CONTROL: the token is told"
                 );
-                assert_eq!(peers.tokens.count(&peers.keys), 1, "CONTROL: and bound");
+                assert_eq!(peers.tokens().count(), 1, "CONTROL: and bound");
             }
         }
     }
@@ -4711,10 +4664,11 @@ mod placed_tests {
         assert!(matches!(refused.why, RegisterError::TableFull));
     }
 
-    /// An observer of the region policy lent its rows ([`SlotObserverOf::lend_rows`]) hands each
-    /// watcher pair its own rows among them: each table's observer lies in its own pair's rows,
-    /// read through the block's pointer, and the observer's drop takes each out. Turned red by an
-    /// observer that lends one pair another's rows, or lends a pair none, whose install is refused.
+    /// An observer of the region policy lent its rows by one walk of its description
+    /// ([`SlotObserverOf::places`]) hands each watcher pair its own rows among them: each table's
+    /// observer lies in its own pair's rows, read through the rows' pointer, and the observer's
+    /// drop takes each out. Turned red by a description that lends one pair another's rows, or
+    /// lends a pair none, whose install is refused.
     #[cfg(all(
         feature = "declare-subscriber",
         feature = "declare-queryable",
@@ -4723,7 +4677,7 @@ mod placed_tests {
     ))]
     #[test]
     fn a_region_observer_lends_each_watcher_pair_rows_of_its_own() {
-        use core::ptr::{addr_of, addr_of_mut};
+        use core::ptr::addr_of_mut;
 
         /// A watcher of declarations and undeclarations that does nothing.
         struct Watch;
@@ -4752,28 +4706,25 @@ mod placed_tests {
             type Undeclared = Watch;
         }
 
-        /// An observer and its rows, as a region lays them out.
+        /// An observer, its rows laid out apart by its description, as a region lays them out.
         #[repr(C)]
         struct Observed {
             observer: SlotObserverOf<WatchSinks, Region>,
-            rows: ObserverRegionRows<WatchSinks>,
         }
         fn zero_empty<T: crate::bounded::ZeroEmpty>() {}
         zero_empty::<SlotObserverOf<WatchSinks, Region>>();
-        zero_empty::<ObserverRegionRows<WatchSinks>>();
 
         let layout = std::alloc::Layout::new::<Observed>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<Observed>();
         let at = NonNull::new(block).expect("the test allocator answers");
-        // SAFETY: the block is this test's alone and its observer is empty at zero bytes (`ZeroEmpty`,
-        // asserted above); the reference is to the observer alone, never to its rows, which are
-        // lent from the block's pointer.
-        let observer = unsafe {
-            let observer = &mut *addr_of_mut!((*at.as_ptr()).observer);
-            observer.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).rows)));
-            observer
-        };
+        let lines =
+            SlotObserverOf::<WatchSinks, Region>::places(core::mem::offset_of!(Observed, observer));
+        // SAFETY: the block is this test's alone and its observer is empty at zero bytes
+        // (`ZeroEmpty`, asserted above); the rows go back after the observer is dropped below.
+        let rows = unsafe { crate::bounded::TestRows::lend(at.cast::<u8>(), lines.seq_lines()) };
+        // SAFETY: as above; the reference is to the observer alone, never to its rows.
+        let observer = unsafe { &mut *addr_of_mut!((*at.as_ptr()).observer) };
         observer.limit_to(&SessionLimits::BUILD);
         // Each table's declaration observer takes the id its pair's count has reached: an
         // undeclaration observer taken out before it moves the count by one.
@@ -4804,29 +4755,28 @@ mod placed_tests {
             .on_token_declared_sink(Watch)
             .expect("within the rows");
         assert_eq!((subscribers, queryables, tokens), (0, 1, 2));
+        // Each pair's lines are its handle, its declaration observers' and its undeclaration
+        // observers', in the order the description names the pairs.
+        let lines = lines.seq_lines();
+        assert_eq!(lines.len(), 3 * crate::decl_sink::DECL_OBSERVER_LINES);
         // SAFETY: the first declaration observer's row of each pair holds its observer, read
-        // through the block's pointer while nothing changes it.
-        let held = unsafe {
-            let rows = addr_of!((*at.as_ptr()).rows);
-            [
-                (*addr_of!((*rows).remote_subscribers.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-                (*addr_of!((*rows).remote_queryables.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-                (*addr_of!((*rows).liveliness.on_decl[0]))
-                    .assume_init_ref()
-                    .id,
-            ]
-        };
+        // through the rows' pointer while nothing changes it; each span the walk wrote is read
+        // through the block's.
+        let held = [1, 4, 7].map(|line| unsafe {
+            (*rows
+                .column(at.cast::<u8>(), &lines[line])
+                .as_ptr()
+                .cast::<crate::decl_sink::KeyedSink<Watch>>())
+            .id
+        });
         assert_eq!(held, [0, 1, 2], "each pair's observer lies in its own rows");
         // SAFETY: the observer is dropped once, in place, taking its observers out of its rows;
-        // then the block goes back with its layout.
+        // then the block goes back with its layout, and the rows after it.
         unsafe {
             core::ptr::drop_in_place(addr_of_mut!((*at.as_ptr()).observer));
             std::alloc::dealloc(block.cast::<u8>(), layout);
         }
+        drop(rows);
     }
 
     /// The own zid a peer's tables hold is inline whatever their policy: a side of the lent policy,

@@ -108,6 +108,7 @@ use crate::link_properties::pico_link_properties;
 use crate::object_slot::{
     count_in_entity, hold_entity, kept_at, retire_entity, Answering, Kind, Slot,
 };
+use crate::option_defaults::{write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
@@ -2481,12 +2482,14 @@ pub struct z_info_links_options_t {
     pub transport: *mut z_moved_transport_t,
 }
 
+/// The defaults [`z_info_links_options_default`] writes: every transport's links.
+static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
+
 /// Default `z_info_links` options (pico `z_info_links_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(options: *mut z_info_links_options_t) {
-    if !options.is_null() {
-        (*options).transport = core::ptr::null_mut();
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &INFO_LINKS_DEFAULTS) };
 }
 
 /// Take the transport filter out of an options' moved transport, releasing the
@@ -2579,25 +2582,55 @@ pub struct z_link_events_listener_options_t {
     pub transport: *mut z_moved_transport_t,
 }
 
+/// The defaults [`z_transport_events_listener_options_default`] writes: no history.
+static TRANSPORT_EVENTS_DEFAULTS: Defaults =
+    Defaults::of::<z_transport_events_listener_options_t>(&[]);
+
 /// Default transport listener options (pico
 /// `z_transport_events_listener_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_transport_events_listener_options_default(
     options: *mut z_transport_events_listener_options_t,
 ) {
-    if !options.is_null() {
-        (*options).history = false;
-    }
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
 }
+
+/// The defaults [`z_link_events_listener_options_default`] writes: no history, every transport.
+static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
 
 /// Default link listener options (pico `z_link_events_listener_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_link_events_listener_options_default(
     options: *mut z_link_events_listener_options_t,
 ) {
-    if !options.is_null() {
-        (*options).history = false;
-        (*options).transport = core::ptr::null_mut();
+    // SAFETY: the caller's.
+    unsafe { write_defaults(options.cast(), &LINK_EVENTS_DEFAULTS) };
+}
+
+#[cfg(test)]
+mod option_default_tests {
+    use super::*;
+    use crate::option_defaults::defaulted;
+
+    /// Each connectivity door's default is written by its own row through the one writer: no
+    /// history and no transport, every byte zero. Turned red by a default door that writes its
+    /// struct itself or by another door's row.
+    #[test]
+    fn each_connectivity_default_is_written_by_its_row() {
+        let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
+        // SAFETY: each door fills a struct of its own type.
+        unsafe {
+            assert!(zero(defaulted(&INFO_LINKS_DEFAULTS, |at| {
+                z_info_links_options_default(at.cast());
+            })));
+            assert!(zero(defaulted(&TRANSPORT_EVENTS_DEFAULTS, |at| {
+                z_transport_events_listener_options_default(at.cast());
+            })));
+            assert!(zero(defaulted(&LINK_EVENTS_DEFAULTS, |at| {
+                z_link_events_listener_options_default(at.cast());
+            })));
+        }
     }
 }
 
