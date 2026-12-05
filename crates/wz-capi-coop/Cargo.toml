@@ -798,6 +798,11 @@ tx-lend-only = ["wz-session-core/tx-lend-only"]
 # (`wz-session-core`'s `routing-namespace`). Off, the config's field holds no value and the
 # image carries none of the decoration.
 routing-namespace = ["wz-session-core/routing-namespace"]
+# The QoS transport (zenoh's `transport/unicast/qos/enabled`, `CoopConfig::transport_mode`): each
+# link the session dials or takes offers a conduit for each priority, and a sample rides its
+# priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
+# it is refused at its open.
+transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled

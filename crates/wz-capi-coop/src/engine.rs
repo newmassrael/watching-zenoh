@@ -105,6 +105,9 @@ use wz_session_core::session_tables::{
     RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
+#[cfg(feature = "transport-qos")]
+use wz_session_core::transport_mode::SessionOffer;
+use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -646,6 +649,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// gossips with nobody whatever this says. Always `None` in a build without `gossip`,
     /// whose [`GossipAsk`] has no value.
     pub gossip: Option<GossipAsk>,
+    /// The unicast transport every link of the session offers in its handshake: the universal
+    /// one, the QoS transport (zenoh's `transport/unicast/qos/enabled`, a conduit for each
+    /// priority, in a build with `transport-qos`) or the lean one (`transport/unicast/lowlatency`),
+    /// one choice, as upstream refuses the two together. What a link runs is what both ends
+    /// offered. A mode the build does not carry is refused at the open
+    /// ([`OpenError::TransportMode`]).
+    pub transport_mode: TransportMode,
 }
 
 impl CoopConfig {
@@ -679,6 +689,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -708,6 +719,7 @@ impl CoopConfig {
             reply_keys,
             namespace,
             gossip,
+            transport_mode,
         };
         (config, endpoints, listen)
     }
@@ -899,6 +911,29 @@ fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     })
 }
 
+/// Whether this build of the engine carries the transport `mode` names: the universal one in
+/// every build, the QoS transport with `transport-qos`. The lean transport frames a stream's
+/// batches with a prefix of four bytes once its link is established, which no link of this engine
+/// writes yet, so it is refused in every build.
+fn admit_transport_mode(mode: TransportMode) -> Result<(), OpenError> {
+    let unsupported = |capability, feature| {
+        Err(OpenError::TransportMode(UnsupportedCapability {
+            capability,
+            feature,
+        }))
+    };
+    match mode {
+        TransportMode::Universal => Ok(()),
+        #[cfg(feature = "transport-qos")]
+        TransportMode::Qos => Ok(()),
+        #[cfg(not(feature = "transport-qos"))]
+        TransportMode::Qos => unsupported("TransportMode::Qos", "transport-qos"),
+        TransportMode::LowLatency => {
+            unsupported("TransportMode::LowLatency", "transport-lowlatency")
+        }
+    }
+}
+
 /// Whether the transport `config` states is one this build holds. Without
 /// `multicast-beside-unicast` a session's transport is its unicast links or one group, as
 /// zenoh-pico's session holds one transport (its `_z_transport_t` is a union of the kinds): a
@@ -1008,6 +1043,9 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
+    /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
+    /// engine does not carry, named with the feature that would carry it.
+    TransportMode(UnsupportedCapability),
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -9999,6 +10037,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             link_settings,
         } = input;
         admit_sn_widths(&config)?;
+        admit_transport_mode(config.transport_mode)?;
+        // What every link offers in its handshake, the transport mode the open admitted.
+        #[cfg(feature = "transport-qos")]
+        let offer = SessionOffer::universal().with_mode(config.transport_mode);
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
@@ -10400,6 +10442,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
+            #[cfg(feature = "transport-qos")]
+            addr_of_mut!((*transport).offer).write(offer);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
@@ -10514,6 +10558,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     key_forms: _,
                                 #[cfg(feature = "link-settings")]
                                     link_settings: _,
+                                #[cfg(feature = "transport-qos")]
+                                    offer: _,
                                 router: _,
                             },
                         #[cfg(any(feature = "time-base", feature = "threads"))]
