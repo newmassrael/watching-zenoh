@@ -931,23 +931,3 @@ pub const PICO_KEEPALIVES_PER_LEASE: usize = generated::PICO_KEEPALIVES_PER_LEAS
 /// accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);`).
 pub const PICO_ACCEPT_TIMEOUT_MS: usize = generated::PICO_ACCEPT_TIMEOUT_MS;
-
-#[cfg(test)]
-mod tests {
-    /// A core built for a zenoh preset (`limits-zenoh`) advertises zenoh's own unicast batch,
-    /// 65535 bytes (`transport/link/tx/batch_size`), and one built for none the declared 2048;
-    /// a value the build's environment states outranks either. Turned red by a default that does
-    /// not read the feature.
-    #[test]
-    fn a_core_built_for_a_zenoh_preset_takes_zenohs_unicast_batch() {
-        let default = if cfg!(feature = "limits-zenoh") {
-            65_535
-        } else {
-            2048
-        };
-        assert_eq!(
-            super::PICO_UNICAST_BATCH_BYTES,
-            super::limit(option_env!("WZ_LIMIT_PICO_UNICAST_BATCH_BYTES"), default)
-        );
-    }
-}

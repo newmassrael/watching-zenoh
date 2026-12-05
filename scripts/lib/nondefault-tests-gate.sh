@@ -3229,8 +3229,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # A retry paced by the schedule its owner states (`retry-schedule`): its first wait, factor and
     # ceiling, and a session that dials again waiting longer each round until a link is up.
     "wz-session-core|hook|retry-schedule,session-unicast|link_life::"
-    # A core built for a zenoh preset (`limits-zenoh`) takes zenoh's own unicast batch.
-    "wz-session-core|hook|limits-zenoh|caps::tests::"
+    # A core built for a zenoh preset (`limits-zenoh`) takes zenoh's own unicast batch, read in the
+    # integration target (`files::zenoh_preset_limits`), as `caps.rs` reads no stated limit.
+    "wz-session-core|hook|limits-zenoh|--test=it"
     # And with `transport-stats`: what the pump receives and what it and the stage send are counted
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
