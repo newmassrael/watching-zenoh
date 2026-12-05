@@ -45,7 +45,7 @@ to HEAD and are anything `git rev-parse` reads.
 
 ## What the digest holds (RFC 0001 4.2 and 4.3)
 
-    D(L, t) = SHA-256( len-prefixed "wz-lane-digest/2", spec, env, inputs ), each a canonical JSON
+    D(L, t) = SHA-256( len-prefixed "wz-lane-digest/3", spec, env, inputs ), each a canonical JSON
     document (sorted keys, no whitespace), each prefixed by its length in bytes.
 
 * **spec** -- the question: the lane id, part and function; its `lanes.toml` entry; the planner's
@@ -65,6 +65,14 @@ to HEAD and are anything `git rev-parse` reads.
   script's argv list of constants) and of its declared `packages` and `legs`; every tracked file
   and directory its executed lines name; its declared `decl` globs; and, when it reads the
   package graph without building (`cargo metadata`, `cargo tree`), `lane_graph.manifest_inputs`.
+  Of a package the lane builds only as a dependency (none of its cargo calls, declared `packages`
+  or `legs` names it), the build compiles no test: the files below its `tests`, `benches` and
+  `examples` and the sources of its test-only modules are no input, and each other source is
+  listed with `lane_graph.TEST_FREE` and the hash of its text without its test-only items in
+  place of its blob (`lane_graph.test_free`). So a change to a package's test code moves the
+  lanes that build its tests and no other. A file a kept file may name (a string literal, which
+  is how `#[path]`, `include_str!` and `CARGO_MANIFEST_DIR` reach one, or a `mod`) and a file
+  the lane names itself are read whole.
 
 The time, the machine (for D and S lanes), the commit id and the branch are not in the key.
 
@@ -186,7 +194,7 @@ import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git  # noqa: E402
 
-SCHEMA = "wz-lane-digest/2"
+SCHEMA = "wz-lane-digest/3"
 RUNCI = "scripts/run-ci.sh"
 PLANNER = "scripts/lib/runci_plan.py"
 WORKFLOWS = tuple(str(p) for p in runci_plan.HOSTED_WORKFLOWS)
@@ -1581,6 +1589,8 @@ class Analysis(NamedTuple):
     links: dict[str, str]
     lock: list[str]
     opaque: list[str]
+    #: what a file of `files` is listed with in place of its blob (`lane_graph.test_free`)
+    views: dict[str, str]
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -1889,17 +1899,22 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if unresolved and not (entry.packages or entry.legs):
         opaque.extend(unresolved)
     lock: set[str] = set()
+    built: set[str] = set()
     for root, keys in sorted(builds.items()):
         paths, ws_links, entries = lane_graph.inputs(tree, ctx.spaces[root], keys)
-        files |= paths
+        built |= paths
         links.update(ws_links)
         lock.update(f"{root}: {e}" for e in entries)
+    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built)
+    # A file the lane names itself is read whole, whatever else builds it.
+    views = {p: v for p, v in views.items() if p not in files}
+    files |= built - dropped
     if RUNCI in files and not whole:
         whole.append("a directory or a declared glob the lane reads holds it")
     if whole:
         files.add(RUNCI)
         runci = {**runci, "unit": "file", "why": sorted(set(whole))}
-    return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)))
+    return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views)
 
 
 # -- the machine -----------------------------------------------------------------------------------
@@ -1996,7 +2011,7 @@ def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
         links = sorted([p, c] for p, c in tree.gitlinks().items())
         lock: list[str] = []
     else:
-        files = sorted([p, tree.entries[p].mode, tree.entries[p].oid] for p in a.files if p in tree.entries)
+        files = sorted([p, tree.entries[p].mode, a.views.get(p, tree.entries[p].oid)] for p in a.files if p in tree.entries)
         links = sorted([p, c] for p, c in a.links.items())
         lock = a.lock
     return {
@@ -2868,6 +2883,45 @@ def selftest() -> int:
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
            pattern and pattern.found)
+    # A package a lane builds only as a dependency: its tests, benches and examples, its test-only
+    # modules and its test-only items are no input of the lane, unless a file the lane compiles
+    # names one; a lane that builds the package's own tests reads them all.
+    lib = ("pub fn f() {}\n\n#[cfg(test)]\nmod unit;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n"
+           "        super::f();\n    }\n}\n")
+    uses = '#[path = "../../core/tests/support.rs"]\nmod support;\n'
+    tested = lib.replace("super::f();", "super::f();\n        super::f();")
+    with Fixture() as fx3:
+        revs3 = [fx3.commit({**FIXTURE, "crates/core/src/lib.rs": lib, "crates/core/src/unit.rs": "#[test]\nfn u() {}\n",
+                             "crates/core/tests/it.rs": "#[test]\nfn it() {\n    core::f();\n}\n",
+                             "crates/core/tests/support.rs": "pub fn s() {}\n", "crates/app/tests/uses.rs": uses},
+                            lane_graph.FIXTURE_LINKS)]
+        for path, text in (("crates/core/src/lib.rs", tested), ("crates/core/src/unit.rs", "#[test]\nfn u() {\n}\n"),
+                           ("crates/core/tests/it.rs", "#[test]\nfn it() {}\n"),
+                           ("crates/core/tests/support.rs", "pub fn s() {\n}\n"),
+                           ("crates/core/src/lib.rs", tested.replace("pub fn f() {}", "pub fn f() {\n}")),
+                           ("crates/app/tests/uses.rs", uses + "// moved\n")):
+            revs3.append(fx3.commit({path: text}, None))
+
+        def movers3(before: str, after: str) -> list[str]:
+            return [lane for lane in ("C", "W")
+                    if digest(fx3.root, before, lane, env_reader=reader) != digest(fx3.root, after, lane, env_reader=reader)]
+
+        moved3 = [movers3(a, b) for a, b in zip(revs3, revs3[1:])]
+        # Red if a dependency's test module, test-only module file or tests directory is read again.
+        expect("a dependency's test code moves only the lane that builds its tests", moved3[:3] == [["W"]] * 3, moved3)
+        # Red if a file a root's test names by #[path] is left out with its directory.
+        expect("a dependency's test file a root names moves its lane", moved3[3] == ["C", "W"], moved3)
+        expect("a dependency's code moves every lane that builds it", moved3[4] == ["C", "W"], moved3)
+        expect("a root's test code moves its lane", moved3[5] == ["C", "W"], moved3)
+        held3 = {f[0]: f[2] for f in record(fx3.root, revs3[0], "C", env_reader=reader)["inputs"]["files"]}
+        whole3 = {f[0]: f[2] for f in record(fx3.root, revs3[0], "W", env_reader=reader)["inputs"]["files"]}
+        expect("a dependency's source is listed without its test items",
+               held3.get("crates/core/src/lib.rs", "").startswith(lane_graph.TEST_FREE), held3)
+        expect("a dependency's test-only module and test target are no input",
+               "crates/core/src/unit.rs" not in held3 and "crates/core/tests/it.rs" not in held3, sorted(held3))
+        expect("a package whose tests the lane builds is read whole",
+               not whole3.get("crates/core/src/lib.rs", lane_graph.TEST_FREE).startswith(lane_graph.TEST_FREE)
+               and "crates/core/src/unit.rs" in whole3, sorted(whole3))
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)

@@ -53,6 +53,14 @@ directory is the tracked manifest of that name the workspace's members, its path
                                                    manifest, lock, pin and cargo config, and the
                                                    paths that decide each package's targets
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
+    test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
+                                                   of a closure's inputs, what a package built
+                                                   only as a dependency does not compile: its
+                                                   tests, benches, examples and test-only modules
+                                                   left out, its other sources listed without
+                                                   their test-only items (`rust_scan`)
+    rust_scan(text) -> RustScan                    a Rust source's test-only items, `mod`
+                                                   declarations and string literals
 
   python3 scripts/lib/lane_graph.py --selftest
   python3 scripts/lib/lane_graph.py --check      the both-ways check on this tree (see `check`)
@@ -60,6 +68,7 @@ directory is the tracked manifest of that name the workspace's members, its path
 
 from __future__ import annotations
 
+import hashlib
 import posixpath
 import re
 import sys
@@ -496,6 +505,504 @@ def inputs(tree, ws: Workspace, keys) -> tuple[set[str], dict[str, str], list[st
     return paths, links, lock_entries
 
 
+# -- what a build of a package as a dependency compiles ----------------------------------------------
+#
+# A package a lane builds only as another package's dependency is compiled without `test`: no file
+# below its `tests`, `benches` and `examples` is a target of that build, no module a test-only
+# `mod` declares is loaded, and no item a test-only `cfg` guards is compiled. `test_free` leaves
+# those out of the lane's inputs, so a change to a dependency's test code moves only the lanes
+# that build that package's own tests. A file a kept file may name (a string literal, which is how
+# `#[path]`, `include_str!` and `CARGO_MANIFEST_DIR` reach a file, or a `mod`) stays.
+
+#: Below a package's directory, the targets a build of the package as a dependency never compiles.
+TEST_DIRS = ("tests", "benches", "examples")
+#: What a file read without its test-only items is listed with in place of its blob: this prefix
+#: and the sha256 of that text.
+TEST_FREE = "sha256-without-test-items:"
+
+
+class RustScan(NamedTuple):
+    """What one Rust source holds for a build that is not its package's test build."""
+
+    #: sha256 of the text without its test-only items; None when it has none
+    free: str | None
+    #: (name, `#[path]` literal) of each `mod name;` that is a test-only item
+    test_mods: tuple[tuple[str, str | None], ...]
+    #: the name of each `mod name;` outside the test-only items
+    mods: tuple[str, ...]
+    #: the string literals outside the test-only items
+    kept_strings: tuple[str, ...]
+    #: every string literal
+    strings: tuple[str, ...]
+
+
+#: The tokens `rust_scan` reads: punctuation, string literals (plain, prefixed and raw), the
+#: identifiers a test-only `cfg`, a `#[path]` and a `mod` declaration are made of, and a name a
+#: `!` follows; comments, character literals and lifetimes are passed over whole, every other
+#: identifier unread.
+_RUST_MARK = re.compile(
+    r"//|/\*|\"|'"
+    r"|(?<![A-Za-z0-9_])(?:[bc]\"|(?:r|br|cr)#*\"|b')"
+    r"|(?<![A-Za-z0-9_])(?:cfg|test|all|pub|path|macro_rules|mod)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*(?=[ \t\r\n]*!)"
+    r"|[{}()\[\];,#!]")
+_BLOCK_MARK = re.compile(r"/\*|\*/")
+_STRING_END = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+_CHAR = re.compile(r"'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]*\}|.))'")
+_MOD_NAME = re.compile(r"[ \t\r\n]*([A-Za-z_][A-Za-z0-9_]*)")
+_PUNCT = frozenset("{}()[];,#!")
+_OPENS = ("(", "{", "[")
+_CLOSES = (")", "}", "]")
+
+Token = tuple[str, str, int, int]
+
+
+def _push_string(text: str, out: list[Token], start: int, body: int) -> int:
+    """Appends the string whose body starts at `body`, after its opening quote; its end."""
+    m = _STRING_END.match(text, body)
+    end = len(text) if m is None else m.end()
+    out.append(("s", text[body:end - 1] if m is not None else text[body:], start, end))
+    return end
+
+
+def _rust_tokens(text: str) -> list[Token]:
+    """(kind, value, start, end) of each token `_RUST_MARK` names: "p" punctuation, "i" an
+    identifier, "s" a string literal's body as written."""
+    out: list[Token] = []
+    n = len(text)
+    pos = 0
+    while True:
+        m = _RUST_MARK.search(text, pos)
+        if m is None:
+            break
+        word, start, pos = m.group(0), m.start(), m.end()
+        if word == "//":
+            nl = text.find("\n", pos)
+            pos = n if nl < 0 else nl
+        elif word == "/*":
+            depth = 1
+            while depth:
+                mark = _BLOCK_MARK.search(text, pos)
+                if mark is None:
+                    pos = n
+                    break
+                depth += 1 if mark.group(0) == "/*" else -1
+                pos = mark.end()
+        elif word == '"':
+            pos = _push_string(text, out, start, pos)
+        elif word == "'":
+            c = _CHAR.match(text, start)
+            if c is not None:
+                pos = c.end()
+        elif word in ('b"', 'c"'):
+            pos = _push_string(text, out, start, pos)
+        elif word.endswith('"'):
+            close = '"' + "#" * word.count("#")
+            e = text.find(close, pos)
+            out.append(("s", text[pos:n if e < 0 else e], start, n if e < 0 else e + len(close)))
+            pos = n if e < 0 else e + len(close)
+        elif word == "b'":
+            c = _CHAR.match(text, start + 1)
+            pos = start + 1 if c is None else c.end()
+        elif word == "mod":
+            out.append(("i", word, start, pos))
+            name = _MOD_NAME.match(text, pos)
+            if name is not None:
+                out.append(("i", name.group(1), name.start(1), name.end(1)))
+                pos = name.end()
+        elif word in _PUNCT:
+            out.append(("p", word, start, pos))
+        else:
+            out.append(("i", word, start, pos))
+    return out
+
+
+def _is(tok: Token, kind: str, value: str) -> bool:
+    return tok[0] == kind and tok[1] == value
+
+
+def _closing(toks: list[Token], i: int) -> int | None:
+    """The index of the bracket that closes the one at `i`."""
+    depth = 0
+    for j in range(i, len(toks)):
+        kind, value = toks[j][0], toks[j][1]
+        if kind == "p" and value in _OPENS:
+            depth += 1
+        elif kind == "p" and value in _CLOSES:
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _only_test(arg: list[Token]) -> bool:
+    return len(arg) == 1 and _is(arg[0], "i", "test")
+
+
+def _test_only(pred: list[Token]) -> bool:
+    """Whether a `cfg` predicate holds only where `test` does: `test`, or an `all(..)` with
+    `test` as one of its arguments."""
+    if _only_test(pred):
+        return True
+    last = len(pred) - 1
+    if len(pred) < 3 or not _is(pred[0], "i", "all") or not _is(pred[1], "p", "(") or not _is(pred[last], "p", ")"):
+        return False
+    depth, start, found = 0, 2, False
+    for j in range(2, last):
+        kind, value = pred[j][0], pred[j][1]
+        if kind == "p" and value in _OPENS:
+            depth += 1
+        elif kind == "p" and value in _CLOSES:
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0 and kind == "p" and value == ",":
+            found = found or _only_test(pred[start:j])
+            start = j + 1
+    return found or _only_test(pred[start:last])
+
+
+def _mod_decl(words: list[Token]) -> str | None:
+    """The name of the module an item declares without a body (`pub(crate) mod name;`)."""
+    k = 0
+    if words and _is(words[0], "i", "pub"):
+        k = 1
+        if len(words) > 1 and _is(words[1], "p", "("):
+            close = _closing(words, 1)
+            if close is None:
+                return None
+            k = close + 1
+    if (len(words) == k + 3 and _is(words[k], "i", "mod") and words[k + 1][0] == "i"
+            and _is(words[k + 2], "p", ";")):
+        return words[k + 1][1]
+    return None
+
+
+def _test_item(toks: list[Token], i: int) -> tuple[int, int, tuple[str, str | None] | None] | None:
+    """The test-only item the attribute at `i` opens: (the index after it, the offset its text
+    ends at, the module it declares without a body with its `#[path]`). An item ends at a `;` or
+    `,` outside its brackets, at the `}` that closes its first brace, or before a bracket it did
+    not open, which is never past its end; an item that does not end there is not stripped."""
+    n = len(toks)
+    if not (i + 3 < n and _is(toks[i + 1], "p", "[") and _is(toks[i + 2], "i", "cfg")
+            and _is(toks[i + 3], "p", "(")):
+        return None
+    close = _closing(toks, i + 3)
+    if close is None or close + 1 >= n or not _is(toks[close + 1], "p", "]") or not _test_only(toks[i + 4:close]):
+        return None
+    j = close + 2
+    path: str | None = None
+    while j + 1 < n and _is(toks[j], "p", "#") and _is(toks[j + 1], "p", "["):
+        end = _closing(toks, j + 1)
+        if end is None:
+            return None
+        if end == j + 4 and _is(toks[j + 2], "i", "path") and toks[j + 3][0] == "s":
+            path = toks[j + 3][1]
+        j = end + 1
+    start = j
+
+    def done(nxt: int, end: int) -> tuple[int, int, tuple[str, str | None] | None]:
+        name = _mod_decl(toks[start:nxt])
+        return nxt, end, (None if name is None else (name, path))
+
+    depth = 0
+    while j < n:
+        kind, value, s, e = toks[j]
+        if kind == "p" and value in _OPENS:
+            depth += 1
+        elif kind == "p" and value in _CLOSES:
+            if depth == 0:
+                return done(j, s)
+            depth -= 1
+            if depth == 0 and value == "}":
+                return done(j + 1, e)
+        elif kind == "p" and depth == 0 and value == ";":
+            return done(j + 1, e)
+        elif kind == "p" and depth == 0 and value == ",":
+            return done(j, s)
+        j += 1
+    return None
+
+
+def _rust_parts(text: str) -> tuple[str | None, RustScan]:
+    """The text without its test-only items (None when it has none), and what `RustScan` lists
+    but `free`. An attribute inside a macro's tokens is never read: a macro expands in its caller,
+    where `test` may hold."""
+    toks = _rust_tokens(text)
+    gone = [False] * len(toks)
+    spans: list[tuple[int, int]] = []
+    test_mods: list[tuple[str, str | None]] = []
+    stack: list[bool] = []
+    i = 0
+    while i < len(toks):
+        kind, value, start, _end = toks[i]
+        if kind == "p" and value in _OPENS:
+            invoked = i >= 2 and _is(toks[i - 1], "p", "!") and toks[i - 2][0] == "i"
+            defined = (i >= 3 and toks[i - 1][0] == "i" and _is(toks[i - 2], "p", "!")
+                       and _is(toks[i - 3], "i", "macro_rules"))
+            stack.append(invoked or defined)
+        elif kind == "p" and value in _CLOSES:
+            if stack:
+                stack.pop()
+        elif kind == "p" and value == "#" and not any(stack):
+            item = _test_item(toks, i)
+            if item is not None:
+                nxt, end, decl = item
+                spans.append((start, end))
+                gone[i:nxt] = [True] * (nxt - i)
+                if decl is not None:
+                    test_mods.append(decl)
+                i = nxt
+                continue
+        i += 1
+    strings: list[str] = []
+    kept_strings: list[str] = []
+    mods: list[str] = []
+    for k, (kind, value, _s, _e) in enumerate(toks):
+        if kind == "s":
+            strings.append(value)
+            if not gone[k]:
+                kept_strings.append(value)
+        if (not gone[k] and kind == "i" and value == "mod" and k + 2 < len(toks) and toks[k + 1][0] == "i"
+                and _is(toks[k + 2], "p", ";")):
+            mods.append(toks[k + 1][1])
+    kept: str | None = None
+    if spans:
+        parts: list[str] = []
+        at = 0
+        for s, e in spans:
+            parts.append(text[at:s])
+            at = e
+        parts.append(text[at:])
+        kept = "".join(parts)
+    return kept, RustScan(None, tuple(test_mods), tuple(mods), tuple(kept_strings), tuple(strings))
+
+
+def without_test_items(text: str) -> str | None:
+    """The Rust text without its test-only items; None when it has none."""
+    return _rust_parts(text)[0]
+
+
+def rust_scan(text: str) -> RustScan:
+    """What a Rust text holds for a build that is not its package's test build."""
+    kept, scan = _rust_parts(text)
+    return scan._replace(free=None if kept is None else hashlib.sha256(kept.encode("utf-8")).hexdigest())
+
+
+def _join(base: str, rel: str) -> str:
+    return f"{base}/{rel}" if base else rel
+
+
+def _norm(path: str) -> str | None:
+    """`path` with its `.` and `..` segments resolved; None when it leaves the tree or is its
+    root."""
+    out: list[str] = []
+    for s in path.split("/"):
+        if s in ("", "."):
+            continue
+        if s == "..":
+            if not out:
+                return None
+            out.pop()
+        else:
+            out.append(s)
+    return "/".join(out) if out else None
+
+
+def _held(path: str, places: set[str] | frozenset[str]) -> bool:
+    """Whether `path` is one of `places` or below one."""
+    while True:
+        if path in places:
+            return True
+        if "/" not in path:
+            return False
+        path = path.rsplit("/", 1)[0]
+
+
+def _mod_places(path: str, name: str, lit: str | None) -> list[str]:
+    """Where the module a `mod name;` of the source `path` declares may live: beside the source
+    or in the directory named after it (which of the two depends on how the source is reached), as
+    `name.rs` or a directory `name`, or where its `#[path]` literal says."""
+    out: list[str] = []
+    stem = path[:-3] if path.endswith(".rs") else path
+    for base in (posixpath.dirname(path), stem):
+        if lit is not None:
+            c = _norm(_join(base, lit))
+            if c is not None:
+                out.append(c)
+        else:
+            out += [_join(base, f"{name}.rs"), _join(base, name)]
+    return out
+
+
+#: A format placeholder (`{}`, `{name}`) of a string literal.
+_PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+
+
+def _string_places(path: str, owner: str, value: str, out: set[str]) -> None:
+    """The paths a string literal of the source `path` may name, into `out`: each part of it
+    between placeholders, relative to the source's directory, to its package's directory
+    (`CARGO_MANIFEST_DIR`) and to the directory named after the source."""
+    if len(value) > 400 or "\n" in value:
+        return
+    bases = [posixpath.dirname(path), owner]
+    if path.endswith(".rs"):
+        bases.append(path[:-3])
+    for piece in _PLACEHOLDER.split(value):
+        rel = piece.strip(" \t").lstrip("/")
+        if all(s in ("", ".", "..") for s in rel.split("/")):
+            continue
+        for base in bases:
+            c = _norm(_join(base, rel))
+            if c is not None:
+                out.add(c)
+
+
+_MANIFEST_MARK = re.compile(r"[#\"']")
+
+
+def _manifest_strings(text: str) -> list[str]:
+    """The strings of a manifest, basic and literal, outside its comments."""
+    out: list[str] = []
+    n = len(text)
+    pos = 0
+    while True:
+        m = _MANIFEST_MARK.search(text, pos)
+        if m is None:
+            break
+        mark, start = m.group(0), m.start()
+        if mark == "#":
+            nl = text.find("\n", start)
+            pos = n if nl < 0 else nl
+        elif mark == '"':
+            e = _STRING_END.match(text, start + 1)
+            if e is None:
+                out.append(text[start + 1:])
+                break
+            out.append(text[start + 1:e.end() - 1])
+            pos = e.end()
+        else:
+            q = text.find("'", start + 1)
+            if q < 0:
+                out.append(text[start + 1:])
+                break
+            out.append(text[start + 1:q])
+            pos = q + 1
+    return out
+
+
+#: Scans by blob, of trees that are commits (a checkout's file is not its index blob).
+_SCANS: dict[str, RustScan] = {}
+_PLACES: dict[tuple[str, str, str | None, bool], frozenset[str]] = {}
+_DIRS: dict[str, frozenset[str]] = {}
+
+
+def _scan_of(tree, path: str) -> RustScan:
+    entry = tree.entries.get(path)
+    cached = entry is not None and getattr(tree, "commit", None) is not None
+    if cached and entry.oid in _SCANS:
+        return _SCANS[entry.oid]
+    scan = rust_scan(tree.text(path) or "")
+    if cached:
+        _SCANS[entry.oid] = scan
+    return scan
+
+
+def _owner(path: str, level: dict[str, int]) -> str | None:
+    """The deepest package directory holding `path`."""
+    while "/" in path:
+        path = path.rsplit("/", 1)[0]
+        if path in level:
+            return path
+    return "" if "" in level else None
+
+
+def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
+    """What a kept file of a lane's inputs may name of the files `test_free` leaves out: the
+    strings of a source (of one a dependency's build compiles, those outside its test-only items)
+    and its `mod` declarations, and the strings of a dependency's manifest. Only the places the
+    tree has are kept, which no left-out file or its directory can differ from."""
+    commit = getattr(tree, "commit", None)
+    key = (commit, path, owner, narrowed)
+    if commit is not None and key in _PLACES:
+        return _PLACES[key]
+    base = posixpath.dirname(path) if owner is None else owner
+    out: set[str] = set()
+    if path.endswith(".rs"):
+        scan = _scan_of(tree, path)
+        for s in scan.kept_strings if narrowed else scan.strings:
+            _string_places(path, base, s, out)
+        if narrowed:
+            for name in scan.mods:
+                out.update(_mod_places(path, name, None))
+    elif narrowed and posixpath.basename(path) == "Cargo.toml":
+        for s in _manifest_strings(tree.text(path) or ""):
+            _string_places(path, base, s, out)
+    if commit is None:
+        return frozenset(out)
+    if commit not in _DIRS:
+        dirs: set[str] = set()
+        for p in tree.entries:
+            parts = p.split("/")[:-1]
+            for i in range(1, len(parts) + 1):
+                dirs.add("/".join(parts[:i]))
+        _DIRS[commit] = frozenset(dirs)
+    got = frozenset(p for p in out if p in tree.entries or p in _DIRS[commit])
+    _PLACES[key] = got
+    return got
+
+
+def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
+              paths: set[str]) -> tuple[set[str], dict[str, str]]:
+    """Of `paths`, the inputs of the closure of `builds` ({workspace root: root keys}), what a
+    lane reads of a package it builds only as a dependency (see the section above): (the paths
+    left out, {path: what it is listed with in place of its blob}). A package that is a root in
+    any workspace is read whole, and so is a file whose deepest package is outside the closure."""
+    level: dict[str, int] = {}
+    for ws in spaces.values():
+        for p in ws.packages.values():
+            for d in p.dirs:
+                level.setdefault(d, 0)
+    for root, keys in builds.items():
+        ws = spaces[root]
+        for k in closure(ws, keys):
+            for d in ws.packages[k].dirs:
+                level[d] = max(level.get(d, 0), 2 if k in keys else 1)
+    owners = {p: _owner(p, level) for p in paths}
+    deps: dict[str, list[str]] = {}
+    for p in sorted(paths):
+        o = owners[p]
+        if o is not None and level[o] == 1:
+            deps.setdefault(o, []).append(p)
+    dropped: set[str] = set()
+    for d, files in deps.items():
+        test_dirs = tuple(_join(d, t) + "/" for t in TEST_DIRS)
+        targets: set[str] = set()
+        for p in files:
+            if p.startswith(test_dirs):
+                dropped.add(p)
+            elif p.endswith(".rs"):
+                for name, lit in _scan_of(tree, p).test_mods:
+                    targets.update(_mod_places(p, name, lit))
+        dropped.update(p for p in files if _held(p, targets))
+    kept = sorted(p for p in paths if p not in dropped)
+    while kept and dropped:
+        found: set[str] = set()
+        for p in kept:
+            o = owners[p]
+            found |= _places(tree, p, o, o is not None and level[o] == 1)
+        back = {q for q in dropped if _held(q, found)}
+        dropped -= back
+        kept = sorted(back)
+    views: dict[str, str] = {}
+    for files in deps.values():
+        for p in files:
+            if p not in dropped and p.endswith(".rs"):
+                free = _scan_of(tree, p).free
+                if free is not None:
+                    views[p] = TEST_FREE + free
+    return dropped, views
+
 def owners(spaces: dict[str, Workspace], path: str) -> list[tuple[str, str]]:
     """The local packages a tracked path belongs to: the deepest package directory holding it, in
     every workspace that has that package; a path in a submodule belongs to the packages there."""
@@ -682,6 +1189,42 @@ def selftest() -> int:
     # Red if an array table after a dev table is read as part of it (`_ARRAY_SECTION`).
     binned = manifest + '\n[[bin]]\nname = "tool"\n\n[dependencies.y]\nversion = "1"\n'
     expect("an array table ends a dev table, and a table-form dependency is normal", dev_only_names(binned) == {"zed"}, dev_only_names(binned))
+    # What a dependency's build compiles of a Rust source (`rust_scan`).
+    # Red if a test module, or an item whose cfg is an all(..) holding test, is kept.
+    stripped = without_test_items("pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = '}'; }\n}\n"
+                                  "#[cfg(all(test, feature = \"x\"))]\nfn g() {}\npub fn h() {}\n")
+    expect("a test module and a test-only all(..) item are stripped", stripped == "pub fn f() {}\n\n\npub fn h() {}\n", stripped)
+    for text in ("#[cfg(any(test, feature = \"x\"))]\nfn a() {}\n", "#[cfg(not(test))]\nfn a() {}\n",
+                 "#[cfg(all(not(test), unix))]\nfn a() {}\n", "#[cfg(all(any(test, unix), feature = \"x\"))]\nfn a() {}\n",
+                 "#[cfg(test_utils)]\nfn a() {}\n", "#[cfg(feature = \"test\")]\nfn a() {}\n",
+                 "// #[cfg(test)] mod x;\nfn a() {}\n", "/* outer /* #[cfg(test)] */ mod y; */\nfn a() {}\n",
+                 "const S: &str = \"#[cfg(test)] mod x;\";\n", "const R: &str = r#\"a \" #[cfg(test)] mod x;\"#;\n",
+                 # Red if an attribute inside a macro's tokens is stripped: it expands in its caller.
+                 "macro_rules! m { () => { #[cfg(test)] mod t {} } }\n", "m! { #[cfg(test)] fn a() {} }\n"):
+        expect(f"nothing a build without test compiles is stripped from {text!r}", without_test_items(text) is None,
+               without_test_items(text))
+    for text, kept in (("struct S { #[cfg(test)] a: [u8; 2], b: u8 }\n", "struct S { , b: u8 }\n"),
+                       ("struct S { a: u8, #[cfg(test)] b: u8 }\n", "struct S { a: u8, }\n"),
+                       ("#[cfg(test)]\nuse a::b;\nfn c<'a>(x: &'a u8) {}\n", "\nfn c<'a>(x: &'a u8) {}\n"),
+                       ("#[cfg(test)]\n#[path = \"t.rs\"]\npub(crate) mod t;\nmod k;\n", "\nmod k;\n"),
+                       ("fn f() { #[cfg(test)] { a(); } b(); }\n", "fn f() {  b(); }\n")):
+        # Red if `_test_item` ends an item past its end or keeps part of it.
+        expect(f"a test-only item of {text!r} ends where it ends", without_test_items(text) == kept, without_test_items(text))
+    listed = ("#[cfg(test)]\n#[path = \"t.rs\"]\npub(crate) mod t;\n#[cfg(test)]\nmod unit;\nmod k;\n#[cfg(test)]\n"
+              "mod inline { const A: &str = \"tests/a\"; }\n"
+              "const B: &str = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/b\");\n")
+    scan = rust_scan(listed)
+    expect("a test-only mod is listed with its #[path], a kept one by name",
+           scan.test_mods == (("t", "t.rs"), ("unit", None)) and scan.mods == ("k",), scan)
+    expect("the strings outside the test-only items are the kept ones",
+           scan.kept_strings == ("CARGO_MANIFEST_DIR", "/tests/b") and len(scan.strings) == 4, scan)
+    expect("a stripped text is hashed, an untouched one is not",
+           scan.free == hashlib.sha256((without_test_items(listed) or "").encode()).hexdigest()
+           and rust_scan("fn a() {}\n").free is None, scan.free)
+    literals = rust_scan("const A: char = '\"';\nconst B: u8 = b'\\'';\nconst C: &[u8] = br##\"x\"#y\"##;\n"
+                         "const D: char = '\\u{1F600}';\nfn e<'a>() -> &'a str { \"q\\\"r\" }\n")
+    # Red if a character literal, a byte literal or a raw string's quote is read as a string's.
+    expect("literals are read as rustc reads them", literals.strings == ("x\"#y", "q\\\"r"), literals.strings)
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 

@@ -934,9 +934,9 @@ fn digest_of_hashes_each_part_after_its_length() {
         ("env".into(), J::Dict(vec![])),
         ("inputs".into(), J::List(vec![])),
     ]);
-    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
+    // "wz-lane-digest/3" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 16 bytes in UTF-8.
     let mut h = Sha256::new();
-    h.update("16:wz-lane-digest/2".as_bytes());
+    h.update("16:wz-lane-digest/3".as_bytes());
     h.update("16:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
     h.update("2:{}".as_bytes());
     h.update("2:[]".as_bytes());
@@ -1236,5 +1236,132 @@ fn digest_a_name_after_a_backslash_in_a_string_names_no_file() {
         named,
         [".github/workflows"],
         "a python pattern names no file and a plain string does"
+    );
+}
+
+/// A package a lane builds only as a dependency: its tests, benches and examples, its test-only
+/// modules and its test-only items are no input of the lane, unless a file the lane compiles
+/// names one; a lane that builds the package's own tests reads them all.
+#[test]
+fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let lib = "pub fn f() {}\n\n#[cfg(test)]\nmod unit;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        super::f();\n    }\n}\n";
+    let uses = "#[path = \"../../core/tests/support.rs\"]\nmod support;\n";
+    let mut files = fixture();
+    files.retain(|(p, _)| p != "crates/core/src/lib.rs");
+    for (path, text) in [
+        ("crates/core/src/lib.rs", lib),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {}\n"),
+        (
+            "crates/core/tests/it.rs",
+            "#[test]\nfn it() {\n    core::f();\n}\n",
+        ),
+        ("crates/core/tests/support.rs", "pub fn s() {}\n"),
+        ("crates/app/tests/uses.rs", uses),
+    ] {
+        files.push((path.to_string(), text.to_string()));
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let tested = lib.replace("super::f();", "super::f();\n        super::f();");
+    let coded = tested.replace("pub fn f() {}", "pub fn f() {\n}");
+    let moved_uses = format!("{uses}// moved\n");
+    let steps = [
+        ("crates/core/src/lib.rs", tested.as_str()),
+        ("crates/core/src/unit.rs", "#[test]\nfn u() {\n}\n"),
+        ("crates/core/tests/it.rs", "#[test]\nfn it() {}\n"),
+        ("crates/core/tests/support.rs", "pub fn s() {\n}\n"),
+        ("crates/core/src/lib.rs", coded.as_str()),
+        ("crates/app/tests/uses.rs", moved_uses.as_str()),
+    ];
+    let mut revs = vec![first.clone()];
+    for (path, text) in steps {
+        revs.push(fx.commit(&[(path, Some(text))], &[]));
+    }
+    let mut dg = Digester::new(fx.root());
+    let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
+        ["C", "W"]
+            .into_iter()
+            .filter(|lane| {
+                dg.digest(before, lane, Some(reader), None)
+                    .expect("a digest")
+                    != dg
+                        .digest(after, lane, Some(reader), None)
+                        .expect("a digest")
+            })
+            .collect()
+    };
+    let moved: Vec<Vec<&str>> = revs.windows(2).map(|w| movers(&w[0], &w[1])).collect();
+    // Red if a dependency's test module, test-only module file or tests directory is read again.
+    assert_eq!(
+        moved[..3],
+        [vec!["W"], vec!["W"], vec!["W"]],
+        "a dependency's test code moves only the lane that builds its tests"
+    );
+    // Red if a file a root's test names by #[path] is left out with its directory.
+    assert_eq!(
+        moved[3],
+        ["C", "W"],
+        "a dependency's test file a root names moves its lane"
+    );
+    assert_eq!(
+        moved[4],
+        ["C", "W"],
+        "a dependency's code moves every lane that builds it"
+    );
+    assert_eq!(moved[5], ["C", "W"], "a root's test code moves its lane");
+    let mut dg = Digester::new(fx.root());
+    let rows = |rec: &J| -> Vec<Vec<String>> {
+        match rec.get("inputs").and_then(|i| i.get("files")) {
+            Some(J::List(items)) => items
+                .iter()
+                .map(|f| match f {
+                    J::List(v) => v.iter().map(|x| py::py_str(Some(x))).collect(),
+                    _ => vec![],
+                })
+                .collect(),
+            _ => vec![],
+        }
+    };
+    let held = rows(
+        &dg.record(&first, "C", Some(reader), None)
+            .expect("a record"),
+    );
+    let whole = rows(
+        &dg.record(&first, "W", Some(reader), None)
+            .expect("a record"),
+    );
+    let row = |rows: &[Vec<String>], path: &str| rows.iter().find(|r| r[0] == path).cloned();
+    assert!(
+        row(&held, "crates/core/src/lib.rs")
+            .is_some_and(|r| r[2].starts_with(lane_graph::TEST_FREE)),
+        "a dependency's source is listed without its test items: {held:?}"
+    );
+    assert!(
+        row(&held, "crates/core/src/unit.rs").is_none()
+            && row(&held, "crates/core/tests/it.rs").is_none(),
+        "a dependency's test-only module and test target are no input: {held:?}"
+    );
+    assert!(
+        row(&whole, "crates/core/src/lib.rs")
+            .is_some_and(|r| !r[2].starts_with(lane_graph::TEST_FREE))
+            && row(&whole, "crates/core/src/unit.rs").is_some(),
+        "a package whose tests the lane builds is read whole: {whole:?}"
     );
 }
