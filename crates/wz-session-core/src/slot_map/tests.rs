@@ -141,6 +141,10 @@ impl<T, const N: usize> RegionMap<T, N> {
         self.read().get(handle)
     }
 
+    fn get_in(&self, handle: Handle<Test>) -> Option<&T> {
+        self.table().get_in(self.lend(), handle)
+    }
+
     fn get_mut(&mut self, handle: Handle<Test>) -> Option<&mut T> {
         self.write().into_mut(handle)
     }
@@ -1491,6 +1495,63 @@ fn a_lent_and_a_region_slot_map_are_one_type() {
     ] {
         assert_eq!(found, None, "a table lent no rows finds none");
     }
+}
+
+/// A table's one-call read (`SlotMap::get_in`) finds what a read through its lend finds, on every
+/// policy: a live row of a narrow and of a wide type where it lies, and nothing for a stale handle,
+/// for a retired row a pin still holds, or in a table lent no rows. Turned red by
+/// `SpanCols::find` reading at a stride other than the table's or finding a retired row, or by the
+/// default `SlotColumns::find` answering other than `SlotsRef::get`.
+#[test]
+fn a_tables_one_call_read_finds_what_its_lend_finds() {
+    let mut narrow = placed::<u8, 3>();
+    let mut wide = placed::<[u64; 4], 3>();
+    let n0 = narrow.insert(1).unwrap();
+    let n1 = narrow.insert(2).unwrap();
+    let w0 = wide.insert([1; 4]).unwrap();
+    let w1 = wide.insert([2; 4]).unwrap();
+    assert_eq!((narrow.get_in(n0), narrow.get_in(n1)), (Some(&1), Some(&2)));
+    assert_eq!(
+        (wide.get_in(w0), wide.get_in(w1)),
+        (Some(&[1; 4]), Some(&[2; 4]))
+    );
+    assert!(
+        core::ptr::eq(wide.get_in(w1).unwrap(), wide.get(w1).unwrap()),
+        "the row where it lies"
+    );
+
+    assert_eq!(narrow.remove(n0), Some(Removal::Taken(1)));
+    let again = narrow.insert(3).unwrap();
+    assert_eq!(again.place(), n0.place());
+    assert_eq!(narrow.get_in(n0), None, "a stale handle names nothing");
+    assert_eq!(narrow.get_in(again), Some(&3));
+
+    let pin = wide.pin(w0).unwrap();
+    assert_eq!(wide.remove(w0), Some(Removal::AfterCalls));
+    assert_eq!(
+        wide.get_in(w0),
+        None,
+        "a retired row is not found by its handle"
+    );
+    assert_eq!(wide.pinned(&pin), Some(&[1; 4]));
+    assert_eq!(wide.unpin(pin), Some([1; 4]));
+    assert_eq!(wide.get_in(w1), Some(&[2; 4]));
+
+    let mut fixed = Map::<4>::new();
+    let kept = fixed.insert(7).unwrap();
+    assert_eq!(fixed.get_in(Default::default(), kept), Some(&7));
+    assert_eq!(fixed.remove(kept), Some(Removal::Taken(7)));
+    assert_eq!(fixed.get_in(Default::default(), kept), None);
+
+    let lent = SlotMap::<Test, u32, 4, Lent>::new();
+    // SAFETY: a table of the region policy is `ZeroEmpty`.
+    let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        lent.get_in(SetHandle::default(), kept),
+        None,
+        "lent no rows, finds none"
+    );
+    assert_eq!(region.get_in(SetHandle::default(), kept), None);
 }
 
 /// A slot map of the lent policy holds no pointer: its two columns are offsets from its set's

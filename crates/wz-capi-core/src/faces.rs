@@ -2186,7 +2186,7 @@ fn lent_entry_key(
     // may name the key on any link, is lent the text alone.
     let lent = held[1]
         .or(held[0])
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted());
     match lent {
         // SAFETY: the growable table keeps its rows in chunks that are only ever added
@@ -4145,8 +4145,7 @@ impl SharedSession {
             .any(|row| {
                 guard
                     .tables
-                    .keyexprs()
-                    .get(row)
+                    .keyexpr(row)
                     .is_some_and(|row| row.holds() == KeyexprHolds::MAX)
             })
         {
@@ -6195,7 +6194,7 @@ impl SharedSession {
         let guard = self.lock();
         if guard.tables.retain_keyexpr(row) {
             Ok(())
-        } else if guard.tables.keyexprs().get(row).is_some() {
+        } else if guard.tables.keyexpr(row).is_some() {
             Err(HoldRefused::Full)
         } else {
             Err(HoldRefused::Gone)
@@ -9150,8 +9149,7 @@ fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
 /// ([`SharedSession::acquire_keyexpr_on`]): every link for one that stands no more.
 fn keyexpr_links(tables: &SessionTables<CoreRows, Heap>, row: KeyexprHandle) -> LinkRestriction {
     tables
-        .keyexprs()
-        .get(row)
+        .keyexpr(row)
         .map_or(LinkRestriction::Any, |found| found.links().restriction())
 }
 
@@ -9705,14 +9703,8 @@ mod matching_aggregate_tests {
             .acquire_keyexpr(key.to_owned())
             .expect("a session with room declares");
         let row = hold.row().expect("a hold names its row");
-        let holds = |shared: &SharedSession| {
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds())
-        };
+        let holds =
+            |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
         let wz_capi_port::Declared {
             id: filter,
             key: lent,
@@ -9757,14 +9749,8 @@ mod matching_aggregate_tests {
             .acquire_keyexpr(key.to_owned())
             .expect("a session with room declares");
         let row = hold.row().expect("a hold names its row");
-        let holds = |shared: &SharedSession| {
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds())
-        };
+        let holds =
+            |shared: &SharedSession| shared.lock().tables.keyexpr(row).map(|row| row.holds());
         let wz_capi_port::Declared {
             id: entity,
             key: lent,
@@ -9860,12 +9846,7 @@ mod matching_aggregate_tests {
             "no entity id was taken"
         );
         assert_eq!(
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds()),
+            shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX),
             "no hold was taken"
         );
@@ -9875,12 +9856,7 @@ mod matching_aggregate_tests {
             .expect("a count with room takes the entry")
             .id;
         assert_eq!(
-            shared
-                .lock()
-                .tables
-                .keyexprs()
-                .get(row)
-                .map(|row| row.holds()),
+            shared.lock().tables.keyexpr(row).map(|row| row.holds()),
             Some(KeyexprHolds::MAX)
         );
         SessionEngine::undeclare_entity(&shared, sub);

@@ -178,6 +178,7 @@ use wz_session_core::link_admission::{LinkAdmission, LinkBook, LinkRegistry};
 #[cfg(feature = "connectivity")]
 use wz_session_core::link_life::LinkInput;
 pub use wz_session_core::link_life::OpenRetry;
+pub use wz_session_core::link_life::PaceRule;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
@@ -507,6 +508,11 @@ pub struct OpenPersistence {
     /// without it, and fails only where it has nothing else to open (pico's
     /// `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`).
     pub listen_required: bool,
+    /// How the waits between the dials of the endpoints grow while none has answered, and, with
+    /// `retry-schedule`, the waits of a session that dials them again ([`CoopConfig::redial_ms`]).
+    pub connect_pace: PaceRule,
+    /// How the waits between the tries of a port the network refuses grow.
+    pub listen_pace: PaceRule,
 }
 
 /// zenoh-pico's defaults for a peer: everything tried once, a port required and an endpoint to
@@ -518,6 +524,8 @@ impl Default for OpenPersistence {
             connect: OpenRetry::Once,
             connect_required: false,
             listen: OpenRetry::Once,
+            connect_pace: PaceRule::PICO,
+            listen_pace: PaceRule::PICO,
             listen_required: true,
         }
     }
@@ -5913,6 +5921,7 @@ fn link_times<E>(config: &CoopConfig<E>) -> LinkTimes {
         dial_look_ms: DIAL_LOOK_MS,
         accept_timeout_ms: config.timeouts.accepting_inactivity_ms,
         open_retry: config.persistence.connect,
+        pace: config.persistence.connect_pace,
     }
 }
 
@@ -7900,7 +7909,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         by_network: impl Fn(&E) -> bool,
         mut open: impl FnMut(&mut Self) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut pace = RetryPace::from(self.engine.config.persistence.listen, 0);
+        let persistence = &self.engine.config.persistence;
+        let mut pace = RetryPace::from(persistence.listen, persistence.listen_pace, 0);
         let mut waited_us = 0_u64;
         loop {
             let refused = match open(self) {
@@ -8388,8 +8398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
         let prefix = prefix?;
         let row = tables(&self.session.app)
-            .keyexprs()
-            .get(prefix)
+            .keyexpr(prefix)
             .filter(|row| row.holds() <= 1)?;
         Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
     }
@@ -8781,8 +8790,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// is over, at once where the open tries nothing again.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
-        let mut pace =
-            kept.unwrap_or_else(|| RetryPace::from(self.engine.config.persistence.listen, now_us));
+        let persistence = &self.engine.config.persistence;
+        let mut pace = kept.unwrap_or_else(|| {
+            RetryPace::from(persistence.listen, persistence.listen_pace, now_us)
+        });
         let wait_us = pace.next_wait_us(now_us)?;
         Some((pace, now_us.saturating_add(wait_us)))
     }
@@ -11492,8 +11503,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn plan_state(&self, filter: FilterId) -> (bool, bool, Option<bool>) {
         let core = self.core.lock();
-        let Some(row) = row_of(filter)
-            .and_then(|handle| tables(&core.0.session.app).write_filters().get(handle))
+        let Some(row) =
+            row_of(filter).and_then(|handle| tables(&core.0.session.app).write_filter(handle))
         else {
             return (false, false, None);
         };
@@ -13043,7 +13054,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let keyexpr: &'p str = unsafe { &*core::ptr::from_ref::<str>(row.key()) };
         let declared = row
             .own()
-            .and_then(|own| Some((own, tables(&core.session.app).keyexprs().get(own)?.id())));
+            .and_then(|own| Some((own, tables(&core.session.app).keyexpr(own)?.id())));
         let wire = match declared {
             Some((own, id)) => WireKey::aliased_tail(id, 0).at_row(Some(own)),
             None => WireKey::literal(),
@@ -13079,7 +13090,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .filter_rows
             .set(core.engine.filter_rows.get() + 1);
-        tables(&core.session.app).write_filters().get(handle)
+        tables(&core.session.app).write_filter(handle)
     }
 
     /// What a leg of `put` answers when the put was dropped before anything of the session was
@@ -16349,7 +16360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         published: Published<'_>,
         id: FilterId,
     ) -> Option<wz_capi_port::FilterLinks> {
-        let row = tables(&core.session.app).write_filters().get(row_of(id)?)?;
+        let row = tables(&core.session.app).write_filter(row_of(id)?)?;
         let (plane, keyexpr) = (row.plane(), row.key());
         let declared = FilterMatch::counting(plane, keyexpr);
         let reach = Reach::new(
@@ -16785,7 +16796,7 @@ fn lent_key<Abi: EngineCallbacks>(tables: &CoopTables<Abi>, key: RowKey) -> KeyV
     // may name the key on any link, is lent the text alone.
     match key
         .held
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| link_sets::states_no_set(row.links()))
     {
         // SAFETY: the session's rows lie in its region, in the span lent at its open, or in the
@@ -16834,7 +16845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             self.takes.holds.fetch_add(1, Ordering::Relaxed);
             Ok(())
-        } else if tables.keyexprs().get(row).is_some() {
+        } else if tables.keyexpr(row).is_some() {
             Err(HoldRefused::Full)
         } else {
             Err(HoldRefused::Gone)
@@ -17406,8 +17417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.key_loan())
     }
 
@@ -17421,8 +17431,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .map(|row| row.facts())
     }
 
@@ -17433,8 +17442,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let handle = row_of(id)?;
         let guard = self.live()?;
         tables(&guard.0.session.app)
-            .write_filters()
-            .get(handle)
+            .write_filter(handle)
             .and_then(|row| row.schema())
             .map(wz_capi_port::BytesView::of)
     }
@@ -17515,8 +17523,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // a key it refuses is not declared, as no face would take it.
                 let gate = core.engine.outbound_gate();
                 let refused = tables(&core.session.app)
-                    .keyexprs()
-                    .get(declared.handle)
+                    .keyexpr(declared.handle)
                     .is_some_and(|row| gate.judge(row.key()).is_err());
                 if refused {
                     tables_mut(&mut core.session.app).undeclare_keyexpr(declared.handle);
@@ -17738,9 +17745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "set-reads")]
     fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
         let core = self.live()?;
-        let row = tables(&core.0.session.app)
-            .write_filters()
-            .get(row_of(id)?)?;
+        let row = tables(&core.0.session.app).write_filter(row_of(id)?)?;
         Some(row.links().restriction())
     }
 
@@ -17994,8 +17999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .ok_or(Declined::NotBuilt)?;
         let guard = self.live().ok_or(Declined::Closed)?;
         let subscriber = tables(&guard.0.session.app)
-            .subscribers()
-            .get(handle)
+            .subscriber(handle)
             .and_then(|entity| entity.callback().samples())
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
@@ -18025,8 +18029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return;
             };
             tables(&core.0.session.app)
-                .subscribers()
-                .get(handle)
+                .subscriber(handle)
                 .and_then(|entity| entity.callback().samples())
                 .and_then(RowCallback::begin)
                 .map(SubscriberCall::new)

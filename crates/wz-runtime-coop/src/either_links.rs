@@ -458,6 +458,11 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
     fn room_wait(&self) -> Option<WaitOn> {
         on_side!(EitherPump, self, link => link.room_wait())
     }
+
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    fn step_due_ms(&self) -> Option<u64> {
+        on_side!(EitherPump, self, link => link.step_due_ms())
+    }
 }
 
 /// A link of either stack is shared as its own stack shares it, and read and sent through behind

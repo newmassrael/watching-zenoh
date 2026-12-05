@@ -132,6 +132,8 @@ pub struct SocketOps {
     send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
     #[cfg(feature = "quic")]
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
@@ -220,6 +222,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             send_apart: stream_send_apart::<S>,
             #[cfg(feature = "quic")]
             ms_since_apart: stream_ms_since_apart::<S>,
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            step_due_ms: stream_step_due_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -278,7 +282,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "quic")]
             send_apart: no_send_apart,
             #[cfg(feature = "quic")]
-            ms_since_apart: no_ms_since_apart,
+            ms_since_apart: no_ms,
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            step_due_ms: no_ms,
             wait_writable: no_room,
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
@@ -341,7 +347,9 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "quic")]
         send_apart: no_send_apart,
         #[cfg(feature = "quic")]
-        ms_since_apart: no_ms_since_apart,
+        ms_since_apart: no_ms,
+        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+        step_due_ms: no_ms,
         wait_writable: line_wait_writable::<S>,
         try_read: line_try_read::<S>,
         #[cfg(feature = "posted-reads")]
@@ -591,6 +599,13 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     pub fn ms_since_apart(&self) -> Option<u64> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.ms_since_apart)(self.place()) }
+    }
+
+    /// How long until the stream is to be read whatever comes in (`StreamSocket::step_due_ms`).
+    #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+    pub fn step_due_ms(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.step_due_ms)(self.place()) }
     }
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
@@ -853,6 +868,12 @@ unsafe fn stream_ms_since_apart<S: StreamSocket>(place: &SocketPlace) -> Option<
     unsafe { socket::<S>(place) }.ms_since_apart()
 }
 
+#[cfg(all(feature = "quic", not(feature = "session-slot")))]
+unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.step_due_ms()
+}
+
 unsafe fn stream_wait_writable<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -1085,8 +1106,9 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
     Err(SocketFault::WRONG_FLOW)
 }
 
+// No time of a socket with no timer and no carriage apart.
 #[cfg(feature = "quic")]
-unsafe fn no_ms_since_apart(_: &SocketPlace) -> Option<u64> {
+unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
     None
 }
 
