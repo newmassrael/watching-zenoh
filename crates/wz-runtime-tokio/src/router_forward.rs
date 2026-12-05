@@ -399,7 +399,9 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-use crate::accept_loop::{DialIntentReceiver, FaceForwarder, FaceId, ReservedFace};
+#[cfg(any(test, doc))]
+use crate::accept_loop::FaceForwarder;
+use crate::accept_loop::{DialIntentReceiver, FaceId, ReservedFace};
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -444,9 +446,9 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
-use wz_router_core::face_io::FaceIo;
-// The engine's session bundle, named only by the engine's adapter (`impl FaceForwarder`).
+#[cfg(test)]
 use crate::session_glue::SessionLinkActions;
+use wz_router_core::face_io::FaceIo;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
@@ -489,6 +491,7 @@ use held_route::{AliasRoutes, HeldFace, HeldFaceContext, LiteralPush, SharedCarr
 /// The client leg's routes of a broker hat, each naming its faces as the router holds them while
 /// they are up.
 type HeldClientRoutes<F, L> = ClientRoutes<HeldFace<F, L>, L>;
+mod face_forwarder;
 #[cfg(all(test, feature = "transport-multilink"))]
 mod joined_link_tests;
 mod local_publish;
@@ -14845,9 +14848,10 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     }
 }
 
-/// What the accept loop calls, as methods of the router with its tables held. The
-/// [`FaceForwarder`] impl below is the lock-taking entry: each call takes the tables once and hands
-/// the held router to the method of the same name here.
+/// What an engine calls, as methods of the router with its tables held. The
+/// [`RouterInbound`](wz_router_core::router_inbound::RouterInbound) impl below is the lock-taking
+/// entry: each call takes the tables once and hands the held router to the method of the same name
+/// here.
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
@@ -16087,11 +16091,18 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     }
 }
 
-impl FaceForwarder for RouterForwarder {
-    fn register(&self, id: FaceId, actions: &Arc<SessionLinkActions>) {
-        let actions = &TokioFace::new(Arc::clone(actions));
+/// The router as an engine calls it ([`RouterInbound`](wz_router_core::router_inbound::RouterInbound)):
+/// the tokio engine through its accept loop's [`FaceForwarder`], whose adapter builds each face
+/// from the session it holds (`router_forward/face_forwarder.rs`).
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
+    wz_router_core::router_inbound::RouterInbound for FaceRouter<F, L, C>
+{
+    type Face = F;
+    type Engine = L;
+
+    fn register(&self, id: FaceId, face: &F) {
         let mut on = self.on_tables_mut();
-        let moved_graph = on.register(id, actions);
+        let moved_graph = on.register(id, face);
         // A face that joined may be a gateway of a region, which moves what is advertised. It can
         // be one only through the link it adds to a mesh's graph, the filter's one input a face
         // moves (`GatewayView` reads the graphs, and every holder's change of what it holds is
@@ -16126,173 +16137,17 @@ impl FaceForwarder for RouterForwarder {
         self.tables.synchronize();
     }
 
-    /// `Some(self.trees_delay)`: the router DOES tick — it flushes the coalesced
-    /// per-net spanning-tree recomputes (D2c). Without this override the trait
-    /// default `None` would never arm the timer and [`tick`](Self::tick) would
-    /// be dead.
-    fn tick_period(&self) -> Option<Duration> {
-        Some(self.trees_delay)
+    fn register_joined(&self, joined: FaceId, primary: FaceId, face: &F) {
+        self.on_tables_mut().register_joined(joined, primary, face)
     }
 
-    fn tick(&self) {
-        self.on_tables_mut().tick()
+    fn deregister_joined(&self, joined: FaceId) {
+        self.on_tables_mut().deregister_joined(joined)
     }
 
-    /// The routing tables' lock: the face loop writes them (a face coming up, the tick) and
-    /// every face's thread reads them, so a loop stopped on them is told by who holds them and
-    /// how long the oldest writer has waited.
-    fn liveness_probe(&self) -> Option<crate::liveness::Probe> {
-        let tables = Arc::clone(&self.tables);
-        Some(Arc::new(move || tables.contention_text()))
+    fn refuses_face(&self, face: &F) -> Option<String> {
+        self.on_tables().refuses_face(face)
     }
-
-    fn read_gate(&self, id: FaceId) -> Option<Arc<tokio::sync::Notify>> {
-        if self.no_face_gated() {
-            return None;
-        }
-        self.on_tables().gate_of(id)
-    }
-
-    fn wake_signal(&self) -> Option<Arc<tokio::sync::Notify>> {
-        Some(self.wake_signal_of())
-    }
-
-    /// A link the router holds messages for has room: offer it what is held now, in order.
-    fn woken(&self) {
-        self.on_tables().drain_egress();
-    }
-
-    /// `true`: both meshes key the self-edge on the peer zid (a
-    /// [`LinkstateNetwork`] property), so the router must hold AT MOST ONE face
-    /// per zid — two faces to one peer would give a net two links for one zid,
-    /// and either teardown's `remove_link` (keyed on zid) would prune the
-    /// still-live peer. The loop enforces it by dropping a redundant second
-    /// face at establishment (zenoh's one-transport-per-zid). A Client face
-    /// without a surfaced zid is simply never deduped — consistent.
-    fn dedups_faces_by_zid(&self) -> bool {
-        true
-    }
-
-    /// Of two links to one node, the one the node with the lower zid dialled
-    /// ([`wz_session_core::link_admission`]). Two routers or peers that dial each other make two
-    /// links between them, and the first up is decided differently at the two ends; this rule
-    /// reads the two zids, which both ends read alike.
-    fn judge_second_link(
-        &self,
-        held_dialled: bool,
-        new_dialled: bool,
-        remote_zid: &[u8],
-    ) -> Option<wz_session_core::link_admission::SecondLink> {
-        let tables = self.tables.read();
-        Some(wz_session_core::link_admission::judge_second_link_by(
-            self.policy.link_tie_order(),
-            held_dialled,
-            new_dialled,
-            tables.north_net().self_zid().as_slice(),
-            remote_zid,
-        ))
-    }
-
-    /// The node's registry of links, asked by each link's handshake: a second link to a node this
-    /// router holds a link to, or prefers another to, is closed with `MaxLinks` before either
-    /// end has declared anything over it. [`Self::judge_second_link`] stays the rule for a link
-    /// that came up while no rival was known (a loop that aggregates links asks nothing here).
-    fn link_admission(&self) -> Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>> {
-        Some(Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>)
-    }
-
-    /// The held face is asked to close through the registry that holds the handle of every
-    /// session of this router, which a thread other than the loop's can use.
-    fn close_face(&self, id: FaceId) -> bool {
-        self.shed_registry.close_replaced(id)
-    }
-
-    fn register_joined(
-        &self,
-        joined_id: FaceId,
-        primary_id: FaceId,
-        actions: &Arc<SessionLinkActions>,
-    ) {
-        self.on_tables_mut().register_joined(
-            joined_id,
-            primary_id,
-            &TokioFace::new(Arc::clone(actions)),
-        )
-    }
-
-    fn deregister_joined(&self, joined_id: FaceId) {
-        self.on_tables_mut().deregister_joined(joined_id)
-    }
-
-    fn refuses_face(&self, actions: &Arc<SessionLinkActions>) -> Option<String> {
-        self.on_tables()
-            .refuses_face(&TokioFace::new(Arc::clone(actions)))
-    }
-
-    fn south_partition(&self) -> SouthPartition {
-        self.on_tables().south_partition()
-    }
-
-    #[cfg(feature = "session-extauth")]
-    fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        <PlainLocks as wz_session_core::plane_lock::RwLockFamily>::read(
-            &self.session_auth,
-            |session_auth| session_auth.clone(),
-        )
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn route_mcast_ingress(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        push: &PushOwned,
-        from: Option<&MulticastPeerId>,
-    ) {
-        // The subscribers of the node's own session are handed what the group brought once the
-        // tables are let go, as a face's frame does: a callback may declare. Declared before
-        // the tables are taken, so that it ends after they are let go.
-        // The Push the group brought is routed as upstream's decoder made it, with exactly the
-        // extensions it declares, as a face's frame is ([`FrameRun`]).
-        let decoded = wz_session_core::network_message::push_as_routed(push);
-        let push = decoded.as_ref().unwrap_or(push);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress(priority, reliable, push, from);
-        deliveries.finish();
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn route_mcast_ingress_request(
-        &self,
-        reliable: bool,
-        request: &RequestOwned,
-        from: Option<&MulticastPeerId>,
-    ) {
-        // The queryables of the node's own session are called once the tables are let go, as
-        // for a face's frame. Declared before the tables are taken, so that it ends after.
-        // As the Push above: the Request as upstream's decoder made it.
-        let decoded = wz_session_core::network_message::request_as_routed(request);
-        let request = decoded.as_ref().unwrap_or(request);
-        let deliveries = local_publish::DeliveryScope::enter(self);
-        self.on_tables()
-            .route_mcast_ingress_request(reliable, request, from, &deliveries);
-        deliveries.finish();
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
-        self.on_tables().set_mcast_group_members(members)
-    }
-
-    #[cfg(feature = "router-multicast-faces")]
-    fn set_mcast_group_subs(&self, subs: &[String]) {
-        self.on_tables_mut().set_mcast_group_subs(subs)
-    }
-
-    // A frame's records reach the router through the face's read (`Self::read_unit`); no event
-    // carries one.
-    fn forward(&self, _id: FaceId, _event: IterationEvent<'_, '_>) {}
 
     /// A read of face `id`'s link goes through `FaceRead`, so that the records of a frame are
     /// routed under one run of the tables, as a frame handed whole is.
@@ -16308,6 +16163,69 @@ impl FaceForwarder for RouterForwarder {
             host,
             run: None,
         });
+    }
+
+    /// The router ticks to flush its coalesced per-net spanning-tree recomputes (D2c).
+    fn tick_period(&self) -> Duration {
+        self.trees_delay
+    }
+
+    fn tick(&self) {
+        self.on_tables_mut().tick()
+    }
+
+    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+        if self.no_face_gated() {
+            return None;
+        }
+        self.on_tables().gate_of(id)
+    }
+
+    fn wake_signal(&self) -> Arc<L::Wake> {
+        self.wake_signal_of()
+    }
+
+    /// A link the router holds messages for has room: offer it what is held now, in order.
+    fn woken(&self) {
+        self.on_tables().drain_egress();
+    }
+
+    /// Of two links to one node, the one the node with the lower zid dialled
+    /// ([`wz_session_core::link_admission`]). Two routers or peers that dial each other make two
+    /// links between them, and the first up is decided differently at the two ends; this rule
+    /// reads the two zids, which both ends read alike.
+    fn judge_second_link(
+        &self,
+        held_dialled: bool,
+        new_dialled: bool,
+        remote_zid: &[u8],
+    ) -> wz_session_core::link_admission::SecondLink {
+        let tables = self.tables.read();
+        wz_session_core::link_admission::judge_second_link_by(
+            self.policy.link_tie_order(),
+            held_dialled,
+            new_dialled,
+            tables.north_net().self_zid().as_slice(),
+            remote_zid,
+        )
+    }
+
+    /// The node's registry of links, asked by each link's handshake: a second link to a node this
+    /// router holds a link to, or prefers another to, is closed with `MaxLinks` before either
+    /// end has declared anything over it. [`Self::judge_second_link`] stays the rule for a link
+    /// that came up while no rival was known (a loop that aggregates links asks nothing here).
+    fn link_admission(&self) -> Arc<dyn wz_session_core::link_admission::LinkAdmission> {
+        Arc::clone(&self.links) as Arc<dyn wz_session_core::link_admission::LinkAdmission>
+    }
+
+    /// The held face is asked to close through the registry that holds the handle of every
+    /// session of this router, which a thread other than the loop's can use.
+    fn close_face(&self, id: FaceId) -> bool {
+        self.shed_registry.close_replaced(id)
+    }
+
+    fn south_partition(&self) -> SouthPartition {
+        self.on_tables().south_partition()
     }
 }
 

@@ -108,6 +108,9 @@ pub mod router_locks;
 #[cfg(feature = "routing-peer")]
 pub mod router_engine;
 
+#[cfg(feature = "routing-peer")]
+pub mod router_inbound;
+
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
 // are the engine's (`plane_lock::RwLockFamily`).
