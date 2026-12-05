@@ -338,9 +338,14 @@ const PANIC_REPORT_CUT: &[u8] = b"...";
 /// What ends every report: a line's end, and the NUL a call that reads a C string stops at.
 const PANIC_REPORT_END: &[u8] = b"\n\0";
 
-/// A panic's report, formatted into a buffer of its own (`core::fmt::Write`) and never the heap:
-/// the text as far as the buffer holds it, cut at a character's start and marked when cut, then a
-/// line's end and a NUL.
+/// What a report writes for a message formatted from arguments, which only the build that formats
+/// a report (`panic-report-formatted`) writes out: the place it was raised still locates it.
+#[cfg(any(test, not(feature = "panic-report-formatted")))]
+const PANIC_REPORT_FORMATTED: &str = "formatted panic";
+
+/// A panic's report, written into a buffer of its own and never the heap: the place the panic was
+/// raised and its message, as `std`'s handler writes them, as far as the buffer holds them, cut at
+/// a character's start and marked when cut, then a line's end and a NUL.
 pub(crate) struct PanicReport {
     bytes: [u8; PANIC_REPORT_BYTES],
     /// The bytes written, the end included once the report is whole.
@@ -350,21 +355,101 @@ pub(crate) struct PanicReport {
 }
 
 impl PanicReport {
-    /// The report of `what`, a panic's `core::panic::PanicInfo` in the library: the place the
-    /// panic was raised and its message, as `std`'s handler writes them.
-    pub(crate) fn of(what: &dyn core::fmt::Display) -> Self {
+    /// The report of a panic raised at `place` whose message is `message` where it is a literal
+    /// (`PanicMessage::as_str`) and a marker where it is formatted from arguments. The shipped
+    /// library is held to no panic reachable from its input, so a report only locates a defect,
+    /// which the place and a literal do, and nothing of `core::fmt` is linked for it.
+    #[cfg(any(test, not(feature = "panic-report-formatted")))]
+    pub(crate) fn of(place: Option<&core::panic::Location<'_>>, message: Option<&str>) -> Self {
+        let mut report = Self::at(place);
+        report.text(message.unwrap_or(PANIC_REPORT_FORMATTED));
+        report.ended()
+    }
+
+    /// The report of a panic raised at `place` with `message` formatted whole by `core::fmt`,
+    /// its arguments written out: a debug build's (`panic-report-formatted`).
+    #[cfg(feature = "panic-report-formatted")]
+    pub(crate) fn formatted(
+        place: Option<&core::panic::Location<'_>>,
+        message: &dyn core::fmt::Display,
+    ) -> Self {
+        let mut report = Self::at(place);
+        // An error is the text cut short, which `cut` marks.
+        let _ = core::fmt::write(&mut report, format_args!("{message}"));
+        report.ended()
+    }
+
+    /// A report begun with the place a panic was raised and the line's end before its message.
+    fn at(place: Option<&core::panic::Location<'_>>) -> Self {
         let mut report = Self {
             bytes: [0; PANIC_REPORT_BYTES],
             len: 0,
             cut: false,
         };
-        // An error is the text cut short, which `cut` marks.
-        let _ = core::fmt::write(&mut report, format_args!("{what}"));
-        if report.cut {
-            report.put(PANIC_REPORT_CUT);
+        report.text("panicked");
+        if let Some(place) = place {
+            report.text(" at ");
+            report.text(place.file());
+            report.text(":");
+            report.number(place.line());
+            report.text(":");
+            report.number(place.column());
         }
-        report.put(PANIC_REPORT_END);
+        report.text(":\n");
         report
+    }
+
+    /// The report closed: the mark of a cut where one was made, then the end.
+    fn ended(mut self) -> Self {
+        if self.cut {
+            self.put(PANIC_REPORT_CUT);
+        }
+        self.put(PANIC_REPORT_END);
+        self
+    }
+
+    /// Append `text` as far as the room holds it, cut at a character's start; whether it was
+    /// taken whole.
+    fn text(&mut self, text: &str) -> bool {
+        let mut take = text.len().min(self.room());
+        // Ends at 0 at the latest, which is a boundary.
+        while !text.is_char_boundary(take) {
+            take = take.saturating_sub(1);
+        }
+        self.take(text.as_bytes(), take)
+    }
+
+    /// Append `value` in decimal, by its own digits rather than `core::fmt`'s integer writer,
+    /// which the report would otherwise link.
+    fn number(&mut self, value: u32) {
+        // Room for the ten digits of `u32::MAX`.
+        let mut digits = [0u8; 10];
+        let mut start = digits.len();
+        let mut rest = value;
+        loop {
+            start = start.saturating_sub(1);
+            if let Some(digit) = digits.get_mut(start) {
+                *digit = b'0'.wrapping_add((rest % 10) as u8);
+            }
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        let digits = digits.get(start..).unwrap_or_default();
+        self.take(digits, digits.len().min(self.room()));
+    }
+
+    /// Append the first `take` of `bytes`, marking the text cut when that is not all of them;
+    /// nothing once a cut is made, so the report is a beginning of its text. Whether all were
+    /// taken.
+    fn take(&mut self, bytes: &[u8], take: usize) -> bool {
+        if self.cut {
+            return false;
+        }
+        self.put(bytes.get(..take).unwrap_or_default());
+        self.cut = take < bytes.len();
+        !self.cut
     }
 
     /// The bytes of the text the report still has room for, its marks kept free.
@@ -401,22 +486,14 @@ impl PanicReport {
     }
 }
 
+#[cfg(feature = "panic-report-formatted")]
 impl core::fmt::Write for PanicReport {
     fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        if self.cut {
-            return Err(core::fmt::Error);
+        if self.text(text) {
+            Ok(())
+        } else {
+            Err(core::fmt::Error)
         }
-        let mut take = text.len().min(self.room());
-        // Ends at 0 at the latest, which is a boundary.
-        while !text.is_char_boundary(take) {
-            take = take.saturating_sub(1);
-        }
-        self.put(text.as_bytes().get(..take).unwrap_or_default());
-        if take < text.len() {
-            self.cut = true;
-            return Err(core::fmt::Error);
-        }
-        Ok(())
     }
 }
 
@@ -447,7 +524,10 @@ pub fn panicked(info: &core::panic::PanicInfo<'_>) -> ! {
         .compare_exchange(IDLE, WRITING, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        let report = PanicReport::of(info);
+        #[cfg(not(feature = "panic-report-formatted"))]
+        let report = PanicReport::of(info.location(), info.message().as_str());
+        #[cfg(feature = "panic-report-formatted")]
+        let report = PanicReport::formatted(info.location(), &info.message());
         to_stderr(report.line());
         #[cfg(windows)]
         to_debugger(report.c_line());
@@ -730,65 +810,87 @@ mod tests {
     }
 }
 
-// A panic's report, formatted into its buffer on the stack.
+// A panic's report, written into its buffer on the stack.
 #[cfg(test)]
 mod panic_report_tests {
-    use core::fmt;
+    use core::panic::Location;
 
     use super::{PanicReport, PANIC_REPORT_BYTES};
 
-    /// A panic's place and message, written as `core::panic::PanicInfo` writes them.
-    struct Panic {
-        file: &'static str,
-        line: u32,
-        column: u32,
-        message: &'static str,
+    /// The place a panic raised in the caller has, as `core::panic::PanicInfo::location` gives it.
+    #[track_caller]
+    fn here() -> &'static Location<'static> {
+        Location::caller()
     }
 
-    impl fmt::Display for Panic {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(
-                f,
-                "panicked at {}:{}:{}:\n{}",
-                self.file, self.line, self.column, self.message
-            )
+    /// `count` copies of `piece` as one text, written whole into a buffer of `N` bytes.
+    fn repeated<const N: usize>(piece: &str, count: usize) -> ([u8; N], usize) {
+        let mut text = [0u8; N];
+        let mut len = 0;
+        for _ in 0..count {
+            text[len..len + piece.len()].copy_from_slice(piece.as_bytes());
+            len += piece.len();
         }
+        (text, len)
     }
 
-    /// A message of `text` `times` times over, written a piece at a time.
-    struct Repeated {
-        text: &'static str,
-        times: usize,
-    }
-
-    impl fmt::Display for Repeated {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            for _ in 0..self.times {
-                f.write_str(self.text)?;
-            }
-            Ok(())
-        }
-    }
-
-    /// A report that fits is the panic's place and message whole, then a line's end, and as a C
-    /// string the same line. Turned red by a report that drops the place or the message, ends
-    /// without its line end, or marks a cut it did not make.
+    /// The report of a panic with a literal message is the place it was raised, its file, line
+    /// and column each whole, then the message, then a line's end, and as a C string the same
+    /// line, the shape `std`'s handler writes. Turned red by a report that drops or reorders the
+    /// place's parts, writes a number short or in the wrong base, drops the message, or ends
+    /// without its line end.
     #[test]
-    fn a_report_that_fits_is_the_place_and_the_message_whole() {
-        let report = PanicReport::of(&Panic {
-            file: "src/engine.rs",
-            line: 5936,
-            column: 5,
-            message: "a send on a face's link found it held",
-        });
+    fn a_report_carries_the_file_line_and_column_and_the_message() {
+        let place = here();
+        let report = PanicReport::of(Some(place), Some("a send on a face's link found it held"));
+        let expected = format!(
+            "panicked at {}:{}:{}:\na send on a face's link found it held\n",
+            place.file(),
+            place.line(),
+            place.column()
+        );
         assert_eq!(
-            report.line(),
-            b"panicked at src/engine.rs:5936:5:\na send on a face's link found it held\n"
+            core::str::from_utf8(report.line()).expect("the report is UTF-8"),
+            expected
         );
         assert_eq!(
             report.c_line().to_bytes(),
             report.line(),
             "the C string is the line"
+        );
+    }
+
+    /// A message formatted from arguments, which `PanicMessage::as_str` does not give, is
+    /// written as the marker that says so, after the place, which still locates the panic.
+    /// Turned red by a report that drops the place when the message is formatted, or writes
+    /// nothing in the message's stead.
+    #[test]
+    fn a_formatted_message_is_marked_after_its_place() {
+        let place = here();
+        let report = PanicReport::of(Some(place), None);
+        let expected = format!(
+            "panicked at {}:{}:{}:\nformatted panic\n",
+            place.file(),
+            place.line(),
+            place.column()
+        );
+        assert_eq!(report.line(), expected.as_bytes());
+    }
+
+    /// The digit writer writes every number of a place whole, the smallest, each change of
+    /// length and the largest. Turned red by a number written without its last or first digit,
+    /// or reversed.
+    #[test]
+    fn a_number_is_written_whole_in_decimal() {
+        let mut report = PanicReport::at(None);
+        for value in [0, 9, 10, 99, 100, 4_000_000_000, u32::MAX] {
+            report.number(value);
+            report.text(" ");
+        }
+        let report = report.ended();
+        assert_eq!(
+            report.line(),
+            b"panicked:\n0 9 10 99 100 4000000000 4294967295 \n"
         );
     }
 
@@ -798,17 +900,19 @@ mod panic_report_tests {
     /// end.
     #[test]
     fn a_report_past_its_buffer_is_cut_and_marked() {
-        let report = PanicReport::of(&Repeated {
-            text: "x",
-            times: PANIC_REPORT_BYTES * 2,
-        });
+        let (text, len) = repeated::<{ PANIC_REPORT_BYTES * 2 }>("x", PANIC_REPORT_BYTES * 2);
+        let message = core::str::from_utf8(&text[..len]).expect("ASCII");
+        let report = PanicReport::of(None, Some(message));
         let line = report.line();
         assert_eq!(
             line.len(),
             PANIC_REPORT_BYTES - 1,
             "the buffer, its NUL aside"
         );
-        let (text, end) = line.split_at(line.len() - 4);
+        let text = line
+            .strip_prefix(b"panicked:\n")
+            .expect("the place's line first");
+        let (text, end) = text.split_at(text.len() - 4);
         assert!(
             text.iter().all(|&b| b == b'x'),
             "the message as far as it fits"
@@ -819,20 +923,56 @@ mod panic_report_tests {
 
     /// A cut that falls inside a character is made at that character's start, so the report is
     /// text a reader of UTF-8 takes whole. The message is of two-byte characters and the room for
-    /// text is odd, so the buffer's end falls inside one. Turned red by a cut made at the byte.
+    /// it is odd, so the buffer's end falls inside one. Turned red by a cut made at the byte.
     #[test]
     fn a_report_is_cut_at_a_characters_start() {
-        let report = PanicReport::of(&Repeated {
-            text: "\u{e9}",
-            times: PANIC_REPORT_BYTES,
-        });
+        let (text, len) = repeated::<{ PANIC_REPORT_BYTES * 2 }>("\u{e9}", PANIC_REPORT_BYTES);
+        let message = core::str::from_utf8(&text[..len]).expect("UTF-8");
+        let report = PanicReport::of(None, Some(message));
         let line = core::str::from_utf8(report.line()).expect("the report is UTF-8");
-        let text = line.strip_suffix("...\n").expect("marked as cut");
+        let text = line
+            .strip_prefix("panicked:\n")
+            .and_then(|text| text.strip_suffix("...\n"))
+            .expect("the place's line, then marked as cut");
         assert!(text.chars().all(|c| c == '\u{e9}'));
-        assert_eq!(
-            text.len(),
-            (PANIC_REPORT_BYTES - 5) / 2 * 2,
-            "every whole character that fits"
+        let room = PANIC_REPORT_BYTES - 5 - "panicked:\n".len();
+        assert_eq!(room % 2, 1, "the buffer's end falls inside a character");
+        assert_eq!(text.len(), room / 2 * 2, "every whole character that fits");
+    }
+
+    /// The build that formats a report (`panic-report-formatted`) writes a message's arguments
+    /// out, after the same place. Turned red by a formatted report that drops the arguments, the
+    /// place or the message's literal parts.
+    #[cfg(feature = "panic-report-formatted")]
+    #[test]
+    fn the_formatted_build_writes_the_messages_arguments() {
+        let place = here();
+        let face = 7u32;
+        let link = "tcp/192.0.2.1:7447";
+        let report = PanicReport::formatted(
+            Some(place),
+            &format_args!("a send on face {face} found its link {link} held"),
         );
+        let expected = format!(
+            "panicked at {}:{}:{}:\na send on face 7 found its link tcp/192.0.2.1:7447 held\n",
+            place.file(),
+            place.line(),
+            place.column()
+        );
+        assert_eq!(report.line(), expected.as_bytes());
+    }
+
+    /// The formatted build cuts a message past its buffer as the literal one does: the arguments
+    /// as far as they fit, cut and marked. Turned red by a formatted report that runs past its
+    /// buffer or loses the mark.
+    #[cfg(feature = "panic-report-formatted")]
+    #[test]
+    fn the_formatted_build_cuts_and_marks_a_message_past_its_buffer() {
+        let (text, len) = repeated::<{ PANIC_REPORT_BYTES * 2 }>("x", PANIC_REPORT_BYTES * 2);
+        let long = core::str::from_utf8(&text[..len]).expect("ASCII");
+        let report = PanicReport::formatted(None, &format_args!("{long}"));
+        let line = report.line();
+        assert_eq!(line.len(), PANIC_REPORT_BYTES - 1);
+        assert!(line.ends_with(b"x...\n"));
     }
 }
