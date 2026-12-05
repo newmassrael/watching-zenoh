@@ -598,6 +598,9 @@ object-pool|files::ext_handles_across_threads::"
     # session's role (`gossip::tests::`) from the `scouting/gossip` keys of the config's document,
     # which only the document door reads (`config_policy::tests::gossip::`).
     "wz-capi-pico|hook|gossip,config-document|gossip::"
+    # Two peers that each dial a third come to hold a link to each other, and stay apart under a
+    # document that gives gossip nobody to dial (`files::coop_gossip_mesh::`, the `it` target).
+    "wz-capi-pico|hook|gossip,config-document,object-pool|files::coop_gossip_mesh::"
     # The cooperative engine's dispatch in a build with the program's transport: the host's links
     # and the program's are one type of links, so the engine is built once
     # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
