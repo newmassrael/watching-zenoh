@@ -587,6 +587,14 @@ impl PlanRoom {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
+        self.ring_waiting();
+    }
+
+    /// Wake the writers and operations that wait on the room ([`Self::ring`]).
+    // Out of line: each place a ticket advances or a slot comes free inlined the lock and the
+    // wake, where only the read of whether one waits is the common path.
+    #[inline(never)]
+    fn ring_waiting(&self) {
         let mut moves = self.moves.lock();
         *moves = moves.wrapping_add(1);
         drop(moves);
