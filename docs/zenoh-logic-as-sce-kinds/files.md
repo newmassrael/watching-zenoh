@@ -581,6 +581,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/lib.rs` | S5 | |
 | `crates/wz-open-plan/src/node_defaults.rs` | S5 | |
 | `crates/wz-open-plan/src/plugin_search_dirs.rs` | S5 | |
+| `crates/wz-open-plan/src/pubkey_identity.rs` | S5 | |
 | `crates/wz-open-plan/src/pubkey_pem.rs` | S5 | |
 | `crates/wz-open-plan/src/scouting_plan.rs` | S7 | |
 | `crates/wz-open-plan/src/session_defaults.rs` | S7 | |

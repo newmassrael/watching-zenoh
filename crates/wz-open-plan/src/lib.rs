@@ -14,6 +14,8 @@
 //!   links, compiled once from the document.
 //! * `gossip_policy`, `scouting_plan` (with `zenoh-config`): how a node gossips and scouts, as
 //!   its document states it.
+//! * `pubkey_identity` (with `access-extauth-pubkey`): the RSA identity the document names, read
+//!   and checked as `rsa` checks it, held as its PKCS#1 DER.
 //! * `node_defaults`, `startup_phase`, `pubkey_pem`: what the document states where it names
 //!   nothing, the budget and the failure policy of a startup phase, and the pubkey identity's
 //!   four keys.
@@ -26,6 +28,8 @@ pub mod configured_zid;
 pub mod declaration_aggregation;
 pub mod node_defaults;
 pub mod plugin_search_dirs;
+#[cfg(feature = "access-extauth-pubkey")]
+pub mod pubkey_identity;
 pub mod pubkey_pem;
 #[cfg(feature = "session-defaults")]
 pub mod session_defaults;

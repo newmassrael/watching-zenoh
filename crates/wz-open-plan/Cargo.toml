@@ -39,7 +39,16 @@ zenoh-config = ["dep:wz-routing-graph"]
 # session core, so the reader is built against the same core in either crate.
 access-acl = ["transport-unicast", "dep:wz-access-control", "wz-session-core/reply-egress-gate"]
 access-downsampling = []
-access-extauth-pubkey = []
+# The RSA identity the document names, checked as the `rsa` crate checks a key it decodes
+# (`pubkey_identity`): the PKCS#1 encoding and the integer arithmetic, no cryptography.
+access-extauth-pubkey = [
+    "dep:pkcs1",
+    "dep:pkcs8",
+    "dep:num-bigint-dig",
+    "dep:num-integer",
+    "dep:num-traits",
+    "dep:zeroize",
+]
 access-qos-overwrite = ["wz-session-core/query-value"]
 access-quota = ["wz-session-core/attachment-bytes", "wz-session-core/query-value"]
 adminspace-config-hotreload = []
@@ -79,10 +88,23 @@ wz-node-time = { path = "../wz-node-time" }
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The access-control rules the document compiles to (`access-acl`).
 wz-access-control = { path = "../wz-access-control", optional = true }
+# The PKCS#1 decoding of the RSA identity, the one `rsa` 0.9 decodes with (`access-extauth-pubkey`).
+pkcs1 = { version = "0.7", default-features = false, features = ["pem", "std", "pkcs8"], optional = true }
+pkcs8 = { version = "0.10", default-features = false, optional = true }
+# The arithmetic `rsa` 0.9 checks a decoded key with, on its own big integers
+# (`access-extauth-pubkey`).
+num-bigint-dig = { version = "0.8", default-features = false, features = ["zeroize"], optional = true }
+num-integer = { version = "0.1", default-features = false, optional = true }
+num-traits = { version = "0.2", default-features = false, optional = true }
+# The private key's integers and DER are wiped when dropped (`access-extauth-pubkey`).
+zeroize = { version = "1", optional = true }
 
 [dev-dependencies]
 # The plugin search directories are read off real directories.
 tempfile = "3"
+# `pubkey_identity`'s verdicts are pinned against the crate whose checks it transcribes.
+rsa = "0.9"
+rand = "0.8"
 
 [lints]
 workspace = true
