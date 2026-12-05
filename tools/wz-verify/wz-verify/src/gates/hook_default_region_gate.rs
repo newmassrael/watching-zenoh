@@ -62,33 +62,6 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
-        needles: &["scripts/wz-verify.sh", "upstream_citation_anchor_gate"],
-        seconds: "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
-        why: "root-less citation ratchet: a README paragraph naming two upstream source lines \
-              without a root raised it by one and hosted Layer C0 went red, for a gate the hook \
-              named only below the boundary",
-        judges: false,
-    },
-    Required {
-        needles: &["scripts/run-ci.sh", "--layer C0d"],
-        seconds: "4.8",
-        why: "the doc-link dependent expansion, including the check that no macro emits a doc \
-              link into another workspace crate; a macro in wz-capi-dissect made it red on hosted \
-              CI after a green hook",
-        judges: false,
-    },
-    Required {
-        needles: &["scripts/lib/guarded_count_gate.py", "--cached-only"],
-        seconds: "2.0 (the selection-only report it replaced: 2.0; parsing 491 guards dominates)",
-        why: "the count guards this push reaches, judged from the per-clone cache and NEVER \
-              built: a cached number that disagrees with the declared one refuses the push (a \
-              known wrong number, free to detect); a guard with no measurement for this tree is \
-              printed as DEFERRED and passes, because measuring it builds one cargo target per \
-              guard (473s cold) and hosted CI judges it. A count moved without its number \
-              reddened hosted runs repeatedly",
-        judges: true,
-    },
-    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -105,7 +78,34 @@ const SELDOM: &str = "owner decision 2026-10-27: the push hook keeps only the ch
                       docs/hosted-red-acks.md; hosted Layer C0 runs it, and the hook's extended \
                       sweep (gate 2c2x) runs it locally";
 
+/// The reason shared by the rows the owner's 2026-12-05 decision moved off the ordinary push,
+/// which had stayed on it because they refused often.
+const HOSTED: &str = "owner decision 2026-12-05: local verification and a landing each finish \
+                      within five minutes, and every check but the publication, pin and SSOT \
+                      gates is judged by hosted CI on each push to main, a red there paid as a \
+                      round of its own; the hook's extended sweep still runs it locally";
+
 const DEFERRED: &[Deferred] = &[
+    Deferred {
+        needle: "scripts/wz-verify.sh upstream_citation_anchor_gate",
+        why: HOSTED,
+    },
+    Deferred {
+        needle: "scripts/run-ci.sh --layer C0d",
+        why: HOSTED,
+    },
+    Deferred {
+        needle: "scripts/lib/guarded_count_gate.py",
+        why: HOSTED,
+    },
+    Deferred {
+        needle: "scripts/audit-crossimpl-proof.sh",
+        why: HOSTED,
+    },
+    Deferred {
+        needle: "scripts/lib/previous-run-gate.sh",
+        why: HOSTED,
+    },
     Deferred {
         needle: "scripts/wz-verify.sh store_reason_citation_gate",
         why: SELDOM,
@@ -353,7 +353,9 @@ fn every_required() -> Vec<String> {
             } else if first.ends_with(".py") && r.needles.len() == 2 {
                 format!("python3 {first} --range x {}", r.needles[1])
             } else if !first.contains('/') {
-                format!("if ! {first} 'pre-push' \"$range\"; then")
+                // a sourced shell function, called with the hook's arguments; no `; then`,
+                // so the echo row's message holding it chains nothing
+                format!("{first} 'pre-push' \"$range\"")
             } else {
                 format!("python3 {first}")
             }
@@ -374,9 +376,9 @@ fn rows() -> Vec<Row> {
         .filter(|(i, _)| *i != moved)
         .map(|(_, c)| c.clone())
         .collect();
-    let without_cached: Vec<String> = every
+    let without_home: Vec<String> = every
         .iter()
-        .filter(|c| !c.contains("--cached-only"))
+        .filter(|c| !c.contains("wz_home_path_range"))
         .cloned()
         .collect();
     let with = |base: &[String], extra: &str| {
@@ -452,23 +454,23 @@ fn rows() -> Vec<Row> {
             "without \x60--count-only\x60",
         ),
         (
-            "the selection-only spelling no longer stands in for the cached verdict",
+            "the count gate in its build-free spelling is deferred all the same",
             fixture_hook(
                 &with(
-                    &without_cached,
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b --count-only",
+                    &every,
+                    "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
                 ),
                 &[],
                 1,
             ),
             1,
-            "not in the hook at all",
+            "records it as deferred",
         ),
         (
-            "the cached verdict spelled without the build-free flag but with --range only",
+            "the count gate spelled without a build-free flag but with --range only",
             fixture_hook(
                 &with(
-                    &without_cached,
+                    &every,
                     "python3 scripts/lib/guarded_count_gate.py --range a..b",
                 ),
                 &[],
@@ -510,11 +512,11 @@ fn rows() -> Vec<Row> {
             "without \x60--count-only\x60 or \x60--cached-only\x60",
         ),
         (
-            "the cached verdict with its exit status discarded, the old report shape",
+            "a judging row with its exit status discarded, the old report shape",
             fixture_hook(
                 &with(
-                    &without_cached,
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only || true",
+                    &without_home,
+                    "if ! wz_home_path_range 'pre-push' \"$range\" || true; then",
                 ),
                 &[],
                 1,
@@ -568,10 +570,10 @@ fn selftest() -> Report {
         "hook-default-region: selftest passed -- a hook holding every row is green (also with a \
          command wrapped by a backslash); a row only below the boundary, absent, or only in a \
          comment is red and the first is named as the extended-only shape; no boundary and two \
-         boundaries are red; the count gate without --count-only/--cached-only, the cached \
-         verdict with its exit status discarded, the selection-only spelling standing in for the \
-         verdict, and a deferred check in the ordinary region are red; an echo naming a command \
-         neither satisfies nor trips a row",
+         boundaries are red; the count gate without --count-only/--cached-only, a judging row \
+         with its exit status discarded, and a deferred check in the ordinary region, the count \
+         gate's build-free spelling among them, are red; an echo naming a command neither \
+         satisfies nor trips a row",
     );
     report
 }
@@ -665,9 +667,9 @@ mod tests {
     #[test]
     fn hook_default_region_holds_the_count_gate_to_its_build_free_modes() {
         holds("the count gate run in full on an ordinary push");
-        holds("the selection-only spelling no longer stands in for the cached verdict");
-        holds("the cached verdict spelled without the build-free flag but with --range only");
-        holds("the cached verdict with its exit status discarded, the old report shape");
+        holds("the count gate in its build-free spelling is deferred all the same");
+        holds("the count gate spelled without a build-free flag but with --range only");
+        holds("a judging row with its exit status discarded, the old report shape");
     }
 
     #[test]
@@ -691,13 +693,16 @@ mod tests {
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
         assert_eq!(
-            lines[3],
-            format!("  RUNS      {:<62} 4.8s", "scripts/run-ci.sh --layer C0d")
+            lines[2],
+            format!(
+                "  RUNS      {:<62} 0.0 (one git config read)s",
+                "wz.land-integrator"
+            )
         );
         assert_eq!(
-            lines[14],
-            "hook-default-region: OK -- 5 check(s) sit above the policy boundary of \
-             .githooks/pre-push, 8 deferral(s) are still deferred"
+            lines[16],
+            "hook-default-region: OK -- 2 check(s) sit above the policy boundary of \
+             .githooks/pre-push, 13 deferral(s) are still deferred"
         );
     }
 

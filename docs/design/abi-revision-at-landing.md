@@ -192,8 +192,9 @@ Main is at revision 19, last id 109. Lane A adds capability `a`, lane B adds `b`
 
 ## 7. What the gates check
 
-`abi_register.py --check`, compiler-free, in the pre-commit hook (Check 9, on the index) beside
-the store validation and as a leg of Layer C0:
+`abi_register.py --check`, compiler-free, as a leg of Layer C0, which hosted CI runs on each push
+to main (it left the pre-commit hook with the owner decision of 2026-12-05 that keeps local
+verification to minutes):
 
 1. **records**: each pending record parses with exactly the keys of section 3, and its `adds`,
    `retires` and `reason` hold the rules there;
