@@ -91,8 +91,6 @@ tokio_only!(
     "timestamping",
     "scout",
     "scout-wildcard-ask",
-    "local-subscriber",
-    "lease-expiry-close",
     "local-queryable",
     "interest-answer",
     "interest-future",
