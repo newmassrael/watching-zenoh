@@ -738,6 +738,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/udp_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/unixpipe_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/unixsock_link.rs` | S5 | |
+| `crates/wz-runtime-coop/src/vsock_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/handshake.rs` | S5 | |
 | `crates/wz-runtime-coop/src/ws_link/links.rs` | S5 | |
@@ -772,11 +773,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/scouting.rs` | S9 | |
 | `crates/wz-runtime-posix/src/serial.rs` | S9 | |
 | `crates/wz-runtime-posix/src/slot.rs` | S9 | |
+| `crates/wz-runtime-posix/src/sock_stream.rs` | S9 | |
+| `crates/wz-runtime-posix/src/unixsock.rs` | S9 | |
+| `crates/wz-runtime-posix/src/vsock.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/completion.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/stream.rs` | S9 | |
 | `crates/wz-runtime-posix/src/unixpipe.rs` | S9 | |
-| `crates/wz-runtime-posix/src/unixsock.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/mod.rs` | S9 | |
 | `crates/wz-runtime-posix/src/windows/net.rs` | S9 | |

@@ -988,6 +988,8 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
+    # A build of that engine without `transport_vsock` refuses a `vsock/` endpoint by its scheme.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -1723,6 +1725,10 @@ tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate
     # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
     # refused, the name drawn.
     "wz-runtime-posix|hook|unixsock-stream|unixsock::"
+    # The cooperative engine's vsock links (`vsock`): the locator read with the kernel's names and
+    # written in numbers, a dial and a listener naming their ends by their addresses, the refusals.
+    # The host's sockets need the kernel's loopback transport and run in `bx vsock-loopback`.
+    "wz-runtime-coop|hook|vsock|vsock"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
