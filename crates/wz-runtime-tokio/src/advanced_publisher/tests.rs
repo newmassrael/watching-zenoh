@@ -169,8 +169,8 @@ fn an_advanced_put_of_a_chunk_goes_as_the_descriptor_to_a_face_that_negotiated()
     use crate::observer::ApplicationLayerObserver;
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
-    use crate::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
     use wz_session_core::extshm::encode_shm_descriptor;
+    use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 
     const VALUE: &[u8] = b"an advanced sample in shared memory";
     let contains =
@@ -240,7 +240,7 @@ fn a_chunk_put_is_cached_as_the_chunk_and_recovered_as_shared_memory() {
     use crate::reply_sink::ReplyRef;
     use crate::runtime_impl::TokioTime;
     use crate::session::TokioSession;
-    use crate::shm_buffer::IssuedBuffer;
+    use wz_shm_host::shm_buffer::IssuedBuffer;
 
     let (actions, _driver) = crate::test_fixtures::recording_actions();
     let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));

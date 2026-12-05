@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
-use wz_capi_port::{SessionDrive, SessionEngine, StepRefused, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, StepRefused, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -313,7 +313,8 @@ struct NetState {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"
@@ -327,7 +328,8 @@ struct NetState {
 #[cfg(all(
     any(
         feature = "transport-lowlatency",
-        all(feature = "transport-compression", not(feature = "tx-lend-only"))
+        all(feature = "transport-compression", not(feature = "tx-lend-only")),
+        feature = "transport-multilink"
     ),
     feature = "listen",
     feature = "connectivity"
@@ -520,7 +522,8 @@ impl NetState {
         #[cfg(all(
             any(
                 feature = "transport-lowlatency",
-                all(feature = "transport-compression", not(feature = "tx-lend-only"))
+                all(feature = "transport-compression", not(feature = "tx-lend-only")),
+                feature = "transport-multilink"
             ),
             feature = "listen",
             feature = "connectivity"
@@ -2268,7 +2271,8 @@ impl Sim {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"
@@ -2284,7 +2288,8 @@ impl Sim {
     #[cfg(all(
         any(
             feature = "transport-lowlatency",
-            all(feature = "transport-compression", not(feature = "tx-lend-only"))
+            all(feature = "transport-compression", not(feature = "tx-lend-only")),
+            feature = "transport-multilink"
         ),
         feature = "listen",
         feature = "connectivity"

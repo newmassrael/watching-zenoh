@@ -146,15 +146,15 @@ pub unsafe extern "C" fn z_timestamp_new(
         let Some(handle) = (unsafe { session_handle(session) }) else {
             return Z_ENULL;
         };
-        let stamped = session_timestamp(&handle.node_hlc(), handle.zid());
+        let stamped = session_timestamp(handle.node_timestamp(), handle.zid());
         // SAFETY: checked non-null above.
         unsafe { *this_ = stamped };
         Z_OK
     })
 }
 
-/// What [`z_timestamp_new`] gives a session whose node clock is `hlc` and whose id is `zid`: the
-/// clock's next time, or, for a node that holds no clock (its role does not timestamp) or whose
+/// What [`z_timestamp_new`] gives a session whose node clock read `reading` and whose id is `zid`:
+/// the clock's next time, or, for a node that holds no clock (its role does not timestamp) or whose
 /// source cannot say what time it is, the system time, upstream's `None` arm of
 /// `Session::new_timestamp`.
 ///
@@ -162,10 +162,10 @@ pub unsafe extern "C" fn z_timestamp_new(
 /// the NTP64 recipe the storage stack stamps with, so its seconds half is the Unix epoch's and not
 /// a session uptime, which the real library was measured to print (`ntp_secs == time(NULL)`).
 fn session_timestamp(
-    hlc: &wz_node_time::node_clock::NodeHlc,
+    reading: Option<wz_session_core::sample::TimestampHint>,
     zid: [u8; Z_ID_SIZE],
 ) -> z_timestamp_t {
-    let time = match hlc.clock_stamp() {
+    let time = match reading {
         Some(stamp) => stamp.time,
         None => wz_node_time::timestamp_source::wall_clock_ntp64(),
     };
@@ -296,11 +296,11 @@ mod tests {
             hlc.stamp().is_none(),
             "no reference reported: no data is stamped"
         );
-        let first = session_timestamp(&hlc, zid);
+        let first = session_timestamp(hlc.clock_stamp(), zid);
         assert_eq!(first._id, zid);
         assert!(hlc.report_sync_acquired());
         let stamped = hlc.stamp().expect("a trusted clock stamps data").time;
-        let second = session_timestamp(&hlc, zid);
+        let second = session_timestamp(hlc.clock_stamp(), zid);
         assert!(
             first._time < stamped && stamped < second._time,
             "one clock: {} {stamped} {}",
@@ -314,7 +314,10 @@ mod tests {
     #[test]
     fn a_node_that_holds_no_clock_gives_the_system_time() {
         let zid = [0x5b; Z_ID_SIZE];
-        let given = session_timestamp(&wz_node_time::node_clock::NodeHlc::disabled(), zid);
+        let given = session_timestamp(
+            wz_node_time::node_clock::NodeHlc::disabled().clock_stamp(),
+            zid,
+        );
         assert_eq!(given._id, zid);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

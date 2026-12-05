@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-shm-host — the shared memory of the process, as a session engine on a host sends and reads it:
+# the send buffer and the reactor, the reader over a client storage, and the establishment's auth
+# segment with the handoff counters. Built on the session core, whose `extshm` seams it implements,
+# and on `zenoh-shm`, the one implementation of upstream's segments in the process
+# (`docs/shm-transport.md`, section 6). No engine is named here, so the tokio engine and the
+# cooperative one share it. `std`: segments are the operating system's (a `/dev/shm` mapping on
+# Unix, a named file mapping on Windows), so no MCU image links this crate.
+[package]
+name = "wz-shm-host"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+readme.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The shared memory of the process for the wz session engines: send buffers, the reader and the establishment's auth segment."
+
+[lib]
+name = "wz_shm_host"
+path = "src/lib.rs"
+
+[features]
+# The establishment's challenge and the handoff counters (`shm_auth_segment`), and the poll of the
+# counters on the reactor's clock. The core's feature of the same name is the handshake that reads
+# them. `getrandom` draws the challenge: a guessable one would make the exchange decorative.
+session-extshm = ["wz-session-core/session-extshm", "dep:getrandom"]
+# A buffer a provider issued as the chunk an advanced publisher puts (`ShmChunk`), the seam of the
+# advanced plane, which names no buffer of its own.
+advanced-publisher = [
+    "dep:wz-ext-pubsub",
+    "wz-ext-pubsub/advanced-publisher",
+    "wz-ext-pubsub/transport-shm",
+]
+
+[dependencies]
+# The seams this crate implements (`extshm`: the descriptor, the send buffer, the reservation, the
+# resolver, the authenticator and the handoffs) and the received bytes a reader lends
+# (`rx-shared-bytes`).
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "transport-shm", "rx-shared-bytes"] }
+# Upstream's segments, metadata, watchdog, providers, reader and client storage, from the family
+# crate that carries upstream's name and surface. A client of a storage returns `zenoh-result`'s
+# error, and a builder of `zenoh-shm` resolves by `zenoh-core`'s `Wait`.
+zenoh-shm = { path = "../wz-zenoh-shm" }
+zenoh-result = { path = "../wz-zenoh-result" }
+zenoh-core = { path = "../wz-zenoh-core" }
+getrandom = { version = "0.2", optional = true }
+# The advanced plane's seam for a chunk it puts. Behind `advanced-publisher`.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
+
+[lints]
+workspace = true

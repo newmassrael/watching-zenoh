@@ -394,7 +394,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate(
 /// stock zenohd wants the other, which is why the answer is two doors rather
 /// than one door with a flag nobody would know how to set.
 ///
-/// The scheme set is read from `wz_runtime_tokio::compiled_in_link_schemes`,
+/// The scheme set is read from the engine the build has (`crate::session::link_schemes`),
 /// so it is THIS artifact's answer about itself and not a list spelled here.
 ///
 /// # Safety
@@ -437,7 +437,7 @@ unsafe fn validate_into(
                 return refusal.code();
             }
         };
-        let schemes = for_this_build.then(wz_runtime_tokio::compiled_in_link_schemes);
+        let schemes = for_this_build.then(crate::session::link_schemes);
         let text = defect_lines(&node.validate_for_build(schemes));
         // SAFETY: checked non-null above.
         unsafe { write_string(out_defects, &text) }
@@ -594,7 +594,7 @@ pub unsafe extern "C" fn wz_capi_c_config_validate_topology_with_external(
 /// None; takes no arguments and touches no memory.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_link_scheme_count() -> usize {
-    wz_runtime_tokio::compiled_in_link_schemes().len()
+    crate::session::link_schemes().len()
 }
 
 /// R2300 (open-debt item 631) — the NUL-terminated name of link scheme
@@ -611,7 +611,7 @@ pub unsafe extern "C" fn wz_capi_c_config_link_scheme(index: usize) -> *const c_
     use std::sync::OnceLock;
     static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
-        wz_runtime_tokio::compiled_in_link_schemes()
+        crate::session::link_schemes()
             .iter()
             // The schemes are ASCII literals from a `const`, so the only way
             // this could fail is an embedded NUL nobody can write by accident.

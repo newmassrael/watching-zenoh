@@ -649,7 +649,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
             ..client_config()
         };
         unreachable = matches!(
-            CoopEngine::open_made_in(
+            CoopEngine::<_, _>::open_made_in(
                 refusing(),
                 PosixClock,
                 PosixEntropy,

@@ -5332,8 +5332,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: MatchingListenerHandle,
     ) -> Option<&mut F::Matching> {
-        self.kept_matching_mut()?
-            .into_mut(handle)
+        self.kept_matching_listener_mut(handle)
             .map(|row| &mut row.callback)
     }
 
@@ -5563,7 +5562,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-                .and_then(|gets| gets.lend(lend).into_mut(handle))
+                .and_then(|gets| gets.get_mut_in(lend, handle))
         else {
             return ReplyAdmitted::Dropped;
         };
@@ -5688,7 +5687,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// [`Self::end_leg`] of `legs` legs at once: a group's members' Finals that its loss ends.
     fn end_legs(&mut self, handle: PendingGetHandle, legs: u16) -> Option<LegEnded> {
-        let row = self.kept_pending_gets_mut()?.into_mut(handle)?;
+        let row = self.kept_pending_get_mut(handle)?;
         if row.end != GetEnd::Standing {
             return None;
         }
@@ -5742,7 +5741,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// holds no leg on that face.
     pub fn unsent_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
-        let row = self.kept_pending_gets_mut()?.into_mut(handle)?;
+        let row = self.kept_pending_get_mut(handle)?;
         if row.end != GetEnd::Standing {
             return None;
         }
@@ -5758,7 +5757,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// get was not asked of, or that owes it nothing more, or of a get no longer standing.
     pub fn answer_leg(&mut self, handle: PendingGetHandle, at: usize) -> Option<LegEnded> {
         use crate::get_legs::LegColumn;
-        let row = self.kept_pending_gets_mut()?.into_mut(handle)?;
+        let row = self.kept_pending_get_mut(handle)?;
         if row.end != GetEnd::Standing || !row.owed.answer(at) {
             return None;
         }
@@ -5919,7 +5918,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let (lend, held) = (self.pending_gets_lend(), self.held_lend());
         let Some(row) =
             <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-                .and_then(|gets| gets.lend(lend).into_mut(handle))
+                .and_then(|gets| gets.get_mut_in(lend, handle))
         else {
             return false;
         };
@@ -6545,6 +6544,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`SlotMap::get_in`]).
     pub fn kept_matching_listener(&self, handle: MatchingListenerHandle) -> Option<&Matching<F>> {
         self.matching_table()?.get_in(self.matching_lend(), handle)
+    }
+
+    /// The matching listener `handle` names, to change, where the tables keep them
+    /// ([`SlotMap::get_mut_in`]).
+    fn kept_matching_listener_mut(
+        &mut self,
+        handle: MatchingListenerHandle,
+    ) -> Option<&mut Matching<F>> {
+        let lend = self.matching_lend();
+        <F::FilterPresence as Presence>::get_mut::<MatchingListeners<F, P>>(&mut self.matching)?
+            .get_mut_in(lend, handle)
     }
 
     /// The pending get `handle` names, where the tables keep them, read in one call

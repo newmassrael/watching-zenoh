@@ -111,8 +111,8 @@ use crate::abi::{z_loaned_bytes_t, z_owned_bytes_t, Handle};
 use crate::bytes::BytesState;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
-use wz_runtime_tokio::shm_reader::{
+use wz_shm_host::shm_buffer::IssuedBuffer;
+use wz_shm_host::shm_reader::{
     global_client_storage, ChunkID, PosixShmClient, ProtocolID, SegmentID, ShmClient,
     ShmClientStorage, ShmSegment, WithProtocolID, ZResult as ClientResult,
 };
@@ -193,7 +193,7 @@ pub const Z_LAYOUT_ERROR_PROVIDER_INCOMPATIBLE_LAYOUT: z_layout_error_t = 1;
 ///
 /// TWO arms, and the allocator is not one of them. A chunk a provider of this process
 /// issued is `zenoh-shm`'s buffer, held as the runtime's
-/// [`IssuedBuffer`](wz_runtime_tokio::shm_buffer::IssuedBuffer) whichever backend made it
+/// [`IssuedBuffer`](wz_shm_host::shm_buffer::IssuedBuffer) whichever backend made it
 /// (the built-in pool, or a C program's callbacks), so the lifecycle is upstream's: the chunk
 /// is on its provider's busy list, a descriptor of it can go on the wire, and its memory goes
 /// back to the backend when every holder has let go and the provider is asked to collect.
@@ -1875,7 +1875,7 @@ impl SessionShm {
     /// The first large message asks for the provider and starts it being made, and is sent as
     /// its bytes, as upstream's is; so is every message while it is being made, and every one
     /// for a session whose configuration gives it none. The copy is the transport's, the one the
-    /// top crate makes too (`wz_runtime_tokio::shm_buffer::transport_copy`): a receiver of the
+    /// top crate makes too (`wz_shm_host::shm_buffer::transport_copy`): a receiver of the
     /// session itself is handed the bytes.
     pub(crate) fn promote(
         self: &Arc<Self>,
@@ -1890,7 +1890,7 @@ impl SessionShm {
         let (_, Some(provider)) = self.try_get() else {
             return None;
         };
-        wz_runtime_tokio::shm_buffer::transport_copy(&provider.shm.0, bytes)
+        wz_shm_host::shm_buffer::transport_copy(&provider.shm.0, bytes)
     }
 
     /// Wait for a build that has started: upstream's blocking `recv` on the
@@ -7023,7 +7023,7 @@ mod foreign_backend_tests {
 //
 // `z_posix_shm_client_new` is the POSIX member of the default client set, and
 // it is `zenoh-shm`'s POSIX client, the one the process's reader attaches by
-// (`wz_runtime_tokio::shm_reader`): it opens a segment by upstream's name
+// (`wz_shm_host::shm_reader`): it opens a segment by upstream's name
 // (`{id}.zenoh`), which is the name `zenoh-shm`'s providers make a segment under,
 // so a segment one half of this workspace publishes is one the other half can read.
 // The test proves that with a segment `zenoh-shm` made rather than a file written by
@@ -7035,7 +7035,7 @@ mod foreign_backend_tests {
 // weak "unless wz negotiates SHM transport". wz DOES negotiate it --
 // `wz-session-core/src/drive.rs` @ `ShmChallengeRejected` is a live driver arm
 // that runs `shm_recv_init_syn` / `shm_recv_init_ack` and lets BOTH roles
-// decide `is_shm` at the Open phase, and `wz-runtime-tokio/src/shm_auth_segment.rs`
+// decide `is_shm` at the Open phase, and `wz-shm-host/src/shm_auth_segment.rs`
 // publishes a real POSIX auth segment for it. What is inert is the PAYLOAD
 // path (`wz-session-core/src/extshm.rs` says so in its own banner: R3a landed
 // the codec and the trait, R3b never wired the RX resolver). The two are

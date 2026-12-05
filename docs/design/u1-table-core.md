@@ -74,6 +74,16 @@ What is not a step here: the per-policy forms of the peers' id tables (`FixedIdM
 code to the client that links none; and the entity tables' merge into one store with the kind as data
 is entity-machine's E3. Both are named in `docs/design/u1-one-session-core.md` section 6.
 
+Not a step either: erasing the cooperative engine's link type at the link boundary, so that its job
+bodies are made once. A build of the C API links one engine type: read on 2026-12-06, every engine
+symbol of the cooperative client build carries the same link type, and the bodies of functions made
+more than once come to some 3 KB over one copy each, none of them the engine's. Erasing the type
+saves no body and adds an indirect call to every call on a link. What is left of the tables' typed
+copies is a lent table's columns read where it is lent (`SpanCols::place`). Taken out of line alone
+it hands back three words, which a call costs as much as the inline reading (it was read larger), so
+it falls only where the lend and the operation become one call, as `SlotMap::get_in` and
+`get_mut_in` are; the walks keep theirs, being hot.
+
 ## 4. What this note does not claim
 
 The per-copy figures are the gate's reading divided by its copies; a step's estimate is that figure less

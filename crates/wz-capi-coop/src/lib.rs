@@ -307,6 +307,9 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// A time base the program supplies as a session's clock and the word its reads wait on.
+#[cfg(feature = "time-base")]
+pub mod time_base;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -317,7 +320,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, NodeClockAsk,
     OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal,
-    SessionCompression, SessionNamespace, SessionTransport, SessionUsrPwd, StepReport,
+    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionTransport,
+    SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

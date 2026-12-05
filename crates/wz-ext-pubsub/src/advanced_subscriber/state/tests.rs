@@ -2044,9 +2044,9 @@ fn a_plain_subscribers_gap_across_the_wrap_is_a_hole_of_its_size() {
         s.source_info = Some(wz_session_core::sample::SourceInfo::new(&[0x02], 7, sn));
         s
     };
-    state.handle(&numbered(u32::MAX - 1, 0xE0), 0);
-    state.handle(&numbered(1, 0xE1), 0);
-    state.handle(&numbered(1 + (1 << 31), 0xE2), 0);
+    state.handle(&numbered(u32::MAX - 1, 0xE0).record(), 0);
+    state.handle(&numbered(1, 0xE1).record(), 0);
+    state.handle(&numbered(1 + (1 << 31), 0xE2).record(), 0);
     assert_eq!(*delivered.lock().unwrap(), [0xE0, 0xE1]);
     assert_eq!(*misses.lock().unwrap(), [2]);
 }

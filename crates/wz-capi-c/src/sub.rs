@@ -15,7 +15,7 @@
 //! than re-derived here.
 //!
 //! The subscriber is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): its one callback lies in the
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): its one callback lies in the
 //! engine's row and every face calls it through a shared borrow, and the C
 //! `drop(context)` runs when the engine lets the row's callback go, after its last
 //! call.

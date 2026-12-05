@@ -9327,7 +9327,8 @@ layer_c1af_cargo_test_shm() {
     # module (no other test of this crate has `shm_buffer` in its path); not yet printed by a run.
     # 8 -> 10, printed on 90e89497d3: 5f4d530ad7 added the two tests of the reactor ending with the
     # last thing it polls.
-    _runci_guarded_test C1af 10 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
+    # The module moved, unchanged with its ten tests, to `wz-shm-host`, which both engines share.
+    _runci_guarded_test C1af 10 cargo test -p wz-shm-host --features session-extshm --lib shm_buffer --quiet \
         || return 1
     # R3110 -- the auth segment's own tests (`shm_auth_segment`), which no lane counted: the
     # challenge, the protocol list and the receiver's handoff (16), and the node as a SENDER (6)
@@ -9343,7 +9344,12 @@ layer_c1af_cargo_test_shm() {
     # with the counter; not yet printed by a run.
     # 24 -> 25, PRINTED by this command on f0e8b90c7c: the 24 above was counted from the module and
     # not run, and the module selects 25.
-    _runci_guarded_test C1af 25 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
+    # 25 -> 23 here and 2 in the tokio runtime: the module moved to `wz-shm-host`, and the two
+    # tests of what a session's links declare, which drive this runtime's session actions, stayed
+    # with the runtime (`shm_link_handoff_tests`).
+    _runci_guarded_test C1af 23 cargo test -p wz-shm-host --features session-extshm --lib shm_auth_segment --quiet \
+        || return 1
+    _runci_guarded_test C1af 2 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_link_handoff_tests --quiet \
         || return 1
     # R3122 -- the same module WITH MULTILINK, which the leg above does not carry and so does not
     # select three tests: a second link of a session leases counters of its own and leaves the
@@ -9352,7 +9358,9 @@ layer_c1af_cargo_test_shm() {
     # TWENTY-SEVEN, MEASURED by running this exact command (the 24 above and the three).
     # S6 step 3 -- 28 -> 27, the id counter's test, as above.
     # 27 -> 28, PRINTED by this command on f0e8b90c7c, for the reason the leg above gives.
-    _runci_guarded_test C1af 28 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
+    # 28 -> 5: the 23 of the segment's own run in `wz-shm-host` above, and the runtime keeps the
+    # two of the leg above and these three (`shm_link_handoff_tests`).
+    _runci_guarded_test C1af 5 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_link_handoff_tests --quiet \
         || return 1
     # R3123 -- the region-hat forwarder with a link joined to its first face, which compiles
     # only with the router hat, the extension, multilink and the push codec together and so is
@@ -9406,7 +9414,9 @@ layer_c1af_cargo_test_shm() {
         && cargo clippy -p wz-session-core --no-default-features --features session-extshm --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features session-extshm,codec-declare --quiet -- -D warnings)
+        && cargo clippy -p wz-session-core --no-default-features --features session-extshm,codec-declare --quiet -- -D warnings \
+        && cargo clippy -p wz-shm-host --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-shm-host --all-targets --features session-extshm,advanced-publisher --quiet -- -D warnings)
 }
 
 # ─── Layer C1ag — transport-advanced COMPOSITION + R311xr review remediation ─
