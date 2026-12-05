@@ -430,7 +430,6 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.owes_write_if_free())
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         on_side!(EitherPump, self, link => link.write_owed_now())
     }
@@ -751,19 +750,6 @@ where
             Self::Both(both) => {
                 both.system.lend_cells(cells);
                 both.program.lend_cells(cells);
-            }
-        }
-    }
-
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        match self {
-            Self::Left(links) => links.owe_streams(owes),
-            Self::Right(links) => links.owe_streams(owes),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.owe_streams(owes);
-                both.program.owe_streams(owes);
             }
         }
     }

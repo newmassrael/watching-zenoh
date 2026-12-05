@@ -247,6 +247,26 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // Forwarded, or every session over this link asks for its slot apart from its room again.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        match self {
+            #[cfg(feature = "session-unicast-accept")]
+            LinkBody::Datagram(flow) => flow.wait_for_room_lent(class, priority, wait),
+            // Its slots are its own, which the session's lock of the conduit keeps from being
+            // taken in between: the room alone, as `wait_for_room` answers it.
+            #[cfg(not(feature = "session-unicast-accept"))]
+            LinkBody::Datagram(_) => (RoomAnswer::at_once(LinkRoom::Free), None),
+            LinkBody::Stream(flow) => flow.wait_for_room_lent(class, priority, wait),
+            LinkBody::Added(link) => link.wait_for_room_lent(class, priority, wait),
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
@@ -284,6 +304,10 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_claimable(&self) -> bool {
         on_flow!(self, flow => flow.tx_slot_claimable())
+    }
+
+    fn tx_reserve(&self, on: bool) -> bool {
+        on_flow!(self, flow => flow.tx_reserve(on))
     }
 
     fn open_blocking(&self) {
@@ -416,7 +440,6 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         }
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         match self {
             LinkBody::Datagram(_) => {}

@@ -22,13 +22,13 @@
 //! Compiles only on the slot profile. Host-test level: no board runs it.
 
 #![cfg(feature = "session-slot")]
-#![allow(clippy::result_large_err)]
 // Fixed-memory step S9a -- the tables a peer writes live in the session slot: two
 // real sessions in two slots, a flood through one handle refused and counted
 // there and not in the other, and a slot that comes back empty. It needs the slot
-// (the file is empty without it) and the session halves a pair of sessions is
-// built from.
+// (the file is empty without it), the session halves a pair of sessions is built
+// from, and the heap the test's boxed sink and growable tables are made on.
 #![cfg(all(
+    feature = "alloc",
     feature = "session-unicast-open",
     feature = "session-unicast-accept",
     feature = "pubsub-put",
@@ -38,15 +38,7 @@
 
 use std::rc::Rc;
 
-// The binder of `test_bind`: the constructor itself by default, and with
-// `static-link-storage` also on (`--all-features` turns both selectors on) a socket
-// claimed from a pool of one cell that the test leaks. The binds are outside any
-// count, so the leak is not read as a cost.
-#[cfg(not(feature = "static-link-storage"))]
-use wz_link_lwip::rx_sockets::bind_session_rx;
-#[cfg(feature = "static-link-storage")]
-use wz_link_lwip::test_bind::session_rx as bind_session_rx;
-use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
+use wz_link_lwip::LwipLink;
 use wz_runtime_coop::session_runtime::new_session_in_slot;
 use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::caps;
@@ -59,7 +51,12 @@ use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
+use wz_session_lwip::datagram::LwipBody;
+
+// The binds of `lwip_link` are outside any count: with `static-link-storage` also on
+// (`--all-features` turns both selectors on) they claim from pools the test leaks.
+#[path = "../../support/lwip_link.rs"]
+mod lwip_link;
 
 /// A clock that never moves.
 #[derive(Clone, Default)]
@@ -79,8 +76,10 @@ impl EntropySource for Fill {
     }
 }
 
-type Rt = CoopRuntime<Frozen, LwipUdpDriver>;
-type Table = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Fill, 2>;
+/// A session's link: lwIP's socket in the one link body every slot stack opens.
+type Body = LwipBody<Rc<LwipLink>>;
+type Rt = CoopRuntime<Frozen, Body>;
+type Table = SessionSlots<Rt, CoopTime<Frozen>, Body, Fill, 2>;
 
 fn params(zid: u8) -> SessionInitParams {
     SessionInitParams {
@@ -106,13 +105,9 @@ fn params(zid: u8) -> SessionInitParams {
     }
 }
 
-fn driver_on(link: &Rc<LwipLink>, port: u16) -> LwipUdpDriver {
-    let socket = bind_session_rx(link, port).expect("bind");
-    LwipUdpDriver::new(
-        share_socket(socket),
-        ipv4_addr_from_octets([127, 0, 0, 1]),
-        port,
-    )
+/// The link of a session over a socket bound on `port`, as a slot is claimed with it.
+fn body_on(link: &Rc<LwipLink>, port: u16) -> Body {
+    lwip_link::looped(link, port).body(&lwip_link::stack(link))
 }
 
 /// One FUTURE-only subscriber interest from the peer on the interest id `id`.
@@ -139,17 +134,11 @@ fn each_session_has_peer_tables_of_its_own_and_a_flood_stays_with_the_flooded() 
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
 
-    let claim_a = TABLE
-        .claim(driver_on(&link, 7741), Fill)
-        .ok()
-        .expect("slot");
-    let claim_b = TABLE
-        .claim(driver_on(&link, 7742), Fill)
-        .ok()
-        .expect("slot");
+    let claim_a = TABLE.claim(body_on(&link, 7741), Fill).ok().expect("slot");
+    let claim_b = TABLE.claim(body_on(&link, 7742), Fill).ok().expect("slot");
     let (a, _) = new_session_in_slot(claim_a, || params(0xa1), CoopTime::new(&runtime));
     let (b, _) = new_session_in_slot(claim_b, || params(0xb1), CoopTime::new(&runtime));
     assert!(
@@ -234,14 +223,11 @@ fn a_slot_comes_back_with_empty_peer_tables() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let mut subscribers: SubscriberTable<BoxedSink> = SubscriberTable::new();
 
-    let claim = TABLE
-        .claim(driver_on(&link, 7743), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7743), Fill).ok().expect("slot");
     let (first, _) = new_session_in_slot(claim, || params(0xc1), CoopTime::new(&runtime));
     {
         let mut peers = first.peers().borrow_mut();
@@ -262,10 +248,7 @@ fn a_slot_comes_back_with_empty_peer_tables() {
     assert_eq!(TABLE.in_use(), 0, "the slot came back");
 
     // The next session in the same slot hears nothing of the departed peer.
-    let claim = TABLE
-        .claim(driver_on(&link, 7744), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7744), Fill).ok().expect("slot");
     let (second, _) = new_session_in_slot(claim, || params(0xc2), CoopTime::new(&runtime));
     let peers = second.peers().borrow();
     assert_eq!(
@@ -303,13 +286,10 @@ fn a_stated_quota_of_two_finals_refuses_the_third_in_a_slot_built_session() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
 
-    let claim = TABLE
-        .claim(driver_on(&link, 7745), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7745), Fill).ok().expect("slot");
     let (held, _) = new_session_in_slot(
         claim,
         || SessionInitParams {
@@ -351,10 +331,7 @@ fn a_stated_quota_of_two_finals_refuses_the_third_in_a_slot_built_session() {
     assert_eq!(TABLE.in_use(), 0, "the slot came back");
 
     // CONTROL: the next session in the slot, under the build's limits, owes the third.
-    let claim = TABLE
-        .claim(driver_on(&link, 7746), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7746), Fill).ok().expect("slot");
     let (built, _) = new_session_in_slot(claim, || params(0xd2), CoopTime::new(&runtime));
     let mut peers = built.peers().borrow_mut();
     for rid in 0..3 {
@@ -391,7 +368,7 @@ fn a_stated_quota_of_two_pending_queries_refuses_the_third_on_a_slot_sessions_di
         observer: &'static ObserverCell<DefaultSinks>,
         handle: SlotRef<Rt, CoopTime<Frozen>>,
     ) -> Vec<Result<(), RegisterError>> {
-        let mut dispatch: SlotDispatch<Frozen, NoReplies, NoReplies, DefaultSinks, LwipUdpDriver> =
+        let mut dispatch: SlotDispatch<Frozen, NoReplies, NoReplies, DefaultSinks, Body> =
             SlotDispatch::new(observer, handle, Requesters::new());
         (0..3)
             .map(|rid| {
@@ -421,14 +398,11 @@ fn a_stated_quota_of_two_pending_queries_refuses_the_third_on_a_slot_sessions_di
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let runtime = RUNTIME
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<Body>(Frozen)
         .expect("the runtime is started once");
     let observer: &'static ObserverCell<DefaultSinks> = Box::leak(Box::new(ObserverCell::new()));
 
-    let claim = TABLE
-        .claim(driver_on(&link, 7747), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7747), Fill).ok().expect("slot");
     let (held, _) = new_session_in_slot(
         claim,
         || SessionInitParams {
@@ -444,10 +418,7 @@ fn a_stated_quota_of_two_pending_queries_refuses_the_third_on_a_slot_sessions_di
     assert_eq!(TABLE.in_use(), 0, "the slot came back");
 
     // CONTROL: the next session in the slot, under the build's limits, takes the third.
-    let claim = TABLE
-        .claim(driver_on(&link, 7748), Fill)
-        .ok()
-        .expect("slot");
+    let claim = TABLE.claim(body_on(&link, 7748), Fill).ok().expect("slot");
     let (built, _) = new_session_in_slot(claim, || params(0xe2), CoopTime::new(&runtime));
     assert_eq!(
         three_pending_queries(observer, built),

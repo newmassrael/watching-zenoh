@@ -1332,6 +1332,12 @@ pub mod runtime_cell;
 // no_std and no_alloc, as the words it is made of are.
 pub mod row_link;
 
+// The bodies of the proposed transport machine's two seams, over the interfaces SCE generates
+// from their documents, each proved by `sce-codegen formal seams`
+// (docs/formal/transport/seams.json). No runtime path calls them yet. Unconditional, no_std and
+// no_alloc.
+pub mod seams;
+
 // A link's row its session owns by value, the generation its sends resolve moved by a
 // replacement, for a runtime whose senders share no lock of the session's. Unconditional, no_std
 // and no_alloc.
@@ -2835,8 +2841,8 @@ pub mod unicast_link {
 pub mod link_life;
 
 // The sending side of a session's faces as a value with no I/O: what a droppable publish behind
-// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
-// link's life is, the transport's other value a driver carries out.
+// a held session does, what each face is sent and what a probe of a face's room answers. Gated as
+// the link's life is, the transport's other value a driver carries out.
 #[cfg(feature = "session-unicast")]
 pub mod face_send;
 

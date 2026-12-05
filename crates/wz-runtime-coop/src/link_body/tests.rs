@@ -326,7 +326,7 @@ fn a_stream_link_written_where_it_lies_answers_as_its_flow() {
         link.error(),
         Some(SocketFault {
             lost: Some(LostCause::OsError(BROKEN_NUMBER)),
-            no_room: false,
+            lost_datagram: None,
         }),
         "the failed read is the link's error"
     );

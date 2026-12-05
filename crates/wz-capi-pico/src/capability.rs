@@ -13,7 +13,8 @@ use crate::version_info::zext_capability_t;
 
 /// Each capability's id, as `zext/version.h` declares it, its name in the catalog
 /// (`deploy/wz-config.toml`), which is this crate's feature of it, and whether this build has
-/// it. An id is never reused or renumbered; a new capability takes the next number.
+/// it. An id is never reused or renumbered; a new capability takes the next number, and a retired
+/// one (`RETIRED` in the tests) leaves its gap.
 macro_rules! capabilities {
     ($($id:literal $name:tt)*) => {
         const CAPABILITIES: &[(zext_capability_t, &str, bool)] =
@@ -100,11 +101,9 @@ capabilities! {
     76 "capability-query"
     77 "config-document"
     78 "device-requires"
-    79 "tx-probe"
     80 "tx-expiry-run"
     81 "tx-fragment-credit"
     82 "tx-held-wait"
-    83 "tx-stream-owed"
     84 "dial-in-flight"
     85 "dial-address-reader"
     86 "config-limits"
@@ -129,6 +128,8 @@ capabilities! {
     105 "transfer-sender"
     106 "transfer-receiver"
     107 "concurrent-reads"
+    108 "lease-expiry-close"
+    109 "reassembly-router"
 }
 
 /// Whether this library was built with the capability `cap`; an id it does not know, 0
@@ -143,7 +144,34 @@ pub extern "C" fn zext_capability_present(cap: zext_capability_t) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version_info::header_capabilities;
+    use crate::version_info::{header_capabilities, VERSION_H};
+
+    /// The ids of capabilities whose behaviour every build came to have, by name, as the header's
+    /// list of retired ids states them.
+    const RETIRED: &[(zext_capability_t, &str)] = &[(79, "tx-probe"), (83, "tx-stream-owed")];
+
+    /// A retired id is in neither the table nor the header's constants, answers false as an id the
+    /// library does not know, and is listed retired by the header. Turned red by a capability
+    /// given a retired id, or a retired row or constant left in place.
+    #[test]
+    fn a_retired_id_is_never_given_again() {
+        let declared = header_capabilities();
+        for &(id, name) in RETIRED {
+            assert!(
+                CAPABILITIES.iter().all(|&(row, _, _)| row != id),
+                "{name}: no row of the table"
+            );
+            assert!(
+                declared.iter().all(|&(_, row)| row != id),
+                "{name}: no constant of the header"
+            );
+            assert!(!zext_capability_present(id), "{name}: answers false");
+            assert!(
+                VERSION_H.contains(&format!(" *   {id}  {name}, revision ")),
+                "{name}: the header lists it retired"
+            );
+        }
+    }
 
     /// The table holds every id of the header under the same name, and nothing else. Turned red by
     /// an id of the header the table lacks, or a table row whose id the header gives another name.

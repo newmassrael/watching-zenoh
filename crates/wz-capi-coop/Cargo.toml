@@ -150,14 +150,13 @@ default = [
     "std",
     "key-matching-listener",
     "threads",
-    "tx-probe",
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "tx-stream-owed",
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "lease-expiry-close",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -384,7 +383,7 @@ set-reads = ["link-sets"]
 # held, has every link write what it owes, and offers it again to the faces that had no room.
 # Carried out where each face's legs are sent apart on a build that listens; every other arm, a
 # build without it and a session whose policy is off refuse a stated retry by name.
-admission-retry = ["wz-session-core/publish-statements", "tx-probe"]
+admission-retry = ["wz-session-core/publish-statements"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
@@ -445,12 +444,6 @@ interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-i
 # same names (deploy/wz-config.toml), which the zenoh-pico preset leaves off, so the engine of that
 # preset links none of them.
 #
-# `tx-probe`: a publish that may not be dropped, on a listening session whose links share fewer
-# outbound slots than they are, sends each face without waiting for a slot and waits for one with
-# nothing of the session held, where the session's `tx-probe` policy is on. Without it, or off,
-# each face is sent by the caller's own send, which waits with the session held, as zenoh-pico's
-# peer writes each of its sockets under one transmit lock.
-tx-probe = ["wz-session-core/tx-probe", "wz-session-core/carries-tx-probe"]
 # `tx-expiry-run`: the run of expiries that closes a session the expiry policy keeps.
 tx-expiry-run = ["wz-session-core/tx-expiry-run"]
 # `tx-fragment-credit`: the session's fragment budget and the stop fragment of a chain cut short,
@@ -464,12 +457,6 @@ tx-fragment-credit = [
 # policy of the same name is on. Without it every profile
 # answers as pico's: dropped at once behind a send, and no face asked.
 tx-held-wait = ["wz-session-core/tx-held-wait", "wz-session-core/carries-tx-held-wait"]
-# `tx-stream-owed`: a stream link's send that never waits for its stream, the rest of a frame it
-# did not take owed and written by a later step, and a question of room that waits for the stream
-# within the message's wait, for a session whose policy of the same name is on. The runtime's
-# feature of the same name. Without it, or with the policy off, each frame is written whole by a
-# send that waits for its stream, as zenoh-pico's link write does.
-tx-stream-owed = ["wz-runtime-coop/tx-stream-owed", "wz-session-core/carries-tx-stream-owed"]
 # `dial-in-flight`: a dial that does not hold the session. The IP stack begins a stream's connect
 # without waiting and the face asks it at each step, and a connect refused once under way passes to
 # the next address of its host, for a session whose policy of the same name is on. The runtime's
@@ -497,6 +484,10 @@ handshake-regions = [
     "wz-session-core/handshake-regions",
     "wz-session-core/carries-handshake-regions",
 ]
+# `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
+# lets the link go, the session core's feature of the same name, as zenoh-pico's lease task does.
+# Without it the expiry ends the link with nothing on the wire, as zenoh's receive task does.
+lease-expiry-close = ["wz-session-core/lease-expiry-close"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have,
 # the session core's feature of the same name: the reserved encoding refused, a timestamp stack
 # read, a zid held to an id, a suffix to UTF-8, a schema to 255 bytes and the bytes a body's fields

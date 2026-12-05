@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  What the transport guarantees under every preset, as its user sees it: one observation at the
+  end of each macrostep, the event it took, the states it is in and the close reason it
+  publishes. Each guarantee cites the upstream behaviour it mirrors, and names the alteration of
+  the machine's closed list (SCE ADR 0115 D15, coverage) that must break it, so that none holds
+  for nothing. It is judged within each search beside it, transport_exploration.scxml (the zenoh
+  presets) and transport_lease_close_exploration.scxml (the zenoh-pico presets). How the row
+  leaves Established and the reason its Close carries differ with lease-expiry-close, so they are
+  stated once per setting, in transport_lease_silent_properties.scxml and
+  transport_lease_close_properties.scxml: a part that names the lease's Close would hold for
+  nothing in the search without it.
+
+  The host gives the machine an event from outside only when it has settled: that is how a
+  session runs a machine, one call per event (SCE ADR 0115 D15, the amendment of 2026-11-29), and
+  it is not discharged here. A timer that came due waits in the external queue, so an event from
+  outside given while the machine was busy could make the machine leave the state of a timer it
+  already took off the scheduler; under this assumption it cannot.
+
+  Every guarantee here is a safety property, judged by TLC over the untimed module now, and
+  proved for every size by TLAPS once SCE takes the bounds as constants (SCE ADR 0179 step 5).
+  What only time decides (that the lease and the keep-alive are armed for as long as the row is
+  Established, that every delayed send comes due) is stated over the timed module: under the
+  untimed one an environment that keeps giving events the state ignores keeps a due send from
+  coming due, so such a guarantee would not hold of it.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="properties" name="transport_properties">
+  <sce:machine src="transport.scxml"/>
+  <sce:assume>
+    <sce:arrival when="settled"/>
+  </sce:assume>
+  <sce:guarantee>
+    <!-- TR-OPEN-ORDER.
+         The dialling side sends InitSyn only on a link the dial made, and goes on to OpenSyn
+         exactly when the InitAck comes back in the state that sent the InitSyn, never before it and
+         never from another state. Upstream opens a link in the same order:
+         `io/zenoh-transport/src/unicast/establishment/open.rs` @ `let iack_out = step!(fsm.recv_init_ack(`
+         before
+         `io/zenoh-transport/src/unicast/establishment/open.rs` @ `fsm.send_open_syn((&mut link_unicast, &mut state, osyn_in))`.
+         Broken by: the transition init_ack.received of SentInitSyn taken out. -->
+    <sce:step req="TR-OPEN-ORDER"
+               cond="(!In('SentInitSyn') || previous(In('SentInitSyn')) || (previous(In('Dialing'))
+                     &amp;&amp; _event.name == 'dial.made')) &amp;&amp; (!(previous(In('Dialing'))
+                     &amp;&amp; _event.name == 'dial.made') || In('SentInitSyn')) &amp;&amp; (!In('GotInitAck')
+                     || previous(In('GotInitAck')) || (previous(In('SentInitSyn'))
+                     &amp;&amp; _event.name == 'init_ack.received')) &amp;&amp; (!(previous(In('SentInitSyn'))
+                     &amp;&amp; _event.name == 'init_ack.received') || In('GotInitAck'))"/>
+    <!-- TR-ACCEPT-ORDER.
+         The taken side waits for InitSyn on a link it was handed, and answers with InitAck exactly
+         when the InitSyn comes, never from another state. Upstream accepts in the same order:
+         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let isyn_out = step!(fsm.recv_init_syn((&mut state, isyn_in)).await);`
+         before
+         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `step!(fsm.send_init_ack((state, iack_in)).await)`.
+         Broken by: the transition init_syn.received of AwaitingInitSyn taken out. -->
+    <sce:step req="TR-ACCEPT-ORDER"
+               cond="(!In('AwaitingInitSyn') || previous(In('AwaitingInitSyn'))
+                     || (previous(In('Idle')) &amp;&amp; _event.name == 'link.taken'))
+                     &amp;&amp; (!(previous(In('Idle')) &amp;&amp; _event.name == 'link.taken')
+                     || In('AwaitingInitSyn')) &amp;&amp; (!In('SentInitAck') || previous(In('SentInitAck'))
+                     || (previous(In('AwaitingInitSyn')) &amp;&amp; _event.name == 'init_syn.received'))
+                     &amp;&amp; (!(previous(In('AwaitingInitSyn')) &amp;&amp; _event.name == 'init_syn.received')
+                     || In('SentInitAck'))"/>
+    <!-- TR-ESTABLISHED-ENTRY.
+         Established is entered only by the last step of a handshake: the OpenAck taken in the state
+         that sent the OpenSyn, or the OpenSyn taken in the state that sent the InitAck (whose
+         OpenAck the transition sends); and each of those steps does enter it. Upstream makes a
+         transport only after the last message:
+         `io/zenoh-transport/src/unicast/establishment/open.rs` @ `let oack_out = step!(fsm.recv_open_ack(`,
+         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `let oack_out = step!(fsm.send_open_ack((&mut state, oack_in)).await);`.
+         Broken by: the transition open_ack.received of GotInitAck taken out. -->
+    <sce:step req="TR-ESTABLISHED-ENTRY"
+               cond="(!In('Established') || previous(In('Established'))
+                     || (previous(In('GotInitAck')) &amp;&amp; _event.name == 'open_ack.received')
+                     || (previous(In('SentInitAck')) &amp;&amp; _event.name == 'open_syn.received'))
+                     &amp;&amp; (!(previous(In('GotInitAck')) &amp;&amp; _event.name == 'open_ack.received')
+                     || In('Established')) &amp;&amp; (!(previous(In('SentInitAck'))
+                     &amp;&amp; _event.name == 'open_syn.received') || In('Established'))"/>
+    <!-- TR-LEASE-TIMER.
+         The lease is checked only by a row that is Established, or a member that is active: its
+         delayed send is made on entry and cancelled on exit. Upstream runs the lease in the reader
+         of an established link,
+         `io/zenoh-transport/src/unicast/universal/transport.rs` @ `link.start_rx(transport.clone(), other_lease);`,
+         `io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`,
+         and stops it with the link,
+         `io/zenoh-transport/src/unicast/universal/link.rs` @ `if let Some(result) = cancellation_token.run_until_cancelled(task).await {`.
+         Broken by: the cancel of the lease in the onexit of Established taken out. -->
+    <sce:step req="TR-LEASE-TIMER"
+               cond="_event.name != 'lease.check' || previous(In('Established'))
+                     || previous(In('MemberActive'))"/>
+    <!-- TR-KEEPALIVE-TIMER.
+         The keep-alive ticks only while Established. Upstream runs it in the writer of an
+         established link,
+         `io/zenoh-transport/src/unicast/universal/transport.rs` @ `link.start_tx(transport.clone(), consumer, keep_alive);`,
+         `io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage = KeepAlive.into();`.
+         Broken by: the cancel of the keep-alive in the onexit of Established taken out. -->
+    <sce:step req="TR-KEEPALIVE-TIMER"
+               cond="_event.name != 'keepalive.tick' || previous(In('Established'))"/>
+    <!-- TR-STEP-TIMERS.
+         Every other delayed send comes due only in the state that made it: each is cancelled on
+         that state's exit, so none outlives it. Upstream bounds the open and the accept by a
+         timeout over the handshake, which ends with it,
+         `io/zenoh-transport/src/unicast/manager.rs` @ `tokio::time::timeout(self.config.unicast.open_timeout, async {`,
+         `io/zenoh-transport/src/unicast/manager.rs` @ `c_manager.config.unicast.accept_timeout,`.
+         Broken by: the cancel of the dial deadline in the onexit of Dialing taken out. -->
+    <sce:step req="TR-STEP-TIMERS"
+               cond="(_event.name != 'dial.timeout' || previous(In('Dialing')))
+                     &amp;&amp; (_event.name != 'open.timeout' || previous(In('Opening')))
+                     &amp;&amp; (_event.name != 'init_ack.timeout' || previous(In('SentInitSyn')))
+                     &amp;&amp; (_event.name != 'open_ack.timeout' || previous(In('GotInitAck')))
+                     &amp;&amp; (_event.name != 'accepting.inactivity_timeout' || previous(In('Accepting')))
+                     &amp;&amp; (_event.name != 'closing.timeout' || previous(In('Closing')))
+                     &amp;&amp; (_event.name != 'backoff.over' || previous(In('Backoff')))
+                     &amp;&amp; (_event.name != 'join.tick' || previous(In('GroupRunning')))"/>
+  </sce:guarantee>
+</scxml>

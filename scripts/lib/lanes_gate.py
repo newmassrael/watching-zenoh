@@ -130,7 +130,7 @@ _RUNCI = (
     "run_layer B layer_b_y || overall=1\n"
 )
 _DECL = (
-    'schema = "wz-lanes/1"\n\n'
+    'schema = "wz-lanes/2"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
     '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.sh"\n'
 )

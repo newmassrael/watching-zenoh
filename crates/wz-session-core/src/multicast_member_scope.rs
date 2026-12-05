@@ -693,8 +693,7 @@ mod tests {
             &mut sce_forge_runtime::codec::SceCursor::new(&wire),
         )
         .expect("it decodes");
-        // Bound first: as the tail of the block the result would be dropped after `wire`, which
-        // the view it may hold borrows.
+        // Bound before it is read, so it is dropped before the frame its scope borrows.
         let scoped = member.scope_lent(&view);
         match scoped {
             Ok(None) => "as sent",
@@ -765,8 +764,7 @@ mod tests {
                 &mut sce_forge_runtime::codec::SceCursor::new(&wire),
             )
             .expect("it decodes");
-            // Bound first, as in `keyexpr_scope`: a lent view has drop glue (its codec's `Maybe`
-            // fields drop), so as the tail of the block the result would be dropped after `wire`.
+            // Bound before it is read, so it is dropped before the frame its scope borrows.
             let scoped = member.scope_lent(&view);
             match scoped {
                 Ok(Some(_)) => "scoped",

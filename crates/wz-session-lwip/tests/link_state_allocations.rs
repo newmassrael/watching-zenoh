@@ -35,7 +35,7 @@
 // a runtime of static tables, and not through the `SessionLinks` and `Rc` seams
 // this file builds them with: the slot profile's link state is counted by
 // `session_slot_allocations` and `session_pump_allocations`, and with
-// `static-link-storage` also on it is the pool `LwipLinks::bind_driver` binds
+// `static-link-storage` also on it is the pool `LwipLinks::bind_socket` binds
 // from, which `wz-link-lwip`'s `link_storage_allocations` reads link-level.
 #![cfg(not(feature = "session-slot"))]
 

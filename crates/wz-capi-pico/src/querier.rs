@@ -139,8 +139,6 @@ pub(crate) static QUERIER_GET_MOVED: GetFacts = GetFacts {
         z_querier_get_options_t,
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
-    #[cfg(not(feature = "unstable-api"))]
-    token: None,
 };
 
 /// One pointer of the host: every field of this struct is one, so its layout is a count of them on

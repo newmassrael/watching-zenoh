@@ -1877,6 +1877,38 @@ fn the_matching_of_a_node_publisher_and_querier_reads_the_peer() {
             "a publisher on a key nothing subscribes to does not match"
         );
 
+        // Listeners declared after the peer's subscriber and queryable reached the node are told
+        // by their declaration that something matches: a node's watch begins on what the router's
+        // tables already hold, and its declaration returns once the handler has been told so.
+        let (mut late_publisher, late_publisher_told) = count_matching(|listener, closure| {
+            z_publisher_declare_matching_listener(publisher_loaned, listener, closure)
+        });
+        let (mut late_querier, late_querier_told) = count_matching(|listener, closure| {
+            z_querier_declare_matching_listener(querier_loaned, listener, closure)
+        });
+        assert_eq!(
+            late_publisher_told.load(Ordering::SeqCst),
+            1,
+            "a publisher's listener declared after the peer's subscriber was not told at once"
+        );
+        assert_eq!(
+            late_querier_told.load(Ordering::SeqCst),
+            1,
+            "a querier's listener declared after the peer's queryable was not told at once"
+        );
+        assert_eq!(
+            z_undeclare_matching_listener(
+                (&mut late_publisher as *mut z_owned_matching_listener_t).cast()
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            z_undeclare_matching_listener(
+                (&mut late_querier as *mut z_owned_matching_listener_t).cast()
+            ),
+            Z_OK
+        );
+
         assert_eq!(
             z_undeclare_matching_listener(
                 (&mut on_publisher as *mut z_owned_matching_listener_t).cast()

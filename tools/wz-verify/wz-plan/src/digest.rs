@@ -133,8 +133,6 @@ pub struct Base {
     pub hosted: IndexMap<String, Hosted>,
     pub dirs: HashSet<String>,
     pub spaces: IndexMap<String, Workspace>,
-    /// why the dispatch script could not be split ("" when it was)
-    pub runci_error: String,
     pub gitlinks: IndexMap<String, String>,
 }
 
@@ -543,6 +541,21 @@ fn unpack(root: &Path, commit: &str) -> Result<TempDir, Error> {
     Ok(tmp)
 }
 
+/// `own_parting`: of `parted`, the lanes the dispatch script `text` parts itself, a lane of its
+/// table whose function reads the lane's part key. A lane it does not part is planned whole in it.
+pub fn own_parting(text: &str, parted: &Parted) -> Parted {
+    let bodies = runci_plan::lane_bodies(text);
+    parted
+        .iter()
+        .filter(|(lane, (key, _))| {
+            bodies
+                .get(*lane)
+                .is_some_and(|body| body.contains(&format!("${{{key}")))
+        })
+        .map(|(lane, entry)| (lane.clone(), entry.clone()))
+        .collect()
+}
+
 /// The tables the planner runs with when no selftest overrides them.
 fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
     (
@@ -567,7 +580,7 @@ type Queued = (String, String, &'static str, String, Names, Names);
 pub struct Digester {
     pub root: PathBuf,
     bases: HashMap<String, Rc<Base>>,
-    analyses: HashMap<(String, String, String), Rc<Analysis>>,
+    analyses: HashMap<(String, String, String, Option<String>), Rc<Analysis>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<(String, Option<Vec<String>>, Option<Vec<String>>), Option<Rc<PyRefs>>>,
@@ -631,9 +644,16 @@ impl Digester {
         let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
             return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
         };
-        let (funcs, preamble, runci_error) = match runci_plan::parse_runci(&text) {
-            Ok(defs) => (defs.funcs, defs.top, String::new()),
-            Err(err) => (IndexMap::new(), String::new(), err.0),
+        // A dispatch script that does not split is no key of any lane: bash cannot run it either.
+        let (funcs, preamble) = match runci_plan::parse_runci(&text) {
+            Ok(defs) => (defs.funcs, defs.top),
+            Err(err) => {
+                return Err(digest_error(format!(
+                "{RUNCI} at {} does not parse ({}): no lane of it can run, so none has a digest",
+                short(commit),
+                err.0
+            )))
+            }
         };
         let dispatch = runci_plan::dispatch_re()
             .finditer(&text)
@@ -663,7 +683,6 @@ impl Digester {
             hosted,
             dirs,
             spaces,
-            runci_error,
             gitlinks,
         })
     }
@@ -756,8 +775,15 @@ impl Digester {
         named
     }
 
-    /// `analyse`: what lane `lane` runs and reads at this tree, once per tree and entry.
-    pub fn analyse(&mut self, ctx: &Ctx, lane: &str) -> Result<Rc<Analysis>, Error> {
+    /// `analyse`: what lane `lane` runs and reads at this tree, once per tree and entry; `part`
+    /// counts only for a lane parted by its leg ledger (`runci_plan::LEG_PARTED`).
+    pub fn analyse(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: Option<&str>,
+    ) -> Result<Rc<Analysis>, Error> {
+        let part = part.filter(|_| runci_plan::LEG_PARTED.contains(&lane));
         let entry = ctx
             .decls
             .get(lane)
@@ -767,16 +793,22 @@ impl Digester {
             commit_of(&ctx.base.tree).to_string(),
             lane.to_string(),
             entry,
+            part.map(str::to_string),
         );
         if let Some(found) = self.analyses.get(&key) {
             return Ok(found.clone());
         }
-        let got = Rc::new(self.analyse_now(ctx, lane)?);
+        let got = Rc::new(self.analyse_now(ctx, lane, part)?);
         self.analyses.insert(key, got.clone());
         Ok(got)
     }
 
-    fn analyse_now(&mut self, ctx: &Ctx, lane: &str) -> Result<Analysis, Error> {
+    fn analyse_now(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: Option<&str>,
+    ) -> Result<Analysis, Error> {
         let b = ctx.base.clone();
         let tree = &b.tree;
         let Some(func) = b.dispatch.get(lane) else {
@@ -795,24 +827,27 @@ impl Digester {
         // Why the dispatch script is an input whole; empty when the lane's key holds only the
         // definitions it runs.
         let mut whole: Vec<String> = Vec::new();
-        if !b.runci_error.is_empty() {
-            whole.push(format!(
-                "it does not split into its definitions ({})",
-                b.runci_error
-            ));
-        } else if !b.funcs.contains_key(func) {
+        if !b.funcs.contains_key(func) {
             whole.push(format!("it defines no function {func} this reader found"));
+        }
+        // A part's run executes the lane's function less the other parts' legs.
+        let mut funcs = b.funcs.clone();
+        if let (Some(p), true) = (part, whole.is_empty()) {
+            let sliced = runci_plan::leg_slice(&b.funcs[func], p).map_err(|err| {
+                digest_error(format!("lane {lane} at {}: {err}", short(commit_of(tree))))
+            })?;
+            funcs.insert(func.clone(), sliced);
         }
         let mut functions: Vec<String> = Vec::new();
         if whole.is_empty() {
             let mut seeds: BTreeSet<String> = spelled(&b.preamble);
             seeds.insert(func.clone());
             seeds.insert("run_layer".into());
-            functions = function_closure(&b.funcs, seeds.iter().map(String::as_str));
+            functions = function_closure(&funcs, seeds.iter().map(String::as_str));
             let reached = std::iter::once(("the code outside its functions", &b.preamble))
-                .chain(functions.iter().map(|n| (n.as_str(), &b.funcs[n])));
+                .chain(functions.iter().map(|n| (n.as_str(), &funcs[n])));
             for (where_, text) in reached {
-                for construct in computed_calls(text, &b.funcs) {
+                for construct in computed_calls(text, &funcs) {
                     whole.push(format!(
                         "{where_} may call a function by a name it does not spell ({construct})"
                     ));
@@ -833,13 +868,13 @@ impl Digester {
                     J::List(
                         functions
                             .iter()
-                            .map(|n| J::strs([n.clone(), sha(b.funcs[n].as_bytes())]))
+                            .map(|n| J::strs([n.clone(), sha(funcs[n].as_bytes())]))
                             .collect(),
                     ),
                 ),
             ]);
             texts = std::iter::once(b.preamble.clone())
-                .chain(functions.iter().map(|n| b.funcs[n].clone()))
+                .chain(functions.iter().map(|n| funcs[n].clone()))
                 .collect();
         }
         let gitlinks = &b.gitlinks;
@@ -1241,7 +1276,7 @@ impl Digester {
     ) -> Result<J, Error> {
         let ctx = self.context(rev, decls_from)?;
         let (lane, part) = split_id(lane_id);
-        let a = self.analyse(&ctx, &lane)?;
+        let a = self.analyse(&ctx, &lane, part.as_deref())?;
         let entry = ctx.decls[&lane].clone();
         let b = ctx.base.clone();
         let hosted = b.hosted.get(&lane).map_or(J::Null, |h| {
@@ -1343,16 +1378,23 @@ impl Digester {
         Ok(digest_of(&self.record(rev, lane_id, reader, decls_from)?))
     }
 
-    /// `lanes`: G(t), one dict per unit, in the dispatch table's order.
+    /// `lanes`: G(t), one dict per unit, in the dispatch table's order. `judged` is the tree a
+    /// verdict is asked of, refused when a parted lane's function never reads its key; a tree
+    /// only compared with it (a base) is planned by the parting its own script supports
+    /// (`own_parting`).
     pub fn lanes(
         &mut self,
         rev: &str,
         tables: &Tables,
         decls_from: Option<&str>,
+        judged: bool,
     ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
-        let (commands, packages, parted) = planner_tables(tables);
+        let (commands, packages, mut parted) = planner_tables(tables);
+        if !judged {
+            parted = own_parting(&b.text, &parted);
+        }
         // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
         // is that tree and nothing tracked is modified.
         let mut unpacked: Option<TempDir> = None;
@@ -1402,12 +1444,17 @@ impl Digester {
                 continue;
             };
             let cls = entry.cls.clone();
-            let opaque = !self.analyse(&ctx, &lane)?.opaque.is_empty();
+            let tier = entry.tier.clone();
+            let opaque = !self
+                .analyse(&ctx, &lane, part.as_deref())?
+                .opaque
+                .is_empty();
             out.push(J::Dict(vec![
                 ("id".into(), J::s(id.clone())),
                 ("lane".into(), J::s(lane)),
                 ("part".into(), part.map_or(J::Null, J::s)),
                 ("class".into(), J::s(cls)),
+                ("tier".into(), J::s(tier)),
                 ("opaque".into(), J::Bool(opaque)),
                 ("unit".into(), u),
             ]));
@@ -1460,6 +1507,15 @@ impl Digester {
                 _ => vec![],
             }
         };
+        // An opaque side's inputs are the whole tree: each side says so, or a lane that stopped
+        // being opaque reads as one that lost most of the tree.
+        let opaque_before = strings(before.get("opaque"));
+        if !opaque_before.is_empty() {
+            lines.push(format!(
+                "  opaque at {base} (its inputs there are the whole tree): {}",
+                opaque_before.join("; ")
+            ));
+        }
         let opaque = strings(after.get("opaque"));
         if !opaque.is_empty() {
             lines.push(format!(
@@ -1579,7 +1635,7 @@ impl Digester {
         tables: &Tables,
     ) -> Result<Vec<String>, Error> {
         let mut out = Vec::new();
-        for u in self.lanes(head, tables, None)? {
+        for u in self.lanes(head, tables, None, true)? {
             let id = u.get("id").and_then(J::as_str).unwrap_or("").to_string();
             let before = match self.digest(base, &id, reader, Some(head)) {
                 Ok(d) => d,
@@ -1652,7 +1708,23 @@ fn runci_lines(before: &J, after: &J) -> Vec<String> {
 #[cfg(test)]
 mod tests;
 
-/// `check`: every declared lane of HEAD has a digest, read with a fixed machine.
+/// `tier_findings`: an opaque lane is never presubmit, since every change would select it.
+pub fn tier_findings(decls: &IndexMap<String, LaneDecl>, opaque: &[String]) -> Vec<String> {
+    opaque
+        .iter()
+        .filter(|lane| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
+        .map(|lane| {
+            format!(
+                "lane {lane} is presubmit and opaque (its inputs are the whole tree): declare \
+                 what it reads in {} or make it postsubmit",
+                lane_decl::DECL_PATH
+            )
+        })
+        .collect()
+}
+
+/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, and no
+/// presubmit lane is opaque.
 pub fn check(root: &Path) -> Result<i32, Error> {
     let fixed = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
@@ -1691,6 +1763,10 @@ pub fn check(root: &Path) -> Result<i32, Error> {
             }
             Err(err) => return Err(err),
         }
+    }
+    for finding in tier_findings(&ctx.decls, &opaque) {
+        eprintln!("lane_digest: FAIL -- {finding}");
+        failed += 1;
     }
     if failed > 0 {
         return Ok(1);

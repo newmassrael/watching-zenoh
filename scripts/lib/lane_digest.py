@@ -6,11 +6,11 @@
 ## Interface (fixed: the receipt store and `scripts/verify-once.sh`, stages M2 and M3, call these
 ## names with these signatures; a change of meaning is a new SCHEMA word)
 
-    lanes(root, rev, *, tables=None, decls_from=None) -> list[dict]
+    lanes(root, rev, *, tables=None, decls_from=None, judged=True) -> list[dict]
         G(t) for the tree of `rev`: one dict per unit `bx --checks ci` runs, in the dispatch table's
         order: {"id": the unit's name ("C1nh", "Qzk:<part>"), "lane": the dispatch id, "part": the
-        part or None, "class": "D" | "E" | "S", "opaque": bool, "unit": the planner's unit dict,
-        whose "name" equals "id"}. `tables` overrides the planner's lane tables (a selftest's).
+        part or None, "class": "D" | "E" | "S", "tier": "presubmit" | "postsubmit" | "" (none
+        declared), "opaque": bool, "unit": the planner's unit dict, whose "name" equals "id"}. `tables` overrides the planner's lane tables (a selftest's).
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
@@ -36,7 +36,8 @@
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
+                                                    no presubmit lane is opaque
     python3 scripts/lib/lane_digest.py --selftest
 
 `--root` (default: the repository holding this file) names another checkout; R, B and H default
@@ -81,8 +82,14 @@ function that runs it is read as the call it becomes.
 comments are units), so no brace in a string or a heredoc ends a function. A script it sources is a
 file input like any other.
 
+A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
+that tree fails before it judges anything, and reading it whole would only make every lane opaque
+and so selected without saying why. Reading the tree is a DigestError naming where it does not
+parse: `--check` fails at HEAD, and a base that does not parse leaves the lanes selected
+(`explain`, `select`).
+
 The script is an input whole (`unit` "file", `why` saying why, and `--explain` printing it) when
-the reader cannot split it, when the lane's function is not one it found, when a text the lane runs
+the lane's function is not one it found, when a text the lane runs
 may call a function by a name it does not spell (`computed_calls`: `eval`, a listing of the
 functions, a word that glues an expansion onto the start of a function's name), or when the lane
 reads it as data: a script the lane runs opens it, a text the lane runs names it (another lane run
@@ -1445,8 +1452,6 @@ class Ctx(NamedTuple):
     spaces: dict[str, lane_graph.Workspace]
     #: the lanes whose entry is another tree's (`context(..., decls_from=...)`)
     borrowed: frozenset[str] = frozenset()
-    #: why the dispatch script could not be split into its definitions ("" when it was)
-    runci_error: str = ""
 
 
 _CTX: dict[tuple[str, str], Ctx] = {}
@@ -1494,9 +1499,10 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
         raise DigestError(f"{RUNCI} is not in the tree of {rev}")
     try:
         shell = parse_shell(text)
-        funcs, preamble, error = shell.funcs, shell.top, ""
     except ShellParseError as err:
-        funcs, preamble, error = {}, "", str(err)
+        raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
+                          f"so none has a digest") from err
+    funcs, preamble = shell.funcs, shell.top
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     entries, _findings = lane_decl.parse(tree.text(lane_decl.DECL_PATH) or "")
     dirs: set[str] = set()
@@ -1505,7 +1511,7 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
         for i in range(1, len(parts) + 1):
             dirs.add("/".join(parts[:i]))
     return Ctx(tree, text, funcs, preamble, dispatch, {e.id: e for e in entries}, _hosted(tree), dirs,
-               lane_graph.workspaces(tree), runci_error=error)
+               lane_graph.workspaces(tree))
 
 
 # -- one lane's analysis -------------------------------------------------------------------------
@@ -1615,17 +1621,20 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
 _ANALYSIS: dict[tuple[str, str, bytes], Analysis] = {}
 
 
-def analyse(ctx: Ctx, lane: str) -> Analysis:
+def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """What lane `lane` runs and reads at this tree (see the module docstring), once per tree
-    and entry: a tree read with another tree's entry for the lane is another analysis."""
+    and entry: a tree read with another tree's entry for the lane is another analysis. `part`
+    counts only for a lane parted by its leg ledger (`runci_plan.LEG_PARTED`), whose part runs
+    its own legs alone; any other part runs the lane's whole text with a key set."""
+    part = part if lane in runci_plan.LEG_PARTED else None
     entry = ctx.decls.get(lane)
-    key = (ctx.tree.commit, lane, b"" if entry is None else _canon(lane_decl.canonical(entry)))
+    key = (ctx.tree.commit, lane, b"" if entry is None else _canon(lane_decl.canonical(entry)), part)
     if key not in _ANALYSIS:
-        _ANALYSIS[key] = _analyse(ctx, lane)
+        _ANALYSIS[key] = _analyse(ctx, lane, part)
     return _ANALYSIS[key]
 
 
-def _analyse(ctx: Ctx, lane: str) -> Analysis:
+def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if lane not in ctx.dispatch:
         raise DigestError(f"lane {lane} is not in the dispatch table of {RUNCI} at {ctx.tree.commit[:12]}")
     entry = ctx.decls.get(lane)
@@ -1635,17 +1644,23 @@ def _analyse(ctx: Ctx, lane: str) -> Analysis:
     # Why the dispatch script is an input whole (see "The dispatch script"); empty when the lane's
     # key holds only the definitions it runs.
     whole: list[str] = []
-    if ctx.runci_error:
-        whole.append(f"it does not split into its definitions ({ctx.runci_error})")
-    elif fn not in ctx.funcs:
+    if fn not in ctx.funcs:
         whole.append(f"it defines no function {fn} this reader found")
+    funcs = ctx.funcs
+    if part is not None and not whole:
+        # The part's run executes the lane's function less the other parts' legs; what those legs
+        # call is not reached, so the part's key holds neither.
+        try:
+            funcs = {**ctx.funcs, fn: runci_plan.leg_slice(ctx.funcs[fn], part)}
+        except ValueError as err:
+            raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: {err}") from err
     functions: list[str] = []
     if not whole:
         seeds = {fn, "run_layer"} | spelled(ctx.preamble)
-        functions = function_closure(ctx.funcs, seeds)
-        reached = [("the code outside its functions", ctx.preamble)] + [(n, ctx.funcs[n]) for n in functions]
+        functions = function_closure(funcs, seeds)
+        reached = [("the code outside its functions", ctx.preamble)] + [(n, funcs[n]) for n in functions]
         for where, text in reached:
-            for construct in computed_calls(text, ctx.funcs):
+            for construct in computed_calls(text, funcs):
                 whole.append(f"{where} may call a function by a name it does not spell ({construct})")
     runci: dict
     if whole:
@@ -1653,8 +1668,8 @@ def _analyse(ctx: Ctx, lane: str) -> Analysis:
         texts = [ctx.text]
     else:
         runci = {"unit": "definitions", "top": _sha(ctx.preamble),
-                 "defs": [[n, _sha(ctx.funcs[n])] for n in functions]}
-        texts = [ctx.preamble] + [ctx.funcs[n] for n in functions]
+                 "defs": [[n, _sha(funcs[n])] for n in functions]}
+        texts = [ctx.preamble] + [funcs[n] for n in functions]
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     opaque: list[str] = []
@@ -1896,7 +1911,7 @@ def record(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
            decls_from: str | None = None) -> dict:
     ctx = context(root, rev, decls_from=decls_from)
     lane, part = _split_id(lane_id)
-    a = analyse(ctx, lane)
+    a = analyse(ctx, lane, part)
     entry = ctx.decls[lane]
     hosted = ctx.hosted.get(lane)
     spec = {
@@ -1950,11 +1965,27 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
         yield Path(tmp)
 
 
-def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None) -> list[dict]:
+def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str, tuple[str, list[str]]]:
+    """Of `parted`, the lanes the dispatch script `text` parts itself: a lane of its table whose
+    function reads the lane's part key. A lane it does not part is planned whole in it."""
+    bodies = runci_plan.lane_bodies(text)
+    return {lane: entry for lane, entry in parted.items()
+            if lane in bodies and f"${{{entry[0]}" in bodies[lane]}
+
+
+def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
+          judged: bool = True) -> list[dict]:
+    """G(rev): one entry per unit of the planner. `judged` is the tree a verdict is asked of: the
+    planner refuses it when a parted lane's function never reads its key, since every part's unit
+    would run the whole lane. A tree only compared with it (a base) was planned by its own
+    script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
+    id, and every part of it at the judged tree differs from it."""
     ctx = context(root, rev, decls_from=decls_from)
     tables = tables if tables is not None else {}
     parted = tables.get("parted")
     listing = parted if parted is not None else runci_plan.PARTED_LANES
+    if not judged:
+        listing = parted = own_parting(ctx.text, listing)
     with contextlib.ExitStack() as stack:
         if listing:
             where = stack.enter_context(_checkout(Path(root), ctx.tree))
@@ -1978,7 +2009,8 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
             "lane": lane,
             "part": part,
             "class": ctx.decls[lane].cls,
-            "opaque": bool(analyse(ctx, lane).opaque),
+            "tier": ctx.decls[lane].tier,
+            "opaque": bool(analyse(ctx, lane, part).opaque),
             "unit": u,
         })
     return out
@@ -2025,6 +2057,11 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
     if d_before == d_after:
         return "\n".join([f"{lane_id}: not selected -- D is {d_after} at both {base} and {head}", *note])
     lines = [f"{lane_id}: selected -- D moves from {d_before} at {base} to {d_after} at {head}", *note]
+    # An opaque side's inputs are the whole tree, so the lists below compare a tree with a lane's
+    # inputs; each side says so, or a lane that stopped being opaque reads as one that lost most
+    # of the tree.
+    if before["opaque"]:
+        lines.append(f"  opaque at {base} (its inputs there are the whole tree): {'; '.join(before['opaque'])}")
     if after["opaque"]:
         lines.append(f"  opaque (its inputs are the whole tree): {'; '.join(after['opaque'])}")
     for part in ("spec", "env"):
@@ -2118,7 +2155,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/1"
+_DECL_FIXTURE = """schema = "wz-lanes/2"
 
 [[lane]]
 id = "C"
@@ -2396,18 +2433,33 @@ def selftest() -> int:
                doc_text != noted_text and moved(doc, "G") and not moved(doc, "C") and not moved(doc, "W"))
         text = explain(root, doc[0], doc[1], "G", env_reader=reader)
         expect("explain names the definition that changed", "definitions changed: layer_g_gate" in text, text)
-        # Red if a script that does not split is read as definitions anyway, or silently.
+        # Red if a script that does not split is read at all: whole, it made every lane opaque.
         broken = step({RUNCI: doc_text + "cat <<NEVER\nno end\n"})
-        unsplit = record(root, broken[1], "C", env_reader=reader)
-        expect("a dispatch script that does not split is an input whole, and says why",
-               unsplit["spec"]["runci"]["unit"] == "file" and RUNCI in {f[0] for f in unsplit["inputs"]["files"]}
-               and any("heredoc" in why for why in unsplit["spec"]["runci"]["why"]), unsplit["spec"]["runci"])
-        text = explain(root, broken[0], broken[1], "G", env_reader=reader)
-        expect("explain says the dispatch script is an input whole", f"{RUNCI} is an input whole" in text, text)
-        step({RUNCI: runci_text})
-        cls = step({lane_decl.DECL_PATH: _DECL_FIXTURE.replace('fn = "layer_c_app"\nclass = "D"', 'fn = "layer_c_app"\nclass = "E"\nreason = "r"')})
+        try:
+            record(root, broken[1], "C", env_reader=reader)
+            refused = ""
+        except DigestError as err:
+            refused = str(err)
+        expect("a dispatch script that does not split has no digest, and says where",
+               "does not parse" in refused and "heredoc" in refused, refused)
+        mended = step({RUNCI: runci_text})
+        text = explain(root, mended[0], mended[1], "G", env_reader=reader)
+        expect("a lane is selected over a base whose dispatch script does not split",
+               text.startswith("G: selected -- it has no digest at") and "does not parse" in text, text)
+        cls_text = _DECL_FIXTURE.replace('fn = "layer_c_app"\nclass = "D"', 'fn = "layer_c_app"\nclass = "E"\nreason = "r"')
+        cls = step({lane_decl.DECL_PATH: cls_text})
         # Red if the declaration entry leaves the spec.
         expect("a lane's declaration moves it", moved(cls, "C") and not moved(cls, "G"))
+        # Red if explain stops saying the base was opaque: the lane that declares what it builds
+        # would read as one that lost most of the tree.
+        declared_text = cls_text.replace('fn = "layer_o_opaque"\nclass = "D"',
+                                         'fn = "layer_o_opaque"\nclass = "D"\npackages = ["crates:core"]')
+        declared = step({lane_decl.DECL_PATH: declared_text})
+        text = explain(root, declared[0], declared[1], "O", env_reader=reader)
+        expect("explain says the base side of a lane that stopped being opaque was the whole tree",
+               declared_text != cls_text and f"opaque at {declared[0]} (its inputs there are the whole tree)" in text
+               and "opaque (its inputs are the whole tree)" not in text and "files removed" in text, text)
+        cls = step({lane_decl.DECL_PATH: cls_text})
         machine["rustc"] = "rustc 1.0.0 (another build)"
         # Red if the machine's toolchain leaves env.
         expect("the machine's compiler moves every lane", d(cls[1], "C") != digest(root, cls[1], "C", env_reader=lambda c: dict(machine, rustc="rustc 1.0.0 (fixture)")))
@@ -2471,6 +2523,28 @@ def selftest() -> int:
             cases += 1
         else:
             raise AssertionError("lane_digest selftest: a lane with no declaration was digested")
+        # A lane parted at the head whose function at the base never reads the part key: the base
+        # is planned whole, and every head part differs from it.
+        split_tables = {"commands": {}, "packages": {}, "parted": {"B": ("FIXTURE_B_PART", ["printf", "one\ntwo\n"])}}
+        parted_text = _RUNCI_FIXTURE.replace("layer_b_build() {\n", 'layer_b_build() {\n    local part="${FIXTURE_B_PART:-}"\n')
+        step({RUNCI: _RUNCI_FIXTURE, WORKFLOWS[0]: _CI_FIXTURE})
+        split = step({RUNCI: parted_text})
+        head_ids = [u["id"] for u in lanes(root, split[1], tables=split_tables)]
+        base_ids = [u["id"] for u in lanes(root, split[0], tables=split_tables, decls_from=split[1], judged=False)]
+        # Red if a compared tree is planned with the judged tree's parting (it refused the base).
+        expect("the head plans the lane's parts, the base that does not read the key the lane whole",
+               parted_text != _RUNCI_FIXTURE and "B:one" in head_ids and "B:two" in head_ids and "B" not in head_ids
+               and "B" in base_ids and not any(i.startswith("B:") for i in base_ids), (head_ids, base_ids))
+        sel = select(root, split[0], split[1], env_reader=reader, tables=split_tables)
+        expect("every head part of a lane the base planned whole is selected", "B:one" in sel and "B:two" in sel, sel)
+        try:
+            lanes(root, split[0], tables=split_tables)
+            deaf = ""
+        except DigestError as err:
+            deaf = str(err)
+        # Red if the judged tree's deaf lane is planned instead of refused.
+        expect("a judged tree whose lane function never reads its part key is refused",
+               "never reads its part key" in deaf, deaf)
     calls = cargo_calls('cd crates && cargo test -p a --features x\necho "cargo test failed"\ncargo build --manifest-path "$ROOT/deploy/x/Cargo.toml"\n# cargo test -p commented\n')
     expect("cargo calls are read from executed lines", [(c.sub, c.packages, c.manifest, c.cwd) for c in calls]
            == [("test", ("a",), None, "crates"), ("build", (), "$ROOT/deploy/x/Cargo.toml", None)], calls)
@@ -2615,13 +2689,62 @@ def selftest() -> int:
     expect("a script that is given its arguments is read in every mode",
            own_list != _READER_FIXTURE and py_options(own_list) is None
            and any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
+    # Red if a part of a lane parted by its leg ledger reads the other parts' legs (every gate of
+    # the lane would rerun on any change), or stops reading its own. The fixture's lane G becomes
+    # C0, the lane `runci_plan.LEG_PARTED` names, with two legs that read different inputs.
+    ledger_runci = _RUNCI_FIXTURE.replace(
+        'layer_g_gate() {\n    python3 scripts/lib/gate.py || return 1\n',
+        'layer_g_gate() {\n    _runci_legs_open C0 "${WZ_C0_PART:-}" || return 1\n'
+        '    _runci_leg one -- python3 scripts/lib/gate.py\n'
+        '    _runci_leg two -- \\\n        python3 scripts/lib/build.py\n'
+        '    _runci_legs_close\n').replace("run_layer G layer_g_gate", "run_layer C0 layer_g_gate")
+    ledger_files = {**FIXTURE, RUNCI: ledger_runci,
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "G"', 'id = "C0"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer G", "--layer C0")}
+    expect("the ledger fixture renames lane G and parts it",
+           "run_layer C0 layer_g_gate" in ledger_runci and "_runci_leg two" in ledger_runci
+           and "C0" in runci_plan.LEG_PARTED)
+    with Fixture() as fx2:
+        plain = fx2.commit(ledger_files, lane_graph.FIXTURE_LINKS)
+        table = fx2.commit({"deploy/table.json": '{"moved": 1}\n'}, None)
+        core = fx2.commit({"crates/core/src/inner.rs": "pub fn i() { 3; }\n"}, None)
+
+        def dd(rev: str, lane: str) -> str:
+            return digest(fx2.root, rev, lane, env_reader=reader)
+
+        got = [dd(plain, "C0:one") != dd(table, "C0:one"), dd(plain, "C0:two") == dd(table, "C0:two"),
+               dd(table, "C0:two") != dd(core, "C0:two"), dd(table, "C0:one") == dd(core, "C0:one")]
+        expect("a part's key holds its own legs' inputs and no other part's", all(got), got)
+        try:
+            digest(fx2.root, plain, "C0:three", env_reader=reader)
+            refused = False
+        except DigestError:
+            refused = True
+        expect("a part the ledger does not have has no digest", refused)
+    # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
+    # lane or a presubmit lane whose inputs are declared.
+    tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
+              for lane, tier in (("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit"))}
+    got = tier_findings(tiered, ["P", "Q", "Z"])
+    expect("an opaque lane is refused presubmit, and only that lane",
+           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
 
+def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:
+    """Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
+    lane's inputs are the whole tree, so every change selects it, and a gate that selects lanes by
+    what a change touches cannot hold it: it would run on every landing."""
+    return [f"lane {lane} is presubmit and opaque (its inputs are the whole tree): declare what it "
+            f"reads in {lane_decl.DECL_PATH} or make it postsubmit"
+            for lane in opaque if lane in decls and decls[lane].tier == "presubmit"]
+
+
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host; prints how many lanes are opaque, each a debt of its entry."""
+    tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
+    each a debt of its entry."""
     def fixed(channel: str | None) -> dict[str, str]:
         return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
 
@@ -2641,6 +2764,9 @@ def check(root: Path) -> int:
             continue
         if rec["opaque"]:
             opaque.append(lane)
+    for finding in tier_findings(ctx.decls, opaque):
+        print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
+        failed += 1
     if failed:
         return 1
     print(f"lane_digest: OK -- {len(ctx.dispatch)} lane(s) digested at HEAD; {len(opaque)} opaque "

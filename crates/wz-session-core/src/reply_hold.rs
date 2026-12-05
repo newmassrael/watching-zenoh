@@ -19,7 +19,9 @@
 //! [`flush_latest`]: crate::reply_hold::flush_latest
 //! [`HeldReplies`]: crate::reply_hold::HeldReplies
 
-use crate::bounded::{BoundedVec, Profile, SeqBacking, Storage, VecColumn, VecRows};
+use crate::bounded::{
+    BoundedVec, Profile, SeqBacking, SeqGrow, SeqsGrow, Storage, VecColumn, VecRows,
+};
 use crate::caps;
 use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyRef};
@@ -342,7 +344,7 @@ impl<O, P: Storage> HeldReply<O, P> {
 }
 
 /// `id` held in a row, refused past the bytes a timestamp or a responder carries.
-fn zid<P: Storage>(id: &[u8]) -> Result<BoundedVec<u8, ZID_BYTES, P>, HoldRefused> {
+fn zid<P: SeqsGrow>(id: &[u8]) -> Result<BoundedVec<u8, ZID_BYTES, P>, HoldRefused> {
     let mut held = BoundedVec::default();
     held.extend_from_slice(id)
         .map_err(|_| HoldRefused::TooLarge)?;

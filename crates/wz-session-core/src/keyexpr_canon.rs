@@ -1843,7 +1843,7 @@ mod tests {
     ) -> Result<BoundedString<{ caps::MAX_KEYEXPR_BYTES }, P>, KeyexprCanonError> {
         use crate::bounded::BoundedVec;
 
-        fn flush<S: Storage>(
+        fn flush<S: crate::bounded::SeqsGrow>(
             out: &mut BoundedVec<&str, MAX_KEYEXPR_CHUNKS, S>,
             singles: usize,
             has_double: bool,

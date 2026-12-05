@@ -4,7 +4,8 @@
 //! `mcast-egress-callers`: who can attach a multicast egress group, and under which feature.
 //!
 //! The port of `scripts/lib/mcast_egress_callers_gate.py`. The population is every call of
-//! `attach_mcast_group` in a `.rs` file of the tree and its definition; a production call must be
+//! `attach_mcast_group` in a `.rs` file of the tree and its definition, read in the code alone
+//! (a call spelled in a literal, as this port's own fixtures spell them, is data); a production call must be
 //! under `router-multicast-faces` or a feature of its own crate that turns it on (read from
 //! `cargo metadata`, by closure), and the definition must be declared behind the atom. The
 //! script's docstring states why the entry point and not the whole plane.
@@ -29,7 +30,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::py::{splitlines, J};
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{strip, Corpus, Literals};
 
 use crate::gate::{Context, Gate, Report};
 
@@ -279,8 +280,14 @@ enum Scope {
 }
 
 /// `(line, scope, cfg bodies)` for each call to the entry point, and its definition.
+///
+/// Attributes are read from the text as written, since a `#[cfg]` names its feature in a string;
+/// a call, a definition and a brace from the code with its comments and literal bodies blanked.
+/// Lines are counted at `\n`, as rustc counts them, so the two readings stay on one line.
 fn call_sites(rel: &str, text: &str) -> Vec<(usize, Scope, Vec<String>)> {
-    let lines = splitlines(text);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let blanked = strip(text, Literals::Blank);
+    let code: Vec<&str> = blanked.split('\n').collect();
     let file_cfgs: Vec<String> = lines
         .iter()
         .take(80)
@@ -295,13 +302,13 @@ fn call_sites(rel: &str, text: &str) -> Vec<(usize, Scope, Vec<String>)> {
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let (own_cfgs, own_test) = attrs_above(&lines, i);
-        let delta = depth_delta(line);
+        let delta = depth_delta(code[i]);
         let commented = COMMENT.match_(line).is_some();
         if (!own_cfgs.is_empty() || own_test) && delta > 0 && !commented {
             stack.push((depth + delta, own_cfgs.clone(), own_test));
         }
-        let defines = DEF.search(line).is_some();
-        if CALL.search(line).is_some() && !commented && !defines {
+        let defines = DEF.search(code[i]).is_some();
+        if CALL.search(code[i]).is_some() && !commented && !defines {
             let mut cfgs = file_cfgs.clone();
             cfgs.extend(own_cfgs);
             let mut is_test = own_test || rel.contains("/tests/");
@@ -673,6 +680,14 @@ fn selftest_failures() -> Vec<String> {
             "a line comment is neither call nor def",
             "// fwd.attach_mcast_group(tx);\n",
         ),
+        (
+            "a string is neither call nor def",
+            "let s = \"fwd.attach_mcast_group(tx);\";\n",
+        ),
+        (
+            "a string over lines is neither call nor def",
+            "const S: &str = \"pub fn attach_mcast_group(&self) {\n    fwd.attach_mcast_group(tx);\n}\";\n",
+        ),
     ] {
         let got = call_sites("crates/x/src/a.rs", src);
         if !got.is_empty() {
@@ -715,7 +730,7 @@ fn selftest() -> Report {
     }
     report.out(format!(
         "{TAG} selftest ok -- scope, statement-level cfg and sibling isolation all discriminate; \
-         comments and the definition are not calls"
+         comments, literals and the definition are not calls"
     ));
     report
 }
@@ -824,6 +839,18 @@ mod tests {
     fn mcast_egress_callers_gate_ignores_braces_in_literals_and_comments() {
         assert_eq!(depth_delta(r#"let s = "{"; let c = '{'; // {"#), 0);
         assert_eq!(depth_delta("fn f() {"), 1);
+    }
+
+    #[test]
+    fn mcast_egress_callers_gate_reads_calls_in_the_code_alone() {
+        let src = "const S: &str = \"{\n    fwd.attach_mcast_group(tx);\n\";\nfn run() {\n    #[cfg(feature = \"router-multicast-faces\")]\n    self.attach_mcast_group(tx);\n}\n";
+        let got = call_sites("crates/x/src/a.rs", src);
+        assert_eq!(got.len(), 1, "{}", show_sites(&got));
+        assert_eq!((got[0].0, got[0].1), (6, Scope::Prod));
+        assert!(gated_by(
+            &got[0].2,
+            &BTreeSet::from([ATOM_FEATURE.to_string()])
+        ));
     }
 
     #[test]

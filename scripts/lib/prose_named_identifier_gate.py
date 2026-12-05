@@ -185,6 +185,9 @@ HASH_SUFFIX = (".sh", ".yml", ".yaml", ".toml", ".cfg")
 SLASH_SUFFIX = (".rs", ".c", ".h", ".cpp", ".hpp")
 
 #: The prose whose names are CLAIMS about this tree: its own tooling.
+#: The Rust verifier (the gates' ports): never a carrier of a name it reads.
+VERIFIER = "tools/wz-verify/"
+
 TOOLING = (
     ("scripts/", (".py", ".sh")),
     (".githooks/", None),
@@ -593,6 +596,11 @@ class Tree:
         pattern = re.compile(r"\b" + re.escape(name) + r"(?:_[A-Za-z0-9]+)*\b")
         hits: set[str] = set()
         for rel in self._grep_files(name):
+            # The verifier is a reader of the tree, as this file's pinned data
+            # is: its ports' fixtures spell names in code position and carry
+            # none of them.
+            if rel.startswith(VERIFIER):
+                continue
             body, _ = self.read(rel)
             skip = self.non_resolving(rel)
             for number, line in enumerate(body, 1):

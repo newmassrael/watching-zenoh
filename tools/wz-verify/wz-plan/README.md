@@ -22,9 +22,9 @@ takes the same subcommands and options:
 
 | Python | Rust |
 |---|---|
-| `gate_ledger.py plan [--mode M] [--base B] [--head H] [--reason R] [--ids-out F]` | `wz-plan plan ...` |
+| `gate_ledger.py plan [--mode M] [--base B] [--head H] [--reason R] [--tier T] [--ids-out F]` | `wz-plan plan ...` |
 | `gate_ledger.py units [--head H] --ids I` | `wz-plan units ...` |
-| `gate_ledger.py record --mode M [--head H] --results F --ids I [--reason R] [--started T]` | `wz-plan record ...` |
+| `gate_ledger.py record --mode M [--head H] --results F --ids I [--reason R] [--started T] [--log L]` | `wz-plan record ...` |
 | `gate_ledger.py summary [--base B] [--head H]` | `wz-plan summary ...` |
 | `lane_digest.py [--root R] [--rev] [--base] [--head] --check\|--lanes\|--digest ID\|--record ID\|--explain ID\|--select` | `wz-plan lane-digest ...` |
 

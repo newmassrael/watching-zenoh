@@ -87,7 +87,7 @@ use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
 use super::remote::DeclKind;
 #[cfg(feature = "storage-profile")]
 use super::remote::RemoteDeclPeer;
-use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, Static, Storage};
+use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Static, Storage};
 
 /// The kind a peer's token is among its remote declarations: the slot its row is lent.
 #[cfg(feature = "storage-profile")]
@@ -1112,7 +1112,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         keyexpr: &str,
         history: bool,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.table.register(
             crate::table_view::TableView::new(&self.peer, &self.keys),
             interest_id,
@@ -1197,7 +1200,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberRegistry<C, P> {
         keyexpr: &str,
         history: bool,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.table
             .register_unreplayed(interest_id, keyexpr, history, sink)
     }
@@ -1329,7 +1335,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         keyexpr: &str,
         history: bool,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         let (peer, keys) = peer.parts();
         if !self.insert_slot(interest_id, keyexpr, history, RowLinks::ANY, sink)? {
             return Ok(false);
@@ -1362,7 +1371,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         keyexpr: &str,
         history: bool,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.insert_slot(interest_id, keyexpr, history, RowLinks::ANY, sink)
     }
 
@@ -1376,7 +1388,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         history: bool,
         links: RowLinks,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.insert_slot(interest_id, keyexpr, history, links, sink)
     }
 
@@ -1388,7 +1403,10 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         history: bool,
         links: RowLinks,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // Duplicate check by linear scan (the slot table is a `BoundedVec`
         // now, not a keyed map). Fresh ids come from
         // `alloc_next_interest_id`, so a collision is a programming error.
@@ -1777,7 +1795,8 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, PeerTokens<P>> {
     /// (`zenoh/src/api/session.rs`
     /// @ `let known_tokens = if history {`), and zenoh-pico's
     /// `_z_liveliness_subscription_trigger_history` walks `zn->_remote_tokens`
-    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c:133-166`).
+    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c`
+    /// @ `z_result_t _z_liveliness_subscription_trigger_history(`).
     ///
     /// The peer's CURRENT reply is NOT a substitute for this, which is why it
     /// is not merely a latency optimisation: a zenoh router suppresses
@@ -2488,7 +2507,8 @@ impl<P: Storage> PeerTokens<P> {
     /// (`zenoh/src/api/session.rs`
     /// @ `let known_tokens = if history {`), and zenoh-pico's
     /// `_z_liveliness_subscription_trigger_history` walks `zn->_remote_tokens`
-    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c:133-166`).
+    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c`
+    /// @ `z_result_t _z_liveliness_subscription_trigger_history(`).
     ///
     /// The peer's CURRENT reply is NOT a substitute for this, which is why it
     /// is not merely a latency optimisation: a zenoh router suppresses

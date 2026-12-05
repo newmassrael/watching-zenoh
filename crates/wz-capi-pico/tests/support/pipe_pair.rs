@@ -42,16 +42,17 @@ use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
     z_bytes_copy_from_buf, z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_query,
     z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
-    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move, z_declare_queryable,
-    z_declare_subscriber, z_get, z_get_options_default, z_get_options_t, z_loaned_query_t,
-    z_loaned_reply_t, z_loaned_sample_t, z_open, z_owned_bytes_t, z_owned_closure_query_t,
-    z_owned_closure_reply_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t,
-    z_owned_session_t, z_owned_subscriber_t, z_put, z_query_keyexpr, z_query_reply,
-    z_queryable_move, z_queryable_options_default, z_queryable_options_t, z_reply_is_ok,
-    z_session_drop, z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_move,
-    z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
-    Z_CONFIG_MODE_KEY, Z_OK,
+    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
+    z_congestion_control_t, z_declare_queryable, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_query_t, z_loaned_reply_t, z_loaned_sample_t,
+    z_open, z_owned_bytes_t, z_owned_closure_query_t, z_owned_closure_reply_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_queryable_t, z_owned_session_t,
+    z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_query_keyexpr,
+    z_query_reply, z_queryable_move, z_queryable_options_default, z_queryable_options_t,
+    z_reply_is_ok, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_subscriber_move, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_EINVAL, Z_OK,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -237,6 +238,10 @@ pub(crate) struct Pipe {
     ends: [AtomicU64; 2],
     /// A side's link whose send waits for the other side's end to be read down, 0 for none.
     waiting: [AtomicU64; 2],
+    /// The most bytes a side's send hands the other side's end in one call, 0 while no call was
+    /// refused for its length: the receiving link's bound, which no call tells the program, read
+    /// from the refusals (zext/transport.h, THE RECEIVE BOUND).
+    parts: [AtomicUsize; 2],
     /// A dialled link to report connected, from the pipe's own thread, 0 for none.
     connecting: Mutex<u64>,
     connect_wake: Condvar,
@@ -383,21 +388,46 @@ unsafe extern "C" fn on_send(
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.
     pipe.waiting[side.index()].store(link, Ordering::SeqCst);
-    let rc = pipe.through(side.other(), |transport| {
-        zext_transport_received(transport, peer, data, len, std::ptr::null())
-    });
-    if rc == ZEXT_ERR_LINK_FULL {
-        // Nothing was taken; the send waits for the other end to be read down.
-        return ZEXT_LINK_WOULD_BLOCK;
+    // The bytes go over as a stream's do: in calls no longer than the other end's link takes at
+    // once, and as far as its queue takes them now, the rest left to the session's next send.
+    let mut taken = 0usize;
+    loop {
+        let rest = len - taken;
+        let part = match pipe.parts[side.index()].load(Ordering::SeqCst) {
+            0 => rest,
+            most => rest.min(most),
+        };
+        let rc = pipe.through(side.other(), |transport| {
+            zext_transport_received(
+                transport,
+                peer,
+                data.wrapping_add(taken),
+                part,
+                std::ptr::null(),
+            )
+        });
+        if rc == Z_OK {
+            taken += part;
+            if taken == len {
+                break;
+            }
+        } else if rc == Z_EINVAL && part > 1 {
+            // Longer than the other end's link ever takes at once.
+            pipe.parts[side.index()].store(part / 2, Ordering::SeqCst);
+        } else if rc == ZEXT_ERR_LINK_FULL {
+            if taken == 0 {
+                // Nothing was taken; the send waits for the other end to be read down.
+                return ZEXT_LINK_WOULD_BLOCK;
+            }
+            break;
+        } else {
+            // The other end is closing or gone.
+            return ZEXT_LINK_CLOSED;
+        }
     }
     pipe.waiting[side.index()].store(0, Ordering::SeqCst);
-    if rc == Z_OK {
-        *written = len;
-        ZEXT_LINK_OK
-    } else {
-        // The other end is closing or gone.
-        ZEXT_LINK_CLOSED
-    }
+    *written = taken;
+    ZEXT_LINK_OK
 }
 
 unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
@@ -687,6 +717,32 @@ pub(crate) unsafe fn put(session: &z_owned_session_t, payload: &mut z_owned_byte
         z_view_keyexpr_loan(&ke),
         z_bytes_move(payload),
         std::ptr::null(),
+    )
+}
+
+/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a publication that waits for room on its link rather
+/// than being dropped. Pico's default, DROP, makes no promise that the sample reaches anyone: the
+/// session drops it when it finds its transmit lock held by another send (answering
+/// `Z_ERR_TRANSPORT_TX_FAILED`) or when its link has no room within `wait_before_drop`
+/// (answering `Z_OK`), which a loaded host makes likelier and a quiet one rare.
+pub(crate) const CONGESTION_BLOCK: z_congestion_control_t = 1;
+
+/// Put `payload` on `DATA_KEY` from `session` as a publication the session is bound to deliver
+/// (`CONGESTION_BLOCK`): the put a caller that waits to see it heard makes, since a dropped one
+/// would read the host's load as a lost sample.
+pub(crate) unsafe fn put_delivered(
+    session: &z_owned_session_t,
+    payload: &mut z_owned_bytes_t,
+) -> ZResult {
+    let ke = view(DATA_KEY);
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    z_put(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&ke),
+        z_bytes_move(payload),
+        &options,
     )
 }
 

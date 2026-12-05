@@ -1877,38 +1877,6 @@ config WZ_POLICY_SCOUTING_EXT_READ_PAST_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_TX_PROBE
-	bool "tx-probe"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_TX_PROBE
-	help
-	  Whether a listening session whose links share fewer outbound slots than it has
-	  links sends each face without waiting. Off, as zenoh-pico's peer, each face is
-	  sent by the caller's own send, which waits for its slot. On, the send offers
-	  each face its message without waiting and waits for a slot with nothing of the
-	  session held. A build without the tx-probe capability has only off. A library
-	  on the tokio engine has only on: each face is written by a task of its own, so
-	  a send never waits for another face's slot.
-	  Upstream: zenoh-pico's transport has no send that declines to wait: its peer
-	  writes each of its sockets in turn under one transmit lock.
-
-config WZ_POLICY_TX_PROBE_ALLOWS_OFF
-	bool "tx-probe allows off" if WZ_POLICY_TX_PROBE
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_TX_PROBE_ALLOWS_ON
-	bool "tx-probe allows on" if !WZ_POLICY_TX_PROBE
-	default y
-	depends on WZ_CAP_TX_PROBE
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_TX_FRAGMENT_CREDIT
 	bool "tx-fragment-credit"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -1965,39 +1933,6 @@ config WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON
 	bool "tx-held-wait allows on" if !WZ_POLICY_TX_HELD_WAIT
 	default y
 	depends on WZ_CAP_TX_HELD_WAIT
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_TX_STREAM_OWED
-	bool "tx-stream-owed"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_TX_STREAM_OWED
-	help
-	  Whether a stream link's send may leave part of a frame owed. Off, as
-	  zenoh-pico's link write, each frame is written whole by a send that waits for
-	  its stream, and the link has room whenever it has a slot. On, the part of a
-	  frame the stream did not take is owed in the frame's slot and written by a later
-	  step, and the link answers a question of room from its stream within the
-	  message's own wait, as zenoh's queue does. A build without the tx-stream-owed
-	  capability has only off. A library on the tokio engine has only on: its stream
-	  links write through a queue of their own.
-	  Upstream: zenoh-pico's link write waits in its socket's send until the batch
-	  is taken whole and keeps nothing for later.
-
-config WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF
-	bool "tx-stream-owed allows off" if WZ_POLICY_TX_STREAM_OWED
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON
-	bool "tx-stream-owed allows on" if !WZ_POLICY_TX_STREAM_OWED
-	default y
-	depends on WZ_CAP_TX_STREAM_OWED
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

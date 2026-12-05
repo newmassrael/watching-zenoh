@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/1"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/2"
 
 [[lane]]
 id = "C"
@@ -263,7 +263,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         d(dg, &pair.0, lane) != d(dg, &pair.1, lane)
     };
 
-    let got = dg.lanes(&first, &tables, None).expect("the lane set");
+    let got = dg.lanes(&first, &tables, None, true).expect("the lane set");
     let shape: Vec<(String, String, String)> = got
         .iter()
         .map(|u| {
@@ -664,31 +664,25 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         text.contains("definitions changed: layer_g_gate"),
         "explain names the definition that changed: {text}"
     );
-    // Red if a script that does not split is read as definitions anyway, or silently.
+    // Red if a script that does not split is read at all: whole, it made every lane opaque.
     let broken_text = doc_text.clone() + "cat <<NEVER\nno end\n";
     let broken = h.step(&[(RUNCI, Some(broken_text.as_str()))], &[]);
-    let unsplit = dg
-        .record(&broken.1, "C", Some(reader), None)
-        .expect("a record");
-    let whys: Vec<String> = match runci_of(&unsplit).get("why") {
-        Some(J::List(items)) => items.iter().map(|w| py::py_str(Some(w))).collect(),
-        _ => vec![],
+    let refused = match dg.record(&broken.1, "C", Some(reader), None) {
+        Err(Error::Digest(err)) => err,
+        other => panic!("a dispatch script that does not split was read: {other:?}"),
     };
     assert!(
-        runci_of(&unsplit).get("unit").and_then(J::as_str) == Some("file")
-            && files_of(&unsplit).contains(&RUNCI.to_string())
-            && whys.iter().any(|w| w.contains("heredoc")),
-        "a dispatch script that does not split is an input whole, and says why: {:?}",
-        runci_of(&unsplit)
+        refused.contains("does not parse") && refused.contains("heredoc"),
+        "a dispatch script that does not split has no digest, and says where: {refused}"
     );
+    let mended = h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
     let text = dg
-        .explain(&broken.0, &broken.1, "G", Some(reader))
+        .explain(&mended.0, &mended.1, "G", Some(reader))
         .expect("an explanation");
     assert!(
-        text.contains(&format!("{RUNCI} is an input whole")),
-        "explain says the dispatch script is an input whole: {text}"
+        text.starts_with("G: selected -- it has no digest at") && text.contains("does not parse"),
+        "a lane is selected over a base whose dispatch script does not split: {text}"
     );
-    h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
     let cls_text = DECL_FIXTURE.replace(
         "fn = \"layer_c_app\"\nclass = \"D\"",
         "fn = \"layer_c_app\"\nclass = \"E\"\nreason = \"r\"",
@@ -699,6 +693,27 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &cls, "C") && !moved(&mut dg, &cls, "G"),
         "a lane's declaration moves it"
     );
+    // Red if explain stops saying the base was opaque: the lane that declares what it builds
+    // would read as one that lost most of the tree.
+    let declared_text = cls_text.replace(
+        "fn = \"layer_o_opaque\"\nclass = \"D\"",
+        "fn = \"layer_o_opaque\"\nclass = \"D\"\npackages = [\"crates:core\"]",
+    );
+    let declared = h.step(&[(lane_decl::DECL_PATH, Some(declared_text.as_str()))], &[]);
+    let text = dg
+        .explain(&declared.0, &declared.1, "O", Some(reader))
+        .expect("an explanation");
+    assert!(
+        declared_text != cls_text
+            && text.contains(&format!(
+                "opaque at {} (its inputs there are the whole tree)",
+                declared.0
+            ))
+            && !text.contains("opaque (its inputs are the whole tree)")
+            && text.contains("files removed"),
+        "explain says the base side of a lane that stopped being opaque was the whole tree: {text}"
+    );
+    let cls = h.step(&[(lane_decl::DECL_PATH, Some(cls_text.as_str()))], &[]);
     set("rustc", "rustc 1.0.0 (another build)");
     // Red if the machine's toolchain leaves env.
     let fixed_rustc = |c: Option<&str>| {
@@ -757,7 +772,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     );
     assert!(
         matches!(
-            dg.lanes(&redeclared.0, &tables, None),
+            dg.lanes(&redeclared.0, &tables, None, true),
             Err(Error::Digest(_))
         ),
         "a tree with no declaration is not planned on its own"
@@ -777,10 +792,10 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "a lane the base does not declare is read with the head's entry"
     );
     let got_base = dg
-        .lanes(&redeclared.0, &tables, Some(&redeclared.1))
+        .lanes(&redeclared.0, &tables, Some(&redeclared.1), true)
         .expect("the lane set");
     let got_head = dg
-        .lanes(&redeclared.1, &tables, None)
+        .lanes(&redeclared.1, &tables, None, true)
         .expect("the lane set");
     assert_eq!(
         ids(&got_base),
@@ -832,7 +847,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     );
     assert!(
         matches!(
-            dg.lanes(&undeclared.1, &tables, None),
+            dg.lanes(&undeclared.1, &tables, None, true),
             Err(Error::Digest(_))
         ),
         "a lane with no declaration is not planned"
@@ -844,6 +859,68 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         ),
         "a lane with no declaration is not digested"
     );
+    // A lane parted at the head whose function at the base never reads the part key: the base is
+    // planned whole, and every head part differs from it.
+    let mut split_parted = Parted::new();
+    split_parted.insert(
+        "B".to_string(),
+        (
+            "FIXTURE_B_PART".to_string(),
+            vec!["printf".to_string(), "one\ntwo\n".to_string()],
+        ),
+    );
+    let split_tables = Tables {
+        commands: Some(Table::new()),
+        packages: Some(Table::new()),
+        parted: Some(split_parted),
+    };
+    let parted_text = RUNCI_FIXTURE.replace(
+        "layer_b_build() {\n",
+        "layer_b_build() {\n    local part=\"${FIXTURE_B_PART:-}\"\n",
+    );
+    h.step(
+        &[(RUNCI, Some(RUNCI_FIXTURE)), (WORKFLOW, Some(CI_FIXTURE))],
+        &[],
+    );
+    let split = h.step(&[(RUNCI, Some(parted_text.as_str()))], &[]);
+    let ids = |got: Vec<J>| -> Vec<String> {
+        got.iter()
+            .map(|u| u.get("id").and_then(J::as_str).unwrap_or("").to_string())
+            .collect()
+    };
+    let head_ids = ids(dg
+        .lanes(&split.1, &split_tables, None, true)
+        .expect("the head's lane set"));
+    let base_ids = ids(dg
+        .lanes(&split.0, &split_tables, Some(&split.1), false)
+        .expect("the base's lane set"));
+    // Red if a compared tree is planned with the judged tree's parting (it refused the base).
+    assert!(
+        parted_text != RUNCI_FIXTURE
+            && head_ids.contains(&"B:one".to_string())
+            && head_ids.contains(&"B:two".to_string())
+            && !head_ids.contains(&"B".to_string())
+            && base_ids.contains(&"B".to_string())
+            && !base_ids.iter().any(|i| i.starts_with("B:")),
+        "the head plans the lane's parts, the base that does not read the key the lane whole: {head_ids:?} {base_ids:?}"
+    );
+    let sel = dg
+        .select(&split.0, &split.1, Some(reader), &split_tables)
+        .expect("a selection");
+    assert!(
+        sel.contains(&"B:one".to_string()) && sel.contains(&"B:two".to_string()),
+        "every head part of a lane the base planned whole is selected: {sel:?}"
+    );
+    // Red if the judged tree's deaf lane is planned instead of refused.
+    match dg.lanes(&split.0, &split_tables, None, true) {
+        Err(Error::Digest(said)) => assert!(
+            said.contains("never reads its part key"),
+            "a judged tree whose lane function never reads its part key is refused: {said}"
+        ),
+        other => panic!(
+            "a judged tree whose lane function never reads its part key was planned: {other:?}"
+        ),
+    }
 }
 
 #[test]
@@ -867,4 +944,116 @@ fn digest_of_hashes_each_part_after_its_length() {
     assert_eq!(split_id("C1:p"), ("C1".to_string(), Some("p".to_string())));
     assert_eq!(split_id("C1:"), ("C1".to_string(), None));
     assert_eq!(split_id("C1"), ("C1".to_string(), None));
+}
+
+#[test]
+fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
+    let decl = |id: &str, tier: &str| LaneDecl {
+        id: id.to_string(),
+        fn_: "layer_x".to_string(),
+        cls: "D".to_string(),
+        reason: String::new(),
+        nondet: vec![],
+        decl: vec![],
+        packages: vec![],
+        legs: String::new(),
+        tier: tier.to_string(),
+    };
+    let decls: IndexMap<String, LaneDecl> =
+        [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
+            .into_iter()
+            .map(|(id, tier)| (id.to_string(), decl(id, tier)))
+            .collect();
+    let opaque: Vec<String> = ["P", "Q", "Z"].iter().map(|s| s.to_string()).collect();
+    let got = tier_findings(&decls, &opaque);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("lane P is presubmit and opaque"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn digest_a_ledger_part_reads_its_own_legs_alone() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane G becomes C0, the lane `runci_plan::LEG_PARTED` names, with two legs that
+    // read different inputs.
+    assert!(runci_plan::LEG_PARTED.contains(&"C0"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "layer_g_gate() {\n    python3 scripts/lib/gate.py || return 1\n",
+            "layer_g_gate() {\n    _runci_legs_open C0 \"${WZ_C0_PART:-}\" || return 1\n    _runci_leg one -- python3 scripts/lib/gate.py\n    _runci_leg two -- \\\n        python3 scripts/lib/build.py\n    _runci_legs_close\n",
+        )
+        .replace("run_layer G layer_g_gate", "run_layer C0 layer_g_gate");
+    assert!(runci.contains("_runci_leg two") && runci.contains("run_layer C0 layer_g_gate"));
+    let decl = DECL_FIXTURE.replace("id = \"G\"", "id = \"C0\"");
+    let ci = CI_FIXTURE.replace("--layer G", "--layer C0");
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let plain = fx.commit(&first_files, &links);
+    let table = fx.commit(&[("deploy/table.json", Some("{\"moved\": 1}\n"))], &[]);
+    let core = fx.commit(
+        &[("crates/core/src/inner.rs", Some("pub fn i() { 3; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, lane: &str| -> String {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    let (one_plain, one_table, one_core) = (
+        at(&plain, "C0:one"),
+        at(&table, "C0:one"),
+        at(&core, "C0:one"),
+    );
+    let (two_plain, two_table, two_core) = (
+        at(&plain, "C0:two"),
+        at(&table, "C0:two"),
+        at(&core, "C0:two"),
+    );
+    assert_ne!(
+        one_plain, one_table,
+        "part one reads the table its gate names"
+    );
+    assert_eq!(
+        one_table, one_core,
+        "part one reads no crate part two builds"
+    );
+    assert_eq!(
+        two_plain, two_table,
+        "part two reads no table part one's gate names"
+    );
+    assert_ne!(two_table, two_core, "part two reads the crate it builds");
+    let mut dg = Digester::new(fx.root());
+    assert!(
+        matches!(
+            dg.digest(&plain, "C0:three", Some(reader), None),
+            Err(Error::Digest(_))
+        ),
+        "a part the ledger does not have has no digest"
+    );
 }

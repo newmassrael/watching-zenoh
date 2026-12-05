@@ -100,7 +100,6 @@ default = [
     "interest-future",
     "accept-cookie",
     "policy-selection",
-    "tx-probe",
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
@@ -155,10 +154,8 @@ carries-scout-group-socket = []
 carries-scout-rx-verdicts = []
 carries-scout-wildcard-ask = []
 carries-scouting-ext-read-past = []
-carries-tx-probe = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
-carries-tx-stream-owed = []
 carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-interest-future = []
@@ -198,6 +195,20 @@ south-subregions = ["alloc", "handshake-regions"]
 # (`LinkRxConf::handshake_regions`): zenoh's always, pico's while the session's policy of the same
 # name is on.
 handshake-regions = []
+
+# `lease-expiry-close`: a session whose peer's lease expired tells the peer so with a
+# Close(EXPIRED) before it lets the link go, as zenoh-pico's lease task does
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`).
+# Off, the lease's expiry ends the link as a loss of it, with nothing on the wire, as zenoh's
+# receive task does: it returns an error at the expiry and the link is deleted unannounced
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+# Either way the session leaves `Established` through the same exit, its lease and keep-alive
+# stopped. Read by the session machine (`sources/session/session_fsm_unicast.scxml`) and the
+# proposed transport chart; off by default, as in zenoh's and zenoh-c's builds of the session
+# core, and turned on by the ABI crates through their capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset selects and the zenoh presets do not.
+lease-expiry-close = []
 
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
@@ -1541,11 +1552,6 @@ tx-lend-only = ["transport-tx-lend"]
 # (`configs/zenoh-pico_defconfig`), so that preset links none of them. A crate that takes this one
 # without its defaults and sends names the ones it keeps.
 #
-# `tx-probe`: a send that may not wait for room (`try_send_network_message_qos` and its twins),
-# which a router's fan-out and a listening engine's short slot pool use, so that one full link
-# costs an answer and not a stall. Without it every send waits for its room, as each write of
-# zenoh-pico's waits for its socket.
-tx-probe = ["alloc"]
 # `tx-expiry-run`: the run of blocking messages that found no room, which closes a session the
 # `tx-expiry-keeps-session` policy keeps once it is `TX_EXPIRY_CLOSE_AFTER` long. Without it a
 # kept expiry never closes the session, as zenoh-pico's failed send does not, and its lease alone

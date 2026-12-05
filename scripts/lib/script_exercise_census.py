@@ -209,6 +209,11 @@ DECLARED: dict[str, tuple[str, str]] = {
         "run by that job and selftested in Layer C0",
         "run by hand, or through bx on a build host, to read a red of pico-upstream-windows",
     ),
+    "scripts/postsubmit.sh": (
+        "runs every lane of a new tip of main as units of bx --checks ci, which no lane may call; "
+        "its plan and tip record postsubmit.py is selftested in Layer C0",
+        "run by the main session after a landing, in a checkout of its own",
+    ),
     "scripts/qnx-toolchain-env.sh": (
         "sourced at a QNX SDP the caller provides; no lane has one",
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
@@ -230,6 +235,11 @@ DECLARED: dict[str, tuple[str, str]] = {
     "scripts/sweep-target.sh": (
         "reaps the build artefacts no gate touches from a checkout's target directory",
         "run by hand, and by scripts/round-runner.sh between rounds",
+    ),
+    "scripts/preflight-shapes.sh": (
+        "runs the build shapes of the lanes as units of bx --checks preflight, which no lane may "
+        "call; its reader preflight_shapes.py is selftested in Layer C0",
+        "run by hand by an author before scripts/verify-once.sh, or by it with --preflight",
     ),
     "scripts/verify-once.sh": (
         "runs the lanes a change moved as units of bx --checks ci, which no lane may call; "

@@ -45,7 +45,17 @@ static SIGNATURE: LazyLock<Re> = LazyLock::new(|| {
 });
 static REFUSAL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"return\s+LinkEvent::Lost\s*\{", pyre::NONE));
-static CAUSE: LazyLock<Re> = LazyLock::new(|| Re::new(r"cause:\s*LostCause::(\w+)", pyre::NONE));
+static CAUSE: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"cause:\s*(?:LostCause::(\w+)|(?:crate::)?(\w+)\s*\()",
+        pyre::NONE,
+    )
+});
+
+/// The causes a site may derive from the io error rather than name, each with the cause its
+/// deriver falls back to. The deriver's body is read for that cause rather than this table
+/// trusted: a deriver that stops returning it is red, not a pass.
+const DERIVED: &[(&str, &str)] = &[("lost_of_io", "OsError")];
 static MARKER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"//\s*REACHED-BY:\s*(\w+)\s*\(\s*(\w+)\s*\)", pyre::NONE));
 static FN_NAME: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bfn\s+(\w+)", pyre::NONE));
@@ -122,9 +132,36 @@ fn audit(text: &str) -> Result<Vec<String>, String> {
 
     for site in &sites {
         let line_no = newlines(&text[..start]) + newlines(&body[..site.start()]) + 1;
-        let actual = CAUSE
-            .search(&body[site.end()..])
-            .map(|m| m.g(1).to_string());
+        // The cause is read inside this refusal's own `{ .. }`: a search that ran on past it
+        // would take the next refusal's cause as this one's.
+        let close = body[site.end()..]
+            .find('}')
+            .map_or(body.len(), |i| site.end() + i);
+        let mut actual = None;
+        if let Some(cause) = CAUSE.search_in(body, site.end(), close) {
+            if let Some(named) = cause.get(1).filter(|named| !named.is_empty()) {
+                actual = Some(named.to_string());
+            } else {
+                let deriver = cause.g(2);
+                let Some((_, stands_for)) = DERIVED.iter().find(|(name, _)| *name == deriver)
+                else {
+                    failures.push(format!(
+                        "line {line_no}: the cause is derived by `{deriver}`, which this gate \
+                         does not know; name it in DERIVED with the cause it stands for."
+                    ));
+                    continue;
+                };
+                let returned = format!("LostCause::{stands_for}");
+                if !test_body(text, deriver).is_some_and(|db| db.contains(&returned)) {
+                    failures.push(format!(
+                        "line {line_no}: `{deriver}` no longer returns `{returned}`, the cause \
+                         DERIVED says it stands for."
+                    ));
+                    continue;
+                }
+                actual = Some(stands_for.to_string());
+            }
+        }
 
         // The marker sits on the lines immediately above the `return`.
         let marker = body[..site.start()]
@@ -214,6 +251,9 @@ fn mutations(text: &str) -> Vec<(&'static str, String)> {
         Some(m) => format!("{}{}", &text[..m.start()], &text[m.end()..]),
         None => text.to_string(),
     };
+    let deriver = test_body(text, "lost_of_io").unwrap_or_default();
+    let yields_another =
+        Re::new(r"LostCause::OsError\(\w+\)", pyre::NONE).sub_str(deriver, "LostCause::PeerClosed");
     vec![
         ("unmarked refusal", unmarked),
         // M2: a marker naming a test nobody wrote.
@@ -249,6 +289,11 @@ fn mutations(text: &str) -> Vec<(&'static str, String)> {
                 ),
                 1,
             ),
+        ),
+        // M5b: the deriver a site reads its cause through stops yielding that cause.
+        (
+            "a deriver that no longer yields its cause",
+            text.replacen(deriver, &yields_another, 1),
         ),
         // M5: the subject renamed -- the population guard.
         (
@@ -406,7 +451,7 @@ mod tests {
         "                // A comment between the marker and its site.\n",
         "                // REACHED-BY: an_io_error_reading_the_prefix_loses_the_link (OsError)\n",
         "                return LinkEvent::Lost {\n",
-        "                    cause: LostCause::OsError,\n",
+        "                    cause: crate::lost_of_io(&error),\n",
         "                };\n",
         "            }\n",
         "            _ => {}\n",
@@ -418,6 +463,13 @@ mod tests {
         "                    }\n",
         "        }\n",
         "    }\n",
+        "}\n",
+        "\n",
+        "pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {\n",
+        "    if let Some(code) = error.raw_os_error() {\n",
+        "        return LostCause::OsError(code);\n",
+        "    }\n",
+        "    LostCause::OsError(0)\n",
         "}\n",
         "\n",
         "#[test]\n",
@@ -481,7 +533,7 @@ mod tests {
         let mutated = &mutations(SOURCE)[2].1;
         let line = line_of(
             mutated,
-            "return LinkEvent::Lost {\n                    cause: LostCause::OsError",
+            "return LinkEvent::Lost {\n                    cause: crate::lost_of_io",
         );
         let report = check(mutated);
         assert_eq!(report.code, 1);
@@ -504,7 +556,7 @@ mod tests {
     #[test]
     fn subject_renamed_away() {
         red("subject renamed away");
-        let report = check(&mutations(SOURCE)[4].1);
+        let report = check(&mutations(SOURCE)[5].1);
         assert_eq!((report.code, report.stdout.as_str()), (1, ""));
         assert_eq!(
             report.stderr,
@@ -525,6 +577,7 @@ mod tests {
                 "framing-refusal-gate selftest: mutation 'marker names a nonexistent test' -> RED (correct)\n",
                 "framing-refusal-gate selftest: mutation 'marker cause disagrees with the site' -> RED (correct)\n",
                 "framing-refusal-gate selftest: mutation 'a newly added refusal' -> RED (correct)\n",
+                "framing-refusal-gate selftest: mutation 'a deriver that no longer yields its cause' -> RED (correct)\n",
                 "framing-refusal-gate selftest: mutation 'subject renamed away' -> RED (correct)\n",
             )
         );
@@ -538,39 +591,60 @@ mod tests {
     }
 
     #[test]
-    fn a_computed_cause_is_read_from_the_next_site_or_missing() {
-        // The site's cause is the next `cause: LostCause::X` after it, which for a computed
-        // cause is the following site's, and for the last site nothing.
-        let computed = SOURCE.replace(
-            "cause: LostCause::OsError,",
-            "cause: crate::lost_of_io(&error),",
-        );
+    fn a_cause_is_read_inside_its_own_refusal_or_through_its_deriver() {
+        // A site that names no cause is read as having none, not as having the next site's.
+        let bare = SOURCE.replace("cause: LostCause::PeerClosed,", "cause,");
         let line = line_of(
-            &computed,
-            "return LinkEvent::Lost {\n                    cause: crate",
+            &bare,
+            "return LinkEvent::Lost {\n                    cause,",
         );
         assert_eq!(
-            audit(&computed).expect("a body"),
+            audit(&bare).expect("a body"),
             [format!(
                 "line {line}: refusal has no `LostCause::` to compare the marker against"
             )]
         );
-        let live = selftest_over(&computed);
+        let live = selftest_over(&bare);
         assert_eq!(live.code, 1);
         assert_eq!(
             live.stdout,
             "framing-refusal-gate selftest: FAIL -- the live source is already red\n"
         );
-        let silent = SOURCE.replace("assert!(matches!(lost(), LostCause::OsError));", "");
-        let line = line_of(
-            &silent,
-            "return LinkEvent::Lost {\n                    cause: LostCause::OsError",
+        let derived_line = line_of(
+            SOURCE,
+            "return LinkEvent::Lost {\n                    cause: crate",
         );
+        let unknown = SOURCE.replace("crate::lost_of_io(&error)", "crate::lost_of_other(&error)");
+        assert_eq!(
+            audit(&unknown).expect("a body"),
+            [format!(
+                "line {derived_line}: the cause is derived by `lost_of_other`, which this gate \
+                 does not know; name it in DERIVED with the cause it stands for."
+            )]
+        );
+        let broken = &mutations(SOURCE)[4].1;
+        assert!(!broken.contains("LostCause::OsError(code)"), "{broken}");
+        assert_eq!(
+            audit(broken).expect("a body"),
+            [format!(
+                "line {derived_line}: `lost_of_io` no longer returns `LostCause::OsError`, the \
+                 cause DERIVED says it stands for."
+            )]
+        );
+        let gone = SOURCE.replace("pub(crate) fn lost_of_io", "pub(crate) fn lost_of_ioo");
+        assert_eq!(
+            audit(&gone).expect("a body"),
+            [format!(
+                "line {derived_line}: `lost_of_io` no longer returns `LostCause::OsError`, the \
+                 cause DERIVED says it stands for."
+            )]
+        );
+        let silent = SOURCE.replace("assert!(matches!(lost(), LostCause::OsError));", "");
         assert_eq!(
             audit(&silent).expect("a body"),
             [format!(
-                "line {line}: `an_io_error_reading_the_prefix_loses_the_link` never mentions \
-                 `LostCause::OsError`, so nothing ties it to the refusal that names it."
+                "line {derived_line}: `an_io_error_reading_the_prefix_loses_the_link` never \
+                 mentions `LostCause::OsError`, so nothing ties it to the refusal that names it."
             )]
         );
         let none = SOURCE.replace("return LinkEvent::Lost", "return LinkEvent::Gone");

@@ -47,7 +47,9 @@ than its question can be satisfied by the wrong member.
 ## What is graded
 
 Population: every call to `attach_mcast_group` in a tracked `*.rs`, excluding
-comments and the definition. Empty population is a FAIL, not a pass.
+comments, string and character literals, and the definition. A literal is
+data: a gate's fixture that spells a call is not a caller, and the Rust port of
+this gate holds exactly such fixtures. Empty population is a FAIL, not a pass.
 
   1. At least one TEST caller reachable with `transport-multicast` and WITHOUT
      `router-multicast-faces` -- the withdrawal's basis.
@@ -73,6 +75,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from rust_comments import strip_comments  # noqa: E402
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -249,8 +254,14 @@ def call_sites(rel: str, text: str) -> list[tuple[int, str, list[str]]]:
     items, tracked by brace depth, plus the attributes written directly against
     the call itself -- Rust allows `#[cfg]` on a statement, and the routing tail
     uses exactly that.
+
+    The attributes are read from the text as written, since a `#[cfg]` names its
+    feature in a string; a call, a definition and a brace are read from the code
+    alone, its comments and literal bodies blanked. Lines are counted at `\n`,
+    as rustc counts them, which is what keeps the two readings on one line.
     """
-    lines = text.splitlines()
+    lines = text.split("\n")
+    code = strip_comments(text, blank_literals=True).split("\n")
     file_cfgs = [
         m.group(1)
         for line in lines[:80]
@@ -262,14 +273,14 @@ def call_sites(rel: str, text: str) -> list[tuple[int, str, list[str]]]:
 
     for i, line in enumerate(lines):
         own_cfgs, own_test = _attrs_above(lines, i)
-        delta = _depth_delta(line)
+        delta = _depth_delta(code[i])
         # ANY attributed line that opens a block is a scope, not just fn/mod/impl.
         # The production attach in the demo sits in a BARE `#[cfg(..)] { .. }`
         # block, which an item-header rule never sees -- that miss is what made
         # the first draft of this gate report the shipped caller as ungated.
         if (own_cfgs or own_test) and delta > 0 and not COMMENT.match(line):
             stack.append((depth + delta, own_cfgs, own_test))
-        if CALL.search(line) and not COMMENT.match(line) and not DEF.search(line):
+        if CALL.search(code[i]) and not COMMENT.match(line) and not DEF.search(code[i]):
             cfgs = list(file_cfgs) + own_cfgs
             is_test = own_test or "/tests/" in rel
             for _, s_cfgs, s_test in stack:
@@ -281,7 +292,7 @@ def call_sites(rel: str, text: str) -> list[tuple[int, str, list[str]]]:
         # off, which is a question about where it is declared, not about who calls
         # it. Its own `#[cfg]` sits in `own_cfgs`; enclosing `impl`/`mod` gates are
         # on the stack, and both matter.
-        elif DEF.search(line) and not COMMENT.match(line):
+        elif DEF.search(code[i]) and not COMMENT.match(line):
             cfgs = list(file_cfgs) + own_cfgs
             for _, s_cfgs, _ in stack:
                 cfgs += s_cfgs
@@ -495,6 +506,11 @@ def selftest() -> int:
     for label, src in (
         ("a doc reference is neither call nor def", "/// see attach_mcast_group(tx)\n"),
         ("a line comment is neither call nor def", "// fwd.attach_mcast_group(tx);\n"),
+        ("a string is neither call nor def", 'let s = "fwd.attach_mcast_group(tx);";\n'),
+        (
+            "a string over lines is neither call nor def",
+            'const S: &str = "pub fn attach_mcast_group(&self) {\n    fwd.attach_mcast_group(tx);\n}";\n',
+        ),
     ):
         got = call_sites("crates/x/src/a.rs", src)
         if got:
@@ -524,7 +540,7 @@ def selftest() -> int:
         return 1
     print(
         "  mcast-egress-callers: selftest ok -- scope, statement-level cfg and "
-        "sibling isolation all discriminate; comments and the definition are not calls"
+        "sibling isolation all discriminate; comments, literals and the definition are not calls"
     )
     return 0
 

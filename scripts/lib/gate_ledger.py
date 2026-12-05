@@ -57,16 +57,48 @@ already judged here, and nothing that admits a candidate to main reads them.
 
 An S lane (a statistic) is never run or reused here; it is printed as deferred to
 its post-merge sample. A failure is never reused: a lane whose latest receipt at its
-digest failed runs again.
+digest failed runs again. A digest that holds a pass and a fail is FLAKY
+(`standing`): never inherited and not run again, since no run at the same inputs
+can clear it; a plan prints it as `flaky` and `plan` exits 4 when nothing else is
+to run, `record` fails a pass that leaves its digest flaky, and only a change of
+the lane's inputs (a new digest) leaves the state. `postsubmit.py` reads a key
+with the same two functions.
+
+## The tiers (`docs/design/two-tier-verification.md`)
+
+Every plan takes a tier. `presubmit`, the landing gate, keeps of the rows to run only
+the lanes whose entry declares `tier = "presubmit"`; a postsubmit lane it would
+have run is printed as `postsubmit`, judged on main after the landing, and not run.
+With `changed` that is the affected selection: the presubmit lanes whose digest the
+branch moved. A digest moves exactly when one of the lane's inputs does, and its
+inputs are the cargo closure of what it builds and the files its scripts read, so
+comparing digests selects the lanes in the reverse-dependency closure of the changed
+paths without a second index of the graph. A presubmit plan refuses a lane that
+declares no tier, and a presubmit lane that is opaque (its inputs are the whole
+tree, so every change would select it): the declaration is broken, and the checks
+that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
+`postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
+
+## Quarantine (RFC 0001, 8.3; `deploy/quarantine.json`, `quarantine_gate.py`)
+
+A lane the judged tree's quarantine list holds at its digest (`quarantine_gate.active`, on the
+day of the plan) still runs and is still recorded, and its verdict blocks nothing: `record`
+prints its failure, its flake or its unmeasured run with the entry (the lane, the debt, the
+expiry) and does not count it. A changed plan that finds it already failed or flaked at these
+inputs prints it `quarantined` and does not run it again; `--all` and `--only-red` run it.
+An entry past its expiry holds nothing, so the lane gates again on that day.
 
 ## What this does NOT claim
 
-That a receipt says how many tests ran (bx's result file does not carry it), or
-where the lane's log is kept: those fields are written null until the runner
-reports them. Receipts are not deleted; removal by age is left to a later stage.
+That a receipt says how many tests ran (bx's result file does not carry it). Where
+the lane's log is kept is written only by a runner that kept it: the postsubmit
+tier (`scripts/lib/postsubmit.py`) keeps each bx call's log in the store by its
+SHA-256 and names it in every receipt of the call; `verify-once.sh` keeps none, and
+its receipts say null. Receipts are not deleted; removal by age is left to a later
+stage.
 
 Usage:
-    python3 scripts/lib/gate_ledger.py plan --mode changed --base origin/main --head HEAD
+    python3 scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py units --head HEAD --ids C1nh,C1co
     python3 scripts/lib/gate_ledger.py record --mode changed --head H \\
         --results results.jsonl --ids C1nh,C1co --started T
@@ -92,12 +124,20 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import quarantine_gate  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
+#: Where the store keeps the log of a run, by its SHA-256 (`keep_log`).
+LOGS_DIR = "logs"
 CLONE_ID = "clone-id"
 SCHEMA = 1
 MODES = ("changed", "only-red", "all")
 CLASSES = ("D", "E", "S")
+#: The tiers a plan may be made for (`lane_decl.TIERS`); only `presubmit` leaves lanes out.
+TIERS = ("presubmit", "postsubmit")
 #: Variables that pin git to one repository. Every call here names its repository
 #: with `-C`, and a hook (or the selftest under a hook) must not be redirected.
 GIT_PINS = (
@@ -188,8 +228,9 @@ class LaneDigest:
                 self.module.GitError) as exc:
             raise LedgerError(str(exc)) from exc
 
-    def lanes(self, rev: str, *, decls_from: str | None = None) -> list[dict]:
-        return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from)))
+    def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
+        return list(self._read(
+            lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=judged)))
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
         return str(self._read(
@@ -202,11 +243,13 @@ class LaneDigest:
         return str(self._read(lambda: explain(self.root, base, head, lane_id)))
 
 
-def lane_table(provider, rev: str, decls_from: str | None = None) -> dict[str, dict]:
+def lane_table(provider, rev: str, decls_from: str | None = None, judged: bool = True) -> dict[str, dict]:
     """G(rev) by lane id, each entry checked for the fields this module reads; with
-    `decls_from`, read with that tree's entry for a lane `rev` does not declare."""
+    `decls_from`, read with that tree's entry for a lane `rev` does not declare. `judged` is
+    False for a tree only compared with the one judged (a base): it is planned by the parting its
+    own dispatch script supports (`lane_digest.lanes`)."""
     out: dict[str, dict] = {}
-    for lane in provider.lanes(rev, decls_from=decls_from):
+    for lane in provider.lanes(rev, decls_from=decls_from, judged=judged):
         lane_id = lane.get("id") if isinstance(lane, dict) else None
         if not isinstance(lane_id, str) or not lane_id:
             raise LedgerError(f"the lane set at {rev[:12]} holds an entry with no id: {lane!r}")
@@ -265,6 +308,18 @@ def encode(record: dict) -> bytes:
     return (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
 
 
+def keep_log(root: Path, log: Path) -> dict | None:
+    """The log of a bx call, kept in the store by its SHA-256 as {"sha256", "ref"} (`ref` a
+    path under the store), which every receipt of the run names; None when there is no log."""
+    if not log.is_file():
+        return None
+    data = log.read_bytes()
+    sha = hashlib.sha256(data).hexdigest()
+    ref = f"{LOGS_DIR}/{sha}.log"
+    publish(store_root(root) / ref, data)
+    return {"sha256": sha, "ref": ref}
+
+
 def write_receipt(root: Path, record: dict) -> Path:
     data = encode(record)
     path = digest_dir(root, record["lane_id"], record["digest"]) / (
@@ -309,6 +364,23 @@ def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
     return measured[-1] if measured else None
 
 
+def verdicts_of(recs: list[dict]) -> list[str]:
+    """The measured verdicts of one key's receipts, oldest first; an unmeasured run is none."""
+    return [str(r["verdict"]) for r in recs if r.get("verdict") in ("pass", "fail")]
+
+
+def standing(verdicts: list[str]) -> str | None:
+    """What one key's verdicts say together: None when there is none, "flaky" when it holds a pass
+    and a fail (the same inputs judged both ways, whichever came last), else the one verdict it
+    holds. A flaky key is never a pass: neither a plan here nor the postsubmit runner
+    (`postsubmit.py`) inherits it, and a run at it cannot clear it; a change of the inputs can."""
+    if not verdicts:
+        return None
+    if "pass" in verdicts and "fail" in verdicts:
+        return "flaky"
+    return verdicts[-1]
+
+
 def clone_id(root: Path) -> str:
     """A random id for this clone, made once; it names no host, path or person."""
     path = store_root(root) / CLONE_ID
@@ -334,34 +406,88 @@ def now() -> str:
 
 
 class Row:
-    def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None) -> None:
+    def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None,
+                 quarantine: dict | None = None, stands: str | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
-        self.state = state  # run | inherited | unchanged | deferred
+        # run | inherited | unchanged | deferred | postsubmit | flaky | quarantined
+        self.state = state
         self.digest = digest
         self.last = last
+        # the entry of deploy/quarantine.json that holds the lane at this digest, if any
+        self.quarantine = quarantine
+        # what the receipts at the digest say together (`standing`)
+        self.stands = stands
 
 
 class Plan:
-    def __init__(self, mode: str, base: str, head: str, rows: list[Row], refused: bool) -> None:
+    def __init__(self, mode: str, base: str, head: str, rows: list[Row], refused: bool,
+                 tier: str | None = None) -> None:
         self.mode = mode
         self.base = base
         self.head = head
         self.rows = rows
         self.refused = refused
+        self.tier = tier
 
     def to_run(self) -> list[str]:
         return [r.id for r in self.rows if r.state == "run"]
 
+    def flaky(self) -> list[str]:
+        return [r.id for r in self.rows if r.state == "flaky"]
+
+
+def held_by(lane: dict, tier: str | None) -> bool:
+    """Whether a plan made for `tier` runs this lane (see "The tiers"). A presubmit plan
+    refuses a lane the tier's checks refuse, rather than guess which tier was meant."""
+    if tier != "presubmit":
+        return True
+    declared = lane.get("tier") or ""
+    if declared not in TIERS:
+        raise LedgerError(f"lane {lane['id']} declares no tier in scripts/lib/lanes.toml "
+                          f"(runci_plan.py --check refuses it): one of {', '.join(TIERS)}")
+    if declared == "presubmit" and lane.get("opaque"):
+        raise LedgerError(f"lane {lane['id']} is declared presubmit and is opaque, so every change "
+                          f"would select it (lane_digest.py --check refuses it)")
+    return declared == "presubmit"
+
+
+def quarantine_at(root: Path, rev: str) -> list[dict]:
+    """The entries of the quarantine list as the tree of `rev` holds it; none when it holds no
+    list. The judged tree's list is read, so what a branch quarantines is a function of it."""
+    text = git(root, "show", f"{rev}:{quarantine_gate.QUARANTINE}", check=False)
+    entries, problems = quarantine_gate.load(text or None)
+    for problem in problems:
+        print(f"gate-ledger: {problem}; no lane is quarantined at {rev[:12]}", file=sys.stderr)
+    return entries
+
+
+def today_utc() -> datetime.date:
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def held_line(entry: dict) -> str:
+    """The quarantine entry a lane is held by, as a plan and a record print it."""
+    expiry = quarantine_gate.expiry_of(entry)
+    scope = entry.get("scope")
+    at = f"digest {str(entry.get('digest'))[:12]}" if scope == "digest" else "every digest"
+    return (f"quarantined by the entry of {entry.get('lane')} at {at} (debt {entry.get('debt')}), "
+            f"expires {expiry.isoformat() if expiry else '?'}; its verdict does not block")
+
 
 def make_plan(root: Path, provider, mode: str, base: str, head: str,
-              reason: str | None = None) -> Plan:
+              reason: str | None = None, *, tier: str | None = None,
+              today: datetime.date | None = None) -> Plan:
     if mode not in MODES:
         raise LedgerError(f"mode {mode!r} is none of {', '.join(MODES)}")
+    if tier is not None and tier not in TIERS:
+        raise LedgerError(f"tier {tier!r} is none of {', '.join(TIERS)}")
     head_sha = resolve(root, head)
     lanes = lane_table(provider, head_sha)
     base_sha = merge_base(root, base, head_sha) if mode == "changed" else ""
-    base_lanes = lane_table(provider, base_sha, decls_from=head_sha) if base_sha else {}
+    base_lanes = lane_table(provider, base_sha, decls_from=head_sha, judged=False) if base_sha else {}
+    entries = quarantine_at(root, head_sha)
+    today = today or today_utc()
     rows: list[Row] = []
     for lane_id in sorted(lanes):
         lane = lanes[lane_id]
@@ -369,31 +495,54 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             if mode != "only-red":
                 rows.append(Row(lane, "deferred"))
             continue
+        held = held_by(lane, tier)
         digest = provider.digest(head_sha, lane_id)
-        last = latest_verdict(root, lane_id, digest)
+        measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
+        last = measured[-1] if measured else None
+        stands = standing(verdicts_of(measured))
         if mode == "all":
-            rows.append(Row(lane, "run", digest, last))
+            state = "run"
         elif mode == "only-red":
-            if last is not None and last.get("verdict") == "fail":
-                rows.append(Row(lane, "run", digest, last))
+            if stands not in ("fail", "flaky"):
+                continue
+            state = "run" if stands == "fail" else "flaky"
         elif lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
-            rows.append(Row(lane, "unchanged", digest, last))
-        elif last is not None and last.get("verdict") == "pass":
-            rows.append(Row(lane, "inherited", digest, last))
+            state = "unchanged"
+        elif stands == "flaky":
+            state = "flaky"
+        elif stands == "pass":
+            state = "inherited"
         else:
-            rows.append(Row(lane, "run", digest, last))
+            state = "run"
+        if not held and state in ("run", "flaky"):
+            state = "postsubmit"
+        entry = quarantine_gate.active(entries, lane_id, digest, today) if state in ("run", "flaky") else None
+        # A quarantined lane still runs, as an observation that never blocks (RFC 0001, 8.3). Once
+        # it failed or flaked at these inputs, a changed plan has observed it there: running it
+        # again would observe the same inputs, so it is printed and not run.
+        if entry is not None and (state == "flaky" or (mode == "changed" and stands == "fail")):
+            state = "quarantined"
+        rows.append(Row(lane, state, digest, last, entry, stands))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
-    return Plan(mode, base, head_sha, rows, refused)
+    return Plan(mode, base, head_sha, rows, refused, tier)
 
 
 def describe(row: Row) -> str:
     last = row.last
     if row.state == "deferred":
         return f"  deferred   {row.id}  class S: judged by its sample after the merge, not here"
+    if row.state == "postsubmit":
+        return f"  postsubmit {row.id}  tier postsubmit: judged on main after the landing, not here"
+    if row.state == "flaky":
+        return f"  flaky      {row.id}  passed and failed at digest {row.digest[:12]}; not run again here"
     if row.state == "unchanged":
         return f"  unchanged  {row.id}  same inputs as the base; judged when the base was admitted"
+    if row.state == "quarantined" and row.quarantine is not None:
+        seen = "failed" if row.stands == "fail" else "passed and failed"
+        return (f"  quarantined {row.id}  {seen} at digest {row.digest[:12]}; not run again here\n"
+                f"             {held_line(row.quarantine)}")
     if row.state == "inherited" and last is not None:
         said = f", reason: {last['reason']}" if last.get("reason") else ""
         return (f"  inherited  {row.id}  pass on {str(last.get('commit'))[:12]} "
@@ -404,6 +553,8 @@ def describe(row: Row) -> str:
         why = f"pass on {str(last.get('commit'))[:12]} already; run again by --all --reason"
     else:
         why = f"fail on {str(last.get('commit'))[:12]} at {last.get('ended')} (exit {last.get('exit')})"
+    if row.quarantine is not None:
+        why += f"\n             {held_line(row.quarantine)}"
     return f"  run        {row.id}  {why}"
 
 
@@ -412,7 +563,8 @@ def print_plan(plan: Plan, provider=None) -> None:
     for r in plan.rows:
         counts[r.state] = counts.get(r.state, 0) + 1
     summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items())) or "no lane"
-    print(f"verify-once: {plan.mode} {plan.base or '-'}..{plan.head[:12]}: {summary}")
+    mode = plan.mode if plan.tier is None else f"{plan.mode} {plan.tier}"
+    print(f"verify-once: {mode} {plan.base or '-'}..{plan.head[:12]}: {summary}")
     for r in plan.rows:
         if r.state == "unchanged":
             continue
@@ -440,10 +592,37 @@ def is_exit(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
+    """A unit's verdict from its line of bx's results file: (verdict, exit, why it is unmeasured).
+
+    A lane's verdict is the exit status the lane itself returned, and nothing else. bx says on
+    the line when the status is not that: `stopped` names a run bx ended (its agent's progress
+    limit, `idle` or `quiet`, whose status 124 is the limit's; its set's end; a refused tree),
+    and `state` is `not-measured` or `skipped` with no `exit` for a unit it never measured (no
+    machine free, a lost sentinel). A run that bx re-ran for memory pressure (`pressure`) is not
+    the verdict; the line's `exit` is the run that is. Each of the others is UNMEASURED, so a hung
+    machine or tool neither fails a digest nor makes it flaky (`standing` reads pass and fail
+    only); unmeasured is still no pass. The postsubmit runner reads a line with this function."""
+    exit_status = row.get("exit")
+    stopped = row.get("stopped")
+    state = row.get("state")
+    if not is_exit(exit_status):
+        return "unmeasured", None, f"bx measured no exit status ({state or 'no state'})"
+    if stopped:
+        return "unmeasured", None, f"bx ended the run ({stopped}), not the lane"
+    if state is not None and state not in ("pass", "fail"):
+        return "unmeasured", None, f"bx says {state}"
+    return ("pass" if exit_status == 0 else "fail"), exit_status, None
+
+
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
-           reason: str | None, started: str) -> int:
+           reason: str | None, started: str, *, log: dict | None = None,
+           today: datetime.date | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
-    unmeasured, which is no verdict."""
+    unmeasured, which is no verdict. `log`, when the caller kept the run's log in the
+    store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
+    the judged tree's quarantine list holds at its digest is recorded as any other and blocks
+    nothing: its failure, its flake and its unmeasured run are printed with the entry."""
     head_sha = resolve(root, head)
     if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
@@ -457,6 +636,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
                 row = json.loads(line)
                 rows[str(row.get("name"))] = row
     lanes = lane_table(provider, head_sha)
+    entries = quarantine_at(root, head_sha)
+    today = today or today_utc()
     executor = {"kind": "author", "clone": clone_id(root)}
     ended = now()
     failed = 0
@@ -467,8 +648,7 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             print(f"  NO RESULT  {lane_id}: {'not in the lane set' if lane is None else 'bx reported no unit of it'}")
             failed += 1
             continue
-        exit_status = row.get("exit")
-        verdict = ("pass" if exit_status == 0 else "fail") if is_exit(exit_status) else "unmeasured"
+        verdict, exit_status, why = run_verdict(row)
         name, part = split_id(lane_id)
         receipt = {
             "schema": SCHEMA,
@@ -480,10 +660,15 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "manifest": lane.get("manifest"),
             "argv": list(lane["unit"].get("argv", [])),
             "verdict": verdict,
-            "exit": exit_status if is_exit(exit_status) else None,
+            "exit": exit_status,
+            "unmeasured_why": why,
             "ran": None,
-            "log_sha256": None,
-            "log_ref": None,
+            "log_sha256": log["sha256"] if log else None,
+            "log_ref": log["ref"] if log else None,
+            # The machine bx ran it on, and how many machines returned no verdict of it first
+            # (`retried`, bx RFC 0004): a second run on the same machine classifies nothing.
+            "host": row.get("host") if isinstance(row.get("host"), str) else None,
+            "retried": row.get("retried") if is_exit(row.get("retried")) else None,
             "executor": executor,
             "tools": lane.get("tools"),
             "started": started,
@@ -494,9 +679,19 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "reason": reason or None,
         }
         write_receipt(root, receipt)
-        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else ""))
-        if verdict != "pass":
-            failed += 1
+        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
+              + (f" ({why})" if why else ""))
+        flaky = verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky"
+        if flaky:
+            # A pass where these inputs also failed is a flake, not a repair (`standing`).
+            print(f"  flaky      {lane_id}  passed and failed at digest {receipt['digest'][:12]}; "
+                  f"change its inputs to clear it")
+        if flaky or verdict != "pass":
+            entry = quarantine_gate.active(entries, lane_id, receipt["digest"], today)
+            if entry is not None:
+                print(f"  quarantined {lane_id}  {held_line(entry)}")
+            else:
+                failed += 1
     return 1 if failed else 0
 
 
@@ -509,7 +704,7 @@ def summary_lines(root: Path, provider, base: str, head: str) -> list[str]:
         if r.state in ("unchanged", "deferred"):
             continue
         last = r.last
-        verdict = last.get("verdict") if last else "none"
+        verdict = r.state if r.state in ("flaky", "quarantined") else (last.get("verdict") if last else "none")
         executor = (last.get("executor") or {}).get("kind") if last else "-"
         out.append(f"{r.id} {r.digest} {verdict} {executor}")
     return out
@@ -527,13 +722,21 @@ class FakeDigest:
     def __init__(self, root: Path, lanes: dict[str, tuple[str, str]]) -> None:
         self.root = root
         self.spec = lanes  # id -> (class, path it reads)
+        # id -> declared tier, and the ids whose inputs are the whole tree; empty unless a case sets them
+        self.tiers: dict[str, str] = {}
+        self.opaque: set[str] = set()
         # (rev, decls_from) of every read: the fake's lanes have no declaration to
         # borrow, so the selftest asks which tree each read was told to borrow from.
         self.reads: list[tuple[str, str | None]] = []
+        # The revs whose lane set was read as a tree only compared with the judged one.
+        self.compared: list[str] = []
 
-    def lanes(self, rev: str, *, decls_from: str | None = None) -> list[dict]:
+    def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
         self.reads.append((rev, decls_from))
-        return [{"id": i, "class": c, "unit": {"name": i, "argv": ["run", i]}}
+        if not judged:
+            self.compared.append(rev)
+        return [{"id": i, "class": c, "tier": self.tiers.get(i, ""), "opaque": i in self.opaque,
+                 "unit": {"name": i, "argv": ["run", i]}}
                 for i, (c, _) in self.spec.items()]
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
@@ -603,6 +806,7 @@ def selftest() -> int:
         put("a.txt", "1\n")
         c1 = commit("a moves")
         lanes.reads.clear()
+        lanes.compared.clear()
         got = states(make_plan(root, lanes, "changed", base, c1))
         expect("a change owes the lanes whose digest it moved, and no other",
                got == {"A": "run", "B": "unchanged", "C1:p": "unchanged", "M": "deferred"}, str(got))
@@ -612,6 +816,10 @@ def selftest() -> int:
                (base, c1) in lanes.reads and (c1, None) in lanes.reads
                and all(d in (None, c1) for _, d in lanes.reads)
                and all(r != c1 or d is None for r, d in lanes.reads), str(lanes.reads))
+        # Red when the base's lane set is planned as the judged tree's: a lane the tip parts and
+        # the base does not would refuse the plan (lane_digest.lanes, `judged`).
+        expect("the base's lane set is read as a compared tree, the tip's as the judged one",
+               lanes.compared == [base], str(lanes.compared))
 
         # Red when an S lane is planned to run, or a D lane's pass is not reused.
         expect("a pass is recorded", judge("changed", c1, [("A", 0)]) == 0)
@@ -645,9 +853,34 @@ def selftest() -> int:
         expect("an unmeasured run is recorded", judge("changed", c2, [("A", None)]) == 1)
         got = states(make_plan(root, lanes, "only-red", base, c2))
         expect("an unmeasured run is no verdict: the fail still stands", got == {"A": "run"}, str(got))
-        judge("changed", c2, [("A", 0)])
-        expect("--only-red has nothing once that lane passed",
-               make_plan(root, lanes, "only-red", base, c2).rows == [])
+        # Red when a pass at inputs that also failed is read as a repair: the fail would be hidden.
+        expect("a pass where the same inputs failed is recorded as a flake, not a repair",
+               judge("changed", c2, [("A", 0)]) == 1)
+        plan = make_plan(root, lanes, "only-red", base, c2)
+        expect("a digest that passed and failed is flaky: shown, and not run again",
+               states(plan) == {"A": "flaky"} and plan.to_run() == [] and plan.flaky() == ["A"],
+               str(states(plan)))
+        got = states(make_plan(root, lanes, "changed", base, c2))
+        expect("a changed plan does not inherit a flaky digest", got.get("A") == "flaky", str(got))
+        line = describe(next(r for r in make_plan(root, lanes, "changed", base, c2).rows if r.id == "A"))
+        expect("a flaky row says so", line.startswith("  flaky      A  passed and failed"), line)
+        # Red when a status bx did not take from the lane (a run it ended, a unit it never measured)
+        # is read as the lane's fail: a hung machine would make a digest red or flaky.
+        cases_rv = [({"exit": 0, "state": "pass"}, "pass"), ({"exit": 3, "state": "fail"}, "fail"),
+                    ({"exit": 1}, "fail"), ({"exit": None, "state": "not-measured"}, "unmeasured"),
+                    ({"exit": None, "state": "skipped"}, "unmeasured"),
+                    ({"exit": 124, "state": "fail", "stopped": "idle"}, "unmeasured"),
+                    ({"exit": 0, "state": "pass", "pressure": ["oom_kill on m1"]}, "pass"),
+                    ({"exit": True}, "unmeasured")]
+        got_rv = [run_verdict(row)[0] for row, _ in cases_rv]
+        expect("a unit's verdict is the lane's own exit status, and only that",
+               got_rv == [want for _, want in cases_rv], str(got_rv))
+        expect("a run bx ended keeps why, and no exit", run_verdict({"exit": 124, "stopped": "quiet"})[1:]
+               == (None, "bx ended the run (quiet), not the lane"))
+        # Red when `standing` lets the last verdict decide a key that holds both.
+        expect("a key's standing is flaky when it holds both verdicts, in either order",
+               [standing(v) for v in ([], ["pass"], ["fail", "fail"], ["fail", "pass"], ["pass", "fail"])]
+               == [None, "pass", "fail", "flaky", "flaky"])
 
         # Red when two writers of one digest overwrite each other, or publication replaces.
         digest = lanes.digest(c2, "A")
@@ -702,6 +935,34 @@ def selftest() -> int:
         put("b.txt", "fresh\n")
         fresh = commit("b moves")
 
+        # Red when a presubmit plan runs a moved postsubmit lane, or stops printing it.
+        lanes.tiers = {"A": "presubmit", "B": "postsubmit", "C1:p": "presubmit"}
+        plan = make_plan(root, lanes, "changed", base, fresh, tier="presubmit")
+        got = states(plan)
+        expect("a presubmit plan leaves a moved postsubmit lane to main",
+               got == {"A": "unchanged", "B": "postsubmit", "C1:p": "unchanged", "M": "deferred"}
+               and plan.to_run() == [], str(got))
+        line = describe(next(r for r in plan.rows if r.id == "B"))
+        expect("a postsubmit row says where it is judged", line.startswith("  postsubmit B  "), line)
+        # Red when the tier filter drops a moved presubmit lane, or a plan of every tier filters.
+        lanes.tiers["B"] = "presubmit"
+        got = states(make_plan(root, lanes, "changed", base, fresh, tier="presubmit"))
+        expect("a presubmit plan runs a moved presubmit lane", got.get("B") == "run", str(got))
+        lanes.tiers["B"] = "postsubmit"
+        got = states(make_plan(root, lanes, "changed", base, fresh, tier="postsubmit"))
+        expect("a postsubmit plan runs every tier", got.get("B") == "run", str(got))
+        # Red when a presubmit plan guesses a tier that is missing, or runs an opaque lane.
+        for tiers, opaque, what in (({"A": "presubmit", "B": "", "C1:p": "presubmit"}, set(), "no tier"),
+                                    ({"A": "presubmit", "B": "presubmit", "C1:p": "presubmit"}, {"B"}, "opaque")):
+            lanes.tiers, lanes.opaque = tiers, opaque
+            try:
+                make_plan(root, lanes, "changed", base, fresh, tier="presubmit")
+                said = ""
+            except LedgerError as exc:
+                said = str(exc)
+            expect(f"a presubmit plan refuses a lane of {what}", said.startswith("lane B "), said)
+        lanes.tiers, lanes.opaque = {}, set()
+
         # Red when the units carry a lane not asked for, or an S lane.
         units = quiet(lambda: units_for_root(root, lanes, fresh, ["B"]))
         expect("the units are the lanes asked for, by their plan lines",
@@ -718,6 +979,56 @@ def selftest() -> int:
         lines = summary_lines(root, lanes, base, fresh)
         expect("the round's verification names lane, digest, verdict and executor class",
                lines == [f"B {lanes.digest(fresh, 'B')} pass author"], str(lines))
+
+        # Red when a quarantined lane blocks a landing, stops running, or is held past its expiry.
+        sh("checkout", "-q", "-b", "held", fresh)
+        put("c.txt", "held\n")
+        put(quarantine_gate.QUARANTINE, json.dumps({"about": "selftest", "entries": [
+            {"lane": "C1", "scope": "lane", "why": "the selftest's flake", "flake": "-",
+             "debt": "debt-1", "declared": "2026-12-01", "expires": "2026-12-31"}]}))
+        held = commit("c moves under a quarantine")
+        on, after = datetime.date(2026, 12, 5), datetime.date(2027, 1, 1)
+        plan = make_plan(root, lanes, "changed", base, held, today=on)
+        row = next(r for r in plan.rows if r.id == "C1:p")
+        expect("a quarantined lane its change moved still runs, and says what holds it",
+               row.state == "run" and "C1:p" in plan.to_run()
+               and "quarantined by the entry of C1 at every digest (debt debt-1), expires 2026-12-31"
+               in describe(row), describe(row))
+        path = Path(scratch) / "held.jsonl"
+        path.write_text(json.dumps({"name": "C1:p", "exit": 1}) + "\n", encoding="utf-8")
+        rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=on))
+        expect("a quarantined lane's failure is recorded and blocks nothing",
+               rc == 0 and (latest_verdict(root, "C1:p", lanes.digest(held, "C1:p")) or {}).get("verdict") == "fail",
+               str(rc))
+        plan = make_plan(root, lanes, "changed", base, held, today=on)
+        row = next(r for r in plan.rows if r.id == "C1:p")
+        expect("a quarantined lane that failed at these inputs is shown and not run again",
+               row.state == "quarantined" and plan.to_run() == [] and plan.flaky() == []
+               and describe(row).startswith("  quarantined C1:p  failed at digest"), describe(row))
+        got = states(make_plan(root, lanes, "only-red", base, held, today=on))
+        expect("--only-red runs a quarantined red", got.get("C1:p") == "run", str(got))
+        row = next(r for r in make_plan(root, lanes, "changed", base, held, today=after).rows
+                   if r.id == "C1:p")
+        expect("an entry past its expiry holds nothing", row.state == "run" and row.quarantine is None,
+               row.state)
+        rc = quiet(lambda: record(root, lanes, "changed", held, path, ["C1:p"], None, now(), today=after))
+        expect("past its expiry the lane's failure blocks again", rc == 1, str(rc))
+
+        # Red when a log that is not there is kept, a kept log is not its bytes by their hash, or
+        # the receipt drops the log the run kept.
+        expect("no file, no log", keep_log(root, Path(scratch) / "none.log") is None)
+        run_log = Path(scratch) / "run.log"
+        run_log.write_bytes(b"the lane's output\n")
+        kept = keep_log(root, run_log)
+        log_sha = hashlib.sha256(b"the lane's output\n").hexdigest()
+        expect("a log is kept by its hash", kept == {"sha256": log_sha, "ref": f"{LOGS_DIR}/{log_sha}.log"}
+               and (store_root(root) / LOGS_DIR / f"{log_sha}.log").read_bytes() == b"the lane's output\n",
+               str(kept))
+        path.write_text(json.dumps({"name": "A", "exit": 0}) + "\n", encoding="utf-8")
+        quiet(lambda: record(root, lanes, "changed", held, path, ["A"], None, now(), log=kept, today=on))
+        rec = latest_verdict(root, "A", lanes.digest(held, "A")) or {}
+        expect("a receipt names the log its run kept",
+               (rec.get("log_sha256"), rec.get("log_ref")) == (log_sha, f"{LOGS_DIR}/{log_sha}.log"), str(rec))
 
         # Red when the adapter lets the module's error through: the plan command would
         # die with a traceback instead of exit 2 and the module's sentence.
@@ -760,7 +1071,10 @@ def main() -> int:
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--reason")
+    p.add_argument("--tier", choices=TIERS,
+                   help="presubmit: run only the presubmit lanes; postsubmit or none: every tier")
     p.add_argument("--ids-out", help="write the ids of the lanes to run here, comma-separated")
+    p.add_argument("--flaky-out", help="write the ids of the flaky lanes here, comma-separated")
     p = sub.add_parser("units")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -771,6 +1085,7 @@ def main() -> int:
     p.add_argument("--ids", required=True)
     p.add_argument("--reason")
     p.add_argument("--started", default="")
+    p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
     p = sub.add_parser("summary")
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
@@ -785,13 +1100,16 @@ def main() -> int:
         if args.cmd == "plan":
             if args.reason and args.mode != "all":
                 raise LedgerError("--reason is the reason of a whole run, given with --mode all")
-            plan = make_plan(REPO_ROOT, provider, args.mode, args.base, args.head, args.reason)
+            plan = make_plan(REPO_ROOT, provider, args.mode, args.base, args.head, args.reason,
+                             tier=args.tier)
             print_plan(plan, provider)
             if plan.refused:
                 return 3
             if args.ids_out:
                 Path(args.ids_out).write_text(",".join(plan.to_run()), encoding="utf-8")
-            return 1 if plan.to_run() else 0
+            if args.flaky_out:
+                Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
+            return 1 if plan.to_run() else (4 if plan.flaky() else 0)
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
             for unit in units_for_root(REPO_ROOT, provider, args.head, ids):
@@ -799,8 +1117,11 @@ def main() -> int:
             return 0
         if args.cmd == "record":
             ids = [i for i in args.ids.split(",") if i]
+            kept = keep_log(REPO_ROOT, args.log) if args.log is not None else None
+            if args.log is not None and kept is None:
+                print(f"gate-ledger: no log at {args.log}; the receipts name none", file=sys.stderr)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now())
+                          args.reason, args.started or now(), log=kept)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:
             print(line)

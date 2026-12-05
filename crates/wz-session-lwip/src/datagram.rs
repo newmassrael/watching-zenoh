@@ -18,8 +18,10 @@
 //! lwIP copies a datagram into a buffer of its own as it is sent, so a slot a link lends its
 //! session is back at the send. A heap link lends one ([`LWIP_LINK_TX_SLOTS`]), as zenoh-pico's
 //! session encodes into its one write buffer and sends it with `_z_link_send_wbuf`
-//! (`vendor/zenoh-pico/src/transport/common/tx.c:88`), whose lwIP write is `sendto`
-//! (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c:131`), which copies it into a pbuf.
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), whose lwIP write is
+//! `sendto` (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
+//! `return (size_t)sendto(_z_lwip_socket_get(sock), ptr, len, 0,`), which copies it into a pbuf.
 //!
 //! ## One socket, read by every session a listener admitted
 //!
@@ -47,6 +49,7 @@ use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
+use wz_runtime_coop::datagram_loss::{lwip_rows, DatagramLoss, LossRows};
 #[cfg(feature = "session-slot")]
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -227,6 +230,16 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
     }
 }
 
+/// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own:
+/// of a datagram longer than its socket sends (`LinkError::TooLong`), and of one lwIP's heap had
+/// no pbuf for (`LinkError::PbufAlloc`).
+const LOSS_ROWS: LossRows<LinkError, 4> = lwip_rows(
+    LinkError::TooLong,
+    LinkError::SEND_NO_MEMORY,
+    LinkError::SEND_NO_HEADER_ROOM,
+    LinkError::PbufAlloc,
+);
+
 /// A socket address of lwIP's address word and a port.
 fn socket_addr(addr: u32, port: u16) -> SocketAddr {
     SocketAddr::from((ipv4_octets(addr), port))
@@ -341,6 +354,13 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(true)
     }
 
+    fn lost_datagram(error: &LwipDatagramError) -> Option<DatagramLoss> {
+        match *error {
+            LwipDatagramError::Link(refused) => LOSS_ROWS.lost(refused),
+            LwipDatagramError::Ipv6 => None,
+        }
+    }
+
     fn refuses_address(error: &LwipDatagramError) -> bool {
         matches!(error, LwipDatagramError::Ipv6)
     }
@@ -450,6 +470,50 @@ mod tests {
         );
         let socket = LwipDatagram::bind(&net, at(7494)).expect("CONTROL: IPv4 binds");
         assert_eq!(socket.send_to(v6, b"x"), Err(LwipDatagramError::Ipv6));
+    }
+
+    /// A send lwIP refused for want of memory or of room for a header loses that datagram alone,
+    /// and so does one lwIP's heap had no pbuf for; a datagram longer than the socket sends is
+    /// refused whole and lost alone as one too long, and one of exactly that length goes; a
+    /// refusal for no route, and an address lwIP never carries, end the writer (the CONTROL).
+    /// Turned red by rows in other numbers than lwIP's `err_t`, a refusal not read through them,
+    /// or a send that cuts the long datagram instead of refusing it.
+    #[test]
+    fn a_refused_send_loses_the_datagram_alone_only_for_lwips_codes_of_no_room() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let net = net(link);
+        let socket = LwipDatagram::bind(&net, at(7511)).expect("bind");
+        let past = std::vec![0x5Au8; SESSION_RX_SLOT_SIZE + 1];
+        let refused = socket
+            .send_to(at(7512), &past)
+            .expect_err("a datagram past the socket is refused");
+        assert_eq!(refused, LwipDatagramError::Link(LinkError::TooLong));
+        assert_eq!(
+            LwipDatagram::<Link>::lost_datagram(&refused),
+            Some(DatagramLoss::Oversize)
+        );
+        socket
+            .send_to(at(7512), &past[..SESSION_RX_SLOT_SIZE])
+            .expect("CONTROL: a datagram of the socket's length goes");
+        // Nothing is bound at its port: the loopback is drained here, so no later test reads it.
+        link.poll_loopback();
+        link.check_timeouts();
+
+        let lost = |refused| LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Link(refused));
+        assert_eq!(lost(LinkError::SendFailed(-1)), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(LinkError::SendFailed(-2)), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(LinkError::PbufAlloc), Some(DatagramLoss::NoRoom));
+        assert_eq!(
+            lost(LinkError::SendFailed(-4)),
+            None,
+            "CONTROL: ERR_RTE, no route"
+        );
+        assert_eq!(
+            LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Ipv6),
+            None,
+            "CONTROL: an address lwIP never carries"
+        );
     }
 
     /// A socket bound on every address of the node names no address of its own until it sends,
@@ -568,7 +632,8 @@ mod tests {
 
     /// A heap link over lwIP is the datagram body of the engine's one link type: it reads each
     /// datagram where lwIP queued it, holding no receive buffer, and lends its session one slot,
-    /// as long as the longest datagram the socket holds, lent again once given back. CONTROL: a
+    /// as long as the longest datagram the socket holds whatever was asked, the same memory lent
+    /// again once given back. CONTROL: a
     /// datagram sent through the link reaches its peer, and the peer's answer reaches the link.
     /// Once it sent, the link names its end by the address lwIP routes the peer from. Turned red
     /// by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a stack that
@@ -596,11 +661,22 @@ mod tests {
         assert!(matches!(sink, LinkBody::Datagram(_)), "the datagram body");
         assert_eq!(sink.link_rx_capacity(), SESSION_RX_SLOT_SIZE);
 
-        for round in 0..2 {
+        let mut first = None;
+        for (round, want) in [1, 1_000_000].into_iter().enumerate() {
             let grant = sink
-                .tx_slot_acquire(8, Priority::DEFAULT)
+                .tx_slot_acquire(want, Priority::DEFAULT)
                 .unwrap_or_else(|| panic!("round {round}: the one slot"));
-            assert_eq!(sink.tx_slot_storage(grant.slot).1, SESSION_RX_SLOT_SIZE);
+            assert_eq!(grant.headroom, 0, "lwIP writes its own headers in front");
+            let (base, len) = sink.tx_slot_storage(grant.slot);
+            assert_eq!(
+                len, SESSION_RX_SLOT_SIZE,
+                "round {round}: the whole slot, whatever was asked"
+            );
+            assert_eq!(
+                *first.get_or_insert(base),
+                base,
+                "round {round}: the same memory at every lend"
+            );
             assert!(
                 sink.tx_slot_acquire(8, Priority::DEFAULT).is_none(),
                 "round {round}: no second slot"
@@ -637,5 +713,173 @@ mod tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             "the end lwIP routes the peer from, not the unspecified address"
         );
+    }
+
+    /// A heap link over lwIP that accepts has no peer until its first `InitSyn`: a frame its
+    /// session sends from the one slot before then is dropped as the writer's end, reported and
+    /// not swallowed, and the slot comes back with the drop, so the next round is lent it again.
+    /// Turned red by a send with no peer that keeps the slot, or that answers `Sent`.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_heap_acceptor_over_lwip_drops_a_send_before_its_peer_and_gets_its_slot_back() {
+        use wz_runtime_coop::session_drive::SessionLinks;
+        use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+        use wz_session_core::qos::Priority;
+        use wz_session_core::reliability::Reliability;
+
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let opened = lwip_ip_links(net(link))
+            .open_acceptor(7583)
+            .expect("bind the acceptor");
+        let sink = &**opened.sink();
+        for round in 0..2 {
+            let grant = sink
+                .tx_slot_acquire(8, Priority::DEFAULT)
+                .unwrap_or_else(|| panic!("round {round}: the one slot is lent"));
+            assert_eq!(
+                sink.tx_slot_send(grant.slot, 0, 4, Reliability::Reliable, Priority::DEFAULT),
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+                "round {round}: a send with no peer is reported"
+            );
+        }
+    }
+
+    /// The buffers a lending MAC double has lent and not had back, by cookie.
+    #[cfg(feature = "rx-hold")]
+    type LentBuffers = std::rc::Rc<RefCell<Vec<(u32, Vec<u8>)>>>;
+
+    /// A MAC that lends each received frame out of a buffer of its own and records which come
+    /// back.
+    #[cfg(feature = "rx-hold")]
+    struct Lending {
+        inbox: std::rc::Rc<RefCell<std::collections::VecDeque<Vec<u8>>>>,
+        lent: LentBuffers,
+        returned: std::rc::Rc<RefCell<Vec<u32>>>,
+    }
+
+    #[cfg(feature = "rx-hold")]
+    impl wz_link_lwip::ethernet::EthernetMac for Lending {
+        fn mac_address(&self) -> [u8; 6] {
+            [0x02, 0, 0, 0, 0, 0x2a]
+        }
+        fn transmit(&mut self, _frame: &[u8]) -> bool {
+            true
+        }
+        fn receive(&mut self, _buf: &mut [u8]) -> Option<usize> {
+            None
+        }
+        fn loans_rx(&self) -> bool {
+            true
+        }
+        fn receive_loan(&mut self) -> Option<wz_runtime_core::RxLoan> {
+            let frame = self.inbox.borrow_mut().pop_front()?;
+            let cookie = self.lent.borrow().len() as u32 + self.returned.borrow().len() as u32;
+            let (ptr, len) = (frame.as_ptr(), frame.len());
+            self.lent.borrow_mut().push((cookie, frame));
+            Some(wz_runtime_core::RxLoan { ptr, len, cookie })
+        }
+        fn return_rx(&mut self, cookie: u32) {
+            self.lent.borrow_mut().retain(|(c, _)| *c != cookie);
+            self.returned.borrow_mut().push(cookie);
+        }
+    }
+
+    /// A UDP datagram on the wire to `10.9.2.1:dst` from `10.9.2.2:7601`, with no UDP checksum
+    /// (zero, which IPv4 allows).
+    #[cfg(feature = "rx-hold")]
+    fn udp_frame(dst: u16, payload: &[u8]) -> Vec<u8> {
+        let mut ip = Vec::new();
+        ip.extend_from_slice(&[0x45, 0x00]);
+        ip.extend_from_slice(&(28 + payload.len() as u16).to_be_bytes());
+        ip.extend_from_slice(&[0, 0, 0, 0, 64, 17, 0, 0, 10, 9, 2, 2, 10, 9, 2, 1]);
+        let mut sum: u32 = ip
+            .chunks(2)
+            .map(|w| u32::from(u16::from_be_bytes([w[0], w[1]])))
+            .sum();
+        while sum > 0xffff {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        ip[10..12].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+        let mut f = Vec::new();
+        f.extend_from_slice(&[0x02, 0, 0, 0, 0, 0x2a, 0x02, 0, 0, 0, 0, 0x2b, 0x08, 0x00]);
+        f.extend_from_slice(&ip);
+        f.extend_from_slice(&7601u16.to_be_bytes());
+        f.extend_from_slice(&dst.to_be_bytes());
+        f.extend_from_slice(&(8 + payload.len() as u16).to_be_bytes());
+        f.extend_from_slice(&[0, 0]);
+        f.extend_from_slice(payload);
+        f
+    }
+
+    /// Under `rx-hold` a socket lends a datagram a MAC lent WHERE THE MAC WROTE IT: the bytes the
+    /// reader is lent lie inside the MAC's own buffer behind the frame's headers, with the sender's
+    /// address, and the buffer goes back to the MAC once the reader takes the datagram, not
+    /// before. CONTROL: a lend the reader leaves keeps the buffer lent. Turned red by a socket that
+    /// does not ask lwIP to hold the frames its MAC lends (`LwipDatagram::over`), whose datagram
+    /// is a copy.
+    #[cfg(feature = "rx-hold")]
+    #[test]
+    fn under_rx_hold_a_datagram_is_lent_in_the_buffer_its_mac_wrote() {
+        use std::rc::Rc;
+        use wz_link_lwip::ethernet::Ipv4Config;
+        use wz_link_lwip::test_bind::add_netif;
+
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let inbox = Rc::new(RefCell::new(std::collections::VecDeque::new()));
+        let lent = Rc::new(RefCell::new(Vec::new()));
+        let returned = Rc::new(RefCell::new(Vec::new()));
+        let mut node = add_netif(
+            link,
+            Lending {
+                inbox: inbox.clone(),
+                lent: lent.clone(),
+                returned: returned.clone(),
+            },
+            Ipv4Config {
+                address: [10, 9, 2, 1],
+                netmask: [255, 255, 255, 0],
+                gateway: [0, 0, 0, 0],
+            },
+        )
+        .expect("interface");
+        let socket =
+            LwipDatagram::bind(&net(link), SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7485)))
+                .expect("bind");
+
+        let payload = b"read where the MAC wrote it";
+        inbox.borrow_mut().push_back(udp_frame(7485, payload));
+        assert_eq!(node.poll(), 1);
+        let buffer = {
+            let lent = lent.borrow();
+            let (_, frame) = lent.first().expect("the frame is still lent");
+            (frame.as_ptr() as usize, frame.len())
+        };
+
+        let mut seen = None;
+        assert!(socket
+            .lend_recv(&mut |bytes, from| {
+                seen = Some((bytes.as_ptr() as usize, bytes.to_vec(), from));
+                false
+            })
+            .expect("a sound socket"));
+        assert!(
+            returned.borrow().is_empty(),
+            "CONTROL: a datagram the reader left keeps its buffer lent"
+        );
+        let (at, bytes, from) = seen.expect("the datagram was lent");
+        assert_eq!(bytes, payload);
+        assert_eq!(from, SocketAddr::from(([10, 9, 2, 2], 7601)));
+        assert_eq!(
+            at,
+            buffer.0 + 14 + 20 + 8,
+            "the bytes are the MAC's buffer, behind the headers"
+        );
+        assert!(at + bytes.len() <= buffer.0 + buffer.1);
+
+        assert!(socket.lend_recv(&mut |_, _| true).expect("a sound socket"));
+        assert_eq!(*returned.borrow(), std::vec![0u32], "given back once taken");
+        assert!(lent.borrow().is_empty());
     }
 }

@@ -25,7 +25,7 @@
 //! own BSD sockets, which a wz Zephyr profile could not do without writing a
 //! second copy of this loop. The loop now names only what it needs from a
 //! link — [`SessionDatagramLink`] — and each network stack implements that
-//! seam (`wz_session_lwip::LwipSessionLink` over lwIP).
+//! seam (over lwIP, the engine's own link over `wz_session_lwip::datagram::LwipDatagram`).
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::boxed::Box;
@@ -100,7 +100,6 @@ pub trait LinkReadiness {
     fn fact_waits_for_buffer(&self) -> bool;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self);
 }
 
@@ -122,7 +121,6 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.waits_for_buffer()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
     }
@@ -258,7 +256,6 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {}
 
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
@@ -566,7 +563,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -641,7 +637,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -716,7 +711,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -1582,17 +1576,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
     fn lend_cells(&mut self, cells: N::Cells) {
         let _ = cells;
-    }
-
-    /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
-    /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
-    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
-    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
-    /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
-    /// link does.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        let _ = owes;
     }
 
     /// Whether a stream dial the stack begins from now on is left under way, asked at each step
@@ -3423,7 +3406,6 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.0.write_owed_now()
     }
@@ -3446,7 +3428,8 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 /// `SessionSlots`, and declared the same way:
 ///
 /// ```ignore
-/// static PUMPS: PumpSlots<BoardClock, LwipSessionLink<&'static LwipLink>, 3> = PumpSlots::new();
+/// static PUMPS: PumpSlots<BoardClock, LwipPump<&'static LwipLink>, 3, LwipBody<&'static LwipLink>> =
+///     PumpSlots::new();
 /// let pump = PUMPS.claim(runtime.clone(), link, actions, entropy, clock, config)?;
 /// spawn_pump(&local, pump, on_event)?;
 /// ```
@@ -4573,14 +4556,15 @@ mod wake_budget_tests {
     /// The session machine the pump makes takes every event a path of the receive, the timers or
     /// the loop tells it through the runtime's one body of the machine (`Engine::process_event`):
     /// the handshake's answers establish a dialled session, an event its state does not take leaves
-    /// it where it is, a lease that expired closes it with that reason staged, and a machine that
-    /// has ended takes nothing more. Turned red by `engine.initialize()` left out of
-    /// `LinkSession::init_in`, whose machine is not running and refuses every event, and by
-    /// `set_close_reason_expired` staging another reason.
+    /// it where it is, a lease that expired closes it with that reason staged where the session
+    /// core tells the peer of the expiry (`LEASE_EXPIRY_CLOSES`) and ends it as a lost link does
+    /// elsewhere, and a machine that has ended takes nothing more. Turned red by
+    /// `engine.initialize()` left out of `LinkSession::init_in`, whose machine is not running and
+    /// refuses every event, and by `set_close_reason_expired` staging another reason.
     #[cfg(feature = "session-unicast-open")]
     #[test]
     fn the_session_machine_takes_its_events_through_the_one_body() {
-        use wz_session_core::close_reason::CloseReason;
+        use wz_session_core::close_reason::{CloseReason, LEASE_EXPIRY_CLOSES};
         use wz_session_core::session_fsm_unicast::{
             SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
         };
@@ -4609,21 +4593,34 @@ mod wake_budget_tests {
             "an event the state does not take leaves the machine where it is"
         );
         engine.process_event(E::LeaseExpired);
-        assert!(
-            engine.get_current_state() == S::Closing,
-            "an expired lease closes the session"
-        );
-        assert_eq!(
-            pump.session.actions.close_reason(),
-            Some(CloseReason::Expired),
-            "the transition's content ran: the close carries the lease's reason"
-        );
+        if LEASE_EXPIRY_CLOSES {
+            assert!(
+                engine.get_current_state() == S::Closing,
+                "an expired lease closes the session"
+            );
+            assert_eq!(
+                pump.session.actions.close_reason(),
+                Some(CloseReason::Expired),
+                "the transition's content ran: the close carries the lease's reason"
+            );
+            let engine = &mut pump.session.engine;
+            engine.process_event(E::LinkLost);
+            assert!(
+                engine.is_in_final_state(),
+                "a lost link ends the closing session"
+            );
+        } else {
+            assert!(
+                engine.is_in_final_state(),
+                "an expired lease ends the session as a lost link does"
+            );
+            assert_eq!(
+                pump.session.actions.close_reason(),
+                None,
+                "with no reason staged"
+            );
+        }
         let engine = &mut pump.session.engine;
-        engine.process_event(E::LinkLost);
-        assert!(
-            engine.is_in_final_state(),
-            "a lost link ends the closing session"
-        );
         engine.process_event(E::SessionClose);
         assert!(
             engine.is_in_final_state(),

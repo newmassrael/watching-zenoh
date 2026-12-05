@@ -107,7 +107,7 @@ use alloc::vec::Vec;
 
 // R311gb (Track 2) — bounded backing + the capacity SSOT for the no-alloc
 // pending table.
-use crate::bounded::{BoundedVec, Profile, Storage};
+use crate::bounded::{BoundedVec, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::key_gate::KeyGate;
 use crate::registry_error::RegisterError;
@@ -1667,7 +1667,10 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         deadline_ms: Option<u64>,
         accept: ReplyAcceptance<'_>,
         sink: C,
-    ) -> Result<ReplyHandle, RegisterError> {
+    ) -> Result<ReplyHandle, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         let accept = accept.store(&self.keys, self.key_quota)?;
         if !self.has_room() {
             return Err(RegisterError::TableFull);
@@ -1729,7 +1732,12 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
         let Some(at) = self.pending.iter().position(|entry| pick(&entry.sink)) else {
             return false;
         };
-        if self.pending.remove(at).deadline_ms == Some(self.due_ms) {
+        let Some(entry) = self.pending.take(at) else {
+            return false;
+        };
+        let held_due = entry.deadline_ms == Some(self.due_ms);
+        drop(entry);
+        if held_due {
             self.rearm_due();
         }
         true
@@ -1806,7 +1814,9 @@ impl<C: ReplySink, P: Storage> ReplyRegistry<C, P> {
             }
             None => return,
         }
-        let mut entry = self.pending.remove(at);
+        let Some(mut entry) = self.pending.take(at) else {
+            return;
+        };
         let held_due = entry.deadline_ms == Some(self.due_ms);
         entry.sink.on_final(rid);
         if held_due {

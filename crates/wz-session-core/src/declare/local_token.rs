@@ -70,7 +70,7 @@
 //! once it lets go of the observer. Wire ordering is preserved — every
 //! `DeclToken` precedes the terminating `DeclFinal`.
 
-use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, Storage};
+use crate::bounded::{BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::declare_reply_sink::DeclareReplySink;
 use crate::keyexpr_match::keyexpr_intersects;
@@ -226,7 +226,10 @@ impl<P: Storage> LocalTokenRegistry<P> {
     /// On every backing a registration past the quota the creator stated
     /// ([`Self::limit_to`]) is `Err(TableFull)`, and a keyexpr past the key bound
     /// it stated ([`Self::limit_keys_to`]) is `Err(KeyexprTooLong)`.
-    pub fn register(&mut self, token_id: u64, keyexpr: &str) -> Result<bool, RegisterError> {
+    pub fn register(&mut self, token_id: u64, keyexpr: &str) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_linked(token_id, keyexpr, RowLinks::ANY)
     }
 
@@ -237,7 +240,10 @@ impl<P: Storage> LocalTokenRegistry<P> {
         token_id: u64,
         keyexpr: &str,
         links: RowLinks,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         if self.tokens.iter().any(|t| t.token_id == token_id) {
             return Ok(false);
         }

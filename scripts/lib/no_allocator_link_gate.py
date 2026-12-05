@@ -1798,7 +1798,13 @@ def build_values(
 
 
 def build_command(image: Image, build: Build, lines: bool) -> tuple[list[str], dict[str, str]]:
-    env = dict(os.environ)
+    cmd, given = build_argv(image, build, lines)
+    return cmd, {**os.environ, **given}
+
+
+def build_argv(image: Image, build: Build, lines: bool) -> tuple[list[str], dict[str, str]]:
+    """The cargo command of one build and the environment it adds to the caller's."""
+    env: dict[str, str] = {}
     if build.port:
         port = build.port
         if port.startswith("@"):
@@ -1827,9 +1833,43 @@ def build_command(image: Image, build: Build, lines: bool) -> tuple[list[str], d
         cmd += ["--no-default-features"]
     if build.features:
         cmd += ["--features", ",".join(build.features)]
-    if env.get("WZ_NOALLOC_TARGET_DIR"):
-        cmd += ["--target-dir", env["WZ_NOALLOC_TARGET_DIR"]]
+    target_dir = env.get("WZ_NOALLOC_TARGET_DIR") or os.environ.get("WZ_NOALLOC_TARGET_DIR")
+    if target_dir:
+        cmd += ["--target-dir", target_dir]
     return cmd, env
+
+
+#: The mode scripts/lib/preflight_shapes.py asks for: the cargo commands of a run, printed, none run.
+PRINT_CARGO_ARGV = "--print-cargo-argv"
+#: What that reader passes for a word the lane computes; a run it decides is refused.
+UNKNOWN_WORD = "@UNKNOWN@"
+
+
+def replace_ns(ns: argparse.Namespace, **changes: object) -> argparse.Namespace:
+    return argparse.Namespace(**{**vars(ns), **changes})
+
+
+def cargo_commands(args: argparse.Namespace, cwd: str) -> list[dict]:
+    """The cargo commands a run with `args` makes (`main` takes its modes in this order), each
+    as {cwd, env, argv}: `env` what the build adds to the caller's environment. A mode that
+    prints, reads a units file or judges nothing builds nothing."""
+    if (args.selftest or args.zephyr_build_values or args.build_values or args.nm or args.list
+            or args.population or args.units):
+        return []
+    if args.census:
+        chosen = [(IMAGES[n], b) for n in IMAGES for b in IMAGES[n].builds]
+        lines = True
+    elif args.image in IMAGES:
+        chosen = [(IMAGES[args.image], b) for b in IMAGES[args.image].builds
+                  if not args.target or b.target == args.target]
+        lines = bool(args.lines)
+    else:
+        return []
+    out = []
+    for image, build in chosen:
+        argv, env = build_argv(image, build, lines)
+        out.append({"cwd": cwd, "env": env, "argv": argv})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2589,6 +2629,28 @@ def _selftest() -> int:
             "a target cfg does not clear an `extern crate alloc`",
         )
 
+    printing = argparse.Namespace(selftest=False, zephyr_build_values=False, build_values=False, nm=False,
+                                  list=False, population=False, units=None, census=None, image=None,
+                                  target=None, lines=False)
+    some = next(iter(IMAGES))
+    first = IMAGES[some].builds[0]
+    printed = cargo_commands(replace_ns(printing, image=some, target=first.target), ".")
+    check(
+        bool(printed) and all(c["argv"][:2] == ["cargo", "build"] and first.target in c["argv"] for c in printed)
+        and printed[0]["argv"] == build_argv(IMAGES[some], first, False)[0],
+        "--print-cargo-argv of one image at one target is that build's command",
+    )
+    check(
+        len(cargo_commands(replace_ns(printing, census="x"), ".")) == sum(len(i.builds) for i in IMAGES.values()),
+        "--print-cargo-argv of the census is every build of every image",
+    )
+    check(
+        cargo_commands(replace_ns(printing, selftest=True), ".") == []
+        and cargo_commands(replace_ns(printing, image=some, units="u.json"), ".") == []
+        and cargo_commands(replace_ns(printing, image="no-such-image"), ".") == [],
+        "a mode that builds nothing prints no cargo command",
+    )
+
     if failures:
         for f in failures:
             print(f"no-allocator-gate selftest FAIL: {f}", file=sys.stderr)
@@ -2733,7 +2795,20 @@ def main() -> int:
         help="print the values --image (at --target) is built with, one NAME=VALUE line each,"
         " for a lane that builds the image itself",
     )
+    parser.add_argument(
+        PRINT_CARGO_ARGV,
+        action="store_true",
+        help="print the cargo commands the run would make, one JSON object a line, and run none",
+    )
     args = parser.parse_args()
+    if args.print_cargo_argv:
+        if UNKNOWN_WORD in (args.image, args.target):
+            print("no-allocator-gate: the builds of this run depend on a word the lane computes", file=sys.stderr)
+            return 2
+        here = os.path.relpath(Path.cwd(), REPO_ROOT)
+        for command in cargo_commands(args, str(Path.cwd()) if here.startswith("..") else here):
+            print(json.dumps(command, separators=(",", ":")))
+        return 0
     if args.selftest:
         return _selftest()
     if args.zephyr_build_values:

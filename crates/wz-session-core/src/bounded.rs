@@ -38,9 +38,9 @@
 //!   rows as [`Static`] refuses past `N`. A C library whose limits come
 //!   from its configuration document sizes its tables when a session opens, and allocates
 //!   nothing after (`docs/c-abi-no-heap-pools.md`, section 2).
-//! - [`Region`] -- [`Lent`]'s rows, placed where a
-//!   struct the build lays out holds them ([`place_seqs`]), every
-//!   table and row of it empty as the allocator's zeroed bytes ([`ZeroEmpty`]).
+//! - [`Region`] -- a struct the build lays out, every table and row of it empty as the
+//!   allocator's zeroed bytes ([`ZeroEmpty`]), each table lent the rows beside it by its set for
+//!   each operation ([`SetRows`]); a [`BoundedVec`] of it holds no row ([`NoRows`]).
 //! - `OnUse` (needs `alloc`) -- [`Region`]'s shape,
 //!   each table's rows taken from the allocator at its first value, all of its count at once, and
 //!   never moved after (`FirstUse`); a key is an allocation of its own
@@ -191,10 +191,16 @@ pub trait Storage: 'static {
     /// The policy of a working buffer an algorithm over a table of this policy keeps while it
     /// runs (a key's chunks while it is canonized): this policy where it can make one for itself,
     /// the static policy, on the stack, where its rows are only ever lent.
-    type Scratch: Storage;
+    type Scratch: SeqsGrow;
 
     /// The element sequence of a [`BoundedVec<T, N, Self>`].
     type Seq<T, const N: usize>: SeqBacking<T>;
+
+    /// Run `body` where the policy's sequences hold values ([`SeqsGrow`]), answering what it does,
+    /// or hand it back unrun where they hold none (the region policy's, [`NoRows`]).
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B>
+    where
+        Self: Sized;
 
     /// The two columns of a [`SlotMap`](crate::slot_map::SlotMap) of this policy, of at most `N`
     /// rows of `T`, in which a row stays where it was put while it stands: the policy's own
@@ -627,25 +633,8 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// How many more pushes are guaranteed to succeed.
     fn free_slots(&self) -> usize;
 
-    /// Whether the next push is taken, its room made now where the sequence takes its memory at
-    /// its first value (`FirstUse`): what a caller that grows two
-    /// sequences as one asks of each before it pushes to either, so a refusal of the second leaves
-    /// the first as it was. A sequence whose rows are there already answers [`Self::free_slots`].
-    fn make_room(&mut self) -> bool {
-        self.free_slots() != 0
-    }
-
-    /// Append `value`, or hand it back when the policy's capacity is full.
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>;
-
-    /// Append the value `make` returns, built where it is kept, or `false` when the policy's
-    /// capacity is full (and `make` is not called). A fixed sequence writes the value into its
-    /// slot, so a large element is not a value of its own in the frame of the caller as it is
-    /// when passed to [`Self::push`].
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool;
-
     /// The sequence as a lent table, where the policy's sequence is one ([`LentSeq`], of the
-    /// lent and the region policies), so a body compiled once for every row type can grow it by
+    /// lent policy), so a body compiled once for every row type can grow it by
     /// the rows' stride. `None` for a sequence that grows by its own type.
     fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
         None
@@ -653,10 +642,6 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
 
     /// Remove and return the last element, if any.
     fn pop(&mut self) -> Option<T>;
-
-    /// Remove and return the element at `index`, shifting the ones after it down so the
-    /// order holds. Panics when `index` is out of bounds.
-    fn remove(&mut self, index: usize) -> T;
 
     /// Keep only the elements for which `keep` returns `true`, in order.
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F);
@@ -666,14 +651,36 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
 
     /// Shorten to `len`; a no-op when already shorter.
     fn truncate(&mut self, len: usize);
+}
 
+/// The growing half of a [`SeqBacking`]: what puts a value in a sequence, and takes one out by its
+/// place. A sequence that holds no rows (the region policy's, [`NoRows`]) has none, so a table
+/// that puts a value in one, or takes one out of it by a place it never had, is refused by the
+/// compiler.
+pub trait SeqGrow<T>: SeqBacking<T> {
+    /// Remove and return the element at `index`, shifting the ones after it down so the
+    /// order holds. Panics when `index` is out of bounds.
+    fn remove(&mut self, index: usize) -> T;
+    /// Whether the next push is taken, its room made now where the sequence takes its memory at
+    /// its first value (`FirstUse`): what a caller that grows two
+    /// sequences as one asks of each before it pushes to either, so a refusal of the second leaves
+    /// the first as it was. A sequence whose rows are there already answers [`Self::free_slots`].
+    fn make_room(&mut self) -> bool {
+        self.free_slots() != 0
+    }
+    /// Append `value`, or hand it back when the policy's capacity is full.
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>;
+    /// Append the value `make` returns, built where it is kept, or `false` when the policy's
+    /// capacity is full (and `make` is not called). A fixed sequence writes the value into its
+    /// slot, so a large element is not a value of its own in the frame of the caller as it is
+    /// when passed to [`Self::push`].
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool;
     /// Grow or shorten to `len`, filling new slots with `fill`. The refusal is
     /// the policy's declared capacity, not whatever the backing happens to have
     /// room for.
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone;
-
     /// Append every element of `src` in one copy, all or nothing. `Copy`, so a fixed or lent
     /// backing copies the slice whole where an element loop would be inlined, and vectorised, at
     /// each caller.
@@ -862,6 +869,11 @@ impl Storage for Heap {
     type HeapForm = ();
     #[cfg(feature = "storage-profile")]
     type Compose = ();
+
+    #[inline(always)]
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
+        Ok(body.run())
+    }
 }
 
 /// The static policy: a capacity fixed in the type and no allocator. A push past
@@ -906,6 +918,11 @@ impl Storage for Static {
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
     type Compose = ();
+
+    #[inline(always)]
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
+        Ok(body.run())
+    }
 }
 
 /// The policy of storage lent at open: a table whose rows are a span of an [`Arena`], the memory a
@@ -965,13 +982,19 @@ impl Storage for Lent {
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeRow;
+
+    #[inline(always)]
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
+        Ok(body.run())
+    }
 }
 
 /// The policy of storage a region the build laid out places: [`Lent`]'s rows, where the build's
 /// layout puts them rather than an arena's walk. A session whose shape the build fixes is one
 /// struct of its layers' tables and their rows, zeroed by the allocator in one block
-/// ([`ZeroEmpty`]); [`place_seqs`] tells each table where its rows lie, and nothing is planned or
-/// lent.
+/// ([`ZeroEmpty`]); each table set lends its tables the rows beside them for each operation
+/// ([`SetRows`]), and nothing is planned. A [`BoundedVec`] of the policy holds no row
+/// ([`NoRows`]).
 ///
 /// The rows of a table lie outside the table, as [`Lent`]'s do, so a call that reads its row where
 /// it lies, with the tables let go, is not reached by a `&mut` of the table. A row keeps its key in
@@ -987,7 +1010,7 @@ impl Storage for Region {
     const ROWS_STAY_APART: bool = true;
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
-    type Seq<T, const N: usize> = LentSeq<T>;
+    type Seq<T, const N: usize> = NoRows<T>;
     type SlotColumns<T, const N: usize> = crate::slot_map::RegionSlots<T, N>;
     type VecColumn<T, const N: usize> = RegionVec<T, N>;
     type Lend<R> = SetRows<R>;
@@ -1010,6 +1033,11 @@ impl Storage for Region {
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
+
+    #[inline(always)]
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
+        Err(body)
+    }
 }
 
 /// The place of a table set's rows in the session's block: what a set of the [`Region`] policy
@@ -1124,13 +1152,102 @@ impl Storage for OnUse {
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
+
+    #[inline(always)]
+    fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
+        Ok(body.run())
+    }
+}
+
+/// A policy whose tables put values in their own sequences: every policy but [`Region`], whose
+/// sequences hold no row ([`NoRows`]). What a table that puts a value in a [`BoundedVec`] asks of
+/// its policy, so a table of the region policy that would put one is refused by the compiler.
+pub trait SeqsGrow: Storage {
+    /// The policy's sequence, to put values in: [`Storage::Seq`] itself.
+    type GrowSeq<T, const N: usize>: SeqGrow<T>;
+
+    /// The sequence `seq`, to put values in.
+    fn grow<T, const N: usize>(seq: &mut Self::Seq<T, N>) -> &mut Self::GrowSeq<T, N>;
+}
+
+/// A body that puts values in sequences of the policy `P`, or takes them out by their place, run
+/// only where `P`'s sequences hold values ([`Storage::when_grows`]): what a body written once for every policy hands its policy
+/// where it grows a table that only some policies fill (a match memory, a reply stage), so the
+/// growing is written where the compiler knows `P` is [`SeqsGrow`].
+pub trait GrowsWith<P: Storage>: Sized {
+    /// What the body answers.
+    type Out;
+
+    /// Run the body.
+    fn run(self) -> Self::Out
+    where
+        P: SeqsGrow;
+}
+
+/// The entry at `index` of `seq`, taken out ([`BoundedVec::take`]); the caller has checked that
+/// the sequence holds one there.
+struct TakeAt<'a, T, const N: usize, P: Storage> {
+    seq: &'a mut P::Seq<T, N>,
+    index: usize,
+}
+
+impl<T, const N: usize, P: Storage> GrowsWith<P> for TakeAt<'_, T, N, P> {
+    type Out = T;
+
+    fn run(self) -> T
+    where
+        P: SeqsGrow,
+    {
+        P::grow(self.seq).remove(self.index)
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl SeqsGrow for Heap {
+    type GrowSeq<T, const N: usize> = Vec<T>;
+
+    #[inline(always)]
+    fn grow<T, const N: usize>(seq: &mut Vec<T>) -> &mut Vec<T> {
+        seq
+    }
+}
+
+impl SeqsGrow for Static {
+    type GrowSeq<T, const N: usize> = heapless::Vec<T, N>;
+
+    #[inline(always)]
+    fn grow<T, const N: usize>(seq: &mut heapless::Vec<T, N>) -> &mut heapless::Vec<T, N> {
+        seq
+    }
+}
+
+impl SeqsGrow for Lent {
+    type GrowSeq<T, const N: usize> = LentSeq<T>;
+
+    #[inline(always)]
+    fn grow<T, const N: usize>(seq: &mut LentSeq<T>) -> &mut LentSeq<T> {
+        seq
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl SeqsGrow for OnUse {
+    type GrowSeq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
+
+    #[inline(always)]
+    fn grow<T, const N: usize>(
+        seq: &mut crate::on_use::FirstUse<T, N>,
+    ) -> &mut crate::on_use::FirstUse<T, N> {
+        seq
+    }
 }
 
 // SAFETY: heapless 0.8's `Vec` and `String`, both `ZeroEmpty`.
 unsafe impl ZeroSeqs for Static {}
 // SAFETY: a `LentSeq` and a heapless 0.8 `String`, both `ZeroEmpty`.
 unsafe impl ZeroSeqs for Lent {}
-// SAFETY: a `LentSeq` and a `PlacedText`, as `Lent`'s, and a `RegionVec`, a count of no rows.
+// SAFETY: a `NoRows`, of no bytes, a `PlacedText`, as `Lent`'s, and a `RegionVec`, a count of no
+// rows.
 unsafe impl ZeroSeqs for Region {}
 // SAFETY: a `FirstUse` column, whose zero bytes are an empty column of the build's bound, and a
 // `PlacedText`, both `ZeroEmpty`.
@@ -1175,22 +1292,8 @@ impl<T> SeqBacking<T> for Vec<T> {
         usize::MAX
     }
 
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        Vec::push(self, value);
-        Ok(())
-    }
-
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        Vec::push(self, make());
-        true
-    }
-
     fn pop(&mut self) -> Option<T> {
         Vec::pop(self)
-    }
-
-    fn remove(&mut self, index: usize) -> T {
-        Vec::remove(self, index)
     }
 
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F) {
@@ -1204,7 +1307,21 @@ impl<T> SeqBacking<T> for Vec<T> {
     fn truncate(&mut self, len: usize) {
         Vec::truncate(self, len);
     }
+}
 
+#[cfg(feature = "alloc")]
+impl<T> SeqGrow<T> for Vec<T> {
+    fn remove(&mut self, index: usize) -> T {
+        Vec::remove(self, index)
+    }
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        Vec::push(self, value);
+        Ok(())
+    }
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
+        Vec::push(self, make());
+        true
+    }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -1212,7 +1329,6 @@ impl<T> SeqBacking<T> for Vec<T> {
         Vec::resize(self, len, fill);
         Ok(())
     }
-
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
@@ -1241,30 +1357,8 @@ impl<T, const N: usize> SeqBacking<T> for heapless::Vec<T, N> {
         N.wrapping_sub(self.len())
     }
 
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        heapless::Vec::push(self, value).map_err(CapacityFull)
-    }
-
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        let len = self.len();
-        if len == N {
-            return false;
-        }
-        // SAFETY: `len < N`, so the slot at `len` is inside the buffer and holds no value; it is
-        // written whole before the length covers it, and `make` panicking leaves both as they were.
-        unsafe {
-            self.as_mut_ptr().add(len).write(make());
-            self.set_len(len.wrapping_add(1));
-        }
-        true
-    }
-
     fn pop(&mut self) -> Option<T> {
         heapless::Vec::pop(self)
-    }
-
-    fn remove(&mut self, index: usize) -> T {
-        heapless::Vec::remove(self, index)
     }
 
     fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F) {
@@ -1278,7 +1372,28 @@ impl<T, const N: usize> SeqBacking<T> for heapless::Vec<T, N> {
     fn truncate(&mut self, len: usize) {
         heapless::Vec::truncate(self, len);
     }
+}
 
+impl<T, const N: usize> SeqGrow<T> for heapless::Vec<T, N> {
+    fn remove(&mut self, index: usize) -> T {
+        heapless::Vec::remove(self, index)
+    }
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        heapless::Vec::push(self, value).map_err(CapacityFull)
+    }
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
+        let len = self.len();
+        if len == N {
+            return false;
+        }
+        // SAFETY: `len < N`, so the slot at `len` is inside the buffer and holds no value; it is
+        // written whole before the length covers it, and `make` panicking leaves both as they were.
+        unsafe {
+            self.as_mut_ptr().add(len).write(make());
+            self.set_len(len.wrapping_add(1));
+        }
+        true
+    }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -1291,7 +1406,6 @@ impl<T, const N: usize> SeqBacking<T> for heapless::Vec<T, N> {
         }
         heapless::Vec::resize(self, len, fill).map_err(|_| CapacityFull(()))
     }
-
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
@@ -1440,7 +1554,7 @@ impl<const N: usize> TextBacking for heapless::String<N> {
 
 /// Capacity-generic owned sequence. See the [module docs](self) for the
 /// `Heap` vs [`Static`] policy contract.
-// Transparent, so a region's layout finds a table's sequence where it finds the table.
+// Transparent, so a layout's description finds a table's sequence where it finds the table.
 #[repr(transparent)]
 pub struct BoundedVec<T, const N: usize, P: Storage = Profile> {
     inner: P::Seq<T, N>,
@@ -1524,7 +1638,7 @@ pub trait PinRoom<T> {
     fn put(&mut self, value: T) -> Result<(), T>;
 }
 
-impl<T, const N: usize, P: Storage> PinRoom<T> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow> PinRoom<T> for BoundedVec<T, N, P> {
     fn room_left(&self) -> usize {
         self.free_slots()
     }
@@ -1745,9 +1859,12 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
     }
 
     /// Whether the next push is taken, its room made now where the policy takes a table's memory at
-    /// its first value ([`SeqBacking::make_room`]).
-    pub fn make_room(&mut self) -> bool {
-        self.inner.make_room()
+    /// its first value ([`SeqGrow::make_room`]).
+    pub fn make_room(&mut self) -> bool
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).make_room()
     }
 
     /// The policy's sequence as a lent table, where it is one ([`SeqBacking::as_lent`]).
@@ -1757,15 +1874,21 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
 
     /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
     /// it returns `Err(CapacityFull(value))` once `N` entries are present.
-    pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        self.inner.push(value)
+    pub fn push(&mut self, value: T) -> Result<(), CapacityFull<T>>
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).push(value)
     }
 
     /// Append the value `make` returns, built where the table keeps it, and say whether there
     /// was room (`make` is not called when there is none). For an element that is large: handed
     /// to [`Self::push`] it is a value in the caller's frame and then a second one in `push`'s.
-    pub fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        self.inner.push_with(make)
+    pub fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).push_with(make)
     }
 
     /// Remove and return the last entry, if any.
@@ -1775,9 +1898,27 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
 
     /// Remove and return the entry at `index`, the entries after it moving down so the order
     /// holds. A table whose index is its declaration order (a replay walks it by position) keeps
-    /// it. Panics when `index` is out of bounds, as `Vec::remove` does.
-    pub fn remove(&mut self, index: usize) -> T {
-        self.inner.remove(index)
+    /// it. Panics when `index` is out of bounds, as `Vec::remove` does. Only a policy whose
+    /// sequences hold values has a place to take one from ([`SeqsGrow`]).
+    pub fn remove(&mut self, index: usize) -> T
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).remove(index)
+    }
+
+    /// [`Self::remove`] for a table of any policy: the entry at `index`, taken out with the entries
+    /// after it moving down, or `None` where there is none, past the end and in a table of the
+    /// region policy, which holds none ([`NoRows`]).
+    pub fn take(&mut self, index: usize) -> Option<T> {
+        if index >= self.len() {
+            return None;
+        }
+        P::when_grows(TakeAt::<T, N, P> {
+            seq: &mut self.inner,
+            index,
+        })
+        .ok()
     }
 
     /// Retain only the entries for which `keep` returns `true`,
@@ -1825,7 +1966,7 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
     {
         while let Some(entry) = self.inner.as_mut_slice().get_mut(*at) {
             if extract(entry) {
-                return Some(self.inner.remove(*at));
+                return self.take(*at);
             }
             // Below the table's length, so the next place does not wrap.
             *at = at.wrapping_add(1);
@@ -1865,10 +2006,13 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// The two policies differ the same way [`Self::push`] documents: `N` is
     /// advisory on `Heap` (AP may exceed it) and a hard limit on [`Static`],
     /// where passing it returns `CapacityFull` rather than growing.
-    pub fn grow_for_fill(&mut self, want: usize) -> Result<&mut [u8], CapacityFull<()>> {
+    pub fn grow_for_fill(&mut self, want: usize) -> Result<&mut [u8], CapacityFull<()>>
+    where
+        P: SeqsGrow,
+    {
         let start = self.inner.as_slice().len();
         let end = start.checked_add(want).ok_or(CapacityFull(()))?;
-        self.inner.resize(end, 0)?;
+        P::grow(&mut self.inner).resize(end, 0)?;
         self.inner
             .as_mut_slice()
             .get_mut(start..end)
@@ -1886,8 +2030,11 @@ impl<const N: usize, P: Storage> BoundedVec<u8, N, P> {
     /// All or nothing on [`Static`]: `src` is refused whole when it does not fit,
     /// where a push loop would have staged a prefix first. `Heap` always
     /// succeeds, `N` being advisory there.
-    pub fn extend_from_slice(&mut self, src: &[u8]) -> Result<(), CapacityFull<()>> {
-        self.inner.extend_from_slice(src)
+    pub fn extend_from_slice(&mut self, src: &[u8]) -> Result<(), CapacityFull<()>>
+    where
+        P: SeqsGrow,
+    {
+        P::grow(&mut self.inner).extend_from_slice(src)
     }
 }
 
@@ -1960,13 +2107,82 @@ impl<T: fmt::Debug, const N: usize, P: Storage> fmt::Debug for BoundedVec<T, N, 
     }
 }
 
+/// The sequence of a [`BoundedVec`] of the [`Region`] policy: one that holds no row and takes
+/// no byte. A table of a region the build lays out reaches its rows through its set
+/// ([`Storage::Lend`]), as [`Region`]'s slot and list columns do; a `BoundedVec` of the region
+/// policy is a column a type keeps for the other policies, and none of its values can be put in it:
+/// it has no [`SeqGrow`], so a call that would put one is refused by the compiler:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::{BoundedVec, Region};
+/// let mut table = BoundedVec::<u32, 4, Region>::default();
+/// let _ = table.push(1);
+/// ```
+///
+/// and so is one that would take a value out by its place, which such a table never has:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::{BoundedVec, Region};
+/// let mut table = BoundedVec::<u32, 4, Region>::default();
+/// let _ = table.remove(0);
+/// ```
+///
+/// where the same call on a policy whose sequences hold values is taken:
+///
+/// ```
+/// use wz_session_core::bounded::{BoundedVec, Static};
+/// let mut table = BoundedVec::<u32, 4, Static>::default();
+/// assert!(table.push(1).is_ok());
+/// ```
+pub struct NoRows<T>(PhantomData<T>);
+
+// SAFETY: a type of no bytes, whose one value is the empty sequence.
+unsafe impl<T> ZeroEmpty for NoRows<T> {}
+
+impl<T> SeqBacking<T> for NoRows<T> {
+    fn empty() -> Self {
+        Self(PhantomData)
+    }
+
+    fn as_slice(&self) -> &[T] {
+        &[]
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut []
+    }
+
+    fn free_slots(&self) -> usize {
+        0
+    }
+
+    fn pop(&mut self) -> Option<T> {
+        None
+    }
+
+    fn retain<F: FnMut(&T) -> bool>(&mut self, _keep: F) {}
+
+    fn clear(&mut self) {}
+
+    fn truncate(&mut self, _len: usize) {}
+}
+
+impl<T> IntoIterator for NoRows<T> {
+    type Item = T;
+    type IntoIter = core::iter::Empty<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        core::iter::empty()
+    }
+}
+
 // ---- The lent policy's rows, and the arena that lends them ---------------------------------
 
 /// The rows of a table of the [`Lent`] policy: a span of an [`Arena`], its values at the start.
 /// It owns its values and not its memory: dropped, it drops what it holds and gives no memory
 /// back, the memory being the arena's owner's to release whole.
-// `repr(C)`: the same three words for every `T`, so a region's layout places the rows of any
-// table through one body (`place_seqs`).
+// `repr(C)`: the same three words for every `T`, so a description lends the rows of any table
+// through one body (`write_seq`).
 #[repr(C)]
 pub struct LentSeq<T> {
     /// The first row, or `None` for a table made by `Default` or of all zero bytes, which was
@@ -2108,30 +2324,6 @@ pub(crate) unsafe fn drop_row<T>(row: *mut u8) {
 // `PhantomData`: all zero bytes are a table lent no rows and holding no value, which drops nothing.
 unsafe impl<T> ZeroEmpty for LentSeq<T> {}
 
-impl<T, const N: usize> BoundedVec<T, N, Region> {
-    /// Count the first `len` rows of a table a region placed as holding values: rows its owner
-    /// wrote where they lie before the table was placed over them, so a value too large for a frame
-    /// is never one (a region's sets of face tables, each written field by field in its row). A
-    /// count past the rows placed is held to them.
-    ///
-    /// # Safety
-    /// The table holds no value yet, and each of its first `len` rows (at most the rows placed)
-    /// holds a value of `T` that nothing else owns or drops.
-    pub unsafe fn assume_held(&mut self, len: usize) {
-        debug_assert_eq!(
-            self.inner.len, 0,
-            "a table counts rows it was placed over once"
-        );
-        let held = if len < self.inner.room() {
-            len
-        } else {
-            self.inner.room()
-        };
-        // At most the room, which is a `u32`.
-        self.inner.len = held as u32;
-    }
-}
-
 /// The rows of a list of at most `N` rows of `T` that a set of tables lends it on the region
 /// policy ([`RegionVec`]): a region lays them out beside the set, which reaches them from the
 /// session's block.
@@ -2147,7 +2339,7 @@ pub trait VecColumn<T> {
     type Lend: Copy;
 
     /// The sequence an operation reads and changes.
-    type Seq: SeqBacking<T>;
+    type Seq: SeqGrow<T>;
 
     /// The column lent its rows for one operation.
     type Lent<'a>: DerefMut<Target = Self::Seq>
@@ -2185,11 +2377,11 @@ pub trait VecColumn<T> {
     }
 }
 
-impl<T, const N: usize, P: Storage> VecColumn<T> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow> VecColumn<T> for BoundedVec<T, N, P> {
     type Lend = ();
-    type Seq = P::Seq<T, N>;
+    type Seq = P::GrowSeq<T, N>;
     type Lent<'a>
-        = &'a mut P::Seq<T, N>
+        = &'a mut P::GrowSeq<T, N>
     where
         Self: 'a;
 
@@ -2201,8 +2393,8 @@ impl<T, const N: usize, P: Storage> VecColumn<T> for BoundedVec<T, N, P> {
         self.inner.as_slice().len()
     }
 
-    fn lent(&mut self, (): ()) -> &mut P::Seq<T, N> {
-        &mut self.inner
+    fn lent(&mut self, (): ()) -> &mut P::GrowSeq<T, N> {
+        P::grow(&mut self.inner)
     }
 
     fn as_slice(&self, (): ()) -> &[T] {
@@ -2570,11 +2762,10 @@ impl RowCounts {
 }
 
 /// One table's sequence in a description: where its [`LentSeq`] lies, the bytes and the bound of
-/// its rows and the count of a plan that sets how many it is lent, and where a region the build
+/// its rows and the count of a plan that sets how many it is lent, and where a block the build
 /// lays out keeps them. Offsets are bytes from the start of what the description describes, so a
-/// description is a constant of that type (`core::mem::offset_of!`). A region places each table
-/// over its rows by [`place_seqs`]; a plan lends each its rows from an arena by [`lend_seqs`] and
-/// counts them by [`seq_bytes`], reading the same lines.
+/// description is a constant of that type (`core::mem::offset_of!`). A plan lends each table its
+/// rows from an arena by [`lend_seqs`] and counts them by [`seq_bytes`], reading the same lines.
 // Offsets and sizes in 32 bits: a description is a static the image carries, one line for each
 // sequence of a session, and no type a session lays out is 4 GiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2640,32 +2831,10 @@ impl SeqPlace {
     }
 }
 
-/// Tell each table `places` names where its rows lie in the region at `region`, and how many: the
-/// one body that joins a region's tables to their rows, a walk of the region's description and not
-/// of a plan. Each table is left holding no value, as one an arena lent.
-///
-/// # Safety
-/// For each place: a [`LentSeq`] of a table of rows of some `T` lies at `seq` in the region and
-/// holds no value; the `room` rows of `T` from `rows` lie in the region, are aligned for `T`, and
-/// are reached by nothing but that table for as long as it lives; no two places name the same rows.
-/// No reference into the region is held across the call: the tables are written through
-/// `region`, so a reference made before it is not one to use after it.
-pub unsafe fn place_seqs(region: NonNull<u8>, places: &[SeqPlace]) {
-    for place in places {
-        // SAFETY: the caller's contract: a sequence lies at `seq` in the region and its `room`
-        // rows at `rows`, inside the region, which is not null.
-        unsafe {
-            let rows = NonNull::new_unchecked(region.as_ptr().add(place.rows as usize));
-            write_seq(region, place.seq as usize, rows, place.room);
-        }
-    }
-}
-
 /// Lend each table `lines` names its rows by `lend`, as many as `counts` states for its line and at
-/// most its room, and tell it where they lie: the plan's walk of the description a region's
-/// [`place_seqs`] walks, each table's rows the arena's next span in the lines' order. Once a table
-/// is refused it and every table after it are lent no rows, and `lend` keeps the refusal
-/// ([`TableLender::finish`]). The arena takes [`seq_bytes`] of the lines under `counts`.
+/// most its room, and tell it where they lie: the one walk of a description, each table's rows the
+/// arena's next span in the lines' order. Once a table is refused it and every table after it are
+/// lent no rows, and `lend` keeps the refusal ([`TableLender::finish`]). The arena takes [`seq_bytes`] of the lines under `counts`.
 ///
 /// # Safety
 /// For each line: a [`LentSeq`] of a table of rows of some `T` lies at `seq` from `base` and holds
@@ -2730,7 +2899,7 @@ pub unsafe fn seq_rows(base: NonNull<u8>, line: &SeqPlace) -> (Option<NonNull<u8
 }
 
 /// Tell the [`LentSeq`] at `seq` from `base` that its `room` rows lie at `rows` and none holds a
-/// value: the write both walks of a description end in, one body for every row type.
+/// value: the write the walk of a description ends in, one body for every row type.
 ///
 /// # Safety
 /// A [`LentSeq`] of rows of some `T` lies at `seq` from `base`, aligned, and holds no value; the
@@ -3039,7 +3208,7 @@ impl<T> Drop for LentSeq<T> {
 /// A region's description: the lines that place its tables' rows ([`SeqPlace`]) and the offsets of
 /// the tables' handles to the region's key arena, at most `MAX` of each. A constant of the
 /// region's type, joined from its tables' own descriptions (`SlotMap::places` and the like) by
-/// const fns, so one walk of it ([`place_region`](crate::key_arena::place_region)) joins every table
+/// const fns, so one walk of it ([`lend_region`](crate::key_arena::lend_region)) joins every table
 /// of a session to its rows and its keys, whichever kinds the build keeps.
 ///
 /// [`SlotMap::places`]: crate::slot_map::SlotMap::places
@@ -3176,32 +3345,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
         self.room().wrapping_sub(self.len())
     }
 
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        self.refuse_unlent();
-        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
-        // reached by this borrow alone, and the row handed back is written at once, below.
-        match unsafe { take_row_erased(self.erased(), core::mem::size_of::<T>()) } {
-            Some(at) => {
-                // SAFETY: a row this table was lent, holding no value, aligned for `T`, which the
-                // length counts already and nothing reads before this write.
-                unsafe { at.cast::<T>().as_ptr().write(value) };
-                Ok(())
-            }
-            None => Err(CapacityFull(value)),
-        }
-    }
-
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        self.refuse_unlent();
-        if self.len == self.room {
-            return false;
-        }
-        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
-        unsafe { self.rows().as_ptr().add(self.len()).write(make()) };
-        self.len = self.len.wrapping_add(1);
-        true
-    }
-
     fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
         Some(self)
     }
@@ -3214,22 +3357,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
         // SAFETY: the row at the old last index held a value, which the length no longer covers,
         // so it is read out once.
         Some(unsafe { self.rows().as_ptr().add(self.len()).read() })
-    }
-
-    fn remove(&mut self, index: usize) -> T {
-        let mut out = core::mem::MaybeUninit::<T>::uninit();
-        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
-        // reached by this borrow alone, and `out` is a place for one `T` apart from its rows;
-        // `remove_erased` moves a whole value there or panics, so `out` holds one after it.
-        unsafe {
-            remove_erased(
-                self.erased(),
-                index,
-                core::mem::size_of::<T>(),
-                NonNull::from(&mut out).cast::<u8>(),
-            );
-            out.assume_init()
-        }
     }
 
     fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
@@ -3259,7 +3386,48 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     fn truncate(&mut self, len: usize) {
         self.drop_from(len);
     }
+}
 
+impl<T> SeqGrow<T> for LentSeq<T> {
+    fn remove(&mut self, index: usize) -> T {
+        let mut out = core::mem::MaybeUninit::<T>::uninit();
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow alone, and `out` is a place for one `T` apart from its rows;
+        // `remove_erased` moves a whole value there or panics, so `out` holds one after it.
+        unsafe {
+            remove_erased(
+                self.erased(),
+                index,
+                core::mem::size_of::<T>(),
+                NonNull::from(&mut out).cast::<u8>(),
+            );
+            out.assume_init()
+        }
+    }
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        self.refuse_unlent();
+        // SAFETY: the table is a live `LentSeq` of rows of `T`, `size_of::<T>()` bytes apart,
+        // reached by this borrow alone, and the row handed back is written at once, below.
+        match unsafe { take_row_erased(self.erased(), core::mem::size_of::<T>()) } {
+            Some(at) => {
+                // SAFETY: a row this table was lent, holding no value, aligned for `T`, which the
+                // length counts already and nothing reads before this write.
+                unsafe { at.cast::<T>().as_ptr().write(value) };
+                Ok(())
+            }
+            None => Err(CapacityFull(value)),
+        }
+    }
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
+        self.refuse_unlent();
+        if self.len == self.room {
+            return false;
+        }
+        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
+        unsafe { self.rows().as_ptr().add(self.len()).write(make()) };
+        self.len = self.len.wrapping_add(1);
+        true
+    }
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -3277,7 +3445,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
         }
         Ok(())
     }
-
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
@@ -4611,7 +4778,7 @@ mod tests {
     /// A table of each policy with room for its `N`, for the algorithm to run on: the growable
     /// and the static ones as `Default` makes them, a lent one lent `N` rows of an arena of its
     /// own, so the three are filled and refused alike.
-    trait Fresh: Storage + Sized {
+    trait Fresh: SeqsGrow + Sized {
         fn table<T, const N: usize>() -> BoundedVec<T, N, Self>;
     }
 
@@ -5637,12 +5804,70 @@ mod tests {
         assert!(zeroed::<heapless::String<4>>().is_empty());
         assert!(zeroed::<BoundedVec<u32, 4, Static>>().is_empty());
         assert!(zeroed::<BoundedString<8, Static>>().is_empty());
-        let unplaced = zeroed::<BoundedVec<u32, 4, Region>>();
-        assert!(unplaced.is_empty());
-        assert_eq!(unplaced.free_slots(), 0, "a table placed no rows has none");
+        let region = zeroed::<BoundedVec<u32, 4, Region>>();
+        assert!(region.is_empty());
+        assert_eq!(region.free_slots(), 0, "a region's own sequence has no row");
         assert!(zeroed::<Option<NonNull<u8>>>().is_none());
         assert_eq!(zeroed::<[u16; 3]>(), [0; 3]);
         assert_eq!(zeroed::<Cell<u32>>().get(), 0);
+    }
+
+    /// A table of the region policy takes no byte and holds no row: it reads as empty, gives
+    /// nothing back, and hands out no sequence to put a value in, where a policy whose sequences
+    /// hold values does. Turned red by a region sequence with bytes of its own (a `LentSeq`, as it
+    /// was) or a region that runs a body that grows its tables (`Storage::when_grows`).
+    #[test]
+    fn a_region_table_takes_no_byte_and_has_nothing_to_put_a_value_in() {
+        assert_eq!(core::mem::size_of::<BoundedVec<u64, 8, Region>>(), 0);
+        let mut table = BoundedVec::<u64, 8, Region>::default();
+        assert!(table.is_empty());
+        assert_eq!(table.free_slots(), 0);
+        assert_eq!(table.pop(), None);
+        table.retain(|_| true);
+        table.clear();
+        assert!(table.is_empty());
+        assert!(Region::when_grows(PushOne(&mut table)).is_err());
+        let mut fixed = BoundedVec::<u64, 8, Static>::default();
+        assert!(
+            matches!(Static::when_grows(PushOne(&mut fixed)), Ok(Ok(()))),
+            "CONTROL: a policy whose sequences hold values runs the body"
+        );
+        assert_eq!(fixed.pop(), Some(1));
+    }
+
+    /// A table of a policy that holds values hands back the entry at a place it holds, the ones
+    /// after it moving down, and nothing past its end; a table of the region policy, which holds
+    /// none, hands back nothing. Turned red by a take that answers a value the table never held,
+    /// or one that leaves the entries out of order.
+    #[test]
+    fn a_take_answers_the_entry_at_its_place_or_nothing() {
+        let mut fixed = BoundedVec::<u64, 8, Static>::default();
+        for value in [1, 2, 3] {
+            assert!(fixed.push(value).is_ok());
+        }
+        assert_eq!(fixed.take(1), Some(2));
+        assert_eq!(*fixed, [1, 3]);
+        assert_eq!(fixed.take(2), None, "past the end");
+        let mut region = BoundedVec::<u64, 8, Region>::default();
+        assert_eq!(
+            region.take(0),
+            None,
+            "a region table holds no entry to take"
+        );
+    }
+
+    /// A body that puts one value in a table, run where the table's policy grows.
+    struct PushOne<'a, P: Storage>(&'a mut BoundedVec<u64, 8, P>);
+
+    impl<P: Storage> GrowsWith<P> for PushOne<'_, P> {
+        type Out = Result<(), CapacityFull<u64>>;
+
+        fn run(self) -> Self::Out
+        where
+            P: SeqsGrow,
+        {
+            self.0.push(1)
+        }
     }
 
     /// A `ZeroOption` of all zero bytes holds nothing; one that holds a value lends it, gives it
@@ -5686,12 +5911,12 @@ mod tests {
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
     }
 
-    /// A region of two tables of the lent shape and one of the static policy, with the rows of
-    /// the first two beside them, as a session's region lays its layers' out.
+    /// A block of two tables of the lent policy and one of the static policy, with room beside
+    /// them for the rows of the first two, which their description names.
     #[repr(C)]
     struct TwoTables {
-        names: BoundedVec<u32, 4, Region>,
-        words: BoundedVec<u64, 3, Region>,
+        names: BoundedVec<u32, 4, Lent>,
+        words: BoundedVec<u64, 3, Lent>,
         inline: BoundedVec<u16, 2, Static>,
         name_rows: [core::mem::MaybeUninit<u32>; 4],
         word_rows: [core::mem::MaybeUninit<u64>; 3],
@@ -5700,7 +5925,7 @@ mod tests {
     // SAFETY: every field is `ZeroEmpty`.
     unsafe impl ZeroEmpty for TwoTables {}
 
-    /// The region's description: each table of the lent shape, where its rows lie, how many.
+    /// The block's description: each table of the lent shape, where its rows lie, how many.
     const TWO_TABLES: [SeqPlace; 2] = [
         SeqPlace::of::<u32>(
             core::mem::offset_of!(TwoTables, names),
@@ -5727,27 +5952,29 @@ mod tests {
         );
     }
 
-    /// A region zeroed by the allocator in one block is every table empty; placed by its
-    /// description, each table of the lent shape takes as many values as it has rows and refuses
-    /// the next, and the static table beside them is untouched. Turned red by `place_seqs` writing
-    /// a room other than the description's, or a row place other than its own.
+    /// A block of zero bytes is every table empty; its description lent at the build's bounds (no
+    /// count named), each table of the lent shape takes as many values as its bound and refuses
+    /// the next, the first table's rows are the arena's first span, and the static table beside
+    /// them is untouched. Turned red by `lend_seqs` lending a line of the build's bound a room other
+    /// than its own, or rows other than the arena's.
     #[test]
-    fn a_region_placed_by_its_description_holds_each_tables_rows() {
-        let layout = std::alloc::Layout::new::<TwoTables>();
-        // SAFETY: the layout is of a type of some bytes.
+    fn a_description_lent_at_its_bounds_holds_each_tables_rows() {
+        let counts = RowCounts::NONE;
+        let bytes = seq_bytes(&TWO_TABLES, &counts).expect("within the address space");
+        let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
+        // SAFETY: the layout is of some bytes.
         let block = unsafe { std::alloc::alloc_zeroed(layout) };
-        let region = NonNull::new(block.cast::<TwoTables>()).expect("the test allocator answers");
-        // SAFETY: the block is the region's, zeroed, which `ZeroEmpty` makes every table empty;
-        // nothing writes it while this reference is read.
-        let zeroed = unsafe { region.as_ref() };
-        assert!(zeroed.names.is_empty() && zeroed.words.is_empty() && zeroed.inline.is_empty());
-        // SAFETY: the description names the region's two tables and their own rows, aligned
-        // (`SeqPlace::of`), which nothing else reaches while the tables live.
-        unsafe { place_seqs(region.cast::<u8>(), &TWO_TABLES) };
-        // The tables are reached only once placed: the placing writes through the region's
-        // pointer, which ends every reference made from that pointer before it.
-        // SAFETY: the region is placed, and nothing but these tables reaches it while they live.
-        let tables = unsafe { &mut *region.as_ptr() };
+        let base = NonNull::new(block).expect("the test allocator answers");
+        // SAFETY: the block is aligned to `ARENA_ALIGN` and used by this arena alone until it
+        // goes back below, after every table lent from it.
+        let mut arena = unsafe { Arena::over(base, bytes) };
+        let mut tables = zeroed::<TwoTables>();
+        assert!(tables.names.is_empty() && tables.words.is_empty() && tables.inline.is_empty());
+        let at = NonNull::from(&mut tables).cast::<u8>();
+        let mut lend = TableLender::new(&mut arena);
+        // SAFETY: the lines name the two sequences of `tables`, rows of `u32` and `u64`, empty.
+        unsafe { lend_seqs(at, &TWO_TABLES, &counts, &mut lend) };
+        assert_eq!(lend.finish(), Ok(()));
         for name in 0..4 {
             assert!(tables.names.push(name).is_ok());
         }
@@ -5760,15 +5987,14 @@ mod tests {
         assert_eq!(tables.words.as_ref(), &[7, 8, 9]);
         assert_eq!(
             tables.names.as_ptr().cast::<u8>(),
-            block
-                .wrapping_add(core::mem::offset_of!(TwoTables, name_rows))
-                .cast_const(),
-            "the rows lie where the description says"
+            block.cast_const(),
+            "the first table's rows are the arena's first span"
         );
         assert!(tables.inline.is_empty());
         tables.names.clear();
         assert_eq!(tables.names.free_slots(), 4);
-        // SAFETY: the tables hold nothing that drops; the block goes back with its layout.
+        drop(tables);
+        // SAFETY: the tables lent from the block are gone; it goes back with its layout.
         unsafe { std::alloc::dealloc(block, layout) };
     }
 
@@ -5804,7 +6030,7 @@ mod tests {
     /// other than the line's, or past its room, by `seq_bytes` counting a span the lend does not
     /// take, or by a refusal that leaves a later table rows.
     #[test]
-    fn a_plan_lends_the_description_a_region_places() {
+    fn a_plan_lends_each_line_the_rows_its_count_states() {
         const LINES: [SeqPlace; 2] = [
             TWO_TABLES[0].counted(RowCount::Keyexprs),
             TWO_TABLES[1].counted(RowCount::Subscribers),
@@ -5938,65 +6164,6 @@ pub(crate) unsafe fn assert_lent_as_described(
         offset += span;
     }
     offset
-}
-
-#[cfg(test)]
-mod region_held_tests {
-    use super::{place_seqs, BoundedVec, Region, SeqPlace};
-    use core::mem::{offset_of, MaybeUninit};
-    use core::ptr::NonNull;
-
-    #[repr(C)]
-    struct OneTable {
-        table: BoundedVec<u32, 4, Region>,
-        rows: [MaybeUninit<u32>; 3],
-    }
-
-    /// Rows written before their table was placed over them are the table's values once counted,
-    /// and a count past the rows placed is held to them; the table then refuses past its room.
-    /// Turned red by `assume_held` counting past the room, or by a placed table that counts no row.
-    #[test]
-    fn a_region_table_counts_the_rows_written_before_it_was_placed() {
-        let mut one = OneTable {
-            table: BoundedVec::default(),
-            rows: [MaybeUninit::uninit(); 3],
-        };
-        one.rows[0].write(7);
-        one.rows[1].write(9);
-        let base = NonNull::from(&mut one).cast::<u8>();
-        let line = SeqPlace::of::<u32>(offset_of!(OneTable, table), offset_of!(OneTable, rows), 3);
-        // SAFETY: the line names the table and its three rows in `one`, aligned, which only the
-        // table reaches from here.
-        unsafe { place_seqs(base, &[line]) };
-        assert_eq!(
-            one.table.len(),
-            0,
-            "a placed table holds nothing until counted"
-        );
-        // SAFETY: the first two rows hold values nothing else owns.
-        unsafe { one.table.assume_held(2) };
-        assert!(one.table.iter().copied().eq([7, 9]));
-        assert!(one.table.push(11).is_ok());
-        assert!(one.table.push(13).is_err(), "three rows were placed");
-        let mut other = OneTable {
-            table: BoundedVec::default(),
-            rows: [
-                MaybeUninit::new(1),
-                MaybeUninit::new(2),
-                MaybeUninit::new(3),
-            ],
-        };
-        let base = NonNull::from(&mut other).cast::<u8>();
-        // SAFETY: as above.
-        unsafe { place_seqs(base, &[line]) };
-        // SAFETY: every row placed holds a value.
-        unsafe { other.table.assume_held(8) };
-        assert_eq!(
-            other.table.len(),
-            3,
-            "a count past the rows is held to them"
-        );
-    }
 }
 
 #[cfg(test)]

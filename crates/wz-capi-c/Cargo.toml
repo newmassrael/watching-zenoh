@@ -152,6 +152,15 @@ local-subscriber = [
     "wz-capi-core/local-subscriber",
     "wz-session-core/carries-local-subscriber",
 ]
+# `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
+# lets the link go, as zenoh-pico's lease task does. Not in the default build: zenoh's receive task
+# ends such a link with nothing on the wire, and so does this library's session without it. The
+# session core's feature of the same name, which this crate turns on itself, since the core crate
+# carries only the capability's name.
+lease-expiry-close = [
+    "wz-capi-core/lease-expiry-close",
+    "wz-session-core/lease-expiry-close",
+]
 local-queryable = [
     "wz-capi-core/local-queryable",
     "wz-session-core/carries-local-queryable",

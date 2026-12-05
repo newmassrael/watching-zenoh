@@ -468,7 +468,9 @@ typedef struct zext_session_links_t {
  * ZEXT_ERR_NULL for a NULL session, link or out; Z_EINVAL for a struct_size short
  * of the struct; ZEXT_ERR_SESSION_CLOSED for a closed session;
  * ZEXT_ERR_LINK_UNKNOWN when no link of the session is link (it went since,
- * or its ends were taken out of the value). out is written only with Z_OK.
+ * or its ends were taken out of the value); ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when
+ * the heap has no room to write a link's ends to compare them, as z_info_links
+ * answers a link it has no room for. out is written only with Z_OK.
  * Requires: link-facts, Z_FEATURE_CONNECTIVITY. Stable. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_link_get_facts(const z_loaned_session_t *session,

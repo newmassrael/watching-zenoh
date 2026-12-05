@@ -381,31 +381,6 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         self.count().wrapping_sub(self.len())
     }
 
-    fn make_room(&mut self) -> bool {
-        self.room_for(1)
-    }
-
-    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
-        if !self.room_for(1) {
-            return Err(CapacityFull(value));
-        }
-        // SAFETY: `len < count` and the rows are taken, so the row at `len` is the column's and holds
-        // no value.
-        unsafe { self.base().as_ptr().add(self.len()).write(value) };
-        self.len = self.len.wrapping_add(1);
-        Ok(())
-    }
-
-    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
-        if !self.room_for(1) {
-            return false;
-        }
-        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
-        unsafe { self.base().as_ptr().add(self.len()).write(make()) };
-        self.len = self.len.wrapping_add(1);
-        true
-    }
-
     fn pop(&mut self) -> Option<T> {
         if self.len == 0 {
             return None;
@@ -416,6 +391,28 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         Some(unsafe { self.base().as_ptr().add(self.len()).read() })
     }
 
+    fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
+        // Each value is asked once, in order: one taken out moves the next to where it stood.
+        let mut index = 0usize;
+        while let Some(value) = self.as_slice().get(index) {
+            if keep(value) {
+                index = index.wrapping_add(1);
+            } else {
+                crate::bounded::SeqGrow::remove(self, index);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.drop_from(0);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.drop_from(len);
+    }
+}
+
+impl<T, const N: usize> crate::bounded::SeqGrow<T> for FirstUse<T, N> {
     fn remove(&mut self, index: usize) -> T {
         assert!(
             index < self.len(),
@@ -436,27 +433,28 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
             value
         }
     }
-
-    fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
-        // Each value is asked once, in order: one taken out moves the next to where it stood.
-        let mut index = 0usize;
-        while let Some(value) = self.as_slice().get(index) {
-            if keep(value) {
-                index = index.wrapping_add(1);
-            } else {
-                self.remove(index);
-            }
+    fn make_room(&mut self) -> bool {
+        self.room_for(1)
+    }
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        if !self.room_for(1) {
+            return Err(CapacityFull(value));
         }
+        // SAFETY: `len < count` and the rows are taken, so the row at `len` is the column's and holds
+        // no value.
+        unsafe { self.base().as_ptr().add(self.len()).write(value) };
+        self.len = self.len.wrapping_add(1);
+        Ok(())
     }
-
-    fn clear(&mut self) {
-        self.drop_from(0);
+    fn push_with<F: FnOnce() -> T>(&mut self, make: F) -> bool {
+        if !self.room_for(1) {
+            return false;
+        }
+        // SAFETY: as `push`; `make` panicking leaves the row and the length as they were.
+        unsafe { self.base().as_ptr().add(self.len()).write(make()) };
+        self.len = self.len.wrapping_add(1);
+        true
     }
-
-    fn truncate(&mut self, len: usize) {
-        self.drop_from(len);
-    }
-
     fn resize(&mut self, len: usize, fill: T) -> Result<(), CapacityFull<()>>
     where
         T: Clone,
@@ -473,7 +471,6 @@ impl<T, const N: usize> SeqBacking<T> for FirstUse<T, N> {
         }
         Ok(())
     }
-
     fn extend_from_slice(&mut self, src: &[T]) -> Result<(), CapacityFull<()>>
     where
         T: Copy,
@@ -1173,6 +1170,7 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     use super::*;
+    use crate::bounded::SeqGrow;
     use crate::limit_binding::{LimitSpec, Quota};
     use crate::limits::SessionLimits;
 

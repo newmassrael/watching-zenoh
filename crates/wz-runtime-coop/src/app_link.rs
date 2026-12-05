@@ -31,13 +31,12 @@
 //! the program is writable. The remainder is bounded by the link's queue bound, the
 //! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
 //! what the program takes and what the bound leaves room for behind what is held, and a write past
-//! that room takes less, as a socket's send does when its buffer is full. The writer then waits for
-//! room ([`StreamSocket::wait_writable`]) and writes the rest, so a program slower to take bytes
-//! than the session sends them holds the writer back and does not end the link. A link built
-//! without `tx-stream-owed` (the zenoh-pico preset) writes every frame so, asking no room before
-//! it, as zenoh-pico's link write waits for its socket. Only on a transport bound to a drive thread
-//! does nothing wait, since the program's events come on that thread after the call: there a write
-//! is held whole up to the bound and refused past it (zext.h, THE DRIVE OF A SESSION). Only this
+//! that room takes less, as a socket's send does when its buffer is full. The link then owes the
+//! rest and writes it once the stream has room ([`StreamSocket::wait_writable`]), so a program
+//! slower to take bytes than the session sends them holds the writer back and does not end the
+//! link. Only on a transport bound to a drive thread does nothing wait, since the program's events
+//! come on that thread after the call: there a write is held whole up to the bound and refused
+//! past it (zext.h, THE DRIVE OF A SESSION). Only this
 //! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
@@ -81,6 +80,7 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
 
+use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
@@ -1290,8 +1290,8 @@ impl DatagramSocket for AppDatagramSocket {
     /// A datagram the program does not take now is lost, as one a full socket buffer drops is,
     /// and the link takes the next once the program has room (`send_to` below); a closed or
     /// failed link is the writer's end.
-    fn lost_datagram(error: &AppLinkError) -> bool {
-        matches!(error, AppLinkError::WouldBlock)
+    fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
+        matches!(error, AppLinkError::WouldBlock).then_some(DatagramLoss::NoRoom)
     }
 
     // Its links are a stack of [`AppLinks`], whose waits are the transport's ([`AppWaits`]), made
@@ -1663,8 +1663,7 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// session the links serve when it lent some, where every link claims its buffers and none
     /// allocates; the link's own otherwise, or always where the kind's buffers are the heap's.
     lent: N::Buffers,
-    /// How each link is set where it lies ([`Self::waited_by_owner`],
-    /// [`SessionLinks::owe_streams`]).
+    /// How each link is set where it lies ([`Self::waited_by_owner`]).
     making: LinkMaking,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the links one, and none on the heap; on the heap otherwise.
@@ -1682,31 +1681,21 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
 pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 
 /// How the links of an [`AppLinks`] are set where they lie, carried to the links a begun dial and
-/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]),
-/// and whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]).
 #[derive(Debug, Clone, Copy)]
 struct LinkMaking {
     owner_waits: bool,
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: bool,
 }
 
 impl LinkMaking {
-    /// Links waited on in their loop, a stream link keeping what its stream did not take where the
-    /// build can.
-    const DEFAULT: Self = Self {
-        owner_waits: false,
-        #[cfg(feature = "tx-stream-owed")]
-        owes_streams: true,
-    };
+    /// Links waited on in their loop.
+    const DEFAULT: Self = Self { owner_waits: false };
 
     /// A stream link as the links open it, set where it lies.
     fn stream<P, C: CellFlag>(self, link: &mut StreamFlow<P, C>) -> &mut StreamFlow<P, C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
-        #[cfg(feature = "tx-stream-owed")]
-        link.owe_stream(self.owes_streams);
         link
     }
 
@@ -2010,13 +1999,6 @@ where
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.cells = cells;
-    }
-
-    /// Every stream link opened from now on, and every one a listener opened after this takes,
-    /// keeps what its stream did not take as `owes` says.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.making.owes_streams = owes;
     }
 
     /// Every group the links join from now on takes its receive buffer through `groups`.
@@ -2412,8 +2394,7 @@ mod tests {
 
     /// A write past the room the link's bound leaves takes what fits and no more, and the link
     /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-    /// socket. `write_all`, the send of a link built without `tx-stream-owed` (the zenoh-pico
-    /// preset's), then writes every byte in order once the program is writable again. Turned red
+    /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
     /// by a write that fails past the bound, which ended a session over the program's transport
     /// whenever its peer read more slowly than it sent.
     #[test]
@@ -2647,14 +2628,22 @@ mod tests {
         let blocked = socket
             .send_to(PEER, b"later")
             .expect_err("the program would block");
-        assert!(AppDatagramSocket::lost_datagram(&blocked), "{blocked:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&blocked),
+            Some(DatagramLoss::NoRoom),
+            "{blocked:?}"
+        );
         transport
             .event(socket.held.handle, ProgramEvent::Closed)
             .unwrap();
         let closed = socket
             .send_to(PEER, b"gone")
             .expect_err("the program closed the link");
-        assert!(!AppDatagramSocket::lost_datagram(&closed), "{closed:?}");
+        assert_eq!(
+            AppDatagramSocket::lost_datagram(&closed),
+            None,
+            "{closed:?}"
+        );
     }
 
     /// A datagram link the program ends reads what it queued, then ends: with the cause the
@@ -4267,6 +4256,87 @@ mod tests {
         assert_eq!(stream.write(b"g"), Err(AppLinkError::Full));
         assert_eq!(held(&transport, stream.held.handle), b"abcd");
         transport.release_drive(word);
+    }
+
+    /// The build's bound of a program's link carries whole the widest unit its own batches let a
+    /// peer send at once: a group's datagram of one whole multicast batch, handed in by one call
+    /// and read back whole, and a stream's frame of one whole unicast batch with its two length
+    /// bytes, which a writer on a transport bound to a drive thread holds whole when the program
+    /// takes none of it. The CONTROL is the same two at a bound short of each, zenoh-pico's own of
+    /// one 2,048-byte batch and its length where that is short of it, else one byte short: the
+    /// datagram is refused whole and the frame is refused, so the link closes under traffic its
+    /// own batches allow. Turned red by a build whose bound is under either batch.
+    #[test]
+    fn the_builds_bound_carries_a_whole_batch_of_either_kind() {
+        use wz_session_core::caps::{
+            APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES, PICO_UNICAST_BATCH_BYTES,
+        };
+        const PICO_OWN_BOUND: usize = 2050;
+        const MEMBER: &str = "udp/198.51.100.20:7447";
+        let datagram = vec![0x5a_u8; PICO_MULTICAST_BATCH_BYTES];
+        let frame = vec![0xa5_u8; PICO_UNICAST_BATCH_BYTES + 2];
+        let short_of = |unit: usize| PICO_OWN_BOUND.min(unit - 1);
+
+        let group_reads_whole = |bound: usize| -> bool {
+            let (_script, transport) = transport();
+            let mut group = AppGroupTransport::join(
+                &session(&transport, bound),
+                &AppWaits::new(Arc::clone(&transport)),
+                "udp/239.7.7.7:7447#iface=lan7",
+            )
+            .expect("joined");
+            let handle = group.held.as_ref().unwrap().handle;
+            let taken = match transport.received(handle, &datagram, Some(MEMBER)) {
+                Ok(_) => true,
+                Err(InboundRefusal::TooLarge) => false,
+                Err(other) => panic!("a datagram of one batch is refused otherwise: {other:?}"),
+            };
+            let mut seen = Vec::new();
+            while group.recv_with(&mut |bytes, _| seen.push(bytes.len())) {}
+            group.close();
+            assert_eq!(seen.len(), usize::from(taken), "what is taken is read once");
+            taken && seen == [datagram.len()]
+        };
+        let bound_writer_holds = |bound: usize| -> bool {
+            let (script, transport) = bindable();
+            let stream = AppStreamDial {
+                transport: session(&transport, bound),
+                waits: AppWaits::new(Arc::clone(&transport)),
+                open_bound: None,
+            }
+            .dial(PEER)
+            .expect("the program answers up");
+            *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+            let word = transport.bind_drive().expect("the test's thread binds");
+            let written = stream.write(&frame);
+            let held_whole = held(&transport, stream.held.handle) == frame;
+            transport.release_drive(word);
+            match written {
+                Ok(len) => len == frame.len() && held_whole,
+                Err(AppLinkError::Full) => false,
+                Err(other) => panic!("a frame of one batch is refused otherwise: {other:?}"),
+            }
+        };
+
+        assert!(
+            group_reads_whole(APP_LINK_QUEUE_BYTES),
+            "a group's datagram of one whole batch ({PICO_MULTICAST_BATCH_BYTES} bytes) is taken \
+             at the build's bound ({APP_LINK_QUEUE_BYTES})"
+        );
+        assert!(
+            bound_writer_holds(APP_LINK_QUEUE_BYTES),
+            "a frame of one whole batch and its length ({} bytes) is held by a bound writer at \
+             the build's bound ({APP_LINK_QUEUE_BYTES})",
+            frame.len()
+        );
+        assert!(
+            !group_reads_whole(short_of(datagram.len())),
+            "CONTROL: under the batch the datagram is refused whole"
+        );
+        assert!(
+            !bound_writer_holds(short_of(frame.len())),
+            "CONTROL: under the batch and its length the bound writer's frame is refused"
+        );
     }
 
     /// On a bound transport a wait for a program event is a look: the program may hand its events

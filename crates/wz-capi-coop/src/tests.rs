@@ -836,7 +836,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                         );
                                     let whole = rest.filter(|_| mapping == 0).map(str::to_owned);
                                     seen.subscribers_told.push((
-                                        declare.interest_id,
+                                        declare.interest_id.as_option().copied(),
                                         subscriber.id,
                                         whole,
                                     ));
@@ -3546,6 +3546,12 @@ impl DatagramSocket for WatchedUdp {
         <PosixUdpSocket as DatagramSocket>::try_recv(&self.0, buf)
     }
 
+    fn lost_datagram(
+        error: &PosixNetError,
+    ) -> Option<wz_runtime_coop::datagram_loss::DatagramLoss> {
+        <PosixUdpSocket as DatagramSocket>::lost_datagram(error)
+    }
+
     fn refuses_address(error: &PosixNetError) -> bool {
         <PosixUdpSocket as DatagramSocket>::refuses_address(error)
     }
@@ -5573,19 +5579,17 @@ mod ticker;
 mod timestamps;
 // The program's hold of its links' transmit admission, and its refusal by a build that keeps none.
 mod transmit_hold;
-// A short pool's blocking publish waits for its slot with nothing of the session held only where
-// it probes the faces first.
-#[cfg(all(feature = "listen", feature = "tx-probe"))]
+// A short pool's blocking publish probes the faces first and waits for its slot with nothing of
+// the session held.
+#[cfg(feature = "listen")]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
-#[cfg(feature = "tx-stream-owed")]
 mod tx_expiry;
+// A send of the session's reader that waits for no room, where a blocking one waits for it with
+// nothing held.
+mod reader_room;
 // What a session tells its links of the policies of its links.
-#[cfg(any(
-    feature = "tx-stream-owed",
-    feature = "dial-in-flight",
-    feature = "dial-address-reader"
-))]
+#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose

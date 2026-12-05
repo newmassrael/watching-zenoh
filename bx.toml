@@ -411,6 +411,22 @@ capabilities = ["multicast-loopback"]
 run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
 capabilities = ["multicast-loopback"]
 
+# UPSTREAM TRACES: the pinned zenohd's transport behaviours recorded for the transport chart's judge
+# (docs/formal/transport/upstream-traces.md): `bx --command upstream-traces`. Each scenario runs inside
+# the namespace sandbox of `scripts/lib/netns-sandbox.sh`, which is what `userns-netns` is probed for,
+# where the play writes the loopback's pcap itself from a packet socket; the captures go under the
+# artifact root and are read back with wz-analyze. The lane builds wz-analyze and provisions zenohd itself.
+[commands.upstream-traces]
+run = "python3 scripts/formal/upstream_traces.py"
+capabilities = ["userns-netns"]
+# `ip` is not listed: it answers no --version (iproute2 takes -V), and the
+# userns-netns probe already runs it, which is the usability that counts.
+# tcpdump is not needed: the host confines it (AppArmor on Ubuntu) and the
+# confinement follows it into the sandbox, where it refused tcpdump the
+# capture path and the lane the signal that stops it, so the capture is the
+# play's own, over the CAP_NET_RAW that userns-netns already gives.
+needs = ["bwrap"]
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
@@ -494,6 +510,21 @@ outputs = ["docs/.atomic/**", "docs/rounds/pending/**"]
 # `local = "never"`: the whole gate is not run on the machine a session types on.
 [checks.ci]
 plan = ["python3", "scripts/lib/runci_plan.py"]
+local = "never"
+
+# THE CARGO BUILD SHAPES OF THOSE LANES, compiled first and alone: `bash scripts/preflight-shapes.sh`.
+# A unit is one compile-only command (`cargo check`, or `cargo clippy` with a lane's own lints)
+# standing for every cargo build the lanes of `[checks.ci]` make in one configuration, read off
+# scripts/run-ci.sh by `scripts/lib/preflight_shapes.py`, whose docstring says why each field of a
+# unit is what it is. A compile or clippy error in a feature shape is red here in minutes; the run of
+# `[checks.ci]` gave it after its whole run (about two hours on 2026-12-04, thirty lanes red, nearly
+# all for such an error). The units of one cargo workspace share its target directory, so they take
+# its `exclusive` token; a unit whose machine has no standard library for its target exits 3, which
+# the set reads as unmeasured (`unmeasured_status`).
+#
+# `local = "never"`, as `[checks.ci]`.
+[checks.preflight]
+plan = ["python3", "scripts/lib/preflight_shapes.py", "units"]
 local = "never"
 
 # THE LANDING QUEUE (bx RFC 0024): `bx --land` submits a commit and one integrator per remote branch

@@ -62,8 +62,9 @@ batching = ["wz-runtime-coop/transport-batching", "wz-session-core/transport-bat
 # `listen` endpoint (`scripts/lib/wz_node.py` names the features of a node), and the node's own
 # `const` assertion holds the two to each other.
 listen = ["wz-session-mcu/listen"]
-# The node is a member of a multicast group (`wz_session_mcu::slot_group`, over `PosixGroupTransport`):
-# it publishes on the group and keeps the latest sample of what its members put. Built exactly when a
+# The node is a member of a multicast group (`wz_session_mcu::slot_group`, over the two sockets
+# `wz_runtime_posix::multicast::lay_link` lays from the group link's one plan): it publishes on the
+# group and keeps the latest sample of what its members put. Built exactly when a
 # node declaration has a `multicast` endpoint, and the node's own `const` assertion holds the two to
 # each other.
 multicast = ["wz-session-mcu/group"]

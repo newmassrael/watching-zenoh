@@ -384,7 +384,9 @@ ACCEPT = r"accept_loop::(accept_any|accept_loop_|AcceptEvent|SpawnedFaces|next_s
 RESPONDER = r"scouting_responder|ScoutingResponder"
 SCOUTING = r"scouting_glue|scouting_fanout|ScoutFanOut"
 GOSSIP = r"gossip_plane|GossipPlane"
-UDP = r"udp_pipeline|UdpDriver|udp_writer"
+# The tokio engine's datagram pipeline and writer, and the cooperative engine's datagram link
+# (`udp_link::DatagramFlow`, `UdpDriver` until 0cd23d17df named it as the flow of a link's body).
+UDP = r"udp_pipeline|udp_writer|udp_link::DatagramFlow"
 CLOCK = r"uhlc|NodeClock"
 # The declaration's table of limits names every limit whatever the build has (`limit_binding`'s
 # `held_at` and `select_at` for `MaxAdvancedPublishers`, `SessionLimits::max_advanced_publishers`,
@@ -2215,11 +2217,24 @@ def original_limits(abi: str) -> tuple[tuple[str, str], ...]:
 
 def case_limits(case: Case | StatementCase) -> dict[str, str]:
     """The limits and policies a case is built under: a statement case's own, a size case's its
-    ABI's preset (`original_limits`), and none for a package that is no ABI's library."""
+    ABI's preset (`original_limits`), and none for a package that is no ABI's library.
+
+    A size case builds fewer capabilities than its ABI's preset may, so a policy that turns on what
+    a capability carries is not stated where the case's build lacks that capability, nor are its
+    allowances: the build reads it as unstated and runs upstream's value, as the conformance build
+    reads an original's own value it cannot carry (`original_value` in wz-conformance-build), and a
+    statement of it would be refused (`refuse_uncarried`)."""
     if isinstance(case, StatementCase):
         return dict(case.env)
     abi = ABI_OF_PACKAGE.get(case.package)
-    return dict(original_limits(abi)) if abi is not None else {}
+    if abi is None:
+        return {}
+    have = case_features(case)
+    uncarried = {pol["kconfig"] for pol in wz_config.load_decl()["policies"]
+                 if "capability" in pol and pol["capability"] not in have}
+    return {name: value for name, value in original_limits(abi)
+            if name not in uncarried
+            and not any(name.startswith(f"{env}_ALLOWS_") for env in uncarried)}
 
 
 def build_statement_case(case: StatementCase, base: Mapping[str, str],
@@ -4197,7 +4212,7 @@ def cmd_selftest() -> int:
                (UDP, "wz_runtime_tokio::udp_pipeline::wire_udp_socket"),
                (CLOCK, "uhlc::HLC::new_timestamp"),
                (ADVANCED, "wz_runtime_tokio::advanced_publisher::put"),
-               (UDP, "wz_runtime_coop::udp_link::UdpDriver<S> as Drop>::drop"),
+               (UDP, "wz_runtime_coop::udp_link::DatagramFlow<P,C>::with_peer_in"),
                (TOKIO_ENGINE, "wz_capi_core::faces::SharedSession::publish_on_wire_all"),
                (COOP_ENGINE, "wz_capi_coop::engine::CoopEngine<L,C>::open"),
                (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),

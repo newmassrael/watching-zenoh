@@ -280,7 +280,12 @@ fn main() -> ! {
                 .is_ok(),
         );
         let sample_fired = subs.dispatch_borrowed(
-            &SampleRef::new("home/temp", b"21.5", SampleKind::Put, Reliability::BestEffort),
+            &SampleRef::new(
+                "home/temp",
+                b"21.5",
+                SampleKind::Put,
+                Reliability::BestEffort,
+            ),
             /* is_remote = */ true,
         );
         require(
@@ -351,8 +356,7 @@ fn main() -> ! {
             .is_ok(),
         );
         // A8b — no value side-bands on this no-heap probe reply.
-        let reply_fired =
-            rr.dispatch_borrowed(&ReplyRef::new(7, "svc/a", ReplyKind::Put, b"v"));
+        let reply_fired = rr.dispatch_borrowed(&ReplyRef::new(7, "svc/a", ReplyKind::Put, b"v"));
         require(
             "reply",
             reply_fired == 1 && REPLY_HITS.load(Ordering::SeqCst) == 1,

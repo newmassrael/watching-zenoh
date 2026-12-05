@@ -15,19 +15,40 @@ struct FakeDigest {
     spec: Vec<(&'static str, &'static str, &'static str)>,
     /// (rev, decls_from) of every read
     reads: Vec<(String, Option<String>)>,
+    /// id -> declared tier, and the ids whose inputs are the whole tree; empty unless a case
+    /// sets them
+    tiers: Vec<(&'static str, &'static str)>,
+    opaque: Vec<&'static str>,
+    /// the revs whose lane set was read as a tree only compared with the judged one
+    compared: Vec<String>,
 }
 
 impl Provider for FakeDigest {
-    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error> {
+    fn lanes(
+        &mut self,
+        rev: &str,
+        decls_from: Option<&str>,
+        judged: bool,
+    ) -> Result<Vec<J>, Error> {
         self.reads
             .push((rev.to_string(), decls_from.map(String::from)));
+        if !judged {
+            self.compared.push(rev.to_string());
+        }
         Ok(self
             .spec
             .iter()
             .map(|(id, class, _)| {
+                let tier = self
+                    .tiers
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .map_or("", |(_, t)| *t);
                 J::Dict(vec![
                     ("id".into(), J::s(*id)),
                     ("class".into(), J::s(*class)),
+                    ("tier".into(), J::s(tier)),
+                    ("opaque".into(), J::Bool(self.opaque.contains(id))),
                     (
                         "unit".into(),
                         J::Dict(vec![
@@ -182,6 +203,9 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
             ("M", "S", "a.txt"),
         ],
         reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
@@ -205,6 +229,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     repo.put("a.txt", "1\n");
     let c1 = repo.commit("a moves");
     lanes.reads.clear();
+    lanes.compared.clear();
     let got = states(&make_plan(&root, &mut lanes, "changed", &base, &c1, None).expect("a plan"));
     assert_eq!(
         got,
@@ -226,6 +251,13 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
                 .all(|(_, d)| d.is_none() || d.as_deref() == Some(c1.as_str()))
             && reads.iter().all(|(r, d)| *r != c1 || d.is_none()),
         "the base is read with the tip's declaration, the tip with its own: {reads:?}"
+    );
+    // Red when the base's lane set is planned as the judged tree's: a lane the tip parts and the
+    // base does not would refuse the plan.
+    assert_eq!(
+        lanes.compared,
+        [base.clone()],
+        "the base's lane set is read as a compared tree, the tip's as the judged one"
     );
 
     // Red when an S lane is planned to run, or a D lane's pass is not reused.
@@ -291,13 +323,48 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
         pairs(&[("A", "run")]),
         "an unmeasured run is no verdict: the fail still stands"
     );
-    repo.judge(&mut lanes, "changed", &c2, &[("A", J::Int(0))], None);
+    // Red when a pass at inputs that also failed is read as a repair: the fail would be hidden.
+    assert_eq!(
+        repo.judge(&mut lanes, "changed", &c2, &[("A", J::Int(0))], None),
+        1,
+        "a pass where the same inputs failed is recorded as a flake, not a repair"
+    );
+    let plan = make_plan(&root, &mut lanes, "only-red", &base, &c2, None).expect("a plan");
     assert!(
-        make_plan(&root, &mut lanes, "only-red", &base, &c2, None)
-            .expect("a plan")
-            .rows
-            .is_empty(),
-        "--only-red has nothing once that lane passed"
+        states(&plan) == pairs(&[("A", "flaky")])
+            && plan.to_run().is_empty()
+            && plan.flaky() == ["A"],
+        "a digest that passed and failed is flaky: shown, and not run again: {:?}",
+        states(&plan)
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &c2, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "A"),
+        Some("flaky"),
+        "a changed plan does not inherit a flaky digest"
+    );
+    let row = plan.rows.iter().find(|r| r.id == "A").expect("row A");
+    assert!(
+        describe(row).starts_with("  flaky      A  passed and failed"),
+        "a flaky row says so"
+    );
+    let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        [
+            standing(&v(&[])),
+            standing(&v(&["pass"])),
+            standing(&v(&["fail", "fail"])),
+            standing(&v(&["fail", "pass"])),
+            standing(&v(&["pass", "fail"])),
+        ],
+        [
+            None,
+            Some("pass"),
+            Some("fail"),
+            Some("flaky"),
+            Some("flaky")
+        ],
+        "a key's standing is flaky when it holds both verdicts, in either order"
     );
 
     // Red when two writers of one digest overwrite each other, or publication replaces.
@@ -421,6 +488,60 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     repo.put("b.txt", "fresh\n");
     let fresh = repo.commit("b moves");
 
+    // Red when a presubmit plan runs a moved postsubmit lane, or stops printing it.
+    lanes.tiers = vec![
+        ("A", "presubmit"),
+        ("B", "postsubmit"),
+        ("C1:p", "presubmit"),
+    ];
+    let tiered = |lanes: &mut FakeDigest, tier: &str| {
+        make_tier_plan(&root, lanes, "changed", &base, &fresh, None, Some(tier))
+    };
+    let plan = tiered(&mut lanes, "presubmit").expect("a plan");
+    assert!(
+        states(&plan)
+            == pairs(&[
+                ("A", "unchanged"),
+                ("B", "postsubmit"),
+                ("C1:p", "unchanged"),
+                ("M", "deferred")
+            ])
+            && plan.to_run().is_empty(),
+        "a presubmit plan leaves a moved postsubmit lane to main: {:?}",
+        states(&plan)
+    );
+    let row = plan.rows.iter().find(|r| r.id == "B").expect("row B");
+    assert!(
+        describe(row).starts_with("  postsubmit B  "),
+        "a postsubmit row says where it is judged"
+    );
+    // Red when the tier filter drops a moved presubmit lane, or a plan of every tier filters.
+    lanes.tiers[1].1 = "presubmit";
+    let plan = tiered(&mut lanes, "presubmit").expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a presubmit plan runs a moved presubmit lane"
+    );
+    lanes.tiers[1].1 = "postsubmit";
+    let plan = tiered(&mut lanes, "postsubmit").expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a postsubmit plan runs every tier"
+    );
+    // Red when a presubmit plan guesses a tier that is missing, or runs an opaque lane.
+    for (tier, opaque) in [("", vec![]), ("presubmit", vec!["B"])] {
+        lanes.tiers[1].1 = tier;
+        lanes.opaque = opaque;
+        match tiered(&mut lanes, "presubmit") {
+            Err(Error::Ledger(said)) => assert!(said.starts_with("lane B "), "{said}"),
+            other => panic!("a presubmit plan refuses lane B ({tier:?}): {other:?}"),
+        }
+    }
+    lanes.tiers.clear();
+    lanes.opaque.clear();
+
     // Red when the units carry a lane not asked for, or an S lane.
     let units = units_for_root(&root, &mut lanes, &fresh, &["B".to_string()]).expect("units");
     assert_eq!(
@@ -451,7 +572,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
 
     // Red when the adapter lets the module's error through: the plan command would die with an
     // uncaught error instead of exit 2 and the module's sentence.
-    match LaneDigest::new(&root).lanes(&base, None) {
+    match LaneDigest::new(&root).lanes(&base, None, true) {
         Err(Error::Ledger(said)) => assert!(
             said.contains("run-ci.sh"),
             "a tree the lane module cannot read is a LedgerError: {said}"
@@ -478,4 +599,340 @@ fn ledger_store_names_and_clock() {
     assert_eq!(int_or_zero(Some(&J::s(" 12 "))), Ok(12));
     assert_eq!(int_or_zero(None), Ok(0));
     assert!(int_or_zero(Some(&J::s("x"))).is_err());
+}
+
+#[test]
+fn ledger_run_verdict_is_the_lanes_own_status() {
+    let row = |pairs: &[(&str, J)]| {
+        J::Dict(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    };
+    let cases = [
+        (row(&[("exit", J::Int(0)), ("state", J::s("pass"))]), "pass"),
+        (row(&[("exit", J::Int(3)), ("state", J::s("fail"))]), "fail"),
+        (row(&[("exit", J::Int(1))]), "fail"),
+        (
+            row(&[("exit", J::Null), ("state", J::s("not-measured"))]),
+            "unmeasured",
+        ),
+        (
+            row(&[("exit", J::Null), ("state", J::s("skipped"))]),
+            "unmeasured",
+        ),
+        (
+            row(&[
+                ("exit", J::Int(124)),
+                ("state", J::s("fail")),
+                ("stopped", J::s("idle")),
+            ]),
+            "unmeasured",
+        ),
+        (
+            row(&[
+                ("exit", J::Int(0)),
+                ("state", J::s("pass")),
+                ("pressure", J::strs(["oom_kill on m1"])),
+            ]),
+            "pass",
+        ),
+        (row(&[("exit", J::Bool(true))]), "unmeasured"),
+    ];
+    for (r, want) in &cases {
+        assert_eq!(run_verdict(r).0, *want, "{r:?}");
+    }
+    let (_, exit, why) = run_verdict(&row(&[("exit", J::Int(124)), ("stopped", J::s("quiet"))]));
+    assert_eq!(exit, None);
+    assert_eq!(
+        why.as_deref(),
+        Some("bx ended the run (quiet), not the lane")
+    );
+}
+
+#[test]
+fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("C1:p", "D", "c.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("c.txt", "0\n");
+    let base = repo.commit("base");
+    repo.put("c.txt", "held\n");
+    repo.put(
+        QUARANTINE,
+        r#"{"about": "selftest", "entries": [{"lane": "C1", "scope": "lane", "why": "the selftest's flake", "flake": "-", "debt": "debt-1", "declared": "2026-12-01", "expires": "2026-12-31"}]}"#,
+    );
+    let held = repo.commit("c moves under a quarantine");
+    let (on, after) = ("2026-12-05", "2027-01-01");
+    let plan_on = |lanes: &mut FakeDigest, mode: &str, today: &str| {
+        make_plan_on(
+            &root,
+            lanes,
+            mode,
+            &base,
+            &held,
+            None,
+            None,
+            Some(today),
+            &mut |_| {},
+        )
+        .expect("a plan")
+    };
+    let row_of = |plan: &Plan| {
+        plan.rows
+            .iter()
+            .find(|r| r.id == "C1:p")
+            .cloned()
+            .expect("C1:p")
+    };
+
+    // Red when a quarantined lane stops running, or its plan line drops the entry that holds it.
+    let plan = plan_on(&mut lanes, "changed", on);
+    let row = row_of(&plan);
+    assert!(
+        row.state == "run"
+            && plan.to_run().contains(&"C1:p".to_string())
+            && describe(&row).contains(
+                "quarantined by the entry of C1 at every digest (debt debt-1), expires 2026-12-31"
+            ),
+        "a quarantined lane its change moved still runs, and says what holds it: {}",
+        describe(&row)
+    );
+    let path = repo.scratch.path.join("held.jsonl");
+    std::fs::write(&path, "{\"name\": \"C1:p\", \"exit\": 1}\n").expect("results");
+    let ids = vec!["C1:p".to_string()];
+    let mut said: Vec<String> = Vec::new();
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &held,
+        &path,
+        &ids,
+        None,
+        &now(),
+        Some(on),
+        None,
+        &mut |l| said.push(l.to_string()),
+        &mut |_| {},
+    )
+    .expect("a record");
+    // Red when a quarantined lane's failure blocks the landing, or is not printed with its entry.
+    assert!(
+        rc == 0
+            && said
+                .iter()
+                .any(|l| l.starts_with("  quarantined C1:p  quarantined by the entry of C1")),
+        "a quarantined lane's failure is recorded and blocks nothing: {rc} {said:?}"
+    );
+    let plan = plan_on(&mut lanes, "changed", on);
+    let row = row_of(&plan);
+    assert!(
+        row.state == "quarantined"
+            && plan.to_run().is_empty()
+            && plan.flaky().is_empty()
+            && describe(&row).starts_with("  quarantined C1:p  failed at digest"),
+        "a quarantined lane that failed at these inputs is shown and not run again: {}",
+        describe(&row)
+    );
+    assert_eq!(
+        state(&plan_on(&mut lanes, "only-red", on), "C1:p"),
+        Some("run"),
+        "--only-red runs a quarantined red"
+    );
+    // Red when an entry holds a lane past its expiry.
+    let row = row_of(&plan_on(&mut lanes, "changed", after));
+    assert!(
+        row.state == "run" && row.quarantine.is_none(),
+        "an entry past its expiry holds nothing"
+    );
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &held,
+        &path,
+        &ids,
+        None,
+        &now(),
+        Some(after),
+        None,
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 1, "past its expiry the lane's failure blocks again");
+    // Red when the day test is not the calendar's: a lapse is the day after the expiry.
+    let entries = vec![J::from_serde(
+        &serde_json::from_str(
+            r#"{"lane": "C1", "scope": "digest", "digest": "d1", "expires": "2026-02-28"}"#,
+        )
+        .expect("json"),
+    )];
+    assert!(active(&entries, "C1:p", "d1", "2026-02-28").is_some());
+    assert!(active(&entries, "C1:p", "d1", "2026-03-01").is_none());
+    assert!(
+        active(&entries, "C1:p", "d2", "2026-02-01").is_none(),
+        "another digest"
+    );
+    assert_eq!(
+        iso_date(Some(&J::s("2026-02-29"))),
+        None,
+        "not a day of 2026"
+    );
+}
+
+#[test]
+fn ledger_a_receipt_keeps_the_host_and_retries_bx_said() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("B", "D", "b.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("b.txt", "0\n");
+    let head = repo.commit("base");
+    let path = repo.scratch.path.join("results.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"name\": \"A\", \"exit\": 0, \"host\": \"m1\", \"retried\": 2}\n",
+            "{\"name\": \"B\", \"exit\": 0, \"host\": 7, \"retried\": true}\n",
+        ),
+    )
+    .expect("results");
+    let ids = vec!["A".to_string(), "B".to_string()];
+    let rc = record(
+        &root,
+        &mut lanes,
+        "changed",
+        &head,
+        &path,
+        &ids,
+        None,
+        &now(),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 0);
+    let fields = |lanes: &mut FakeDigest, id: &str| {
+        let digest = lanes.digest(&head, id, None).expect("a digest");
+        let recs = receipts(&root, id, &digest).expect("receipts");
+        let rec = recs.last().cloned().expect("a receipt");
+        (rec.get("host").cloned(), rec.get("retried").cloned())
+    };
+    // Red when the receipt drops the machine or the retries bx said, as gate_ledger.py keeps them.
+    assert_eq!(
+        fields(&mut lanes, "A"),
+        (Some(J::s("m1")), Some(J::Int(2))),
+        "the host and the retries bx said are kept"
+    );
+    // Red when a value of the wrong type is kept: a host is a name, retries a count.
+    assert_eq!(
+        fields(&mut lanes, "B"),
+        (Some(J::Null), Some(J::Null)),
+        "a host that is no name and retries that are no count are kept as null"
+    );
+}
+
+#[test]
+fn ledger_a_receipt_names_the_log_the_run_kept() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    let head = repo.commit("base");
+    // Red when a log that is not there is kept, or a kept log is not the file's bytes by its hash.
+    assert_eq!(
+        keep_log(&root, &repo.scratch.path.join("none.log")).expect("keep"),
+        None,
+        "no file, no log"
+    );
+    let log_path = repo.scratch.path.join("run.log");
+    std::fs::write(&log_path, "the lane's output\n").expect("log");
+    let kept = keep_log(&root, &log_path)
+        .expect("keep")
+        .expect("a kept log");
+    let digest = sha(b"the lane's output\n");
+    let reference = format!("{LOGS_DIR}/{digest}.log");
+    assert_eq!(kept.get("sha256"), Some(&J::s(digest.clone())));
+    assert_eq!(kept.get("ref"), Some(&J::s(reference.clone())));
+    assert_eq!(
+        std::fs::read(store_root(&root).expect("store").join(&reference)).expect("kept bytes"),
+        b"the lane's output\n"
+    );
+    let path = repo.scratch.path.join("results.jsonl");
+    std::fs::write(&path, "{\"name\": \"A\", \"exit\": 0}\n").expect("results");
+    let rc = record_on(
+        &root,
+        &mut lanes,
+        "changed",
+        &head,
+        &path,
+        &["A".to_string()],
+        None,
+        &now(),
+        None,
+        Some(&kept),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 0);
+    let lane_digest = lanes.digest(&head, "A", None).expect("a digest");
+    let rec = receipts(&root, "A", &lane_digest)
+        .expect("receipts")
+        .last()
+        .cloned()
+        .expect("a receipt");
+    // Red when the receipt drops the log the run kept, as gate_ledger.record names it.
+    assert_eq!(
+        (rec.get("log_sha256").cloned(), rec.get("log_ref").cloned()),
+        (Some(J::s(digest)), Some(J::s(reference))),
+        "the receipt names the kept log"
+    );
 }

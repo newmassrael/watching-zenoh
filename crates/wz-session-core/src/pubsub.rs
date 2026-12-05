@@ -98,7 +98,8 @@ use alloc::string::String;
 // coupling rather than restating it in a longer cfg.
 
 use crate::bounded::{
-    Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
+    Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, SeqsGrow,
+    Storage,
 };
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
@@ -1107,7 +1108,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_sink_linked(keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
     }
 
@@ -1120,7 +1124,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         links: RowLinks,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -1227,10 +1234,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// it move down, so a walk by position (a replay of the session's declarations) keeps its
     /// order; the epoch moves as [`Self::unregister`]'s does.
     pub fn take_at(&mut self, at: usize) -> Option<C> {
-        if at >= self.subscribers.len() {
-            return None;
-        }
-        let removed = self.subscribers.remove(at);
+        let removed = self.subscribers.take(at)?;
         self.epoch = self.epoch.saturating_add(1);
         #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
         if removed.allowed_origin.allows_local() {
@@ -1477,20 +1481,9 @@ impl<C, P: Storage> SubscriberTable<C, P> {
 impl<Q: Storage> SubscriberPeer<Q> {
     /// Project a wire-decoded `Push` into a [`Sample`] and route it
     /// to the subscriptions of `subs` ([`LocalSubscribers::deliver_from_peer`]).
-    /// `is_remote` discriminates wire-arrived dispatch
-    /// ([`Locality::allows_remote`](crate::locality::Locality)) from
-    /// self-publish loopback
-    /// ([`Locality::allows_local`](crate::locality::Locality)) — the
-    /// projection + locality + pattern-match path is otherwise
-    /// byte-identical, so the wz subscriber surface sees the same
-    /// `Sample` shape regardless of origin (R227).
-    ///
-    /// Mirrors zenoh-pico's `_z_handle_network_message` dispatch
-    /// lattice: a wire-arrived Push and a loopback Push converge on
-    /// the same subscriber-side handler
-    /// (`vendor/zenoh-pico/src/session/loopback.c` 70-100 calls
-    /// `_z_handle_network_message` with a wz-equivalent
-    /// `is_remote = false` semantic).
+    /// Every Push this side is handed arrived from its peer
+    /// ([`Locality::allows_remote`](crate::locality::Locality)); the session's own publication
+    /// reaches its subscribers by the local fire, never through a peer's side.
     ///
     /// One when no subscription took the Push (none matched, the key gate refused it, or the
     /// projection dropped it), else none.
@@ -1503,35 +1496,26 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         push: &PushOwned,
         reliability: Reliability,
-        is_remote: bool,
         sender: u64,
     ) -> usize {
-        let Some(sample) = self.project_push(keys, &*subs, push, reliability, is_remote, sender)
-        else {
+        let Some(sample) = self.project_push(keys, &*subs, push, reliability, true, sender) else {
             return 1;
         };
         let sample = sample.record();
         // The rows this sample reaches are handed it in one fan-out, each told its turn.
         let mut turn = FanOut::begin();
-        let reached = if is_remote {
-            subs.deliver_from_peer(
-                sample.keyexpr,
-                self.class,
-                PeerDelivery {
-                    face: self.face,
-                    ..PeerDelivery::default()
-                },
-                |id, row| {
-                    cx.deliver(id, row, &sample, turn);
-                    turn = FanOut::later();
-                },
-            )
-        } else {
-            subs.fire_matching(sample.keyexpr, true, false, |id, row| {
+        let reached = subs.deliver_from_peer(
+            sample.keyexpr,
+            self.class,
+            PeerDelivery {
+                face: self.face,
+                ..PeerDelivery::default()
+            },
+            |id, row| {
                 cx.deliver(id, row, &sample, turn);
                 turn = FanOut::later();
-            })
-        };
+            },
+        );
         usize::from(reached == 0)
     }
 
@@ -2081,7 +2065,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // unguarded — it does not depend on the wire codec gate.
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
-            return self.dispatch_push(keys, subs, cx, push, reliability, true, 0);
+            return self.dispatch_push(keys, subs, cx, push, reliability, 0);
         }
         self.take_control_record(keys, subs, message, answers);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
@@ -2471,10 +2455,8 @@ impl<P: Storage> MatchMemo<P> {
     /// Give a memory of no slots its `memo_slots::<P>(stated)` empty ones, as [`Self::new`] makes
     /// it: what a memory of all zero bytes is made by where it lies.
     pub(crate) fn make_slots(&mut self, stated: usize) {
-        for _ in self.slots.len()..memo_slots::<P>(stated) {
-            // A fixed table's capacity is its slot count, so this never refuses.
-            let _ = self.slots.push(None);
-        }
+        // A policy whose tables hold no values keeps no slot, as `memo_slots` answers for it.
+        let _ = P::when_grows(MakeSlots { memo: self, stated });
     }
 
     /// The slot the last delivery was answered from or written to.
@@ -2508,6 +2490,27 @@ impl<P: Storage> MatchMemo<P> {
         ((hash ^ (hash >> 15)) as usize)
             .checked_rem(self.slot_count())
             .unwrap_or(0)
+    }
+}
+
+/// A memory given its empty slots ([`MatchMemo::make_slots`]), run where its policy's tables hold
+/// values ([`Storage::when_grows`]).
+struct MakeSlots<'a, P: Storage> {
+    memo: &'a mut MatchMemo<P>,
+    stated: usize,
+}
+
+impl<P: Storage> crate::bounded::GrowsWith<P> for MakeSlots<'_, P> {
+    type Out = ();
+
+    fn run(self)
+    where
+        P: SeqsGrow,
+    {
+        for _ in self.memo.slots.len()..memo_slots::<P>(self.stated) {
+            // A fixed table's capacity is its slot count, so this never refuses.
+            let _ = self.memo.slots.push(None);
+        }
     }
 }
 
@@ -2704,47 +2707,98 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
         }
     }
     memo.last_at = 0;
-    // Not remembered at this epoch: match it with the scan, noting each hit. A key
-    // that cannot be matched at all (deeper than the bound) delivers to nobody and is not
-    // remembered.
-    let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
-    let mut every_hit_noted = true;
-    let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
-        // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
-        // cut to fit would name another subscriber, so a key that matched one there is
-        // delivered by this scan and not remembered (a table of a fixed-capacity build never
-        // holds one; see the assertion beside `MatchMemo`).
-        match u16::try_from(position) {
-            Ok(position) => {
-                // At most one position per subscriber, and the table holds `MAX_SUBSCRIPTIONS`.
-                let _ = hits.push(position);
-            }
-            Err(_) => every_hit_noted = false,
-        }
-    }) else {
-        return 0;
-    };
-    if !every_hit_noted {
-        return fired;
-    }
-    // A key longer than a fixed slot holds is delivered as matched and not remembered; the slot
-    // it would have taken keeps what it had.
-    let mut text: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P> = BoundedString::default();
-    if text.push_str(key).is_err() {
-        return fired;
-    }
-    // `slot_of` answers a slot of the table, which is not empty here.
-    let Some(entry) = memo.slots.get_mut(at) else {
-        return fired;
-    };
-    *entry = Some(MemoSlot {
+    // Not remembered at this epoch: match it with the scan, noting each hit where the policy's
+    // tables hold values (one whose tables hold none has no slot, and returned above).
+    let unremembered = match P::when_grows(Remember {
+        rows,
+        memo,
+        at,
         epoch,
+        key,
         heard,
-        key: text,
-        hits,
-    });
-    memo.answered_by(at);
-    fired
+        deliver,
+    }) {
+        Ok(fired) => return fired,
+        Err(unremembered) => unremembered,
+    };
+    scan_subscribers(unremembered.rows, key, heard, unremembered.deliver, |_| {}).unwrap_or(0)
+}
+
+/// A key matched afresh by the scan, its hits noted and kept in the memory's slot `at`: the half
+/// of [`fire_into_memoized`] that puts values in the memory, run where its policy's tables hold
+/// values ([`Storage::when_grows`]).
+struct Remember<'a, 'k, R, P: Storage, D> {
+    rows: &'a mut R,
+    memo: &'a mut MatchMemo<P>,
+    at: usize,
+    epoch: u64,
+    key: &'k str,
+    heard: HeardFrom,
+    deliver: D,
+}
+
+impl<R, P, D> crate::bounded::GrowsWith<P> for Remember<'_, '_, R, P, D>
+where
+    R: SubscriberRows,
+    P: Storage,
+    D: FnMut(R::RowId, RowAccess<'_, R::Sink>),
+{
+    type Out = usize;
+
+    fn run(self) -> usize
+    where
+        P: SeqsGrow,
+    {
+        let Self {
+            rows,
+            memo,
+            at,
+            epoch,
+            key,
+            heard,
+            deliver,
+        } = self;
+        // A key that cannot be matched at all (deeper than the bound) delivers to nobody and is
+        // not remembered.
+        let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
+        let mut every_hit_noted = true;
+        let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
+            // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
+            // cut to fit would name another subscriber, so a key that matched one there is
+            // delivered by this scan and not remembered (a table of a fixed-capacity build never
+            // holds one; see the assertion beside `MatchMemo`).
+            match u16::try_from(position) {
+                Ok(position) => {
+                    // At most one position per subscriber, and the table holds `MAX_SUBSCRIPTIONS`.
+                    let _ = hits.push(position);
+                }
+                Err(_) => every_hit_noted = false,
+            }
+        }) else {
+            return 0;
+        };
+        if !every_hit_noted {
+            return fired;
+        }
+        // A key longer than a fixed slot holds is delivered as matched and not remembered; the
+        // slot it would have taken keeps what it had.
+        let mut text: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P> = BoundedString::default();
+        if text.push_str(key).is_err() {
+            return fired;
+        }
+        // `slot_of` answers a slot of the table, which is not empty here.
+        let Some(entry) = memo.slots.get_mut(at) else {
+            return fired;
+        };
+        *entry = Some(MemoSlot {
+            epoch,
+            heard,
+            key: text,
+            hits,
+        });
+        memo.answered_by(at);
+        fired
+    }
 }
 
 /// Deliver a peer's message on a key whose answer `mark` keeps
@@ -3341,9 +3395,9 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
     /// prefer an owned `String` over keeping the registry borrow
     /// live. It reads the PEER half by name and by contract — an inbound
     /// `M=0` alias is not its question and is not silently answered here.
-    /// Mirrors zenoh-pico's `_z_get_resource_by_id` lookup on
-    /// the inbound side
-    /// (`vendor/zenoh-pico/src/session/resource.c`).
+    /// Mirrors zenoh-pico's `_z_get_resource_by_id_inner` lookup on
+    /// the inbound side (`vendor/zenoh-pico/src/session/resource.c`
+    /// @ `_z_resource_t *_z_get_resource_by_id_inner(`).
     ///
     /// The returned `String` is a clone of the table entry so the
     /// caller can drop the registry borrow before further use — the
@@ -3796,6 +3850,12 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.aliases_mut(keys).reset();
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
         self.interests.forget(keys);
+        // A build that keeps neither the aliases nor the interests keeps nothing under the keys.
+        #[cfg(not(any(
+            feature = "storage-profile",
+            all(feature = "declare-subscriber", feature = "interest-answer")
+        )))]
+        let _ = keys;
         // The next peer on this slot is not known to be the last one.
         self.set_class(None);
     }
@@ -3933,9 +3993,9 @@ impl<P: Storage> SubscriberPeer<P> {
     /// prefer an owned `String` over keeping the registry borrow
     /// live. It reads the PEER half by name and by contract — an inbound
     /// `M=0` alias is not its question and is not silently answered here.
-    /// Mirrors zenoh-pico's `_z_get_resource_by_id` lookup on
-    /// the inbound side
-    /// (`vendor/zenoh-pico/src/session/resource.c`).
+    /// Mirrors zenoh-pico's `_z_get_resource_by_id_inner` lookup on
+    /// the inbound side (`vendor/zenoh-pico/src/session/resource.c`
+    /// @ `_z_resource_t *_z_get_resource_by_id_inner(`).
     ///
     /// The returned `String` is a clone of the table entry so the
     /// caller can drop the registry borrow before further use — the
@@ -4291,6 +4351,11 @@ type AliasesMut<'a, P> = <PeerAliases<P> as PeerIds<KeyText<P>, <P as Storage>::
 /// ([`crate::id_map::PairedIds`]): the form a [`MappingSpaces`] holds, covariant in `'a`.
 #[cfg(feature = "storage-profile")]
 type AliasesRef<'a, P> = crate::id_map::PairedIds<'a, PeerAliases<P>, <P as Storage>::Keys>;
+
+#[cfg(feature = "storage-profile")]
+impl<P: Storage> crate::table_view::KeyedTable for PeerNaming<P> {
+    type Keys = P::Keys;
+}
 
 #[cfg(feature = "storage-profile")]
 impl<P: Storage> PeerNaming<P> {
@@ -4717,6 +4782,9 @@ impl<P: Storage> InterestSide<P> {
 
     /// Drop the rows, in place.
     fn forget(&mut self, keys: &P::Keys) {
+        // The rows the keys lend are kept interests', which a build without them has none of.
+        #[cfg(not(feature = "interest-future"))]
+        let _ = keys;
         #[cfg(feature = "interest-future")]
         Self::rows_mut(&mut self.rows, keys).clear();
         #[cfg(not(feature = "interest-future"))]
@@ -5918,6 +5986,17 @@ mod tests {
         assert_eq!(OwnZid::NONE.held(), None);
         let set = OwnZid::of(&[1, 2, 3]).unwrap();
         assert_eq!(set.held(), Some(&[1_u8, 2, 3][..]));
+    }
+
+    /// A match memory of the region policy, whose tables hold no values, is made no slot whatever
+    /// its creator states, so every key is matched by the scan. Turned red by a region memory that
+    /// holds a slot.
+    #[test]
+    fn a_region_match_memory_is_made_no_slot() {
+        let mut memo = MatchMemo::<crate::bounded::Region>::new(8);
+        memo.make_slots(8);
+        assert_eq!(memo.slot_count(), 0);
+        assert!(memo.slots.is_empty());
     }
 
     /// A match memory of all zero bytes remembers no answer; one answered remembers its slot until

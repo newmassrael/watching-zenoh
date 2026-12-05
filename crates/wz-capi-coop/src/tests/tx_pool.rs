@@ -6,9 +6,7 @@
 //! another link that may be dropped is dropped without a wait, and one that may not waits for a
 //! slot with nothing of the session held, on the slow link's room for the rest of its
 //! `wait_before_close` and not on a clock, and is sent, not lost, once the slow stream takes the
-//! rest. That wait is the probe stage's, which a session runs only under its `tx-probe` policy:
-//! the publisher here states it on, and a build whose policy has only off has no such publish to
-//! try.
+//! rest.
 //!
 //! The system layer (`docs/deterministic-tests.md` section 4): the kernel's stream buffers are the
 //! subject, so the slow stream fills over the host's sockets. Every verdict is a state the sessions
@@ -136,15 +134,11 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
     engine
 }
 
-/// [`stepped`] under the session's `tx-probe` policy on, whose blocking publish to a short pool
-/// probes the faces and waits for a slot with nothing of the session held. The module's build
-/// carries the probe stage, so its policy admits on.
+/// [`stepped`] over links its owner waits on, whose blocking publish to a short pool probes the
+/// faces and waits for a slot with nothing of the session held.
 #[cfg(feature = "threads")]
 fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
-    let mut policy = crate::engine::resolve_policy(&config);
-    policy
-        .select_tx_probe(wz_session_core::policy::TxProbe::On)
-        .expect("a build carrying tx-probe admits it on");
+    let policy = crate::engine::resolve_policy(&config);
     let engine = Engine::open_with_policy(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         PosixClock,
@@ -164,8 +158,8 @@ fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
 /// wait, and a blocking one waits for the slot without holding the session, on the slow link's
 /// room for the rest of its `wait_before_close`, while the session answers. Once the slow peer
 /// reads again the blocking publish is sent: the good peer hears it, and never the dropped one,
-/// which was published before it on the same stream. Turned red by a publisher whose probe stage
-/// is not turned on by its policy (`probes`).
+/// which was published before it on the same stream. Turned red by a blocking publish that waits
+/// for its slot with the session held (`CoopEngine::until_room`).
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
@@ -323,15 +317,25 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
             "one publish began to wait"
         );
         // It waits on the slow link's room for what is left of its `wait_before_close`: only the
-        // room, or input, ends it before then, and not a clock it looks at.
+        // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
+        // of other threads would take the slot it waits for, it waits for a slot given back, and
+        // looks at the links itself each tick, since a stack takes bytes long before it reports
+        // the room.
         assert!(
             takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
             "the blocking publish waits on the slow link"
         );
         let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+        #[cfg(not(wz_behind_waiters))]
         assert!(
             bound > 1_000,
             "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
+        );
+        #[cfg(wz_behind_waiters)]
+        assert_eq!(
+            u64::try_from(bound).ok(),
+            Some(crate::engine::ROOM_LOOK_MS),
+            "the blocking publish looks at its links each tick"
         );
 
         // The session answers while the publish waits.

@@ -17,10 +17,12 @@
 //!    session host is given over it. [`stream`] -- TCP over the same, ([`stream::PosixTcpSocket`]),
 //!    the socket the shared stream link (`wz_runtime_coop::stream_link`) is written against.
 //!    [`group`](mod@group) -- a multicast group's two sockets as the group transport the shared
-//!    group drive loop runs on, written once over either host's sockets. Under `host-multicast`,
-//!    what a node on a host opens beside them, over either host's sockets too: `interfaces`, the
-//!    host's interface table; `multicast`, a group's sockets made by the policy its locator states,
-//!    as the transport of a session's group face; and `scouting`, a scouting window's sockets.
+//!    group drive loop runs on, written once over either host's sockets. On a POSIX host in every
+//!    build, `multicast`, a group link's two sockets laid from one plan of its locator's keys on the
+//!    host's interfaces (`interfaces`), with no heap. Under `host-multicast`, what a node on a
+//!    host opens beside them, over either host's sockets too: the interface table, the plan's
+//!    sockets as the transport of a session's group face, and `scouting`, a scouting window's
+//!    sockets.
 //! 5. [`file`](mod@file) -- a file read whole into the caller's buffer, and a secret read only when its
 //!    owner alone may read it: a document provisioned to the device apart from the program.
 //! 6. [`glue`] -- the console line and the sleep, and [`posix_image_no_heap!`], the image glue
@@ -80,11 +82,15 @@ pub mod control;
 pub mod file;
 #[cfg(unix)]
 pub mod glue;
+// Which refused datagram send loses that datagram alone, over either host's error codes.
+mod datagram_loss;
 // A multicast group's two sockets as the group transport, over either host's sockets.
 pub mod group;
-#[cfg(feature = "host-multicast")]
+// A group link's one plan, which every POSIX build opens its groups by, and the host's interfaces it
+// is laid on; the heap profile's group transport and the Windows adapter table beside them.
+#[cfg(any(feature = "host-multicast", unix))]
 pub mod interfaces;
-#[cfg(feature = "host-multicast")]
+#[cfg(any(feature = "host-multicast", unix))]
 pub mod multicast;
 #[cfg(feature = "host-multicast")]
 pub mod scouting;

@@ -85,7 +85,7 @@ Two forms stand out beside the open boxes:
 
 | trait | crate | implementors (non-test) | callers |
 |---|---|---|---|
-| `BoxedLinkDriver` | wz-session-core `link.rs` | coop: `UdpDriver`, `StreamDriver` (`tcp/`, `tls/`, `ws/`), `IpLink`, `IpDriver` (slot profile), `NoLink`, `NoStream`, `GroupDriver` (wz-session-mcu), the serial, unixpipe and ws stacks' drivers, `EitherPump`'s sink, `AppLinks`' link; posix `stream.rs`; lwIP `LwipUdpDriver`; zephyr `ZephyrUdpDriver`; tokio's writers (`TokioLinkDriverAdapter`, `UdpWriteDriver`, `TcpWriteDriver`) | the session's actions and `TxRoute` (`R::LinkSink`), `TxLease`, `reconnect` |
+| `BoxedLinkDriver` | wz-session-core `link.rs` | coop: `UdpDriver`, `StreamDriver` (`tcp/`, `tls/`, `ws/`), `IpLink`, `IpDriver` (slot profile), `NoLink`, `NoStream`, `GroupDriver` (wz-session-mcu), the serial, unixpipe and ws stacks' drivers, `EitherPump`'s sink, `AppLinks`' link; posix `stream.rs`; zephyr `ZephyrUdpDriver`; tokio's writers (`TokioLinkDriverAdapter`, `UdpWriteDriver`, `TcpWriteDriver`) | the session's actions and `TxRoute` (`R::LinkSink`), `TxLease`, `reconnect` |
 | `SessionDatagramLink` | wz-runtime-coop `session_drive.rs` | the same drivers, `ClosedLink`, the round's and the admission's gates (wz-capi-coop) | `LinkSession::take_input`, the faces' read (`faces.rs`), the direct read (`engine/direct.rs`) |
 | `SessionLinks<N>` | wz-runtime-coop `session_drive.rs` | `IpLinks`, `EitherLinks`, `SerialLinks`, `WsLinks`, `UnixpipeLinks`, `AppLinks`, `ZephyrLinks`, `LwipLinks`, `MemoryLinks` (wz-session-mcu); tests: `SimLinks`, `DialLinks`, `Refusals`, `BookRefused` (wz-capi-coop), the fuzz target's `Links`, the faces', either's, ws', serial's, unixpipe's and mcu dial's stand-ins | `faces.rs` (open, dial, listen), `transport/state.rs` (`open_group`), `dial.rs`, the engine (`CoopLinks`) |
 | `LinkSet<N>` | wz-runtime-coop `ip_link.rs` | `ClosedSet<X>`, `OpenSet` | `IpLinks` (`open_as`) |
@@ -1116,3 +1116,31 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
 5. **Contract**: the twin's and pico preset's wire bytes unchanged (the drivers' and the stacks'
    tests, the pico interop lanes); `tx-stream-owed` stays the one switch of owed writes, off in the
    pico preset as now.
+
+### 8.9 L6b's removals, and what guards each deleted test
+
+L6b ends with lwIP's sessions on the engine's links alone: the slot profile's over `IpStack`
+(`LwipBody`, `LwipPump`), the heap profile's over `IpLinks` (`lwip_ip_links`), both over
+`LwipDatagram`. What goes: `driver.rs` (`LwipUdpDriver`, `share_socket`,
+`SharedSessionSocket`, `DriverHandle`, `LENT_MAX`), `owned_links.rs` (`OwnedLwipLinks`,
+`LwipOwnedLink`), `LwipSessionLink` and the lwIP forms of `SessionPump`, `PumpSlots` and
+`run_session` (`session_drive.rs`), and `LwipLinks::bind_driver`, `bind_driver_in`,
+`bind_dialled` and `pump_over`. The tests that drove a session over the driver are rewritten
+onto the new links and keep their names: the five slot integration tests (`slot_frames_without_alloc`,
+`slot_control_records`, `session_slot_allocations`, `session_pump_allocations`, `it`'s
+`session_peer_tables`) over `LwipBody`/`LwipPump`, and `session_drive`'s six over heap links.
+Each deleted test, with the test that holds its line now (wz-session-lwip unless a crate is named):
+
+| deleted test | what it held | held now by |
+|---|---|---|
+| `driver::a_frame_written_into_the_reserved_slot_is_the_datagram_the_copying_send_makes` | the lend changes where the bytes are written, not the datagram | `session_drive::a_push_encoded_into_the_lent_slot_is_the_datagram_a_copying_driver_sends` (over a heap link of lwIP's, the lent datagram equals the copied one where the build copies) |
+| `driver::the_datagram_is_the_bytes_written_not_the_size_asked_for` | the datagram is what was written, not the size asked | wz-runtime-coop `udp_link::the_session_encodes_into_a_lent_slot_and_the_slot_returns_at_the_send` (ten asked, three written, three on the wire) |
+| `driver::an_abandoned_lend_sends_nothing_and_frees_the_slot` | an aborted lend sends nothing and is lent again | `datagram::a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot` (two aborted lends, then one datagram reaches the peer) |
+| `driver::no_more_than_the_reserved_slot_is_lent_at_once` | one slot, no headroom, a second refused, the same slot lent again | `datagram::a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot`; wz-runtime-coop `ip_stack::heap_links_told_an_exact_slot_count_lend_that_many_and_no_more` |
+| `driver::the_reserved_slot_is_lent_whole_and_is_the_links_own_memory` | the whole width whatever was asked, the same memory at every lend | `datagram::a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot`. The slot no longer lies inside a driver: it is the link's region, which the stack lends (wz-runtime-coop `ip_stack::heap_links_told_an_exact_slot_count_lend_that_many_and_no_more`; on the slot profile the image's table, `ip_stack::a_socket_the_caller_holds_is_made_a_link_bound_to_the_peer_it_names`) |
+| `driver::a_driver_made_in_place_lends_the_slot_inside_its_place` | a link made where it is kept carries no slot through a frame | wz-runtime-coop `ip_stack::a_socket_the_caller_holds_is_made_a_link_bound_to_the_peer_it_names` (written in its place, its frame buffer the table's); `session_slot_allocations::a_session_costs_the_heap_nothing_from_its_slot_to_its_close` (an lwIP link written into its session's slot) |
+| `driver::a_send_with_no_peer_is_dropped_and_gives_the_slot_back` | a send before an acceptor has a peer is reported and its slot comes back | `datagram::a_heap_acceptor_over_lwip_drops_a_send_before_its_peer_and_gets_its_slot_back` (rewritten onto the heap link) |
+| `driver::a_send_past_the_slot_is_refused_as_oversize_and_gives_the_slot_back` | a send past the slot is `Oversize`, nothing sent, the slot back | wz-runtime-coop `udp_link::a_send_past_the_slot_is_dropped_oversize_and_gives_the_slot_back` |
+| `driver::the_in_place_receive_reads_a_lent_frame_in_the_macs_buffer` (`rx-hold`) | a datagram a MAC lent is read in the MAC's buffer and given back once taken | `datagram::under_rx_hold_a_datagram_is_lent_in_the_buffer_its_mac_wrote` (rewritten onto `LwipDatagram`); the link's read where the socket lends it, wz-runtime-coop `udp_link::a_link_over_a_lending_socket_reads_each_datagram_where_it_was_queued` |
+| `driver::a_link_names_its_ends_in_the_cooperative_engines_locator_text` | a link names its peer and the address lwIP routes it from | `datagram::a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot` (the ends); the text, wz-runtime-coop `udp_link::an_acceptor_is_bound_by_the_first_init_syn_and_answers_its_source` |
+| `links::an_ipv6_locator_is_unsupported_and_binds_no_socket`, its `bind_driver` assertion (the test stays) | an IPv6 peer is refused before a socket is bound | `datagram::an_ipv6_address_is_refused_as_one_lwip_never_carries`; `links::an_owned_dial_of_ipv6_or_a_stream_is_unsupported_and_binds_nothing` |

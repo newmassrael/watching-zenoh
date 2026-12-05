@@ -17,11 +17,13 @@
 //! runtime-agnostic session SSOT ([`wz_session_core`]). The MCU analog of
 //! `wz_runtime_tokio::session_glue`'s drive loop + link-driver adapter:
 //!
-//! - [`driver::LwipUdpDriver`] — the MCU [`wz_session_core::link::BoxedLinkDriver`]
-//!   adapter over a shared [`wz_link_lwip::LwipUdpSocket`]. The genuinely
+//! - [`datagram::LwipDatagram`] — lwIP's UDP socket as the cooperative engine's
+//!   datagram socket, so a session's link over lwIP is the engine's own link body
+//!   (the slot profile's `IpStack`, the heap profile's `IpLinks`). The genuinely
 //!   MCU-specific piece (the AP `TokioLinkDriverAdapter` is async).
-//! - `session_drive::run_session` — the synchronous, `tokio::select!`-free
-//!   drive loop. Loop STRUCTURE only: every drive-loop primitive
+//! - `wz_runtime_coop::session_drive` — the synchronous, `tokio::select!`-free
+//!   drive loop its sessions run, and [`session_drive`] the heap profile's entry
+//!   to it. Loop STRUCTURE only: every drive-loop primitive
 //!   (`unicast_transport::UnicastTransport` / `drive::dispatch_datagram` /
 //!   `check_lease_deadline` / `new_session_engine` / `HandshakeDeadlineTracker`)
 //!   is shared with the AP loop in [`wz_session_core`], so there is no logic
@@ -79,17 +81,12 @@ pub use wz_session_mcu::dial;
 pub use wz_session_mcu::{admin_host, connect_manager};
 // The record of a node's lifecycle decisions, for an image that sizes or measures its rings.
 pub use wz_session_mcu::decision_log;
-pub mod driver;
 // lwIP's UDP socket as the engine's datagram socket, and the engine's stacks over it: the slot
 // profile's `IpStack` and the heap profile's `IpLinks`, whose link every session holds.
 pub mod datagram;
 // The lwIP stack a node's session sockets are bound in: a socket bound on a port for an
 // acceptor, on a free port for an initiator.
 pub mod links;
-// A link over lwIP's driver that one owner holds, for a test that drives a session over the
-// driver.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub mod owned_links;
 // R311lt — the MCU multicast drive loop (no_std mirror of the AP
 // wz-runtime-tokio multicast_glue), gated on the transport-multicast capability.
 #[cfg(feature = "transport-multicast")]
@@ -147,14 +144,9 @@ mod tx_pool_session_tests;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use datagram::{lwip_ip_links, LwipIpLink, LwipIpLinks};
-pub use driver::LwipUdpDriver;
 pub use links::LwipLinks;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use links::{LwipLinkParts, LwipPump};
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
-pub use session_drive::run_session;
-#[cfg(feature = "session-slot")]
-pub use session_drive::PumpSlots;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use session_drive::{session_actions, spawn_session};
-pub use session_drive::{LwipSessionLink, SessionDriveConfig, SessionPump, SessionRole};
+pub use session_drive::{SessionDriveConfig, SessionRole};

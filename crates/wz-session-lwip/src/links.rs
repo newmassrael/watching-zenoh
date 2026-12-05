@@ -11,16 +11,14 @@
 
 #[cfg(not(feature = "session-slot"))]
 use alloc::rc::Rc;
-use core::mem::MaybeUninit;
 use core::ops::Deref;
 
-use core::net::SocketAddr;
 #[cfg(not(feature = "static-link-storage"))]
 use wz_link_lwip::rx_sockets::bind_session_rx;
 use wz_link_lwip::rx_sockets::SessionRxSocket;
 #[cfg(feature = "static-link-storage")]
 use wz_link_lwip::rx_sockets::SessionSocketSource;
-use wz_link_lwip::{ipv4_addr_from_octets, LinkError, LwipLink};
+use wz_link_lwip::{LinkError, LwipLink};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::ip_link::OwnedLink;
@@ -35,9 +33,6 @@ use wz_runtime_coop::session_drive::SessionDatagramLink;
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::BoxedLinkDriver;
-
-use crate::driver::{share_socket, DriverHandle, LwipUdpDriver, SharedSessionSocket};
-use crate::session_drive::LwipSessionLink;
 
 /// The handle a [`LwipLinks`] holds the lwIP stack by, unless it is given another:
 /// an `Rc` of the link, or under `session-slot` a reference to a `static` one
@@ -65,9 +60,8 @@ pub type LwipLinkParts<C> = OwnedLinkParts<C, dyn BoxedLinkDriver, Shared, LwipP
 /// The lwIP stack a node's session sockets are bound in: the network of lwIP's datagram socket
 /// (`crate::datagram::LwipDatagram`).
 ///
-/// Generic over the handle `L` it holds the stack by, as [`LwipSessionLink`] is, and
-/// for the same reason: what a link needs of the stack is a reference to it, and
-/// who owns the stack is the image's business (`Rc` where there is a heap, a
+/// Generic over the handle `L` it holds the stack by: what a link needs of the stack is a
+/// reference to it, and who owns the stack is the image's business (`Rc` where there is a heap, a
 /// `&'static` where there is not).
 ///
 /// `Copy` when its handle is: a stack of the slot profile holds it as the network its sockets
@@ -105,56 +99,10 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
         &self.link
     }
 
-    /// Bind a session socket on `port` (0 asks lwIP for a free one) and wrap it
-    /// in the driver that is a session's outbound sink: the half of opening a
-    /// link that only this stack can do; the caller moves the driver into a slot of
-    /// `wz_session_core::session_slot::SessionSlots`.
-    ///
-    /// `peer` is the link's peer, which the initiator dialled; an acceptor's link
-    /// has none until its first `InitSyn`. The port's lwIP has no IPv6, so an IPv6
-    /// peer is [`LinkOpenError::Unsupported`], before a socket is bound.
-    ///
-    /// By value: a node makes the driver where it keeps it ([`Self::bind_driver_in`]).
-    pub fn bind_driver(&self, port: u16, peer: SocketAddr) -> Result<LwipUdpDriver, LinkOpenError> {
-        let (socket, addr, port) = self.bind_dialled(port, peer)?;
-        Ok(LwipUdpDriver::new(socket, addr, port))
-    }
-
-    /// [`Self::bind_driver`], made in `out`, the place the driver is kept (a session's
-    /// slot): `out` is written exactly when `Ok` is answered.
-    pub fn bind_driver_in(
-        &self,
-        out: &mut MaybeUninit<LwipUdpDriver>,
-        port: u16,
-        peer: SocketAddr,
-    ) -> Result<(), LinkOpenError> {
-        let (socket, addr, port) = self.bind_dialled(port, peer)?;
-        LwipUdpDriver::new_in(out, socket, addr, port);
-        Ok(())
-    }
-
-    /// The socket of a link that dials `peer`, bound on `port`, and the peer as lwIP
-    /// names it.
-    pub(crate) fn bind_dialled(
-        &self,
-        port: u16,
-        peer: SocketAddr,
-    ) -> Result<(SharedSessionSocket, u32, u16), LinkOpenError> {
-        let SocketAddr::V4(peer) = peer else {
-            return Err(LinkOpenError::Unsupported);
-        };
-        let socket = self.bind_socket(port)?;
-        Ok((
-            share_socket(socket),
-            ipv4_addr_from_octets(peer.ip().octets()),
-            peer.port(),
-        ))
-    }
-
     /// Bind a session socket on `port` (0 asks lwIP for a free one) and hand it over
     /// bare: what a listener's socket is made of (`Self::bind_listener`), which reads
-    /// and sends for every session it accepts, and what [`Self::bind_driver`] wraps for a
-    /// session that owns its own.
+    /// and sends for every session it accepts, and what a link of a session that owns its
+    /// own is made over (`crate::datagram::LwipDatagram`).
     pub fn bind_socket(&self, port: u16) -> Result<SessionRxSocket, LinkOpenError> {
         // A full pool is the same `Exhausted` a port lwIP refuses is.
         self.bind_rx(port).map_err(|_| LinkOpenError::Exhausted)
@@ -172,11 +120,6 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
         {
             self.sockets.bind_session_rx(&self.link, port)
         }
-    }
-
-    /// The pump the drive loop services for a session whose driver is `driver`.
-    pub fn pump_over(&self, driver: DriverHandle) -> LwipSessionLink<L> {
-        LwipSessionLink::new(self.link.clone(), driver)
     }
 }
 
@@ -205,6 +148,7 @@ pub(crate) fn test_links(link: Rc<LwipLink>) -> crate::datagram::LwipIpLinks {
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 mod tests {
     use super::*;
+    use core::net::SocketAddr;
     use wz_runtime_coop::link_cells::CellRef;
     use wz_runtime_coop::session_drive::{Locator, SessionLinks};
 
@@ -235,8 +179,7 @@ mod tests {
             T::IPV6
         }
         let (_serial, link) = wz_link_lwip::lwip_test_link();
-        let link = Rc::new(link);
-        let links = test_links(link.clone());
+        let links = test_links(Rc::new(link));
         std::assert!(
             !opens_ipv6(&links),
             "an endpoint read for this stack is read as IPv4 alone"
@@ -246,13 +189,9 @@ mod tests {
             links.open_initiator(Locator::udp(v6)),
             Err(LinkOpenError::Unsupported)
         ));
-        std::assert!(matches!(
-            test_net(link).bind_driver(7553, v6),
-            Err(LinkOpenError::Unsupported)
-        ));
         std::assert!(
             links.open_acceptor(7553).is_ok(),
-            "the refused dial bound nothing on the port"
+            "CONTROL: the stack binds an IPv4 end"
         );
     }
 

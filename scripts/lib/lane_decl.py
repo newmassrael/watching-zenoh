@@ -12,14 +12,20 @@ of the tree (class D), of the tree and a machine (E) or a statistic (S), and whi
 reads besides the packages it builds. This module is the one reader of that file; `lanes_gate.py`
 holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's key.
 
-## Schema `wz-lanes/1` (stable; a change of shape is a new schema word)
+## Schema `wz-lanes/2` (stable; a change of shape is a new schema word)
 
-    schema = "wz-lanes/1"
+    schema = "wz-lanes/2"
 
     [[lane]]
     id       = "C1"                       the dispatch id of `run_layer <id> <fn>`, once per file
     fn       = "layer_c1_cargo_test"      the function that dispatch line names
     class    = "D"                        "D", "E" or "S" (RFC 0001 section 5.5)
+    tier     = "presubmit"                "presubmit" (the lane gates a landing when the branch
+                                          moves it) or "postsubmit" (it is judged on main after
+                                          the landing); never "presubmit" on class S. Read as ""
+                                          when absent; `runci_plan.py --check` refuses a dispatch
+                                          lane that declares none
+                                          (docs/design/two-tier-verification.md, section 4)
     reason   = "..."                      E and S only, and required there: what the verdict
                                           depends on that the key does not hold
     nondet   = ["wall-clock"]             S only, and required there: words of NONDET
@@ -33,15 +39,16 @@ holds it to the dispatch table, `lane_digest.py` puts each entry into its lane's
                                           (`package|scope|features|...`) are what the lane runs
 
 Every value is on one line (the floor interpreter's reader, `wz_config.read_decl_toml`).
+`wz-lanes/2` added `tier` to `wz-lanes/1`.
 
 ## Interface
 
-    DECL_PATH, SCHEMA, CLASSES, NONDET
-    LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs)
+    DECL_PATH, SCHEMA, CLASSES, NONDET, TIERS
+    LaneDecl(id, fn, cls, reason, nondet, decl, packages, legs, tier)
     parse(text) -> (list[LaneDecl], list[str])   the entries that read, and one finding per
                                                  breach, each naming the entry and the field
     ids(text) -> list[str]                       every entry's id, read or not
-    canonical(entry) -> dict                     the entry as a lane's key holds it
+    canonical(entry) -> dict                     the entry as a lane's key holds it (no tier)
     leg_packages(text) -> list[str]              the package of every row of a LEGS table
 
   python3 scripts/lib/lane_decl.py --selftest
@@ -60,11 +67,13 @@ from git_tree import glob_regex  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 DECL_PATH = "scripts/lib/lanes.toml"
-SCHEMA = "wz-lanes/1"
+SCHEMA = "wz-lanes/2"
 CLASSES = ("D", "E", "S")
+#: When a lane is judged: at the landing of a branch that moves it, or on main after it.
+TIERS = ("presubmit", "postsubmit")
 #: What an S lane's verdict reads that no key can hold (RFC 0001 section 5.5).
 NONDET = ("wall-clock", "host-buffers", "scheduler", "interfaces", "cores")
-_KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs")
+_KEYS = ("id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier")
 _ID = re.compile(r"^[A-Za-z0-9]+$")
 _FN = re.compile(r"^layer_[a-z0-9_]+$")
 _PACKAGE = re.compile(r"^(?:(?P<ws>[A-Za-z0-9_./-]+):)?(?P<name>\*|[A-Za-z0-9_-]+)$")
@@ -79,6 +88,7 @@ class LaneDecl(NamedTuple):
     decl: tuple[str, ...]
     packages: tuple[str, ...]
     legs: str
+    tier: str
 
 
 def _strings(value: object) -> bool:
@@ -156,6 +166,12 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
         if not isinstance(legs, str):
             bad.append("`legs` must be one path")
             legs = ""
+        tier = entry.get("tier", "")
+        if tier != "" and tier not in TIERS:
+            bad.append(f"`tier` is {tier!r}, want one of {', '.join(TIERS)}")
+            tier = ""
+        if cls == "S" and tier == "presubmit":
+            bad.append("class S is never presubmit: a sample does not gate a landing")
         if lane in seen:
             findings.append(f"DUPLICATE {DECL_PATH}: lane {lane} is declared by entries {seen[lane]} and {n}")
             continue
@@ -164,7 +180,7 @@ def parse(text: str) -> tuple[list[LaneDecl], list[str]]:
             findings.extend(f"FIELD {DECL_PATH}: lane {lane}: {b}" for b in bad)
             continue
         out.append(LaneDecl(entry["id"], entry["fn"], cls, reason, tuple(nondet), tuple(decl),
-                            tuple(packages), legs))
+                            tuple(packages), legs, tier))
     return out, findings
 
 
@@ -182,7 +198,9 @@ def ids(text: str) -> list[str]:
 
 
 def canonical(entry: LaneDecl) -> dict:
-    """The entry as a lane's key holds it: every field, defaults written out."""
+    """The entry as a lane's key holds it: every field, defaults written out, but the tier. The
+    tier says when a lane runs, not what it judges, so moving a lane between tiers keeps its key
+    and the receipts filed under it."""
     return {
         "id": entry.id,
         "fn": entry.fn,
@@ -232,15 +250,20 @@ def selftest() -> int:
         cases += 1
 
     good = (
-        'schema = "wz-lanes/1"\n\n'
-        '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\npackages = ["crates:*"]\n\n'
+        'schema = "wz-lanes/2"\n\n'
+        '[[lane]]\nid = "C1"\nfn = "layer_c1_x"\nclass = "D"\ntier = "presubmit"\npackages = ["crates:*"]\n\n'
         '[[lane]]\nid = "E"\nfn = "layer_e_y"\nclass = "E"\nreason = "zenohd of the machine"\n'
         'decl = ["deploy/**"]\nlegs = "scripts/lib/t.sh"\n\n'
-        '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\nreason = "multicast"\nnondet = ["interfaces"]\n'
+        '[[lane]]\nid = "M"\nfn = "layer_m_z"\nclass = "S"\ntier = "postsubmit"\nreason = "multicast"\nnondet = ["interfaces"]\n'
     )
     entries, findings = parse(good)
     expect("a well-formed declaration reads whole", findings == [] and [e.id for e in entries] == ["C1", "E", "M"], findings)
     expect("defaults are written out", canonical(entries[0])["decl"] == [] and canonical(entries[2])["nondet"] == ["interfaces"])
+    # Red if the tier is dropped by the reader, or an absent one is read as a tier.
+    expect("a declared tier is read, an absent one is empty", [e.tier for e in entries] == ["presubmit", "", "postsubmit"], entries)
+    # Red if `canonical` puts the tier in the key: moving a lane between tiers would move its digest.
+    expect("the tier is not part of the key", "tier" not in canonical(entries[0])
+           and canonical(entries[0]) == canonical(entries[0]._replace(tier="postsubmit")))
     # Each case names the change that turns it red: the rule in `parse` it exercises.
     for broken, word, what in (
         (good.replace('class = "D"', 'class = "X"'), "FIELD", "the class vocabulary check"),
@@ -253,7 +276,9 @@ def selftest() -> int:
         (good.replace('decl = ["deploy/**"]', 'decl = ["/abs/**"]'), "FIELD", "a glob must be relative"),
         (good.replace('fn = "layer_c1_x"\n', 'fn = "layer_c1_x"\nowner = "me"\n'), "FIELD", "unknown keys are refused"),
         (good.replace('id = "E"', 'id = "C1"'), "DUPLICATE", "an id declared twice"),
-        (good.replace('"wz-lanes/1"', '"wz-lanes/0"'), "FIELD", "the schema word"),
+        (good.replace('"wz-lanes/2"', '"wz-lanes/1"'), "FIELD", "the schema word"),
+        (good.replace('tier = "presubmit"', 'tier = "nightly"'), "FIELD", "the tier vocabulary check"),
+        (good.replace('tier = "postsubmit"', 'tier = "presubmit"'), "FIELD", "S is never presubmit"),
     ):
         got, found = parse(broken)
         expect(f"refused: {what}", any(f.startswith(word) for f in found), found)

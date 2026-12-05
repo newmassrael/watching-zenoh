@@ -1782,8 +1782,8 @@ impl Budgets {
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
             rootless_total: 451,
-            pico_line: 304,
-            pico_bare: 125,
+            pico_line: 302,
+            pico_bare: 124,
             basename_line: 1125,
         }
     }
@@ -1905,12 +1905,12 @@ pub fn resolution_arm_is_wired(runci: Option<&str>) -> bool {
     })
 }
 
-fn env(name: &str) -> Option<String> {
+pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 /// `os.path.expanduser` of `~` and `~/...` from `HOME`.
-fn expanduser(path: &str) -> String {
+pub(crate) fn expanduser(path: &str) -> String {
     let Some(rest) = path
         .strip_prefix('~')
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))

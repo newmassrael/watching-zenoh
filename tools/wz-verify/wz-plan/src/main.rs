@@ -203,7 +203,16 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
             }
             let base = get(given, "--base").unwrap_or_else(|| "origin/main".into());
             let head = get(given, "--head").unwrap_or_else(|| "HEAD".into());
-            let plan = ledger::make_plan(root, p, &mode, &base, &head, reason.as_deref())?;
+            let tier = get(given, "--tier");
+            let plan = ledger::make_tier_plan(
+                root,
+                p,
+                &mode,
+                &base,
+                &head,
+                reason.as_deref(),
+                tier.as_deref(),
+            )?;
             ledger::print_plan(&plan, Some(p), &mut |l| out(l), &mut |l| err(l))?;
             if plan.refused {
                 return Ok(3);
@@ -212,7 +221,17 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 std::fs::write(&path, plan.to_run().join(","))
                     .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
             }
-            Ok(if plan.to_run().is_empty() { 0 } else { 1 })
+            if let Some(path) = get(given, "--flaky-out").filter(|p| !p.is_empty()) {
+                std::fs::write(&path, plan.flaky().join(","))
+                    .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+            }
+            Ok(if !plan.to_run().is_empty() {
+                1
+            } else if !plan.flaky().is_empty() {
+                4
+            } else {
+                0
+            })
         }
         "units" => {
             let head = get(given, "--head").unwrap_or_else(|| "HEAD".into());
@@ -232,7 +251,19 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(ledger::now);
             let results = PathBuf::from(get(given, "--results").unwrap_or_default());
-            ledger::record(
+            let kept = match get(given, "--log").filter(|l| !l.is_empty()) {
+                None => None,
+                Some(path) => {
+                    let kept = ledger::keep_log(root, Path::new(&path))?;
+                    if kept.is_none() {
+                        err(&format!(
+                            "gate-ledger: no log at {path}; the receipts name none"
+                        ));
+                    }
+                    kept
+                }
+            };
+            ledger::record_on(
                 root,
                 p,
                 &get(given, "--mode").unwrap_or_default(),
@@ -241,6 +272,8 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 &ids_of(&get(given, "--ids").unwrap_or_default()),
                 get(given, "--reason").as_deref(),
                 &started,
+                None,
+                kept.as_ref(),
                 &mut |l| out(l),
                 &mut |l| err(l),
             )
@@ -266,7 +299,14 @@ const LEDGER_PLAN: &[Opt] = &[
     value("--base"),
     value("--head"),
     value("--reason"),
+    Opt {
+        name: "--tier",
+        takes: true,
+        choices: &ledger::TIERS,
+        required: false,
+    },
     value("--ids-out"),
+    value("--flaky-out"),
 ];
 const LEDGER_UNITS: &[Opt] = &[value("--head"), needed("--ids")];
 const LEDGER_RECORD: &[Opt] = &[
@@ -281,6 +321,7 @@ const LEDGER_RECORD: &[Opt] = &[
     needed("--ids"),
     value("--reason"),
     value("--started"),
+    value("--log"),
 ];
 const LEDGER_SUMMARY: &[Opt] = &[value("--base"), value("--head")];
 const DIGEST_OPTS: &[Opt] = &[
@@ -370,7 +411,7 @@ fn digest_command(root: &Path, given: &Given) -> Result<i32, Usage> {
     let mut dg = Digester::new(&root);
     let got = (|| -> Result<(), Error> {
         if has(given, "--lanes") {
-            for u in dg.lanes(&rev, &Tables::default(), None)? {
+            for u in dg.lanes(&rev, &Tables::default(), None, true)? {
                 out(&dumps(&u, Dump::SORTED_COMPACT));
             }
         } else if let Some(id) = digest_id {

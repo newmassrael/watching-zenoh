@@ -40,7 +40,7 @@ use core::slice;
 
 use sce_forge_runtime::codec::CodecError;
 
-use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot};
+use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::tx_buf::TxBuf;
@@ -277,7 +277,14 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
     // than the call.
     #[inline(never)]
     pub fn acquire(driver: &'a D, want: usize, priority: Priority) -> Option<Self> {
-        let grant = driver.tx_slot_acquire(want, priority)?;
+        Self::lent(driver, driver.tx_slot_acquire(want, priority)?)
+    }
+
+    /// The lease of a slot `driver` has already granted, as [`Self::acquire`] makes one of what
+    /// it is granted: the slot a link lent with its answer of room
+    /// ([`BoxedLinkDriver::wait_for_room_lent`]). A grant that does not describe usable memory is
+    /// handed straight back, and `None` is a heap frame, as there.
+    pub fn lent(driver: &'a D, grant: TxSlotGrant) -> Option<Self> {
         let (base, total) = driver.tx_slot_storage(grant.slot);
         if base.is_null() || grant.headroom > total {
             driver.tx_slot_abort(grant.slot);
@@ -294,6 +301,17 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
             },
             sent: false,
         })
+    }
+
+    /// Put the lease down unwritten and keep its slot lent: the grant it was made of, for a
+    /// holder that writes the slot over again from its front ([`Self::lent`]). What was written
+    /// in the slot is let go of.
+    pub fn into_grant(mut self) -> TxSlotGrant {
+        self.sent = true;
+        TxSlotGrant {
+            slot: self.slot,
+            headroom: self.frame.headroom,
+        }
     }
 
     /// Put the lease down without settling it, its frame's write state moved whole: the slot
@@ -412,7 +430,6 @@ impl<D: BoxedLinkDriver + ?Sized> Drop for TxLease<'_, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::TxSlotGrant;
     use alloc::vec::Vec;
     use core::cell::RefCell;
     use core::sync::atomic::{AtomicUsize, Ordering};
@@ -552,6 +569,44 @@ mod tests {
         assert_eq!(link.free(), SLOTS, "the dropped lease returned its slot");
         assert_eq!(*link.aborts.borrow(), 1);
         assert!(link.sent.borrow().is_empty(), "nothing reached the link");
+    }
+
+    #[test]
+    fn a_lease_put_down_as_its_grant_keeps_the_slot_and_is_lent_again_from_its_front() {
+        let link = LendingLink::new();
+        let mut lease = TxLease::acquire(&link, 8, Priority::DEFAULT).unwrap();
+        lease.frame_mut().append(&[7, 7, 7]).unwrap();
+        let grant = lease.into_grant();
+        assert_eq!(link.free(), SLOTS - 1, "the grant still holds its slot");
+        assert_eq!(
+            *link.aborts.borrow(),
+            0,
+            "putting the lease down aborts nothing"
+        );
+        assert_eq!(grant.headroom, HEADROOM);
+        let mut again = TxLease::lent(&link, grant).expect("the granted slot is usable");
+        assert!(again.is_empty(), "the slot is written again from its front");
+        again.frame_mut().append(&[1]).unwrap();
+        assert_eq!(
+            again.send(Reliability::Reliable, Priority::DEFAULT),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(*link.sent.borrow(), alloc::vec![(HEADROOM, alloc::vec![1])]);
+        assert_eq!(link.free(), SLOTS);
+    }
+
+    #[test]
+    fn a_grant_that_describes_no_memory_is_given_back_by_its_lease() {
+        let mut link = LendingLink::new();
+        link.null_storage = true;
+        let grant = link.tx_slot_acquire(8, Priority::DEFAULT).unwrap();
+        assert!(TxLease::lent(&link, grant).is_none());
+        assert_eq!(
+            *link.aborts.borrow(),
+            1,
+            "the unusable grant went back at once"
+        );
+        assert_eq!(link.free(), SLOTS);
     }
 
     #[test]

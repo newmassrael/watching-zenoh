@@ -183,6 +183,26 @@ impl WsFraming {
     }
 }
 
+/// The length of the frame head whose first bytes are `held`, as far as they tell (RFC 6455
+/// section 5.2, the lengths `read_head` reads): two bytes until the second is in, which says
+/// how long the length is and whether a mask key follows it.
+#[cfg(feature = "session-unicast-accept")]
+fn head_len_of(held: &[u8]) -> usize {
+    let Some(&second) = held.get(1) else {
+        return 2;
+    };
+    let len_end: usize = match second & 0x7F {
+        126 => 4,
+        127 => 10,
+        _ => 2,
+    };
+    if second & 0x80 != 0 {
+        len_end.saturating_add(4)
+    } else {
+        len_end
+    }
+}
+
 /// What a receive that found no whole message makes of it: more to read, unless the buffer is
 /// full already, when the message can never fit.
 fn partial(held: &[u8], capacity: usize) -> Front {
@@ -291,6 +311,44 @@ impl WsFraming {
 
     pub(crate) fn passed(&self) {
         self.kept.set(None);
+    }
+
+    /// How many bytes `part`, the front of a message the receive holds part of, lacks: the rest
+    /// of the frame it holds part of, or of that frame's head while the head has not all arrived,
+    /// each whole frame before it passed over as [`Self::front`] passes it. `None` once a unit
+    /// is whole (a message, or a control frame before one), and for a frame no stream this
+    /// framing reads holds, which the front ends the link on.
+    #[cfg(feature = "session-unicast-accept")]
+    pub(crate) fn rest(part: &[u8]) -> Option<usize> {
+        let mut at = 0usize;
+        let mut started = false;
+        loop {
+            let held = part.get(at..).unwrap_or_default();
+            let end = match read_head(held) {
+                HeadRead::Refused => return None,
+                HeadRead::Partial => at.saturating_add(head_len_of(held)),
+                HeadRead::Frame(head) => {
+                    let end = at
+                        .saturating_add(head.head_len)
+                        .saturating_add(usize::try_from(head.payload_len).ok()?);
+                    if end > part.len() {
+                        end
+                    } else {
+                        // A control frame inside a message is passed over; one before any is a
+                        // unit of its own.
+                        let control = head.opcode & 0x08 != 0;
+                        let unit_ends = if control { !started } else { head.fin };
+                        if unit_ends {
+                            return None;
+                        }
+                        started |= !control;
+                        at = end;
+                        continue;
+                    }
+                }
+            };
+            return end.checked_sub(part.len()).filter(|&rest| rest > 0);
+        }
     }
 
     // The batch is one BINARY message: its head in front of it and, from a client, its bytes

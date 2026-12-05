@@ -172,7 +172,7 @@ pub struct GroupSendPlace<B> {
     bytes: B,
     limits: GroupTxLimits,
     /// Whether a datagram the socket refuses is kept rather than waited on.
-    holds: bool,
+    keeps_refused: bool,
     /// The next number of each conduit and channel.
     sns: MulticastTxConduits,
     /// How many bytes of the batch are written.
@@ -204,13 +204,13 @@ pub struct GroupSendPlace<B> {
 impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
     /// The place of a group framed by `limits`, its batch written into `bytes` (no more than
     /// the frame budget of them), every conduit numbered from 0. A datagram the socket refuses
-    /// is kept where `holds` says so, and waited on otherwise.
-    pub fn new(bytes: B, limits: GroupTxLimits, holds: bool) -> Self {
+    /// is kept where `keeps_refused` says so, and waited on otherwise.
+    pub fn new(bytes: B, limits: GroupTxLimits, keeps_refused: bool) -> Self {
         Self {
             bytes,
             sns: MulticastTxConduits::new(limits.sn_mask),
             limits,
-            holds,
+            keeps_refused,
             len: 0,
             head: None,
             open: false,
@@ -378,7 +378,7 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>> GroupSendPlace<B> {
             return;
         }
         let mut offered = self.offer_batch(wire);
-        if offered == GroupOffer::Full && self.holds {
+        if offered == GroupOffer::Full && self.keeps_refused {
             self.held = true;
             self.open = false;
             return;
@@ -847,7 +847,9 @@ mod tests {
     use crate::transport_tx::GroupTxLimits;
     use crate::tx_buf::{TxSink, WireWrite};
     use crate::tx_deadline::PushOutcome;
-    use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAGMENT, T_MID_FRAME};
+    #[cfg(feature = "transport-fragmentation")]
+    use crate::wire_const::T_MID_FRAGMENT;
+    use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
 
     /// The group's socket: what it took, in order, how many more it takes before it is full, and
     /// what the host's waits did. Each wait frees `frees` datagrams of room.

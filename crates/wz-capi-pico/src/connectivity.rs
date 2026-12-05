@@ -573,27 +573,38 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
 /// What `engine` says of the link `link` reports, read as the link stands now: the facts beside
 /// the row whose link, written as `z_info_links` writes it, has `link`'s peer and both its ends.
 /// `None` when no link of the session is it: gone since the program was handed it, or a value
-/// whose ends the program took.
+/// whose ends the program took. [`NoRoom`] when the heap refuses the block a row's end is written
+/// into to compare it, as `z_info_links` answers a link it has no room for.
 #[cfg(feature = "link-facts")]
 pub(crate) fn facts_of_link(
     engine: &Engine,
     link: &z_loaned_link_t,
-) -> Option<wz_capi_port::LinkFacts> {
+) -> Result<Option<wz_capi_port::LinkFacts>, NoRoom> {
     let mut at = 0;
     while let Some((row, texts, facts)) = SessionEngine::face_link_facts_at(engine, at) {
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
-        if row.zid != link.zid.id {
-            continue;
-        }
-        let written = HeldLink(link_of_row(&row, &texts));
-        if written.0.src.as_bytes() == link.src.as_bytes()
-            && written.0.dst.as_bytes() == link.dst.as_bytes()
-        {
-            return Some(facts);
+        if row_is_link(&row, &texts, link)? {
+            return Ok(Some(facts));
         }
     }
-    None
+    Ok(None)
+}
+
+/// Whether the link of `row`, written as `z_info_links` writes it, is `link`: the same peer and
+/// both ends the same text. [`NoRoom`] when the heap refuses the block an end is written into.
+#[cfg(feature = "link-facts")]
+fn row_is_link(
+    row: &FaceLinkRow,
+    texts: &LinkTexts,
+    link: &z_loaned_link_t,
+) -> Result<bool, NoRoom> {
+    if row.zid != link.zid.id {
+        return Ok(false);
+    }
+    let written = HeldLink(link_of_row(row, texts)?);
+    Ok(written.0.src.as_bytes() == link.src.as_bytes()
+        && written.0.dst.as_bytes() == link.dst.as_bytes())
 }
 
 /// Hand `each` what `engine` says of each of its links, a row at a time, in `z_info_links`'s
@@ -4432,6 +4443,36 @@ mod told_tests {
         };
         let held = HeldLink(link_of_row(&told, &LinkTexts::none()).expect("the test's heap"));
         assert_eq!(held.0.dst.as_bytes(), b"tcp/10.0.0.1:7447");
+    }
+
+    /// A row is the link a program names when its peer and both its written ends are the link's,
+    /// and the heap's refusal of an end's block is told, not read as another link. The CONTROL is
+    /// the same row, which the same link names once the heap has room. Turned red by a comparison
+    /// that reads a refused end as no match (`row_is_link` answering `Ok(false)`), or that
+    /// compares the peer alone.
+    #[cfg(feature = "link-facts")]
+    #[test]
+    fn a_rows_link_is_its_peer_and_both_ends_and_a_full_heap_is_told() {
+        let (unicast, texts) = row(3, "tcp/127.0.0.1:7447");
+        let held = HeldLink(link_of_row(&unicast, &texts).expect("the test's heap"));
+        assert_eq!(row_is_link(&unicast, &texts, &held.0), Ok(true), "CONTROL");
+        let (moved, moved_texts) = row(3, "tcp/127.0.0.1:7448");
+        assert_eq!(
+            row_is_link(&moved, &moved_texts, &held.0),
+            Ok(false),
+            "the same peer at another end"
+        );
+        let (other, other_texts) = row(4, "tcp/127.0.0.1:7447");
+        assert_eq!(
+            row_is_link(&other, &other_texts, &held.0),
+            Ok(false),
+            "another peer at the same end"
+        );
+        assert_eq!(
+            refused(|| row_is_link(&unicast, &texts, &held.0)),
+            Err(NoRoom),
+            "a full heap is told"
+        );
     }
 
     /// An end's text is held whole at the bound, written on the stack, and past it, written again

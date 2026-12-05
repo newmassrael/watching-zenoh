@@ -169,8 +169,9 @@ fn r57_session_script_actions_produce_real_wire_bytes() {
     binding.send_open_ack();
 
     // ─── Step 4: close-reason discriminator coverage ──────────
+    // The lease's reason (`set_close_reason_expired`) is staged only in a session core built with
+    // `lease-expiry-close`, and is read by that crate's own lease tests.
     binding.set_close_reason_invalid();
-    binding.set_close_reason_expired();
 
     let trace = actions.trace_snapshot();
     assert_eq!(trace.link_driver_open, 1);
@@ -186,8 +187,8 @@ fn r57_session_script_actions_produce_real_wire_bytes() {
     assert_eq!(trace.start_keepalive_worker, 1);
     assert_eq!(trace.stop_keepalive_worker, 1);
     assert_eq!(trace.free_pool_slots, 1);
-    assert_eq!(trace.set_close_reason_count, 3);
-    assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
+    assert_eq!(trace.set_close_reason_count, 2);
+    assert_eq!(actions.close_reason(), Some(CloseReason::Invalid));
 
     // The open and the close are intents the actions recorded; the holder carries them out.
     assert_eq!(

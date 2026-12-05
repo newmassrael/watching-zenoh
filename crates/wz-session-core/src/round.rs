@@ -59,7 +59,9 @@ use core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
 use portable_atomic::AtomicU64;
 
-use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, Static, Storage, Taken, ZeroEmpty};
+use crate::bounded::{
+    BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow, Static, Storage, Taken, ZeroEmpty,
+};
 use crate::byte_cells::{ByteBuf, KeptBytes};
 use crate::caps;
 use crate::column_out::ColumnOut;
@@ -202,7 +204,7 @@ pub trait RoundCalls: 'static {
     /// policy where the session's open lends or places their rows, and the on-use policy where each
     /// takes its rows at its first value
     /// ([`Taken::AtFirstUse`]).
-    type TablePolicy: Storage;
+    type TablePolicy: SeqsGrow;
 }
 
 /// The records a round of one thread holds at once: the most one message makes, a token's
@@ -219,7 +221,7 @@ pub const ONE_THREAD_RECORDS: usize = 2;
 pub trait RecordForm: ThreadForm {
     /// The records of a round of this form, each a `T`: a table of the policy `P` where the form
     /// keeps them in rows of the session's, and the round's own where it keeps them in itself.
-    type Records<T, P: Storage>: RecordRows<T>;
+    type Records<T, P: SeqsGrow>: RecordRows<T>;
 
     /// Whether the session's arena lends the records' rows ([`RoundRows::RECORD_BYTES`]).
     const LENT: bool;
@@ -282,7 +284,7 @@ pub trait RecordRows<T>: Default + core::ops::Deref<Target = [T]> + core::ops::D
     fn clear(&mut self);
 }
 
-impl<T, const N: usize, P: Storage> RecordRows<T> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow> RecordRows<T> for BoundedVec<T, N, P> {
     fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
         BoundedVec::push(self, value)
     }
@@ -301,7 +303,7 @@ impl<T, const N: usize, P: Storage> RecordRows<T> for BoundedVec<T, N, P> {
 }
 
 impl RecordForm for crate::row_callback::Threads {
-    type Records<T, P: Storage> = BoundedVec<T, { caps::DELIVERY_LANE_EVENTS }, P>;
+    type Records<T, P: SeqsGrow> = BoundedVec<T, { caps::DELIVERY_LANE_EVENTS }, P>;
 
     const LENT: bool = true;
 
@@ -332,7 +334,7 @@ impl RecordForm for crate::row_callback::Threads {
 }
 
 impl RecordForm for crate::row_callback::OneThread {
-    type Records<T, P: Storage> = BoundedVec<T, ONE_THREAD_RECORDS, Static>;
+    type Records<T, P: SeqsGrow> = BoundedVec<T, ONE_THREAD_RECORDS, Static>;
 
     const LENT: bool = false;
 

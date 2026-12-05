@@ -174,6 +174,15 @@ pub(super) const E2E_SUPERVISED_STREAMS: usize =
     limit(option_env!("WZ_LIMIT_E2E_SUPERVISED_STREAMS"), 32);
 pub(super) const APP_LINK_QUEUE_BYTES: usize =
     limit(option_env!("WZ_LIMIT_APP_LINK_QUEUE_BYTES"), 262144);
+// At least the widest of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES, plus 2.
+const _: () = assert!(
+    APP_LINK_QUEUE_BYTES >= PICO_UNICAST_BATCH_BYTES.saturating_add(2),
+    "APP_LINK_QUEUE_BYTES is stated under PICO_UNICAST_BATCH_BYTES plus 2, the least it holds"
+);
+const _: () = assert!(
+    APP_LINK_QUEUE_BYTES >= PICO_MULTICAST_BATCH_BYTES.saturating_add(2),
+    "APP_LINK_QUEUE_BYTES is stated under PICO_MULTICAST_BATCH_BYTES plus 2, the least it holds"
+);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);

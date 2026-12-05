@@ -1351,9 +1351,33 @@ def package_core_name_findings(directory: pathlib.Path, manifest: dict) -> list[
     return found + shipped_names.core_name_path_findings(directory, own, directory, licence["files"])
 
 
+def package_statement(directory: pathlib.Path, manifest: dict) -> dict:
+    """The build statement of the package extracted to `directory` (`STATEMENT`), as every reader
+    of a package's build takes it. The manifest `manifest` does not hold the statement: it names it
+    by its digest (`statement_digest`), so a statement whose digest is not the one the manifest
+    names is of another build and is refused, as are a package with no statement, one that is no
+    JSON document and a manifest that names no digest."""
+    path = directory / STATEMENT
+    if not path.is_file():
+        raise Refusal(f"no {STATEMENT}, its build statement")
+    try:
+        statement = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise Refusal(f"its {STATEMENT} is no JSON document: {err}") from None
+    named = manifest.get("statement_digest")
+    if not isinstance(named, str) or not named:
+        raise Refusal(f"its {MANIFEST} names no statement_digest, by which its {STATEMENT} is its build's")
+    digest = statement.get("digest") if isinstance(statement, dict) else None
+    if digest != named:
+        raise Refusal(f"its {STATEMENT} states the digest {digest}, and its {MANIFEST} names the statement "
+                      f"{named} (statement_digest): the statement is not of the build the manifest states")
+    return statement
+
+
 def package_findings(directory: pathlib.Path) -> list[str]:
     """What keeps a package directory from being the package its manifest says: each file as the
-    manifest lists it (`verify_findings`), then one threading arm in its build statement, its
+    manifest lists it (`verify_findings`), then its build statement the one its manifest names
+    (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
     library of either arm has one file name, and the core's names in what it ships
     (`package_core_name_findings`)."""
@@ -1376,7 +1400,10 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     if missing:
         return [f"no {rel}, from which its threading arm is read" for rel in missing]
     try:
-        statement = json.loads(statement_path.read_text(encoding="utf-8"))
+        statement = package_statement(directory, manifest)
+    except Refusal as err:
+        return [str(err)]
+    try:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
@@ -1781,8 +1808,9 @@ def ceiling_case(arch: str, multi: bool) -> str:
     return case
 
 
-def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
-    """What a reading of the package whose manifest is `manifest` measures, as this tree derives it:
+def size_facts(manifest: dict, statement: object, table: dict, decl: dict) -> dict:
+    """What a reading of the package whose manifest is `manifest` and whose build statement is
+    `statement` (the one it carries, `package_statement`) measures, as this tree derives it:
     its ceiling case and width, and zenoh-pico built as the same build, every switch
     `wz_config.pico_reference` derives from the package's features (the size gate's and the host
     performance matrix's derivation) and every value switch its build statement's limits state
@@ -1806,7 +1834,6 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refusal("the package's manifest lists no features of its build")
-    statement = manifest.get("statement")
     limits = statement_limits(statement, "the package's build statement")
     multi = statement_multi_threaded(statement)
     facts = reference_facts(arch, features, table, decl, limits)
@@ -2227,6 +2254,13 @@ def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copyfile(src, dst)
 
 
+def source_text(src: pathlib.Path) -> str:
+    """A source of the tree that the package ships changed, as its bytes are: decoded as UTF-8 with
+    its line ends kept. Python's text mode turns a CRLF into a LF, so a header read that way would
+    ship with line ends other than the checkout's, which on Windows (`core.autocrlf`) are CRLF."""
+    return src.read_bytes().decode("utf-8")
+
+
 def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Licensing | None = None) -> None:
     """Copy a C source of the package, its `#include` of wz's own header written with the name
     `header` the package gives it (`with_ext_header`) and, for one the package ships, its licence
@@ -2237,7 +2271,7 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
         return
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
-    text = with_ext_header(src.read_text(encoding="utf-8"), header)
+    text = with_ext_header(source_text(src), header)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
@@ -2249,7 +2283,7 @@ def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licens
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(licensed_text(named_text(src.read_text(encoding="utf-8"), naming), licensing),
+    dst.write_text(licensed_text(named_text(source_text(src), naming), licensing),
                    encoding="utf-8", newline="")
 
 
@@ -2753,40 +2787,42 @@ def derivation_drift(commit: str) -> list[str]:
     return drift
 
 
-def read_package(package: pathlib.Path) -> tuple[dict, bytes]:
-    """The manifest of a package zip and the bytes of its release DLL, the package held to its
-    manifest first."""
+def read_package(package: pathlib.Path) -> tuple[dict, dict, bytes]:
+    """The manifest of a package zip, the build statement it carries (`package_statement`) and the
+    bytes of its release DLL, the package held to its manifest first."""
     with tempfile.TemporaryDirectory() as scratch:
         top = extract_zip(package, pathlib.Path(scratch))
         findings = package_findings(top)
         if findings:
             raise Refusal(f"{package.name} does not match its manifest: {'; '.join(findings)}")
         manifest = json.loads((top / MANIFEST).read_text(encoding="utf-8"))
+        statement = package_statement(top, manifest)
         library = manifest_libraries(manifest)[0]
         shipped = shipped_dll("release", library, manifest_major(manifest))
         dll = top / shipped
         if not dll.is_file():
             raise Refusal(f"{package.name} carries no {shipped}")
-        return manifest, dll.read_bytes()
+        return manifest, statement, dll.read_bytes()
 
 
-def package_facts(manifest: dict) -> dict:
-    """`size_facts` of a package, derived in this tree, which must not differ from the package's
-    commit in any input of the derivation."""
+def package_facts(manifest: dict, statement: dict) -> dict:
+    """`size_facts` of a package of the manifest `manifest` and the build statement `statement`
+    (`read_package`), derived in this tree, which must not differ from the package's commit in any
+    input of the derivation."""
     commit = (manifest.get("built_from") or {}).get("commit", "")
     drift = derivation_drift(commit)
     if drift:
         raise Refusal(f"the package was built from {commit[:12]}, and this tree differs from it in "
                       f"{', '.join(drift)}, from which the reference is derived: use a checkout of that "
                       f"commit")
-    return size_facts(manifest, wz_config.manifest_features(wz_config.MANIFESTS["pico"]),
+    return size_facts(manifest, statement, wz_config.manifest_features(wz_config.MANIFESTS["pico"]),
                       wz_config.load_decl())
 
 
 def size_plan(package: pathlib.Path) -> dict:
     """The plan of a reading of the reference for the package zip `package` (`--size-plan`)."""
-    manifest, _ = read_package(package)
-    facts = package_facts(manifest)
+    manifest, statement, _ = read_package(package)
+    facts = package_facts(manifest, statement)
     commit = manifest["built_from"]["commit"]
     return {"schema": SIZE_PLAN_SCHEMA, **facts,
             "package": {"name": manifest.get("name"), "zip": package.name,
@@ -2844,8 +2880,8 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     if hashlib.sha256(package.read_bytes()).hexdigest() != (plan.get("package") or {}).get("sha256"):
         raise Refusal(f"{package.name} is not the package the plan was made from")
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
-    manifest, wz_image = read_package(package)
-    facts = package_facts(manifest)
+    manifest, statement, wz_image = read_package(package)
+    facts = package_facts(manifest, statement)
     differ = plan_mismatch(plan, facts)
     if differ:
         raise Refusal(f"the plan's {', '.join(differ)} differ from what this tree derives for the "
@@ -3166,7 +3202,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             if preset is not None:
                 raise Refusal(f"{preset}'s preset is built without wz's own doors, which every program "
                               "of the package calls: none is run under a sanitizer")
-            statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+            statement = package_statement(package, manifest)
             programs = sorted(p for p in (package / "examples").glob("*.c"))
             if not programs:
                 raise Refusal("the package carries no example")
@@ -3200,7 +3236,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             failed += 1
             say(f"pico-package-test on Windows {arch}: the package carries symbols (.pdb), which are kept "
                 "apart: FAIL")
-        statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+        statement = package_statement(package, manifest)
         programs = sorted(p for p in (package / "examples").glob("*.c"))
         if not programs:
             raise Refusal("the package carries no example")
@@ -3315,7 +3351,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             if verified:
                 continue
             manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
-            statement = json.loads((package / STATEMENT).read_text(encoding="utf-8"))
+            statement = package_statement(package, manifest)
         try:
             arch = arch_of_target(str(manifest.get("target", "")))
             form = form_of(manifest)
@@ -3793,15 +3829,28 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         src = pathlib.Path(tmp) / "src" / "h.h"
         src.parent.mkdir()
-        src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
+        src.write_bytes(b'/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n')
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
         copy_text_named(src, kept, Naming(), licensing)
         copy_text_named(src, named, renamed, licensing)
         expect("wz's headers ship byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
-               and named.read_text(encoding="utf-8")
-               == '/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+               and named.read_bytes() == b'/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        # A Windows checkout's sources end their lines with CRLF (`core.autocrlf`): what the package
+        # ships of them keeps those line ends, renamed or not.
+        crlf = pathlib.Path(tmp) / "src" / "crlf.h"
+        crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
+        crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
+                                               for where in ("kept-crlf", "named-crlf", "example-crlf"))
+        copy_text_named(crlf, crlf_kept, Naming(), licensing)
+        copy_text_named(crlf, crlf_named, renamed, licensing)
+        copy_named(crlf, crlf_example, renamed.ext_header, licensing)
+        expect("a header and an example of CRLF line ends ship with them, under the default names and the "
+               "package's",
+               crlf_kept.read_bytes() == crlf.read_bytes()
+               and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
+               and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()
@@ -4558,10 +4607,10 @@ def selftest() -> int:
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
     at_defaults = built_statement(["query", "os-host", THREAD_SWITCH])
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
-               "features": ["query", "os-host", THREAD_SWITCH], "statement": at_defaults}
+               "features": ["query", "os-host", THREAD_SWITCH]}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
              THREAD_MACRO: 1, "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
-    facts = size_facts(shipped, feature_table, switch_rows)
+    facts = size_facts(shipped, at_defaults, feature_table, switch_rows)
     expect("the reference of a release package is its width's, its switches derived from its features, "
            "and a switch zenoh-pico's Windows port has not off though the feature it maps is on",
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
@@ -4570,48 +4619,52 @@ def selftest() -> int:
                      "reference_config": "Release"})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
-    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"],
-              "statement": built_statement(["query", "os-host"])}
-    single_facts = size_facts(single, feature_table, switch_rows)
+    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
+    single_statement = built_statement(["query", "os-host"])
+    single_facts = size_facts(single, single_statement, feature_table, switch_rows)
     expect("a package of the single-threaded library is read by its own case, its zenoh-pico built in "
            "that arm and otherwise as the multi-threaded package's",
            single_facts == {**facts, "case": "pico-release-st-windows-x64", "features": ["os-host", "query"],
                             "reference_switches": {**asked, THREAD_MACRO: 0}})
     expect("the single-threaded x86 package is read by the single-threaded x86 case",
-           size_facts({**single, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)["case"]
-           == "pico-release-st-windows-x86")
+           size_facts({**single, "target": "i686-pc-windows-msvc"}, single_statement, feature_table,
+                      switch_rows)["case"] == "pico-release-st-windows-x86")
     expect("a package's case is the arm its statement states, whatever its profile is named",
-           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, feature_table, switch_rows)["case"]
+           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, at_defaults, feature_table, switch_rows)["case"]
            == "pico-release-windows-x64")
     expect("only a reading of the multi-threaded release DLL is graded by the like-for-like rows",
            features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
            and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
            and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
-    raised = {**shipped, "statement": built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})}
+    raised = built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})
     expect("a package whose statement states a value switch's limit otherwise than its default asks "
            "zenoh-pico for that number beside its on/off switches",
-           size_facts(raised, feature_table, switch_rows)["reference_switches"]
+           size_facts(shipped, raised, feature_table, switch_rows)["reference_switches"]
            == {**asked, "BATCH_UNICAST_SIZE": 65535})
     expect("the x86 package's reference is built for Win32 with the x86 compiler",
-           size_facts({**shipped, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)
+           size_facts({**shipped, "target": "i686-pc-windows-msvc"}, at_defaults, feature_table, switch_rows)
            ["cmake_platform"] == "Win32")
     expect("the reference is pico's own Release build, linked as an optimized DLL is",
            "-DCMAKE_BUILD_TYPE=Release" in REFERENCE_CMAKE and REFERENCE_CONFIG == "Release"
            and "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF" in REFERENCE_CMAKE)
-    for manifest, word in (({**shipped, "stdlib": "std"}, "std"),
-                           ({**shipped, "form": "split"}, "split"),
-                           ({**shipped, "preset": "zenoh-pico"}, "preset"),
-                           ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, "single-threaded"),
-                           ({**shipped, "features": ["query", "os-host"]}, "multi-threaded"),
-                           ({**shipped, "statement": {**at_defaults, "capabilities": thread_rows([])["capabilities"]}},
-                            "multi-thread capability 0 times"),
-                           ({**shipped, "features": ["query", "absent"]}, "absent"),
-                           ({**shipped, "features": []}, "features"),
-                           ({**shipped, "statement": {}}, "limits"),
-                           ({key: value for key, value in shipped.items() if key != "statement"}, "limits"),
-                           ({**shipped, "target": "aarch64-pc-windows-msvc"}, "aarch64")):
+    # A manifest does not hold its package's statement (`package_statement` reads it beside it), so
+    # one that held a statement under that key would still be read with none.
+    for manifest, statement, word in (({**shipped, "stdlib": "std"}, at_defaults, "std"),
+                                      ({**shipped, "form": "split"}, at_defaults, "split"),
+                                      ({**shipped, "preset": "zenoh-pico"}, at_defaults, "preset"),
+                                      ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, single_statement,
+                                       "single-threaded"),
+                                      ({**shipped, "features": ["query", "os-host"]}, at_defaults, "multi-threaded"),
+                                      (shipped, {**at_defaults, "capabilities": thread_rows([])["capabilities"]},
+                                       "multi-thread capability 0 times"),
+                                      ({**shipped, "features": ["query", "absent"]}, at_defaults, "absent"),
+                                      ({**shipped, "features": []}, at_defaults, "features"),
+                                      (shipped, {}, "limits"),
+                                      (shipped, None, "limits"),
+                                      ({**shipped, "statement": at_defaults}, None, "limits"),
+                                      ({**shipped, "target": "aarch64-pc-windows-msvc"}, at_defaults, "aarch64")):
         try:
-            size_facts(manifest, feature_table, switch_rows)
+            size_facts(manifest, statement, feature_table, switch_rows)
             expect(f"a package that is not the release's, or names {word}, is refused", False)
         except Refusal as err:
             expect(f"the refusal names {word} ({err})", word in str(err))
@@ -4895,9 +4948,14 @@ def selftest() -> int:
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
         # Each layout arm is its base profile and its one layout switch: the features differ by
         # that switch and what it implies alone, the policies not at all, and the limits only where
-        # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at.
+        # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
+        # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
+        # computes from them and no profile states.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
-        value_symbols = {symbols[lid] for _, lid in wz_config.limit_rows(twin_decl)}
+        value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
+        value_ids |= {lim["id"] for lim in twin_decl["limits"]
+                      if "derived" in lim and set(lim["derived"]["max_of"]) <= value_ids}
+        value_symbols = {symbols[lid] for lid in value_ids}
         arm_values = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():
             arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)
@@ -4985,7 +5043,9 @@ def selftest() -> int:
         def release_dir(rows: list[tuple[str, str, dict]]) -> pathlib.Path:
             """A directory of packages as a release job downloads them: (width, form, what differs).
             Each package's build statement, config.h and DLLs state the threading arm of its profile,
-            or the one `arm_multi` names, and its DLLs export `exports_multi`'s arm's door."""
+            or the one `arm_multi` names, and its DLLs export `exports_multi`'s arm's door. Its
+            manifest names its statement by the digest `statement_digest` gives, the statement's own
+            unless given, and none when it is None, as `--build` lays a package out."""
             out = pathlib.Path(tempfile.mkdtemp(dir=tmp))
             for arch, form, differs in rows:
                 built = {"commit": differs.get("commit", commit), "tree_clean": differs.get("clean", True)}
@@ -5002,21 +5062,25 @@ def selftest() -> int:
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
-                (stage / STATEMENT).write_text(render_json(built_statement([THREAD_SWITCH] if multi else [])),
-                                               encoding="utf-8")
+                features = ["query", "os-host", *([THREAD_SWITCH] if multi else [])]
+                statement = built_statement(features)
+                (stage / STATEMENT).write_text(render_json(statement), encoding="utf-8", newline="\n")
                 major = differs.get("major", 1) if form == "single" else None
                 for where, _ in NOSTD_BUILDS:
                     dll = stage / shipped_dll(where, libraries[0], major)
                     dll.parent.mkdir(parents=True)
                     dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
+                named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
                             "profile": profile if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
                             "built_from": built, "files": file_rows(stage),
                             "core": {"abi_revision": 1, "abi_major": major, "commit": built["commit"]},
                             "licence": {"files": [], "notice_name": "n", "spdx_id": "MIT", "copyright": "c"},
+                            "features": features,
+                            **({"statement_digest": named} if named is not None else {}),
                             **({"libraries": libraries} if "libraries" in differs else {})}
-                (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
+                (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8", newline="\n")
                 archive = out / f"{name}.zip"
                 write_zip(stage, archive, 1700000000)
                 (out / f"{name}.zip.sha256").write_text(sha256_line(archive), encoding="ascii", newline="\n")
@@ -5129,6 +5193,30 @@ def selftest() -> int:
                    f"its place in the release is missing ({word}: {findings})",
                    any(word in f for f in findings)
                    and f"no package of {last['profile']} {last_arch} {last_form}" in findings)
+        # A package as `--build` lays it out: the manifest names its build statement by digest and
+        # does not hold it, and the statement is the package's own file beside it.
+        laid_out = next(release_dir([("x64", "single", {})]).glob("*.zip"))
+        try:
+            read_manifest, read_statement, _ = read_package(laid_out)
+            read_facts = size_facts(read_manifest, read_statement, feature_table, switch_rows)
+        except Refusal as err:
+            read_manifest, read_statement, read_facts = {}, {}, {"refused": str(err)}
+        expect(f"--size-plan reads a package's build statement from its {STATEMENT}, the one its manifest "
+               f"names by digest, and derives the package's reference from it ({read_facts})",
+               "statement" not in read_manifest
+               and read_statement.get("digest") == read_manifest.get("statement_digest")
+               and read_facts == size_facts({"target": ARCHES["x64"][0], "stdlib": "nostd", "form": "single",
+                                             "features": ["query", "os-host", THREAD_SWITCH]},
+                                            at_defaults, feature_table, switch_rows))
+        for differs, word in (({"statement_digest": "sha256:" + "0" * 64}, "not of the build the manifest states"),
+                              ({"statement_digest": None}, "names no statement_digest")):
+            unnamed = next(release_dir([("x64", "single", differs)]).glob("*.zip"))
+            try:
+                read_package(unnamed)
+                expect(f"a package whose statement is not the one its manifest names is refused ({word})", False)
+            except Refusal as err:
+                expect(f"a package whose statement is not the one its manifest names is refused, saying why "
+                       f"({word}: {err})", word in str(err))
         tampered = release_dir(every)
         side = sorted(tampered.glob("*.zip.sha256"))[0]
         side.write_text("0" * 64 + side.read_text(encoding="ascii")[64:], encoding="ascii", newline="\n")

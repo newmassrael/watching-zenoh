@@ -2778,7 +2778,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
             let view = TransportCloseView::decode(cursor)?;
             judge_stepped_chain(
                 wire_const::T_MID_CLOSE,
-                crate::ext_view::walked(view.extensions.as_ref()),
+                crate::ext_view::walked(view.extensions.as_option()),
             )
         }),
         #[cfg(feature = "codec-keep-alive")]
@@ -2786,7 +2786,7 @@ pub(crate) fn control_extent(bytes: &[u8]) -> Option<Result<usize, InboundParseE
             let view = TransportKeepAliveView::decode(cursor)?;
             judge_stepped_chain(
                 wire_const::T_MID_KEEP_ALIVE,
-                crate::ext_view::walked(view.extensions.as_ref()),
+                crate::ext_view::walked(view.extensions.as_option()),
             )
         }),
         // The owned decode of an OAM is the heap profile's (`parse_unit_into`): a build without

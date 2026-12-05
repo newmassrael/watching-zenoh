@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: e63fd9bbb8ded61c8c165cd61618b200068dafd378affcf5a592ee942e33f24a
+// source-hash: 799dd56ac067e10e951e31eba99bfc997de9644e47d59ae370c925b5c94188c5
 // source: clock_quality.scxml
 
 
@@ -1426,7 +1426,5 @@ compile_error!("feature `transport-shm` requires `alloc`, which this build leave
 compile_error!("feature `transport-stats` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "tx-lend-only", not(feature = "transport-tx-lend")))]
 compile_error!("feature `tx-lend-only` requires `transport-tx-lend`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "tx-probe", not(feature = "alloc")))]
-compile_error!("feature `tx-probe` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "wire-bincode", not(feature = "alloc")))]
 compile_error!("feature `wire-bincode` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");

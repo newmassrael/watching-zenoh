@@ -587,18 +587,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
-            "tx-probe": {
-              "description": "Whether a listening session whose links share fewer outbound slots than it has links sends each face without waiting.",
-              "enum": [
-                "off",
-                "on"
-              ],
-              "default": "off",
-              "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "timing"
-            },
             "tx-fragment-credit": {
               "description": "Whether a session holds a budget of fragments and tells a peer that a chain was cut.",
               "enum": [
@@ -619,18 +607,6 @@
               ],
               "default": "off",
               "x-zext-scope": "session",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "timing"
-            },
-            "tx-stream-owed": {
-              "description": "Whether a stream link's send may leave part of a frame owed.",
-              "enum": [
-                "off",
-                "on"
-              ],
-              "default": "off",
-              "x-zext-scope": "link",
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"

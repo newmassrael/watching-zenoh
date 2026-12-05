@@ -30,6 +30,7 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 }
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 
@@ -37,8 +38,6 @@ use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 mod multicast;
 #[cfg(feature = "host-multicast")]
 mod scouting;
-
-pub use multicast::multicast_interface;
 
 /// Why a socket call failed: the call, and the `errno` it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -964,6 +963,13 @@ impl DatagramSocket for PosixUdpSocket {
         self.receive(buf, libc::MSG_DONTWAIT)
     }
 
+    fn lost_datagram(error: &PosixNetError) -> Option<DatagramLoss> {
+        match *error {
+            PosixNetError::Send(_, code) => crate::datagram_loss::lost_datagram(code),
+            _ => None,
+        }
+    }
+
     fn refuses_address(error: &PosixNetError) -> bool {
         *error == PosixNetError::Socket(libc::EAFNOSUPPORT)
     }
@@ -1230,33 +1236,6 @@ mod tests {
             Err(libc::EBADF),
             "a descriptor that is not one is the kernel's refusal, with its errno"
         );
-    }
-
-    #[test]
-    fn the_interface_for_a_group_is_never_a_loopback_or_the_unspecified_address() {
-        // A host in a sandbox may have none; a host that has one names a real, routable address
-        // for an IPv4 group, and an index (never 0, which names no interface) for an IPv6 one.
-        let v4 = SocketAddr::from(([224, 0, 0, 224], 7446));
-        match multicast_interface(&v4) {
-            Some(GroupInterface::V4(address)) => {
-                assert!(
-                    !address.is_unspecified(),
-                    "the unspecified address is no interface"
-                );
-                assert!(
-                    !address.is_loopback(),
-                    "a loopback is not where a group is joined"
-                );
-            }
-            None => {}
-            Some(other) => panic!("an IPv4 group is given {other:?}"),
-        }
-        let v6 = SocketAddr::from((Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), 7446));
-        match multicast_interface(&v6) {
-            Some(GroupInterface::Index(index)) => assert_ne!(index, 0),
-            None => {}
-            Some(other) => panic!("an IPv6 group is given {other:?}"),
-        }
     }
 
     /// An interface named in the other family than the group's is refused before the kernel is

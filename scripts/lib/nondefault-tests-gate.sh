@@ -567,6 +567,7 @@ object-pool|files::ext_handles_across_threads::"
     "wz-capi-pico|hook|transfer-receiver,time-base|transfer_receiver::"
     "wz-capi-pico|hook|transfer-receiver,time-base|additional_view_tests::"
     "wz-capi-pico|hook|transfer-receiver|transfer_receiver::"
+    "wz-capi-pico|hook|transfer-receiver|additional_view_tests::"
     # The transfer sender driven from C (`zext_transfer_sender_*`): the module's unit tests and the
     # view's of the publisher it puts on.
     "wz-capi-pico|hook|transfer-sender|transfer_sender"
@@ -1123,8 +1124,8 @@ tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transpor
     # its send until the socket takes its frame, and each reply it has no room for is a drop. The
     # crate's other defaults are named, so the hold is the one switch the row leaves out.
     # NOT YET MEASURED.
-    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
-tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,dial-in-flight,dial-address-reader,\
 handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
 engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # The session's one reader (`concurrent-reads` off, a default of the crate), as the zenoh-pico
@@ -1135,8 +1136,8 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # the seat with a flag, which the first row reads without `threads`.
     "wz-capi-coop|hook|-default,std|engine::seat::tests::"
     "wz-capi-coop|hook|-default,std,threads|engine::seat::tests::"
-    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
-tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,dial-in-flight,dial-address-reader,\
 handshake-regions,ext-body-rules,scouting-ext-read-past,outbound-key-canon,multicast-locator-keys,\
 query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,reassembly-router,engine-rows,\
 listen,query,queryable|tests::listen_host::"
@@ -1175,7 +1176,7 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
         carries-scout-group-socket,carries-scout-rx-verdicts,carries-scout-wildcard-ask,\
         carries-scouting-ext-read-past,\
-        carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
+        carries-tx-fragment-credit,carries-tx-held-wait,\
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
@@ -1184,8 +1185,8 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
     # that engine, whatever the build carries and selects; the default build defaults upstream's.
     "wz-session-core|hook|\
-        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
-        carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
+        fixed-by-engine-tokio,policy-selection,carries-dial-in-flight,\
+        carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # A session of an ABI that stands in for an original opens at that original's own value of a
     # policy where the build's domain holds it, as a build that selects policies does.
@@ -1644,46 +1645,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |"
-    # A stream link whose send writes each frame whole (`tx-stream-owed`, the crate's one default,
-    # left out, as the zenoh-pico preset builds the cooperative engine): the send waits for its
-    # stream until the frame is taken whole, the link has room while it has a slot and is never
-    # asked for the stream's, a failed write gives the frame's slot back, and a session over it
-    # writes a droppable or a blocking message on a full stream instead of dropping it or closing
-    # (`stream_link::tests` gated `not(feature = "tx-stream-owed")`). The row above without the
-    # crate's defaults, on its own module. NOT YET MEASURED.
-    "wz-runtime-coop|hook|\
-        -default,\
-        accept-cookie,\
-        alloc,\
-        codec-close,\
-        codec-frame,\
-        codec-init-body,\
-        codec-keep-alive,\
-        codec-open-body,\
-        held-sessions,\
-        keyexpr-dollar-star,\
-        keyexpr-includes,\
-        keyexpr-wildcard-double,\
-        keyexpr-wildcard-single,\
-        listen,\
-        reassembly,\
-        reassembly-slots,\
-        resource-snapshot,\
-        scouting-static,\
-        serial,\
-        session-unicast,\
-        session-unicast-accept,\
-        session-unicast-open,\
-        switchboard,\
-        transport-batching,\
-        transport-keepalive,\
-        transport-qos,\
-        udp-listen,\
-        unixpipe,\
-        ws\
-        |stream_link::"
-    # A dial made in the call that begins it (`dial-in-flight`, the crate's other default, left out
-    # with `tx-stream-owed`, as the zenoh-pico preset builds the cooperative engine): the IP stack's
+    # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
+    # as the zenoh-pico preset builds the cooperative engine): the IP stack's
     # stream dial connects and waits where it begins and places its link there, a dial past the
     # cells is refused as it begins, and a face's dial keeps no address of its host to pass to once
     # under way (the two tests gated `not(feature = "dial-in-flight")`). The row above, on each of
@@ -2163,7 +2126,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2184,15 +2146,15 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         session-multicast,\
         no_std\
         |inbound::join_unit_tests::"
-    # The send's behaviours beyond zenoh-pico's transport left out (`tx-probe`, `tx-expiry-run`,
+    # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
     # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
-    # builds the session core: the crate's defaults without the four, spelled out, over the first
+    # builds the session core: the crate's defaults without the three, spelled out, over the first
     # lend-only row's features above with fragmentation, the send of the C library's cooperative
     # engine. The stateless acceptor (`accept-cookie`, a default) is left out with them, as that
     # preset's peer leaves it, so the rows' acceptor holds each accept with an empty cookie.
-    # Four filters, one build, each the test of what a behaviour's absence does: a chain its link
-    # cuts ends where it was cut, a kept expiry never closes the session, a stated count of
-    # expiries is refused by name, and every sender's deadline waits. NOT YET MEASURED.
+    # Three filters, one build, each the test of what a behaviour's absence does: a chain its link
+    # cuts ends where it was cut, a kept expiry never closes the session, and a stated count of
+    # expiries is refused by name. NOT YET MEASURED.
     "wz-session-core|hook|\
         -default,\
         alloc,\
@@ -2271,32 +2233,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-keepalive,\
         tx-lend-only\
         |policy_document::tests::a_build_without_the_expiry_run_refuses_its_count"
-    "wz-session-core|hook|\
-        -default,\
-        alloc,\
-        keyexpr-wildcard-single,\
-        keyexpr-wildcard-double,\
-        keyexpr-dollar-star,\
-        keyexpr-includes,\
-        request-put-del,\
-        log,\
-        south-subregions,\
-        interest-answer,\
-        policy-selection,\
-        codec-close,\
-        codec-frame,\
-        codec-init-body,\
-        codec-keep-alive,\
-        codec-open-body,\
-        codec-push,\
-        pubsub-put,\
-        session-unicast,\
-        session-unicast-accept,\
-        session-unicast-open,\
-        transport-fragmentation,\
-        transport-keepalive,\
-        tx-lend-only\
-        |tx_deadline::tests::without_the_probe_stage_every_deadline_waits"
     # The same build's acceptor without the stateless cookie (`accept-cookie` left out): an
     # InitAck that mints nothing and draws nothing, the accept marked pending and the OpenSyn
     # that echoes the configured cookie admitted, and a cookie key that is never drawn. Two
@@ -2554,7 +2490,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         log,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2587,7 +2522,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         log,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2627,7 +2561,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2664,7 +2597,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         south-subregions,\
         interest-answer,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -2715,7 +2647,6 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         interest-future,\
         accept-cookie,\
         policy-selection,\
-        tx-probe,\
         tx-expiry-run,\
         tx-fragment-credit,\
         tx-held-wait,\
@@ -3147,14 +3078,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
     # is `codec-response`'s, with its final beside it as a group's reply always has, and a token's
-    # `liveliness-token`'s; and `resource-snapshot` is the meter the receives are spaced on. The
-    # heap set made the census list those tests, which no row built before.
+    # `liveliness-token`'s. The heap set made the census list those tests, which no row built
+    # before.
     "wz-session-mcu|hook|\
         codec-push,\
         codec-response,\
         codec-response-final,\
         liveliness-token,\
-        resource-snapshot,\
         transport-multicast,\
         transport-stats\
         |group_drive::"
@@ -3165,6 +3095,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The client on the heap profile (`client-node`, `client_node::`): what it registers is declared
     # once per session over the in-memory network, and a query on a registered key is answered.
     "wz-session-mcu|hook|client-node|client_node::"
+    # The listener's lanes with the pool mark kept (`pool-monitor`): the most lanes that belonged to
+    # a session at once is noted as each is reserved, and stays when they are let go
+    # (`slot_listener::tests::the_lanes_mark_the_most_held_at_once`). `session-slot` builds it.
+    "wz-session-mcu|hook|session-slot,pool-monitor|slot_listener::"
     # S9d: the receive path of the slot profile lends the control records (a
     # Declare, an Interest, a ResponseFinal) where their frame lies, and every
     # registry that consumes one reads the lent form and the owned form through one
@@ -3312,6 +3246,13 @@ declared_keyexprs::"
     # dev-dependency on itself, so this row is the one that names it; `session-unicast` is the
     # bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,action-trace|session_actions::bundle_tests::action_trace::"
+    # `lease-expiry-close`, the Close a session sends its peer when the peer's lease expires: the
+    # bundle drives an established session to the expiry through its timers and reads what its link
+    # was handed, a Close carrying EXPIRED with the switch and nothing without it, so the module runs
+    # in both builds. `codec-close` is the Close's codec, `session-unicast` the bundle's. The filter
+    # is the module path.
+    "wz-session-core|hook|session-unicast,codec-close,lease-expiry-close|session_actions::bundle_tests::lease_expiry::"
+    "wz-session-core|hook|session-unicast,codec-close|session_actions::bundle_tests::lease_expiry::"
     # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
     # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
     # other tests build, so the filter is EMPTY. `declare-subscriber` is what the pooled interest and
@@ -3983,6 +3924,55 @@ leg_all_features_check() {
     fi
 }
 
+# The feature names of a row that its package does not declare refuse the gate. Cargo refuses such
+# a build before it compiles anything, so a leg whose feature was renamed or removed under it fails
+# for the row, not for the code, and only when it runs; this says so for every row, a deferred one
+# too. A name is declared when the package's `[features]` table names it or an optional dependency
+# gives it; `<dep>/<feature>` is another package's feature and is not looked up here.
+leg_feature_check() {
+    local pkg="$1" feats="$2" manifest="" m f
+    local -a parts=()
+    local -A declared=()
+    # A package's directory is not always its name (`crates/wz-zenoh` is `zenoh`).
+    for m in "$repo/crates/$pkg/Cargo.toml" "$repo"/crates/*/Cargo.toml; do
+        [[ -f "$m" ]] || continue
+        if [[ "$(awk '/^\[/ { p = ($0 == "[package]"); next }
+                p && /^name *=/ { gsub(/^name *= *"|"$/, ""); print; exit }' "$m")" == "$pkg" ]]; then
+            manifest="$m"
+            break
+        fi
+    done
+    if [[ -z "$manifest" ]]; then
+        echo "nondefault-tests: FAIL -- leg '$pkg' names no package of crates/*/Cargo.toml." >&2
+        exit 1
+    fi
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && declared["$f"]=1
+    done < <(awk '
+        /^\[/ {
+            infeat = ($0 == "[features]")
+            dep = ""
+            if (match($0, /dependencies\.[A-Za-z0-9_-]+\]$/)) {
+                dep = substr($0, RSTART + 13, RLENGTH - 14)
+            }
+            next
+        }
+        infeat && /^[A-Za-z0-9_-]+ *=/ { sub(/ *=.*/, ""); print; next }
+        /^[A-Za-z0-9_-]+ *= *\{.*optional *= *true/ { sub(/ *=.*/, ""); print; next }
+        dep != "" && /^optional *= *true/ { print dep }
+    ' "$manifest")
+    IFS=',' read -r -a parts <<<"$feats"
+    for f in "${parts[@]}"; do
+        [[ -z "$f" || "$f" == "-default" || "$f" == @env:* || "$f" == */* ]] && continue
+        if [[ -z "${declared[$f]+x}" ]]; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' builds with feature '$f', which" >&2
+            echo "  ${manifest#"$repo"/} does not declare: cargo refuses the leg before it" >&2
+            echo "  compiles anything. Drop or rename the feature in the row." >&2
+            exit 1
+        fi
+    done
+}
+
 # The `--skip` arguments of a leg, in the array `LEG_SKIP_ARGS`.
 leg_skip_args() {
     local pkg="$1" handoff="$2" row sp spath h
@@ -4031,6 +4021,7 @@ emit_leg_records() {
             exit 1
         fi
         leg_filter_check "$pkg" "$filter"
+        leg_feature_check "$pkg" "$feats"
         if [[ $all -eq 0 && "$scope" != "hook" ]]; then
             deferred+=("$pkg ${filter:-<whole crate>}")
             continue

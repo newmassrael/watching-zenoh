@@ -169,8 +169,8 @@ git config core.hooksPath .githooks
 
 세 hook 이 자동 작동한다.
 
-- **pre-commit** — Cargo.lock 동기화, staged `crates/**.rs` 에 대한
-  `cargo fmt --check`, atomic store schema pin,
+- **pre-commit** — Cargo.lock 동기화, 모든 Cargo workspace 의 staged
+  `.rs` 바이트에 대한 rustfmt 검사, atomic store schema pin,
   `mnemosyne-cli validate-workspace` (T1 cross-ref orphan + atomic
   ledger drift 게이트).
 - **commit-msg** — COMMIT_FORMAT.md 강제 (subject + 본문 72

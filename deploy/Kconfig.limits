@@ -1052,6 +1052,10 @@ config WZ_LIMIT_APP_LINK_QUEUE_BYTES
 	  session has read the queue down to half. The link takes storage of the bound
 	  when it opens, and a call that hands in more than the bound at once is refused.
 	  Read only by a build with the app-transport capability.
+	
+	  At least the widest of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES
+	  plus 2: the resolver raises a value nothing states to it and refuses a value
+	  stated under it.
 
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"

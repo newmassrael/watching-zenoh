@@ -1139,9 +1139,12 @@ impl GetMoved {
                 source_info: crate::pubsub::source_info_hint_of(
                     pointer(facts.source_info).cast_const().cast(),
                 ),
+                #[cfg(feature = "unstable-api")]
                 token: crate::cancellation::take_moved_cancellation_token(
                     pointer(facts.token).cast(),
                 ),
+                #[cfg(not(feature = "unstable-api"))]
+                token: None,
             }
         }
     }
@@ -1417,7 +1420,8 @@ pub(crate) struct GetFacts {
     pub(crate) attachment: Option<usize>,
     /// A `*mut z_source_info_t`, only with `unstable-api`.
     pub(crate) source_info: Option<usize>,
-    /// A `*mut z_moved_cancellation_token_t`, only with `unstable-api`.
+    /// A `*mut z_moved_cancellation_token_t`: pico declares the field only with its unstable API.
+    #[cfg(feature = "unstable-api")]
     pub(crate) token: Option<usize>,
 }
 
@@ -1435,8 +1439,6 @@ pub(crate) static GET_MOVED: GetFacts = GetFacts {
         z_get_options_t,
         cancellation_token: *mut crate::cancellation::z_moved_cancellation_token_t
     )),
-    #[cfg(not(feature = "unstable-api"))]
-    token: None,
 };
 
 /// The selector parameters `parameters` points at, `len` bytes; none for a null pointer.
