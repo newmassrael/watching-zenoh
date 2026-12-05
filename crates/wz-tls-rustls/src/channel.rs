@@ -529,46 +529,89 @@ impl RustlsPolicy {
     /// ([`RustlsError::NoTrust`]), as an Mbed TLS one does: dropping the client certificate
     /// silently would be a quiet downgrade.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
-        if trust.clock.now().is_none() {
-            return Err(RustlsError::NoClock);
-        }
-        if trust.mutual && (trust.identity.is_none() || trust.roots.is_none()) {
-            return Ok(Self {
-                client: None,
-                server: None,
-            });
-        }
-        let time: Arc<dyn TimeProvider> = Arc::new(trust.clock);
-        let client = trust
-            .roots
-            .map(|roots| {
-                let own = trust.identity.filter(|_| trust.mutual);
-                client_config(&time, roots, own, trust.verify_name)
-            })
-            .transpose()?;
-        let server = trust
-            .identity
-            .map(|identity| {
-                let clients = trust.roots.filter(|_| trust.mutual);
-                server_config(&time, identity, clients)
-            })
-            .transpose()?;
+        let (client, server) = configs(trust, rustls::DEFAULT_VERSIONS)?;
+        Ok(Self {
+            client: client.map(Arc::new),
+            server: server.map(Arc::new),
+        })
+    }
+}
+
+/// The TLS of a QUIC connection made from `trust`: the client config a dial's handshake is made
+/// from and the server config a listener's is, verified and presented as [`RustlsPolicy::chain`]'s
+/// are, and offering TLS 1.3 alone, the one version QUIC carries (RFC 9001, section 4.2). The
+/// configs are lent to be cloned: a QUIC link states the application protocols its handshake offers
+/// (`alpn_protocols`) for each dial and each listener.
+#[derive(Clone)]
+pub struct QuicTls {
+    client: Option<ClientConfig>,
+    server: Option<ServerConfig>,
+}
+
+impl QuicTls {
+    /// The chain-verified TLS of `trust`, refused as [`RustlsPolicy::chain`] refuses it: a clock
+    /// that gives no time is [`RustlsError::NoClock`], and mutual TLS without the identity or the
+    /// roots makes neither config.
+    pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
+        let (client, server) = configs(trust, &[&rustls::version::TLS13])?;
         Ok(Self { client, server })
     }
+
+    /// The config a dial's handshake is made from; `None` when the trust named no roots.
+    pub fn client(&self) -> Option<&ClientConfig> {
+        self.client.as_ref()
+    }
+
+    /// The config a listener's handshake is made from; `None` when the trust named no identity.
+    pub fn server(&self) -> Option<&ServerConfig> {
+        self.server.as_ref()
+    }
+}
+
+/// The client and the server config of `trust` offering `versions`, each there when the trust
+/// holds what that end needs, refused as [`RustlsPolicy::chain`] says: neither under mutual TLS
+/// that misses a half.
+fn configs(
+    trust: RustlsTrust,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<(Option<ClientConfig>, Option<ServerConfig>), RustlsError> {
+    if trust.clock.now().is_none() {
+        return Err(RustlsError::NoClock);
+    }
+    if trust.mutual && (trust.identity.is_none() || trust.roots.is_none()) {
+        return Ok((None, None));
+    }
+    let time: Arc<dyn TimeProvider> = Arc::new(trust.clock);
+    let client = trust
+        .roots
+        .map(|roots| {
+            let own = trust.identity.filter(|_| trust.mutual);
+            client_config(&time, versions, roots, own, trust.verify_name)
+        })
+        .transpose()?;
+    let server = trust
+        .identity
+        .map(|identity| {
+            let clients = trust.roots.filter(|_| trust.mutual);
+            server_config(&time, versions, identity, clients)
+        })
+        .transpose()?;
+    Ok((client, server))
 }
 
 /// The dial's config: the server's chain verified against `roots`, its name too when
 /// `verify_name`, and `own` presented when the server asks for a certificate.
 fn client_config(
     time: &Arc<dyn TimeProvider>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
     roots: &Roots,
     own: Option<&Identity>,
     verify_name: bool,
-) -> Result<Arc<ClientConfig>, RustlsError> {
+) -> Result<ClientConfig, RustlsError> {
     let provider = provider();
     let algorithms = provider.signature_verification_algorithms;
     let builder = ClientConfig::builder_with_details(provider, Arc::clone(time))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .map_err(|_| RustlsError::NoTrust)?;
     let builder = if verify_name {
         builder.with_root_certificates(roots.servers())
@@ -586,18 +629,19 @@ fn client_config(
             .map_err(|_| RustlsError::NoTrust)?,
         None => builder.with_no_client_auth(),
     };
-    Ok(Arc::new(config))
+    Ok(config)
 }
 
 /// The listener's config: `identity` presented, and a client's chain required to reach the
 /// roots `clients` names when it is given.
 fn server_config(
     time: &Arc<dyn TimeProvider>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
     identity: &Identity,
     clients: Option<&Roots>,
-) -> Result<Arc<ServerConfig>, RustlsError> {
+) -> Result<ServerConfig, RustlsError> {
     let builder = ServerConfig::builder_with_details(provider(), Arc::clone(time))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .map_err(|_| RustlsError::NoTrust)?;
     let builder = match clients {
         Some(roots) => {
@@ -610,7 +654,7 @@ fn server_config(
         .map_err(|_| RustlsError::NoTrust)?;
     // Nothing resumes a session (a build without `std` keeps no ticket store), so none is sent.
     config.send_tls13_tickets = 0;
-    Ok(Arc::new(config))
+    Ok(config)
 }
 
 /// The name rustls sends and checks for a dial of `name`: `None` for a dial that states none,

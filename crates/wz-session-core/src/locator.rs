@@ -1316,6 +1316,22 @@ impl QuicStreams {
     }
 }
 
+impl QuicStreams {
+    /// The two keys as the `?metadata` span `metadata` of a streamed QUIC link writes them, each
+    /// absent key at its default ([`Self::DEFAULT`]): `Err` names the first key, `multistream`
+    /// before `mixed_rel` as upstream parses them, whose value upstream refuses. The one reading of
+    /// the keys, for this module's parse and for an engine that reads an endpoint's text itself.
+    pub fn from_metadata(metadata: &str) -> Result<Self, &'static str> {
+        let read = |key: &'static str, default: &'static str| {
+            QuicStreamChoice::from_value(lookup_param(metadata, key).unwrap_or(default)).ok_or(key)
+        };
+        Ok(Self {
+            multistream: read(LOCATOR_MULTISTREAM_KEY, "auto")?,
+            mixed_rel: read(LOCATOR_MIXED_RELIABILITY_KEY, "0")?,
+        })
+    }
+}
+
 impl Default for QuicStreams {
     fn default() -> Self {
         Self::DEFAULT
@@ -1401,18 +1417,10 @@ fn parse_quic_streams(proto: Proto, metadata: &str) -> Result<QuicStreams, Locat
             return Ok(QuicStreams::DEFAULT)
         }
     }
-    let read = |key: &'static str, default: &'static str| {
-        let value = lookup_param(metadata, key).unwrap_or(default);
-        QuicStreamChoice::from_value(value).ok_or_else(|| LocatorParseError::BadMetadataValue {
-            key,
-            value: value.to_string(),
-        })
-    };
-    // `multistream` first, as upstream parses it first, so a span wrong in both
-    // names the same key upstream's error does.
-    Ok(QuicStreams {
-        multistream: read(LOCATOR_MULTISTREAM_KEY, "auto")?,
-        mixed_rel: read(LOCATOR_MIXED_RELIABILITY_KEY, "0")?,
+    // A key is refused only for a value written, since both defaults are values upstream takes.
+    QuicStreams::from_metadata(metadata).map_err(|key| LocatorParseError::BadMetadataValue {
+        key,
+        value: lookup_param(metadata, key).unwrap_or_default().to_string(),
     })
 }
 
@@ -3676,6 +3684,39 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// The keys read off a bare `?metadata` span are the parse's: absent keys
+    /// at their defaults, keys of no stream (`rel`, `prio`) passed over, and a
+    /// refused value named by its key, `multistream` first. Reds when a span
+    /// reader of its own drifts from the locator parse.
+    #[test]
+    fn the_stream_keys_read_off_a_metadata_span_as_the_parse_reads_them() {
+        use QuicStreamChoice::{Auto, Disabled, Enabled};
+        assert_eq!(QuicStreams::from_metadata(""), Ok(QuicStreams::DEFAULT));
+        assert_eq!(
+            QuicStreams::from_metadata("rel=1;prio=2-5;mixed_rel=1;multistream=0"),
+            Ok(QuicStreams {
+                multistream: Disabled,
+                mixed_rel: Enabled,
+            })
+        );
+        assert_eq!(
+            QuicStreams::from_metadata("mixed_rel=auto"),
+            Ok(QuicStreams {
+                multistream: Auto,
+                mixed_rel: Auto,
+            })
+        );
+        assert_eq!(
+            QuicStreams::from_metadata("mixed_rel=x;multistream=y"),
+            Err("multistream")
+        );
+        assert_eq!(QuicStreams::from_metadata("mixed_rel=2"), Err("mixed_rel"));
+        assert_eq!(
+            QuicStreams::from_metadata("multistream="),
+            Err("multistream")
+        );
     }
 
     /// The datagram links do not read the stream keys, as upstream's datagram

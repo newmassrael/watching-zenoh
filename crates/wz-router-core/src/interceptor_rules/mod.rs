@@ -3,8 +3,10 @@
 
 //! The rules a node's document states for the interceptors of its sessions, as values: what each
 //! rule selects and what it does to what it selects, with no message reader and no runtime in
-//! them. The enforcers that read a message against these rules are an engine's; the tokio
-//! runtime's `interceptor` module re-exports these types at the paths it has always had them.
+//! them. The enforcers that read a message against these rules are the router core's
+//! (`interceptor`); the reader of a node's document compiles the document into these values and
+//! names them at the path it has always had them (`wz_open_plan::interceptor_rules`), so the
+//! reader depends on the core and never the other way.
 //!
 //! * `low_pass` (with `access-quota`): the per-key cap on a message's size.
 //! * `downsampling` (with `access-downsampling`): the per-rule rate limit.

@@ -4348,6 +4348,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-link-quic"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "quinn-proto",
+ "rcgen",
+ "rustls",
+ "wz-runtime-coop",
+ "wz-session-core",
+ "wz-tls-rustls",
+]
+
+[[package]]
 name = "wz-mcu-clock"
 version = "0.1.0"
 dependencies = [
@@ -4506,7 +4519,9 @@ dependencies = [
  "foldhash 0.1.5",
  "hashbrown 0.15.5",
  "log",
+ "sce-forge-runtime",
  "siphasher",
+ "wz-access-control",
  "wz-admin",
  "wz-codecs",
  "wz-routing-graph",

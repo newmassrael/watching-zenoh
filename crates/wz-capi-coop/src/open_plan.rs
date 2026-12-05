@@ -158,6 +158,8 @@ impl PlannedOpen {
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
             gossip: None,
+            // The plan states no transport mode yet: the session offers the universal transport.
+            transport_mode: None,
         };
         Ok(Self {
             config,

@@ -55,7 +55,7 @@
 //! link protocol of the face a message arrived on
 //! ([`link_protocols`](DownsamplingRule::link_protocols) /
 //! [`interfaces`](DownsamplingRule::interfaces)), resolved once at link open by
-//! [`crate::link_interfaces`]. Three things are deliberately BETTER than upstream,
+//! the tokio runtime's `link_interfaces`. Three things are deliberately BETTER than upstream,
 //! and each is a divergence rather than a port:
 //!
 //! 1. zenoh caches the host's interface table in a process-lifetime
@@ -94,6 +94,7 @@
 //! multicast ingress path (`route_mcast_ingress`) never reaches `admit`. The two
 //! agree, so this is not a gap.
 
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
@@ -105,7 +106,7 @@ use wz_session_core::link::LinkSubject;
 use super::{Interceptor, InterceptorContext, InterceptorFlow};
 
 // The rule is what the document states and is read with no engine; this module enforces it.
-pub use wz_open_plan::interceptor_rules::downsampling::{
+pub use crate::interceptor_rules::downsampling::{
     interval_from_freq, DownsamplingMessage, DownsamplingRule,
 };
 

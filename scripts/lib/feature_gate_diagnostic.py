@@ -159,11 +159,24 @@ PROBES: dict[str, dict[str, list[tuple[str, str, frozenset[str]]]]] = {
             ),
         ],
     },
-    # R2194 — nothing hand-written here: every probe for this package is read
-    # off its crate root by `derived_probes`. The empty entry is not an
-    # omission, it is what the table-agreement check requires a package on the
-    # axis to have, and an empty one says "derived, none typed".
-    "wz-runtime-tokio": {},
+    # R2194 — every other probe for this package is read off its crate root by
+    # `derived_probes` and `submodule_probes`.
+    #
+    # `access-acl` is typed because its one module-level site is a re-export of
+    # several names in braces across lines (`routing_policy`'s `pub use
+    # wz_access_control::{..}`), a shape neither derivation reads; its other site
+    # is a method. Its module-level sites in this package were the interceptor's
+    # until the interceptors moved to the router core, whose own row covers them.
+    # `routing-router-hat` rides along because `routing_policy` exists only with it.
+    "wz-runtime-tokio": {
+        "access-acl": [
+            (
+                "an import of `routing_policy::AclPolicy`",
+                "#[allow(unused_imports)]\nuse wz_runtime_tokio::routing_policy::AclPolicy;\n",
+                frozenset({"routing-router-hat"}),
+            ),
+        ],
+    },
     # R2207 — derived too, and for the same reason: an empty entry is what the
     # table-agreement check requires of a package on the axis, and it says
     # "every probe here is read off the crate root", not "nobody wrote one".

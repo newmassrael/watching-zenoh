@@ -498,7 +498,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`tests::namespace` runs over the simulated world; `open-plan` gates `open_plan`, this "
         "engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which "
         "makes a zenoh document's plan into the config the engine opens a session from and which "
-        "the module's own tests run on documents of each role",
+        "the module's own tests run on documents of each role; `transport-qos` gates "
+        "`SessionTransport`, the unicast transport `CoopConfig::transport_mode` offers on each "
+        "link (an empty enum of the same name without it), which the crate's own "
+        "`tests::transport_mode` runs between two sessions of the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -523,6 +526,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "time-base",
                 "tls-mbedtls",
                 "tls-rustls",
+                "transport-qos",
                 "transport-stats",
                 "udp-listen",
             }
@@ -1052,8 +1056,9 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "forward here; it is not a surface the analyzer's diagnostic axis probes. What each "
         "gates: `zenoh-config` (the document's reader, its findings, the gossip and scouting "
         "plans), the four interceptor capabilities `access-acl`, `access-downsampling`, "
-        "`access-quota` and `access-qos-overwrite` (their rule types and their part of the "
-        "policy statement), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary "
+        "`access-quota` and `access-qos-overwrite` (their part of the policy statement; their "
+        "rule types are the router core's, which this crate re-exports), `interceptors` (the "
+        "router core's interceptor configuration a statement builds), `access-extauth-usrpwd` and `access-extauth-pubkey` (the dictionary "
         "file and the RSA identity of the authentication statement), `adminspace-core` (the "
         "first key of upstream's document the reader leaves unhonoured, which the admin space "
         "reports), `session-defaults` (the publication QoS rules a session applies itself), "
@@ -1071,6 +1076,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "access-qos-overwrite",
                 "access-quota",
                 "adminspace-core",
+                "interceptors",
                 "open-plan",
                 "session-defaults",
                 "transport-unicast",
@@ -1126,6 +1132,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         # `unixpipe` joins: the locator of a link over a pair of named FIFOs (`Locator::Unixpipe`,
         # `UnixpipeLocator`, `UnixpipePath`, `UNIXPIPE_PATH_LEN` in `pub mod session_drive`), selected
         # by the pico ABI's `transport-link-unixpipe`; the shape `serial`'s have.
+        # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,
+        # `Locator::quic`, `Locator::as_quic`, `quic_ends_fit` and the two lengths in
+        # `pub mod session_drive`), selected by the pico ABI's `transport-link-quic`, and the link
+        # over a host's connections (`pub mod quic_link`: `QuicOpen`, `QuicLinks`, `QuicDial`,
+        # `QuicListener`), the shape `raweth`'s site has.
         # `raweth` joins: the groups over raw Ethernet (`pub mod raweth_group`: `RawEthDevice`,
         # `RawEthOpen`, `RawEthGroup`, `RawethJoiner`), selected by the crate that joins
         # `reth/` groups on this engine; the shape `app-link`'s site has.
@@ -1175,6 +1186,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "session-unicast-accept",
                 "shared-key-ids",
                 "switchboard",
+                "quic",
                 "udp-listen",
                 "unixpipe",
                 "ws",
@@ -1211,9 +1223,25 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "module at the crate root, which a consumer meets at the paths they had in "
         "`wz-runtime-tokio`, re-exported there behind that crate's own `routing-peer`, and "
         "`gossip` the crate-root `pub mod gossip`, the sans-I/O gossip core and policy the tokio "
-        "engine's `gossip_plane` re-exports behind its `routing-gossip`. Held to "
-        "`AXIS_REACHABLE` below rather than to this sentence",
-        frozenset({"routing-peer", "gossip"}),
+        "engine's `gossip_plane` re-exports behind its `routing-gossip`. `interceptors` gates "
+        "the crate-root `pub mod interceptor` and `interceptor-rules` the crate-root `pub mod "
+        "interceptor_rules`, which the tokio engine's `interceptor` and the open plan's "
+        "`interceptor_rules` re-export; the five `access-*` features each gate their enforcer and "
+        "rule modules inside those two, as the tokio engine's features of the same names forward "
+        "here. Held to `AXIS_REACHABLE` below rather than to this sentence",
+        frozenset(
+            {
+                "routing-peer",
+                "gossip",
+                "interceptors",
+                "interceptor-rules",
+                "access-acl",
+                "access-acl-multicast",
+                "access-downsampling",
+                "access-qos-overwrite",
+                "access-quota",
+            }
+        ),
     ),
     # `wz-runtime-tokio` used to sit here, carrying all 62 of its
     # public-gating features. R2194 put it ON the axis, so its features are
@@ -1843,7 +1871,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `PORT_PEER_BACKLOG`) sit inside `pub mod udp_link` behind `all(udp-listen,
     # not(session-slot))`, compound and nested, which the second clause reads off the sites.
     # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
-    # which the second clause reads off the sites. `ws` and `unixpipe` join the same way.
+    # which the second clause reads off the sites. `ws`, `unixpipe` and `quic` join the same way;
+    # `quic`'s `pub mod quic_link` sits at the crate root behind `all(quic, not(session-slot))`,
+    # the compound `raweth`'s site has.
     # `raweth` joins with its OFF_AXIS row: its one site, `pub mod raweth_group`, is at the crate
     # root behind `all(raweth, not(session-slot))`, the compound `app-link`'s site has.
     # `listen` and `resource-snapshot` join with their OFF_AXIS row: each has module-level sites
@@ -1879,6 +1909,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "session-unicast-accept",
             "shared-key-ids",
             "switchboard",
+            "quic",
             "udp-listen",
             "unixpipe",
             "ws",
@@ -1945,9 +1976,23 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `std` gates one site, `LinkCause::of_io_error`, a method inside `impl LinkCause`: nested,
     # which the second clause reads off the site, as `wz-runtime-core`'s `alloc` method is.
     "wz-link-cause": frozenset({"std"}),
-    # `routing-peer` and `gossip` gate crate-root `pub mod`s under a simple cfg, the shape the
-    # derivation probes, so the row is excused only while the axis could take it for free.
-    "wz-router-core": frozenset({"routing-peer", "gossip"}),
+    # `routing-peer`, `gossip`, `interceptors` and `interceptor-rules` gate crate-root `pub mod`s
+    # under a simple cfg, the shape the derivation probes, and each `access-*` gates modules and
+    # items inside those public modules, which the submodule walk reads, so the row is excused only
+    # while the axis could take it for free.
+    "wz-router-core": frozenset(
+        {
+            "routing-peer",
+            "gossip",
+            "interceptors",
+            "interceptor-rules",
+            "access-acl",
+            "access-acl-multicast",
+            "access-downsampling",
+            "access-qos-overwrite",
+            "access-quota",
+        }
+    ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
     # The host profile: `session-slot` gates one crate-root `pub mod slot`, and `host-multicast`
     # three crate-root modules, the simple shape the axis names, so the row is excused only while
