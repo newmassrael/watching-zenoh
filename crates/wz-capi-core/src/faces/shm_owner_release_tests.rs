@@ -11,13 +11,13 @@ use super::*;
 use std::sync::mpsc;
 use std::sync::Condvar;
 use std::time::Duration;
-use wz_runtime_tokio::shm_buffer::IssuedBuffer;
 use wz_runtime_tokio_test_support::{
     establish_pair_through, EstablishedPair, LifecycleRecordingDriver,
 };
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
+use wz_shm_host::shm_buffer::IssuedBuffer;
 // Named here, not through `super`: the module's own import of it is the multicast group's.
 use wz_session_core::qos::{CongestionControl, Priority};
 

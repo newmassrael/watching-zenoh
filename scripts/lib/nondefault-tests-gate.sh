@@ -1370,6 +1370,13 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
     "wz-capi-coop|hook|node-clock|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid"
     "wz-capi-coop|hook|node-clock|tests::an_open_whose_clock_bound_is_refused_opens_nothing"
+    # A document's `timestamping` made into the config's clock ask by the plan read for this engine
+    # (`timestamping`, which turns on the clock that stamps; `open-plan` reads the document): the
+    # roles it enables and the limits the plan resolved, and zenoh's default map when it states none.
+    "wz-capi-coop|hook|open-plan,timestamping|open_plan::tests::a_documents_timestamping_is_the_clock_ask"
+    # A bare Put the session receives, stamped off its node clock where the clock stamps for the
+    # session's role and handed as it came where it does not (`stamp-received`).
+    "wz-capi-coop|hook|stamp-received|tests::timestamps::a_bare_put_received_is_stamped_where_the_sessions_role_stamps"
     # The advanced publishers' and subscribers' places in the session's arena and the ring their
     # caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
     # row lays out their places and the ring beside the key arena (`tests::arena::`), and an open
@@ -1511,6 +1518,10 @@ tests::arena::"
     # What a link states apart from the session's (`link-settings`): an origin past the session's
     # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
     "wz-capi-coop|hook|link-settings|tests::redial_heap::"
+    # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
+    "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
+    # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
+    "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
     "wz-capi-coop|hook|key-set-closed|tests::key_set::"
@@ -1984,6 +1995,10 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # Either stack and both at once (`link-settings`: the program's transport beside the system's
     # sockets), each link opened over the stack its endpoint states (`either_links::`).
     "wz-runtime-coop|hook|alloc,link-settings,session-unicast|either_links::"
+    # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
+    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd|auth::"
+    # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`.
+    "wz-runtime-coop|hook|transport-multilink|peer_links::"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.

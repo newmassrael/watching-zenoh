@@ -37,7 +37,6 @@ use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver, CloseReason,
     DriverLoopOutcome,
 };
-use wz_runtime_tokio::shm_auth_segment::PosixShmAuthenticator;
 use wz_runtime_tokio::{LinkEvent, RxFrame};
 use wz_runtime_tokio_test_support::{
     fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
@@ -45,6 +44,7 @@ use wz_runtime_tokio_test_support::{
 use wz_session_wire_fixtures::{
     craft_initack_wire, craft_initack_wire_with_shm, craft_openack_wire_with_shm,
 };
+use wz_shm_host::shm_auth_segment::PosixShmAuthenticator;
 
 /// The cookie the crafted InitAck carries; the initiator echoes it unread.
 const COOKIE: [u8; 2] = [0xC0, 0x01];

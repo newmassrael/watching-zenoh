@@ -137,6 +137,41 @@ pub(super) fn listener(sim: &Sim, offers: CoopConfig) -> (HandedSession, String)
     (sim.hand(engine), endpoint)
 }
 
+/// The open of a client of `config` that must reach a listener of `at_listener`, and whether the
+/// listener then holds the client's face: what a refused handshake leaves at both ends.
+#[cfg(all(
+    feature = "listen",
+    feature = "connectivity",
+    any(feature = "auth-usrpwd", feature = "auth-pubkey")
+))]
+pub(super) fn dial_one_that_must_reach(
+    seed: u64,
+    at_listener: CoopConfig,
+    config: CoopConfig,
+) -> (bool, usize) {
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = listener(&sim, at_listener);
+    let config = CoopConfig {
+        endpoints: vec![endpoint],
+        zid: super::config_zid(0xc1),
+        persistence: crate::OpenPersistence {
+            connect_required: true,
+            ..crate::OpenPersistence::default()
+        },
+        ..config
+    };
+    let policy = crate::engine::resolve_policy(&config);
+    let opened = sim
+        .open_ip_keyed(
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            config,
+            policy,
+            crate::OpenKeyIds::none(),
+        )
+        .is_ok();
+    (opened, listener.faces_up())
+}
+
 /// A client on another host of the world offering what `offers` does, dialling `endpoint`,
 /// handed to the world once its face is up at `listener`.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -351,15 +386,34 @@ pub(super) fn tapped_exchange(
     payload: &[u8],
     seed: u64,
 ) -> super::sim::StreamTap {
+    tapped_exchange_between(offers(), offers(), payload, seed)
+}
+
+/// [`tapped_exchange`] between a listener of `at_listener` and a client of `at_client`.
+#[cfg(all(
+    any(
+        feature = "transport-lowlatency",
+        all(feature = "transport-compression", not(feature = "tx-lend-only")),
+        feature = "transport-multilink"
+    ),
+    feature = "listen",
+    feature = "connectivity"
+))]
+pub(super) fn tapped_exchange_between(
+    at_listener: CoopConfig,
+    at_client: CoopConfig,
+    payload: &[u8],
+    seed: u64,
+) -> super::sim::StreamTap {
     let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, offers());
+    let (listener, endpoint) = listener(&sim, at_listener);
     let at: std::net::SocketAddr = endpoint
         .strip_prefix("tcp/")
         .and_then(|at| at.parse().ok())
         .expect("the listener's address");
     sim.tap_streams_at(at);
     let at_lab = hear(&listener, "lab/**");
-    let client = dialler(&sim, &listener, &endpoint, offers());
+    let client = dialler(&sim, &listener, &endpoint, at_client);
     let back = hear(&client, "back/**");
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     client

@@ -17,8 +17,6 @@ use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
 use wz_capi_core::open_plan::{AbiChoices, IntoArguments, TokioEngine};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-use wz_session_core::face::{FaceEventSink, FaceSnapshot};
 use wz_session_core::policy::SessionPolicy;
 
 use super::{plan_of, refusal_code, session_handle, take_config};
@@ -27,9 +25,9 @@ use crate::abi::{z_loaned_session_t, z_moved_config_t, z_owned_session_t, Handle
 use crate::config::config_state;
 #[cfg(feature = "config-verdict")]
 use crate::ffi::guarded;
-#[cfg(feature = "router-node")]
-use crate::result::Z_EUNAVAILABLE;
-use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
+#[cfg(feature = "config-verdict")]
+use crate::result::Z_ENULL;
+use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// The engine a session's doors reach it through: the port's `SessionEngine`, the registry's or
 /// the node's behind one table of functions.
@@ -93,6 +91,25 @@ impl SessionHandle {
         }
     }
 
+    /// What the receive paths of the faces have counted: the registry's faces, or the faces a node
+    /// holds and the ones that have gone, of which the router's tables keep a ledger.
+    #[cfg(feature = "resource-snapshot")]
+    pub(crate) fn message_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        Some(match self {
+            Self::Registry(state) => state.shared.message_reading(),
+            #[cfg(feature = "router-node")]
+            Self::Node(node) => node.forwarder().messages_view().reading(),
+        })
+    }
+
+    /// The most bytes of one message the session sends: the bound this library's reassembly
+    /// Router is built with, which the registry and a node share and the sender refuses by.
+    pub(crate) fn max_message_bytes(&self) -> usize {
+        wz_runtime_tokio::reassembly::REASSEMBLY_CHAIN_CAP
+    }
+
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
     pub(crate) fn zid(&self) -> [u8; 16] {
         match self {
@@ -102,13 +119,14 @@ impl SessionHandle {
         }
     }
 
-    /// The node's clock, the one the session stamps its data with: the registry's or the node's,
-    /// shared and not copied. It holds no clock where the role does not timestamp.
-    pub(crate) fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
+    /// The next time off the node's clock, the one the session stamps its data with (the
+    /// registry's or the node's), read with no stamping policy applied: `None` where the role
+    /// holds no clock.
+    pub(crate) fn node_timestamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
         match self {
-            Self::Registry(state) => state.shared.node_hlc().clone(),
+            Self::Registry(state) => state.shared.node_hlc().clock_stamp(),
             #[cfg(feature = "router-node")]
-            Self::Node(node) => node.node_hlc(),
+            Self::Node(node) => node.node_hlc().clock_stamp(),
         }
     }
 
@@ -216,72 +234,6 @@ impl SessionHandle {
             Self::Node(node) => node.listen_locators().to_vec(),
         }
     }
-
-    /// Where the transports and links of this session are read, and their coming and going is
-    /// watched. Compiled where its one reader is (`events`, which the `nounstable` arms do not
-    /// export).
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    pub(crate) fn face_source(&self) -> FaceSource {
-        match self {
-            Self::Registry(state) => FaceSource::Registry(state.shared.clone()),
-            #[cfg(feature = "router-node")]
-            Self::Node(node) => FaceSource::Node(node.clone()),
-        }
-    }
-}
-
-/// The faces of a session as the transports and links a program lists and listens for. A
-/// listener holds its own copy, so that it can unwatch after the session handle is gone. Gated as
-/// its one reader, `events`, is.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-#[derive(Clone)]
-pub(crate) enum FaceSource {
-    Registry(std::sync::Arc<wz_capi_core::faces::SharedSession>),
-    #[cfg(feature = "router-node")]
-    Node(std::sync::Arc<RouterState>),
-}
-
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-impl FaceSource {
-    /// Every transport zenoh reports: each unicast face, then, on the registry, each member of
-    /// each group the session joined, a multicast transport of its own
-    /// (`zenoh/src/net/runtime/mod.rs` @ `.map(|ref peer| Transport::new(peer, true));`). A node
-    /// joins no group through this ABI, so it lists its faces.
-    pub(crate) fn connected(&self) -> Vec<FaceSnapshot> {
-        match self {
-            Self::Registry(shared) => {
-                #[cfg_attr(not(feature = "multicast-transport"), allow(unused_mut))]
-                let mut all = shared.face_snapshots();
-                #[cfg(feature = "multicast-transport")]
-                all.extend(shared.group_member_snapshots());
-                all
-            }
-            #[cfg(feature = "router-node")]
-            Self::Node(node) => node.forwarder().face_snapshots(),
-        }
-    }
-
-    /// Observe the faces coming up and going down; the id undoes it ([`Self::unwatch`]).
-    pub(crate) fn watch(&self, sink: FaceEventSink) -> u64 {
-        match self {
-            Self::Registry(shared) => shared.watch_faces(sink),
-            #[cfg(feature = "router-node")]
-            Self::Node(node) => node.forwarder().watch_faces(sink),
-        }
-    }
-
-    /// Stop observing.
-    pub(crate) fn unwatch(&self, watcher: u64) {
-        match self {
-            Self::Registry(shared) => {
-                shared.unwatch_faces(watcher);
-            }
-            #[cfg(feature = "router-node")]
-            Self::Node(node) => {
-                node.forwarder().unwatch_faces(watcher);
-            }
-        }
-    }
 }
 
 /// Read the [`SessionState`] of the registry behind a loaned session: `None` for a handle that
@@ -317,12 +269,24 @@ pub(crate) unsafe fn session_state<'a>(zs: *const z_loaned_session_t) -> Option<
 ///
 /// # Safety
 /// As [`session_handle`].
+///
+/// Compiled where an operation that answers it is: `advanced`, `group` and `zenoh_ext` in
+/// `lib.rs`, under the gates they carry.
+#[cfg(any(
+    all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")),
+    all(feature = "group", not(feature = "zenoh-c-no-unstable-api")),
+    all(
+        feature = "query",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    )
+))]
 pub(crate) unsafe fn not_a_registry(zs: *const z_loaned_session_t) -> ZResult {
     // SAFETY: the caller's contract.
     match unsafe { session_handle(zs) } {
         #[cfg(feature = "router-node")]
-        Some(SessionHandle::Node(_)) => Z_EUNAVAILABLE,
-        _ => Z_ENULL,
+        Some(SessionHandle::Node(_)) => crate::result::Z_EUNAVAILABLE,
+        _ => crate::result::Z_ENULL,
     }
 }
 
