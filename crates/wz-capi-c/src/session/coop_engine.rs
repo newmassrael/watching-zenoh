@@ -94,12 +94,20 @@ mod host {
 #[cfg(feature = "config-verdict")]
 pub(super) type Build = CoopBuild;
 
-/// The link schemes a session of this build opens a link of: the host's stream links carry `tcp/`
-/// alone (`wz_runtime_posix`'s `PosixStreamLinks`, its `WindowsStreamLinks` on Windows), and
-/// refuse every other scheme as unsupported.
+/// The link schemes a session of this build opens a link of: those the host's links carry, as
+/// their stack states it (`IpLinks::carries`), so the list moves with the links the build gives
+/// the engine and is spelled nowhere else.
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
-    &["tcp"]
+    use wz_capi_coop::LinkProto;
+    static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    SCHEMES.get_or_init(|| {
+        [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
+            .into_iter()
+            .filter(|proto| host::Counted::carries(*proto))
+            .map(LinkProto::scheme)
+            .collect()
+    })
 }
 
 /// The links a session of this ABI reads, as the engine composes the host's.
@@ -2546,8 +2554,9 @@ mod tests {
     }
 
     /// The scheme door answers for the links this engine opens: `tcp` is listed and a peer listening
-    /// on it opens, `udp` is not and a peer told to listen on it is refused. Turned red by a door
-    /// that reads another engine's schemes, which lists `udp` where this build has no link of it.
+    /// on it opens; `udp` is listed and opens exactly in a build with `link-udp`, and is refused
+    /// otherwise. Turned red by a door that reads another engine's schemes, or a list spelled apart
+    /// from the links the build gives the engine.
     #[cfg(feature = "config-verdict")]
     #[test]
     fn the_scheme_door_lists_what_the_sessions_links_open() {
@@ -2564,7 +2573,7 @@ mod tests {
                     .into_owned()
             })
             .collect();
-        for (scheme, opens) in [("tcp", true), ("udp", false)] {
+        for (scheme, opens) in [("tcp", true), ("udp", cfg!(feature = "link-udp"))] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),
                 opens,
