@@ -399,10 +399,7 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-use crate::accept_loop::{
-    DialIntent, DialIntentOrigin, DialIntentReceiver, DialIntentSender, FaceForwarder, FaceId,
-    ReservedFace,
-};
+use crate::accept_loop::{DialIntentReceiver, FaceForwarder, FaceId, ReservedFace};
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -501,6 +498,7 @@ mod peer_differential_tests;
 mod peer_network_tests;
 #[cfg(test)]
 mod policy_tests;
+mod router_engine;
 mod routing_spans;
 mod shed;
 #[cfg(test)]
@@ -519,6 +517,7 @@ pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
 use wz_router_core::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
+use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_router_core::tables_hold::{Publish, TablesHold};
 /// The `routing-table-sharing` policy [`RouterForwarder::with_table_sharing`] takes; its
@@ -885,7 +884,7 @@ type ClientQabls = ClientQablStore;
 /// (`OnTables::dump_interest_qabls`) folds each key it replies with: a complete queryable of
 /// another key that merely intersects it is not a reason to declare this one complete, and a
 /// querier that asks for complete queryables would read it as one.
-fn merged_qabl_info_in<F: FaceIo, L: RouterLocks>(
+fn merged_qabl_info_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
     ke: &str,
     self_zid: &Zid,
@@ -930,7 +929,7 @@ fn merged_qabl_info_in<F: FaceIo, L: RouterLocks>(
 /// `aggregate` is whether `ke` is the target of an aggregate interest, whose reply stands for
 /// everything the target meets; a reply for a resource is backed only by a subscription declared
 /// on that very key (zenoh unpropagates a resource when nothing is declared on it).
-fn any_sub_matches_in<F: FaceIo, L: RouterLocks>(
+fn any_sub_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
     ke: &str,
     aggregate: bool,
@@ -951,7 +950,7 @@ fn any_sub_matches_in<F: FaceIo, L: RouterLocks>(
 /// The liveliness-token twin of [`any_sub_matches_in`] (see `OnTables::any_token_matches`): the
 /// post-withdrawal "still backed" existence check `undeclare_push_token` consults.
 #[cfg(feature = "routing-token-tables")]
-fn any_token_matches_in<F: FaceIo, L: RouterLocks>(
+fn any_token_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
     ke: &str,
     aggregate: bool,
@@ -972,7 +971,7 @@ fn any_token_matches_in<F: FaceIo, L: RouterLocks>(
 /// The queryable twin of [`any_sub_matches_in`]. An EXISTENCE check, NOT
 /// [`merged_qabl_info_in`] (which folds to `QueryableInfo::DEFAULT` on zero matches — a value
 /// read would report "backed" even when no queryable exists and suppress every undeclare).
-fn any_qabl_matches_in<F: FaceIo, L: RouterLocks>(
+fn any_qabl_matches_in<F: FaceIo, L: RouterEngine>(
     hats: &RegionMap<Hat<F, L>>,
     ke: &str,
     aggregate: bool,
@@ -1018,7 +1017,7 @@ type ClientTokens = ClientTokenStore;
 /// [`deregister`](FaceForwarder::deregister) MUST purge the departing face from
 /// its region's hat BEFORE its linkless early-return (OBLIGATION 1).
 #[derive(Clone)]
-struct BrokerHat<F: FaceIo, L: RouterLocks> {
+struct BrokerHat<F: FaceIo, L: RouterEngine> {
     /// The per-client-face subscription store (C2), zenoh's per-`Resource`
     /// `session_ctxs` leaf input (a client routes no topology, so its interest
     /// cannot live in a zid-keyed mesh table). It is the SSOT contributor to
@@ -1070,7 +1069,7 @@ struct BrokerHat<F: FaceIo, L: RouterLocks> {
     keeps_draft_routes: bool,
 }
 
-impl<F: FaceIo, L: RouterLocks> BrokerHat<F, L> {
+impl<F: FaceIo, L: RouterEngine> BrokerHat<F, L> {
     /// The client legs' memos are indexed: their writer leaves out only the routes a changed key
     /// reaches, and finds those by the index (`docs/router-table-snapshots.md`, section 6.9).
     fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
@@ -1131,12 +1130,12 @@ fn mesh_tokens_name<L: RouterLocks>(_hat: &MeshHat<L>, _keyexpr: &str) -> bool {
 
 /// R2910 — the broker-hat twin of [`mesh_tokens_name`].
 #[cfg(feature = "routing-token-tables")]
-fn client_tokens_name<F: FaceIo, L: RouterLocks>(hat: &BrokerHat<F, L>, keyexpr: &str) -> bool {
+fn client_tokens_name<F: FaceIo, L: RouterEngine>(hat: &BrokerHat<F, L>, keyexpr: &str) -> bool {
     hat.tokens.names_key(keyexpr)
 }
 
 #[cfg(not(feature = "routing-token-tables"))]
-fn client_tokens_name<F: FaceIo, L: RouterLocks>(_hat: &BrokerHat<F, L>, _keyexpr: &str) -> bool {
+fn client_tokens_name<F: FaceIo, L: RouterEngine>(_hat: &BrokerHat<F, L>, _keyexpr: &str) -> bool {
     false
 }
 
@@ -1148,12 +1147,12 @@ fn client_tokens_name<F: FaceIo, L: RouterLocks>(_hat: &BrokerHat<F, L>, _keyexp
 ///
 /// A clone shares every table and memo of the hat it copies (see [`MeshHat`]).
 #[derive(Clone)]
-enum Hat<F: FaceIo, L: RouterLocks> {
+enum Hat<F: FaceIo, L: RouterEngine> {
     Mesh(MeshHat<L>),
     Broker(BrokerHat<F, L>),
 }
 
-impl<F: FaceIo, L: RouterLocks> Hat<F, L> {
+impl<F: FaceIo, L: RouterEngine> Hat<F, L> {
     fn for_region(
         region: Region,
         self_zid: Zid,
@@ -1219,7 +1218,7 @@ impl<F: FaceIo, L: RouterLocks> Hat<F, L> {
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > GatewayView<Zid> for OnTables<'_, T, F, L, C>
 {
@@ -1476,7 +1475,7 @@ trait DeclPlane {
     fn fold_outside<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1495,7 +1494,7 @@ trait DeclPlane {
     fn advertised<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         _fwd: &OnTables<'_, T, F, L, C>,
@@ -1510,7 +1509,7 @@ trait DeclPlane {
     fn remember<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         _fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1528,7 +1527,7 @@ trait DeclPlane {
     fn push_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         _fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1541,7 +1540,7 @@ trait DeclPlane {
     fn retract_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         _fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1564,7 +1563,7 @@ trait FoldedPlane: DeclPlane {
     fn contribution<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1592,7 +1591,7 @@ impl FoldedPlane for SubPlane {
     fn contribution<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1609,7 +1608,7 @@ impl DeclPlane for SubPlane {
     fn fold_outside<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1628,7 +1627,7 @@ impl DeclPlane for SubPlane {
     fn push_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1641,7 +1640,7 @@ impl DeclPlane for SubPlane {
     fn retract_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1660,7 +1659,7 @@ impl FoldedPlane for QablPlane {
     fn contribution<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1679,7 +1678,7 @@ impl DeclPlane for QablPlane {
     fn fold_outside<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1698,7 +1697,7 @@ impl DeclPlane for QablPlane {
     fn push_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1711,7 +1710,7 @@ impl DeclPlane for QablPlane {
     fn retract_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1732,7 +1731,7 @@ impl DeclPlane for TokenPlane {
     fn fold_outside<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1752,7 +1751,7 @@ impl DeclPlane for TokenPlane {
     fn push_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1765,7 +1764,7 @@ impl DeclPlane for TokenPlane {
     fn retract_asked<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -1781,7 +1780,7 @@ impl DeclPlane for TokenPlane {
     fn advertised<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &OnTables<'_, T, F, L, C>,
@@ -1799,7 +1798,7 @@ impl DeclPlane for TokenPlane {
     fn remember<
         T: std::ops::DerefMut<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
@@ -2100,7 +2099,7 @@ impl GroupMember {
 /// A clone shares the runtime and copies the routing facts, which is what a version of the
 /// tables that writes this face needs ([`Tables::face_mut`]).
 #[derive(Clone)]
-struct RouterFaceState<F: FaceIo, L: RouterLocks> {
+struct RouterFaceState<F: FaceIo, L: RouterEngine> {
     /// What the face is at run time, shared by every version of the tables that holds it (see
     /// [`FaceRuntime`](face_runtime::FaceRuntime)).
     runtime: Arc<face_runtime::FaceRuntime<F, L>>,
@@ -2154,7 +2153,7 @@ struct RouterFaceState<F: FaceIo, L: RouterLocks> {
     alias_routes: Arc<AliasRoutes<F, L>>,
 }
 
-impl<F: FaceIo, L: RouterLocks> RouterFaceState<F, L> {
+impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
     /// What a send to this face reads of it (see `face_runtime::SendFace`).
     fn send_face(&self) -> face_runtime::SendFace<'_, F, L> {
         face_runtime::SendFace {
@@ -2250,7 +2249,7 @@ const MCAST_INGRESS_FACE: FaceId = ReservedFace::McastIngress.id();
 /// declining a source-only face deliberately and declining it by accident.
 /// `route_request`'s old bail even said "the inbound face is gone: nothing to
 /// reply to", conflating the two cases this splits.
-enum InboundFace<'a, F: FaceIo, L: RouterLocks> {
+enum InboundFace<'a, F: FaceIo, L: RouterEngine> {
     /// In the destination table: it can source a message AND be sent to.
     Held(&'a RouterFaceState<F, L>),
     /// It can SOURCE a message and can never be sent to — wz's counterpart of
@@ -2269,7 +2268,7 @@ enum InboundFace<'a, F: FaceIo, L: RouterLocks> {
 ///
 /// A free function over the borrowed map rather than a `&self` method, so it
 /// drops into the existing scoped-borrow blocks without a second borrow.
-fn classify_inbound<F: FaceIo, L: RouterLocks>(
+fn classify_inbound<F: FaceIo, L: RouterEngine>(
     faces: &FaceTable<F, L>,
     inbound: FaceId,
 ) -> InboundFace<'_, F, L> {
@@ -2292,21 +2291,21 @@ type AliasOf<'a, F, L> = (&'a AliasRoutes<F, L>, u64);
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
 /// it came from with no suffix, the legs that face keeps for the alias, by which the client legs of
 /// the Put's route are found without its text being looked up ([`AliasRoutes`]).
-struct RoutedKey<'a, F: FaceIo, L: RouterLocks> {
+struct RoutedKey<'a, F: FaceIo, L: RouterEngine> {
     text: &'a str,
     alias: Option<AliasOf<'a, F, L>>,
 }
 
 // Written out: a derive would ask `F: Copy`, and the face is only borrowed.
-impl<F: FaceIo, L: RouterLocks> Clone for RoutedKey<'_, F, L> {
+impl<F: FaceIo, L: RouterEngine> Clone for RoutedKey<'_, F, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> Copy for RoutedKey<'_, F, L> {}
+impl<F: FaceIo, L: RouterEngine> Copy for RoutedKey<'_, F, L> {}
 
-impl<'a, F: FaceIo, L: RouterLocks> RoutedKey<'a, F, L> {
+impl<'a, F: FaceIo, L: RouterEngine> RoutedKey<'a, F, L> {
     /// A key known by its text alone.
     fn of_text(text: &'a str) -> Self {
         Self { text, alias: None }
@@ -2934,7 +2933,7 @@ pub(crate) struct OwnInterest {
     plane: OwnInterestPlane,
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// A fresh id for an interest this node sends a router or a gateway
     /// ([`interest_ids`](Self#structfield.interest_ids)).
     fn mint_interest_id(&self) -> u64 {
@@ -3066,7 +3065,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
-pub struct FaceRouter<F: FaceIo, L: RouterLocks = PlainLocks, C = TablesCell<F, L>> {
+pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
     /// place (see [`Tables`]).
     tables: Arc<C>,
@@ -3114,7 +3113,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterLocks = PlainLocks, C = TablesCell<F, 
     /// The dial-intent sink, `None` until a host installs one. Shared with the
     /// scouting plane when a deploy runs both — see
     /// [`enable_autoconnect_into`](Self::enable_autoconnect_into).
-    dial_tx: L::Lock<Option<DialIntentSender>>,
+    dial_tx: L::Lock<Option<L::DialQueue>>,
     /// The nodes an autoconnect intent was sent for and whose face has not come up yet: a node
     /// that is being dialled is a connector the open still waits for, as upstream's start
     /// conditions count the peers its gossip made it connect to
@@ -3592,7 +3591,7 @@ impl<F: FaceIo> Drop for HeldRouterQuery<F> {
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The node's clock: the one every stamp of the node reads, shared and not copied (a second
     /// clock with the node's identity would break the uniqueness of its stamps). It stamps only
     /// where the node's role does, which is zenoh's own rule: a router by default, a peer or a
@@ -3803,7 +3802,7 @@ impl HostedSubscriber {
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> Tables<F, L> {
+impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
     /// The graph of a region, or `None` for a region with
     /// no mesh hat — every leaf region, the clients' included (a client is in no
     /// mesh). The single classifier `register` / `deregister` / `forward` route
@@ -4187,7 +4186,9 @@ impl<F: FaceIo> crate::linkstate_routes::NetHandle for TablesNet<F> {
 /// Every graph is rendered from `tables`, the one read the caller holds, and none is read again
 /// through a handle that would take the lock a second time.
 #[cfg(feature = "adminspace-router-linkstate")]
-fn linkstate_regions_of<F: FaceIo, L: RouterLocks>(tables: &Tables<F, L>) -> Vec<(String, String)> {
+fn linkstate_regions_of<F: FaceIo, L: RouterEngine>(
+    tables: &Tables<F, L>,
+) -> Vec<(String, String)> {
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
     let label = |zid: &Zid| zid_to_zenoh_hex(zid.as_slice());
     // The pin answers the regions whose hat is a peer's or a router's and no other
@@ -4274,12 +4275,12 @@ impl<F: FaceIo> LinkstateRegionsView<F> {
 /// call no writer: the rule that a method holding the write guard must not take the read guard is
 /// a type error and not a deadlock. The forwarder's other state (counters, the credit stage, the
 /// memos, the interceptor chains) is reached through `Deref`.
-pub(crate) struct OnTables<'a, T, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+pub(crate) struct OnTables<'a, T, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     tables: T,
 }
 
-impl<T, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
+impl<T, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> std::ops::Deref
     for OnTables<'_, T, F, L, C>
 {
     type Target = FaceRouter<F, L, C>;
@@ -4289,7 +4290,7 @@ impl<T, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The forwarder with its tables held for reading, until the result is dropped. Any number of
     /// readers hold them at once; a thread that already holds them for reading may take them
     /// again, and sees the same tables (see [`TablesCell::read`]).
@@ -4507,13 +4508,13 @@ struct FaceEvents {
 /// The telling of the queued transitions by one thread ([`RouterForwarder::tell_face_events`]),
 /// until it finds the queue empty. A sink that unwinds ends it too, and leaves what is still
 /// queued to the next thread that releases the tables.
-struct FaceTelling<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+struct FaceTelling<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     /// Ended in the step that found the queue empty.
     ended: bool,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceTelling<'a, F, L, C> {
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceTelling<'a, F, L, C> {
     /// The telling, for this thread; `None` while another thread tells, which tells what this one
     /// queued too.
     fn begin(fwd: &'a FaceRouter<F, L, C>) -> Option<Self> {
@@ -4539,7 +4540,7 @@ impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceTelling<'a,
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for FaceTelling<'_, F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for FaceTelling<'_, F, L, C> {
     fn drop(&mut self) {
         if !self.ended {
             L::with(&self.fwd.face_events, |events| events.telling = false);
@@ -4558,12 +4559,12 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for FaceTellin
 /// Its drop is the one place a write ends (`docs/router-table-snapshots.md`, section 4), so it is
 /// where the write is committed: the guard is let go under `rwlock`, and under `snapshot` the
 /// draft is published and then the writers' lock let go ([`TablesWrite::publish`]).
-pub(crate) struct WrittenTables<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+pub(crate) struct WrittenTables<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     guard: Option<C::Write<'a>>,
     fwd: &'a FaceRouter<F, L, C>,
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> std::ops::Deref
     for WrittenTables<'_, F, L, C>
 {
     type Target = Tables<F, L>;
@@ -4573,7 +4574,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::DerefMut
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> std::ops::DerefMut
     for WrittenTables<'_, F, L, C>
 {
     fn deref_mut(&mut self) -> &mut Tables<F, L> {
@@ -4581,7 +4582,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::DerefMut
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for WrittenTables<'_, F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for WrittenTables<'_, F, L, C> {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering;
         let Some(guard) = self.guard.take() else {
@@ -4630,7 +4631,7 @@ macro_rules! router_entry_points {
     };
     ($($rest:tt)*) => {
         router_entry_points!(
-            @emit [impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>]
+            @emit [impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>]
             $($rest)*
         );
     };
@@ -4700,8 +4701,7 @@ router_entry_points! { on_tables:
     fn north_net_edge_count(&self) -> usize;
     fn client_queryables_seen(&self) -> usize;
     fn north_interested(&self, keyexpr: &str) -> Vec<Zid>;
-    fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver;
-    fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender);
+    fn enable_autoconnect_into(&self, policy: AutoConnect, tx: L::DialQueue);
     fn set_query_timeout(&self, timeout: Duration);
     fn router_links_info(&self) -> LinksInfo;
     fn routers_net_node_count(&self) -> usize;
@@ -4797,12 +4797,13 @@ router_entry_points! { tokio on_tables:
     fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
     #[cfg(feature = "adminspace-introspection-handlers")]
     fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
+    fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver;
 }
 
 /// The entry points of a local publish. They are not in the lists above because a put must not
 /// wait for room with the tables held: the route is made with the tables read, and what the route
 /// found no room for is sent once they are released (`local_publish`, a private module).
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Route a publish with the tables read, then make the sends it owes with them released.
     fn publishing<R>(&self, publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> R) -> R {
         let scope = local_publish::Scope::enter();
@@ -5029,7 +5030,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The SPF-throttle coalescing window, zenoh's `TREES_COMPUTATION_DELAY_MS`
     /// (100 ms): a burst of topology changes collapses to one tree recompute per window.
     pub const DEFAULT_TREES_DELAY: Duration = Duration::from_millis(100);
@@ -5367,7 +5368,7 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
@@ -5411,7 +5412,7 @@ impl<
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Said by the host that asked this node to stop and is waiting for its thread: the thread has
     /// not ended `waited` after it was asked. A node that stops takes milliseconds, so a line here
     /// is a node loop that is held by something (a lock, a send), named by the node's zid.
@@ -5651,35 +5652,15 @@ impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
-    /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and
-    /// return the receiving end of the dial-intent channel. From then on, every
-    /// node either tier's topology ingest DISCOVERS (a `changes.new` node that
-    /// advertised locators) whose role and zid the policy admits is emitted as a
-    /// [`DialIntent`]; the accept loop drains the receiver and dials.
-    ///
-    /// Deliberately the shape the retired single-net forwarder's `enable_autoconnect`
-    /// had: one policy, one channel, the gate applied at
-    /// the discovery emit. BOTH tiers feed it, because the policy's own role
-    /// matcher is what separates a Router target from a Peer one — this
-    /// forwarder's tier gate scopes FLOODS, not dials.
-    ///
-    /// Call ONCE at setup, before the drive loop starts. A host that never calls
-    /// it keeps the prior behaviour: no autoconnect, an empty matcher.
-    pub fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        self.enable_autoconnect_into(policy, tx);
-        rx
-    }
-
     /// [`enable_autoconnect`](Self::enable_autoconnect) against a channel the
     /// CALLER already owns — for a deploy running the multicast-scouting plane
     /// too, since the accept loop drains ONE receiver and the two producers must
     /// share its ends.
-    pub fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender) {
+    pub fn enable_autoconnect_into(&self, policy: AutoConnect, tx: L::DialQueue) {
         self.autoconnect.set(policy);
         L::with(&self.dial_tx, |dial_tx| *dial_tx = Some(tx));
     }
@@ -5813,14 +5794,7 @@ impl<
             if let Some(tx) = L::guard(&self.dial_tx).as_ref() {
                 // Unbounded, so this never blocks the sync ingest; an Err means
                 // the drive loop is gone (shutdown) and the intent is dropped.
-                if tx
-                    .send(DialIntent {
-                        zid: zid.as_slice().to_vec(),
-                        locators: locators.to_vec(),
-                        origin: DialIntentOrigin::Gossip,
-                    })
-                    .is_ok()
-                {
+                if L::dial(tx, zid.as_slice().to_vec(), locators.to_vec()) {
                     L::with(&self.pending_dials, |pending_dials| {
                         pending_dials.insert(*zid)
                     });
@@ -14686,7 +14660,8 @@ impl<
 }
 
 /// The views a host keeps, and what is read through them: each view holds the engine's own tables
-/// cell, so they are taken from the tokio forwarder only.
+/// cell, so they are taken from the tokio forwarder only. With them, the autoconnect that makes the
+/// accept loop's own dial channel.
 impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     OnTables<'_, T, F, PlainLocks, TablesCell<F, PlainLocks>>
 {
@@ -14848,6 +14823,26 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
     pub fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         self.declarations_view().queryables()
     }
+
+    /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and
+    /// return the receiving end of the dial-intent channel. From then on, every
+    /// node either tier's topology ingest DISCOVERS (a `changes.new` node that
+    /// advertised locators) whose role and zid the policy admits is emitted as a
+    /// [`DialIntent`]; the accept loop drains the receiver and dials.
+    ///
+    /// Deliberately the shape the retired single-net forwarder's `enable_autoconnect`
+    /// had: one policy, one channel, the gate applied at
+    /// the discovery emit. BOTH tiers feed it, because the policy's own role
+    /// matcher is what separates a Router target from a Peer one — this
+    /// forwarder's tier gate scopes FLOODS, not dials.
+    ///
+    /// Call ONCE at setup, before the drive loop starts. A host that never calls
+    /// it keeps the prior behaviour: no autoconnect, an empty matcher.
+    pub fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.enable_autoconnect_into(policy, tx);
+        rx
+    }
 }
 
 /// What the accept loop calls, as methods of the router with its tables held. The
@@ -14856,7 +14851,7 @@ impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
 impl<
         T: std::ops::Deref<Target = Tables<F, L>>,
         F: FaceIo,
-        L: RouterLocks,
+        L: RouterEngine,
         C: TablesHold<Tables<F, L>>,
     > OnTables<'_, T, F, L, C>
 {
@@ -15672,14 +15667,14 @@ impl<
 /// The reading messages of one frame that share one read of the tables
 /// ([`TABLE_READS_PER_GUARD`]). The fields drop in their order, so the tables are let go before
 /// the calls the run owes the node's own session are made.
-struct ReadRun<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+struct ReadRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     on: OnTables<'a, C::Read<'a>, F, L, C>,
     deliveries: local_publish::DeliveryScope<'a, F, L, C>,
     /// The messages routed under `on` so far.
     held: usize,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> ReadRun<'a, F, L, C> {
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> ReadRun<'a, F, L, C> {
     /// A run of the frame of a face: the span its calls are owed in is opened before the tables
     /// are taken ([`RouterForwarder::on_tables_for_a_frame`]), so that it ends after they are let
     /// go.
@@ -15701,7 +15696,7 @@ impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> ReadRun<'a, F, 
 /// ([`FrameRun`]), so a record costs the tables what a message of a whole
 /// frame does. The fields drop in their order: a write still held when the frame ends is published
 /// while the frame's marks stand.
-struct FrameRun<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
     /// `None` for a face that is not registered, whose messages are dropped.
@@ -15716,7 +15711,7 @@ struct FrameRun<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
     _arrival: ReceivingLink,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FrameRun<'a, F, L, C> {
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F, L, C> {
     /// The run of a frame of face `id` on the `reliable` channel at `sn` and `priority`.
     /// Whatever a destination can take now goes first, so that what an earlier frame left held is
     /// ahead of what this one adds; and the destinations this frame fills gate THIS face, which is
@@ -16033,14 +16028,14 @@ impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FrameRun<'a, F,
 /// The hand of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
 /// frame, each record as it is read or a batch handed whole, routed under one run of the frame
 /// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
-struct FaceRead<'a, 'h, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+struct FaceRead<'a, 'h, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     id: FaceId,
     host: &'h mut dyn EventSink,
     run: Option<FrameRun<'a, F, L, C>>,
 }
 
-impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRead<'a, '_, F, L, C> {
+impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRead<'a, '_, F, L, C> {
     /// The run of the frame on the `reliable` channel at `sn` and `priority`: the one under way
     /// when the record is of its frame, else a new one, begun once the last frame's run has ended
     /// and let the tables go.
@@ -16063,7 +16058,7 @@ impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRead<'a, '_
     }
 }
 
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> EventSink
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     for FaceRead<'_, '_, F, L, C>
 {
     fn event(&mut self, event: IterationEvent<'_, '_>) {
@@ -16356,7 +16351,7 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
 /// resolves a governed message's keyexpr against that face's link-local alias
 /// table. Serves BOTH flows: the inbound face for ingress, the destination face
 /// for egress (the subject is the peer on the other end of the link either way).
-struct RouterFaceContext<'a, F: FaceIo, L: RouterLocks> {
+struct RouterFaceContext<'a, F: FaceIo, L: RouterEngine> {
     face: &'a RouterFaceState<F, L>,
     /// The key the router knows a message is about, for a message that names none: an
     /// undeclaration by id, which upstream sends with the resource it concerns in its routing
@@ -16365,7 +16360,7 @@ struct RouterFaceContext<'a, F: FaceIo, L: RouterLocks> {
     known: Option<&'a str>,
 }
 
-impl<F: FaceIo, L: RouterLocks> InterceptorContext for RouterFaceContext<'_, F, L> {
+impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F, L> {
     fn subject(&self) -> Option<Zid> {
         self.face.peer_zid
     }
@@ -16398,7 +16393,7 @@ impl<F: FaceIo, L: RouterLocks> InterceptorContext for RouterFaceContext<'_, F, 
 /// the router — the typed config SSOT drives the live forwarder through this seam.
 /// Delegates to the
 /// inherent [`set_interceptors`](RouterForwarder::set_interceptors).
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> crate::interceptor::InterceptorSink
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::interceptor::InterceptorSink
     for FaceRouter<F, L, C>
 {
     fn set_interceptors(&self, config: crate::interceptor::InterceptorConfig) {
@@ -16431,7 +16426,7 @@ pub trait RouterLinkWeightSink {
 /// The production [`RouterLinkWeightSink`] impl. Delegates to the inherent
 /// [`update_router_link_weights`](RouterForwarder::update_router_link_weights),
 /// the same shape the `InterceptorSink` impl above takes.
-impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> RouterLinkWeightSink
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSink
     for FaceRouter<F, L, C>
 {
     fn set_router_link_weights(&self, weights: LinkWeights) -> bool {
@@ -16470,7 +16465,7 @@ mod tests {
         shared::<PlainRwLock<InterceptorChain>>();
         shared::<PlainCell<AutoConnect>>();
         shared::<PlainCell<Duration>>();
-        shared::<PlainMutex<Option<DialIntentSender>>>();
+        shared::<PlainMutex<Option<crate::accept_loop::DialIntentSender>>>();
         shared::<Box<dyn Fn() -> Instant + Send + Sync>>();
         shared::<PlainRwLock<wz_session_core::link::LinkSubject>>();
     }
@@ -18797,7 +18792,7 @@ mod tests {
         while let Ok(intent) = rx.try_recv() {
             assert_eq!(
                 intent.origin,
-                DialIntentOrigin::Gossip,
+                crate::accept_loop::DialIntentOrigin::Gossip,
                 "the router's gossip plane stamps its own origin"
             );
             seen.push(intent.zid);

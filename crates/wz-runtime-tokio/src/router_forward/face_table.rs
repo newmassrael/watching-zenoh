@@ -28,14 +28,14 @@ use std::ops::Index;
 /// The router's faces by id and by tier. Keyed by the face numbers the accept loop gives out, so
 /// hashed by their own bits: every message a face brings looks its face up here.
 #[derive(Clone)]
-pub(super) struct FaceTable<F: FaceIo, L: RouterLocks> {
+pub(super) struct FaceTable<F: FaceIo, L: RouterEngine> {
     /// Every face, by id.
     all: AssignedKeyMap<FaceId, Arc<RouterFaceState<F, L>>>,
     /// The ids of the faces of each tier.
     by_tier: RegionMap<AssignedKeySet<FaceId>>,
 }
 
-impl<F: FaceIo, L: RouterLocks> Default for FaceTable<F, L> {
+impl<F: FaceIo, L: RouterEngine> Default for FaceTable<F, L> {
     fn default() -> Self {
         Self {
             all: AssignedKeyMap::default(),
@@ -44,7 +44,7 @@ impl<F: FaceIo, L: RouterLocks> Default for FaceTable<F, L> {
     }
 }
 
-impl<F: FaceIo, L: RouterLocks> FaceTable<F, L> {
+impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     pub(super) fn new() -> Self {
         Self::default()
     }
@@ -133,7 +133,7 @@ impl<F: FaceIo, L: RouterLocks> FaceTable<F, L> {
 }
 
 /// `faces[&id]`, as a map's: the face `id` holds, and a panic for one it does not.
-impl<F: FaceIo, L: RouterLocks> Index<&FaceId> for FaceTable<F, L> {
+impl<F: FaceIo, L: RouterEngine> Index<&FaceId> for FaceTable<F, L> {
     type Output = Arc<RouterFaceState<F, L>>;
 
     fn index(&self, id: &FaceId) -> &Arc<RouterFaceState<F, L>> {
