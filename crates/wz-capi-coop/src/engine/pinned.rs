@@ -218,11 +218,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if key.push_str(text).is_err() {
                     break;
                 }
-                let Some(call) = tables.begin_liveliness_subscriber(handle) else {
+                let Some(call) =
+                    tables.begin_entity(wz_session_core::session_tables::DeclaredRow::of(handle))
+                else {
                     break;
                 };
                 // The room was emptied by the last hand-out, and holds a call at least.
-                if calls.put(ListenerCall::Tokens(call)).is_err() {
+                if calls.put(call).is_err() {
                     break;
                 }
                 (at, token_id)

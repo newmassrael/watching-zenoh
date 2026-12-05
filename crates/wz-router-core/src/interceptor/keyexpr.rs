@@ -23,13 +23,14 @@
 //! importing the seam's resolver adds no edge, while the seam importing the
 //! forwarder's was an edge from a thing to one of its own consumers.
 
-#[cfg(any(feature = "routing-router-hat", test))]
+use alloc::string::String;
+
 use hashbrown::HashMap;
 
-#[cfg(feature = "routing-router-hat")]
+#[cfg(feature = "routing-peer")]
 use wz_codecs::wireexpr::WireexprOwned;
 use wz_session_core::judged::JudgedFacts;
-#[cfg(feature = "routing-router-hat")]
+#[cfg(feature = "routing-peer")]
 use wz_session_core::transport_profile::owned::{DeclareOwned, DeclareOwnedVariant};
 use wz_session_core::wireexpr_resolve::MappingSpaces;
 
@@ -43,7 +44,7 @@ use wz_session_core::wireexpr_resolve::MappingSpaces;
 /// answers `None`.
 ///
 /// `None` is NOT an admit verdict: an ungoverned kind admits because
-/// [`acl_action`](super::access_control) returns no action for it,
+/// `acl_action` (`access_control`) returns no action for it,
 /// BEFORE the enforcer asks for a keyexpr at all — a governed kind that lands
 /// here on `None` (an undeclared expr-id, or the empty wireexpr of a synthesized
 /// timeout `Err`) is DENIED, as in every governed zenoh arm. The ONE exception is
@@ -55,8 +56,7 @@ use wz_session_core::wireexpr_resolve::MappingSpaces;
 ///
 /// The peer-only form: what the routing forwarders call, each holding one face's table. A
 /// session that holds both spaces calls [`resolve_governed_keyexpr_in`].
-#[cfg(any(feature = "routing-router-hat", test))]
-pub(crate) fn resolve_governed_keyexpr(
+pub fn resolve_governed_keyexpr(
     facts: &JudgedFacts<'_>,
     keyexpr_table: &HashMap<u64, String>,
 ) -> Option<String> {
@@ -73,7 +73,7 @@ pub(crate) fn resolve_governed_keyexpr(
 /// match, it is a denial: a governed message whose key cannot be resolved is refused (see
 /// above), so an egress policy that read our aliases out of the peer's table refused every put
 /// on a declared key, the key the policy names or not.
-pub(crate) fn resolve_governed_keyexpr_in<
+pub fn resolve_governed_keyexpr_in<
     PS: wz_session_core::bounded::Storage,
     OS: wz_session_core::bounded::Storage,
 >(
@@ -90,8 +90,8 @@ pub(crate) fn resolve_governed_keyexpr_in<
 /// a non-subscriber Declare body. Returns the raw `Wireexpr` (literal OR aliased)
 /// so the caller resolves it against the inbound face's alias table (B1b), rather
 /// than a pre-resolved literal string.
-#[cfg(feature = "routing-router-hat")]
-pub(crate) fn declare_subscriber_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
+#[cfg(feature = "routing-peer")]
+pub fn declare_subscriber_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
     match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclSubscriber(sub) => Some(&sub.keyexpr),
         _ => None,
@@ -103,8 +103,8 @@ pub(crate) fn declare_subscriber_wireexpr(declare: &DeclareOwned) -> Option<&Wir
 /// [`declare_subscriber_wireexpr`]; returns the raw `Wireexpr` (literal OR
 /// aliased) so the caller resolves it against the inbound face's alias table
 /// (B1b), exactly as the subscriber side.
-#[cfg(feature = "routing-router-hat")]
-pub(crate) fn declare_queryable_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
+#[cfg(feature = "routing-peer")]
+pub fn declare_queryable_wireexpr(declare: &DeclareOwned) -> Option<&WireexprOwned> {
     match &declare.body {
         DeclareOwnedVariant::CodecZenohDeclQueryable(q) => Some(&q.keyexpr),
         _ => None,

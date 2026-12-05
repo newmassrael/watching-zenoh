@@ -4386,8 +4386,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Undeclare the subscriber `handle` names, its callback handed back. The row leaves every
     /// lookup now and no call of it begins. When a call of its callback runs
-    /// ([`Self::begin_subscriber`]) nothing is handed back here: the call that ends last lets the
-    /// row go ([`Self::release_subscriber`]), so the undeclaring caller returns only once
+    /// ([`Self::begin_entity`]) nothing is handed back here: the call that ends last lets the
+    /// row go ([`Self::release_entity`]), so the undeclaring caller returns only once
     /// `subscribers().holds_slot(handle)` is false, after the last call has returned and the row,
     /// with its callback, was dropped (P11). The same holds for every kind with a callback. What
     /// its retraction names is read off the row it removes ([`Retracting`]), with the row's key,
@@ -5583,7 +5583,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Begin a call of the get `handle` names, the tables held, whether or not it still stands:
     /// what the call is made with once they are let go, `None` when no live row is named. What an
     /// ended get held and its timeout are handed to its callback by such calls before it is
-    /// retired. See [`Self::begin_subscriber`].
+    /// retired. See [`Self::begin_entity`].
     pub fn begin_reply(&self, handle: PendingGetHandle) -> Option<<F::Reply as RowCallback>::Call> {
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
@@ -5605,7 +5605,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// [`Self::release_drained_subscriber`] for the pending gets: a get retired while a call of
+    /// [`Self::release_drained_row`] for the pending gets: a get retired while a call of
     /// it ran, whose last call has ended since, where that call ended with no handle of the get
     /// (a reply a round of deliveries held).
     pub fn release_drained_get(&mut self, cursor: &mut usize) -> Option<PendingGet<F, P>> {
@@ -6042,62 +6042,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(move |(_, row)| keyexpr_intersects(text(&row.key.key), key))
     }
 
-    /// Begin a call of the subscriber `handle` names, with the tables held: what the call is made
-    /// with once they are let go, `None` when no live row is named. End it with [`RowCallback::end`];
-    /// when that says it was the last call of a row undeclared meanwhile, let the row go with
-    /// [`Self::release_subscriber`]. A callback whose call reads the row where it lies is held only by
-    /// a table of the lent policy, whose rows lie in the arena (`row_may_lie_in`).
-    pub fn begin_subscriber(
-        &self,
-        handle: SubscriberHandle,
-    ) -> Option<<F::Subscriber as RowCallback>::Call> {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        self.subscriber(handle)?.callback.samples()?.begin()
-    }
-
-    /// The next subscriber `fan` reaches, with a call begun on its row, with the tables held: what
-    /// the call is made with once they are let go, `None` when no row at or after `fan`'s place is
-    /// reached. A peer's message is first put to the key gate, once, at the walk's first pin, by
-    /// the rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps, and a refused one
-    /// reaches no row. The rows are walked in the table's order from the place after the last one
-    /// pinned, matched by the rule every walk of the subscribers keeps (`row_reaches`), so a
-    /// message is handed to the rows a fan-out from its origin reaches, in its order, one call at a
-    /// time; a row undeclared while an earlier call ran is retired and begins no call. End each
-    /// call with [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let
-    /// the row go with [`Self::release_drained_subscriber`].
-    pub fn pin_next_subscriber(
-        &mut self,
-        fan: &mut PinnedFanOut<'_>,
-    ) -> Option<<F::Subscriber as RowCallback>::Call> {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        if !self.fan_admitted(fan) {
-            return None;
-        }
-        // Taken up at the place after the last row reached: the rows before it are not read again.
-        let mut cursor = fan.next;
-        while let Some((_, row)) = self.subscribers().next_from(&mut cursor) {
-            let Some(callback) = row.callback.samples() else {
-                continue;
-            };
-            if !fan_reaches(fan, row) {
-                continue;
-            }
-            if let Some(call) = callback.begin() {
-                fan.next = cursor;
-                return Some(call);
-            }
-        }
-        None
-    }
-
     /// Every row `fan` reaches from its place on, each with a call begun on its row, in one hold
     /// of the tables: the calls pushed to `calls` in the table's order, each of its row's kind. A
-    /// message's fan reaches the subscribers, matched and gated as [`Self::pin_next_subscriber`]
-    /// matches and gates one; a peer token's fan ([`PinnedFanOut::token`]) reaches the liveliness
+    /// message's fan reaches the subscribers, matched by the rule every walk of them keeps
+    /// (`row_reaches`), a peer's message put to the key gate once, at the walk's first pin, by the
+    /// rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan ([`PinnedFanOut::token`]) reaches the liveliness
     /// subscribers, by the rule every token fan keeps (`token_reaches`). One walk of the one table
     /// serves both, as zenoh-pico's one trigger of its subscriptions takes the kind as data
     /// (`vendor/zenoh-pico/src/session/subscription.c` @
@@ -6107,7 +6056,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// the message or the token is handed to once the tables are let go: a row declared after this
     /// pin is not among them, and a row undeclared after it keeps its slot until its call here has
     /// ended. End each call with [`RowCallback::end`]; when it was the last call of a row
-    /// undeclared meanwhile, let the row go with [`Self::release_drained_subscriber`].
+    /// undeclared meanwhile, let the row go with [`Self::release_drained_row`].
     pub fn pin_subscribers(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
@@ -6154,40 +6103,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         !fan.reaches_none
-    }
-
-    /// Let go of the subscriber `handle` named, undeclared while a call of it ran, once that call
-    /// ended last: its row, to drop where no lock is held.
-    pub fn release_subscriber(&mut self, handle: SubscriberHandle) -> Option<Subscriber<F, P>> {
-        self.subscribers_mut().release(handle)
-    }
-
-    /// The next row of the subscribers' one table, of either kind, at or after `cursor` that was
-    /// undeclared while a call of it ran and whose last call has ended since, taken out of the
-    /// table: its row, to drop where no lock is held. A walk from cursor `0` to `None` finds every
-    /// such row, each once, so a caller whose calls end with no lock held keeps no list of the rows
-    /// that wait: the call that ended last leaves its mark in the row's latch alone
-    /// ([`RowCallback::drained`]).
-    pub fn release_drained_subscriber(&mut self, cursor: &mut usize) -> Option<Subscriber<F, P>> {
-        release_drained(self.subscribers_mut(), cursor)
-    }
-
-    /// Begin a call of the queryable `handle` names, with the tables held: what the call is made
-    /// with once they are let go, `None` when no live row is named. See [`Self::begin_subscriber`].
-    pub fn begin_queryable(
-        &self,
-        handle: QueryableHandle,
-    ) -> Option<<F::Queryable as RowCallback>::Call> {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        self.queryables().get(handle)?.callback.queries()?.begin()
-    }
-
-    /// Let go of the queryable `handle` named, undeclared while a call of it ran, once that call
-    /// ended last: its row, to drop where no lock is held.
-    pub fn release_queryable(&mut self, handle: QueryableHandle) -> Option<Subscriber<F, P>> {
-        self.subscribers_mut().release(handle.tag())
     }
 
     /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
@@ -6252,33 +6167,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// Begin a call of the liveliness subscriber `handle` names, with the tables held: what the call is made
-    /// with once they are let go, `None` when no live row is named. See [`Self::begin_subscriber`].
-    pub fn begin_liveliness_subscriber(
-        &self,
-        handle: LivelinessSubscriberHandle,
-    ) -> Option<<F::LivelinessSubscriber as RowCallback>::Call> {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        self.subscriber(handle.tag())?.callback.tokens()?.begin()
-    }
-
-    /// Let go of the liveliness subscriber `handle` named, undeclared while a call of it ran, once that call
-    /// ended last: its row, to drop where no lock is held.
-    pub fn release_liveliness_subscriber(
-        &mut self,
-        handle: LivelinessSubscriberHandle,
-    ) -> Option<Subscriber<F, P>> {
-        self.subscribers_mut().release(handle.tag())
-    }
-
     /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
     /// whose last call has ended since, taken out of its table: what the caller drops where no lock
     /// is held, its kind the variant. One walk over a table named as data, so a caller that lets
-    /// go of every kind's rows writes one walk ([`Self::release_drained_subscriber`] and its kin
-    /// are each kind's). `None` for a table whose rows hold no callback (the key expressions, the
-    /// tokens, the write filters) and for one the tables do not keep.
+    /// go of every kind's rows writes one walk. A walk from cursor `0` to `None` finds every such
+    /// row, each once, so a caller whose calls end with no lock held keeps no list of the rows that
+    /// wait: the call that ended last leaves its mark in the row's latch alone
+    /// ([`RowCallback::drained`]). `None` for a table whose rows hold no callback (the key
+    /// expressions, the tokens, the write filters) and for one the tables do not keep.
     pub fn release_drained_row(
         &mut self,
         table: DeclaredTable,
@@ -6290,10 +6186,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             DeclaredTable::Subscribers
             | DeclaredTable::LivelinessSubscribers
             | DeclaredTable::Queryables => Some(TakenRow::of_listener(
-                self.release_drained_subscriber(cursor)?.into_callback(),
+                release_drained(self.subscribers_mut(), cursor)?.into_callback(),
             )),
             DeclaredTable::Keyexprs | DeclaredTable::Tokens | DeclaredTable::Interests => None,
         }
+    }
+
+    /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
+    /// held: what the call is made with once they are let go, its kind the variant. `None` for a
+    /// row that stands no more or is retired, a row of another kind than its table's name says, a
+    /// table that holds no entity, and the session's own token, on which no call begins. End it
+    /// with [`RowCallback::end`]; when that says it was the last call of a row undeclared
+    /// meanwhile, let the row go with [`Self::release_entity`]. One body for every kind, whose
+    /// callers name the row as data; a caller whose word's table is known where it is compiled
+    /// carries that kind's begin alone ([`Listener::begin_of`]). A callback whose call reads the row where it lies is held only
+    /// by a table of the lent policy, whose rows lie in the arena (`row_may_lie_in`).
+    pub fn begin_entity(
+        &self,
+        row: DeclaredRow,
+    ) -> Option<<SubscriberCallback<F> as RowCallback>::Call> {
+        const {
+            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        let kind = row.table.listener()?;
+        self.entity_row(row)?.callback.begin_of(kind)
     }
 
     /// Say, with the tables held and before the entity `row` names is undeclared, that its
@@ -6336,7 +6252,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Begin a call of the matching listener `handle` names, with the tables held: what the call is made
-    /// with once they are let go, `None` when no live row is named. See [`Self::begin_subscriber`].
+    /// with once they are let go, `None` when no live row is named. See [`Self::begin_entity`].
     pub fn begin_matching_listener(
         &self,
         handle: MatchingListenerHandle,
