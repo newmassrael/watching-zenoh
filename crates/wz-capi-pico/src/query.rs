@@ -3082,7 +3082,8 @@ mod tests {
     /// leaves a byte unwritten, or an ignored level written at another field's offset.
     #[test]
     fn each_reply_default_is_written_by_its_row() {
-        use crate::pubsub::send_rows::{bytes_of, defaulted};
+        use crate::option_fields::bytes_of;
+        use crate::pubsub::send_rows::defaulted;
         use crate::qos::{Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DEFAULT};
         let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
