@@ -1,0 +1,27 @@
+[package]
+name = "wz-link-quic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The host's QUIC connections over quinn-proto, as the streams the cooperative runtime's quic/ links run over."
+publish = false
+
+[dependencies]
+# The QUIC state machine alone, sans-I/O: the datagrams cross the host's sockets this crate is
+# handed, and rustls with ring makes each handshake, as zenoh's QUIC link does. No runtime.
+quinn-proto = { version = "0.11", default-features = false, features = ["rustls-ring"] }
+bytes = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["quic"] }
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "alloc"] }
+wz-tls-rustls = { path = "../wz-tls-rustls" }
+
+[dev-dependencies]
+rcgen = "0.13"
+
+[lints]
+workspace = true
