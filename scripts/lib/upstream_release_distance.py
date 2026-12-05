@@ -708,8 +708,15 @@ TOOLCHAIN_INSTALL = re.compile(r"rustup\s+toolchain\s+install\s+(\d+\.\d+\.\d+)"
 # An install whose channel is a shell variable, and the record read that sets one.
 TOOLCHAIN_INSTALL_VAR = re.compile(r'rustup\s+toolchain\s+install\s+"?\$\{?(\w+)\}?"?')
 RECORD_READ = re.compile(
-    r'\b(\w+)="\$\(python3 scripts/lib/upstream_release_distance\.py --toolchain ([\w./-]+)\)"'
+    r'\b(\w+)="\$\(python3? scripts/lib/upstream_release_distance\.py --toolchain '
+    r'"?([\w./-]+)(?:@[^"\s)]*)?"?[^\n]*\)"'
 )
+# A step hands a variable to the steps after it through `$GITHUB_ENV` (platform.yml reads the
+# router's channel in one step and installs it in the next).
+ENV_EXPORT = re.compile(r'echo\s+"(\w+)=\$\{?(\w+)\}?"\s*>>\s*"?\$GITHUB_ENV"?')
+# zenoh's own toolchain file fetched while a workflow runs: a second source for the fact the
+# record holds, and a network read on every run.
+NETWORK_TOOLCHAIN = re.compile(r"eclipse-zenoh/zenoh/[^\s\"']*rust-toolchain\.toml")
 # A step of the workflow starts at a list item's dash, so a variable an install names is
 # read from the step it is installed in and never from another step that reuses the name
 # (zenoh-c's step sets `channel` from its checkout).
@@ -752,37 +759,52 @@ def live_toolchain(repo: str, ref: str) -> str | None:
 
 def record_installs(workflow: str, repo: str) -> int:
     """How many `rustup toolchain install` steps of `workflow` take `repo`'s channel from
-    the record (`--toolchain <repo>` read into the variable the step installs)."""
-    count = 0
-    for step in STEP_START.split(workflow):
-        reads = dict(RECORD_READ.findall(step))
-        count += sum(1 for var in TOOLCHAIN_INSTALL_VAR.findall(step) if reads.get(var) == repo)
-    return count
+    the record: `--toolchain <repo>` (or `<repo>@<ref>`) read into the variable the step
+    installs, or into a variable an earlier step exported through `$GITHUB_ENV`."""
+    steps = STEP_START.split(workflow)
+
+    def reads(step: str) -> set[str]:
+        return {var for var, read in RECORD_READ.findall(step) if read == repo}
+
+    exported = {name for step in steps for name, var in ENV_EXPORT.findall(step) if var in reads(step)}
+    return sum(
+        1
+        for step in steps
+        for var in TOOLCHAIN_INSTALL_VAR.findall(step)
+        if var in reads(step) or var in exported
+    )
 
 
-def pin_consistency(workflow: str, pins: dict[str, str]) -> list[str]:
-    """Complaints about version literals in the workflow that no pin explains, and about
-    a toolchain install that does not take its channel from the record."""
+def pin_consistency(workflows: dict[str, str], pins: dict[str, str]) -> list[str]:
+    """Complaints about version literals in the workflows (`name -> text`) that no pin
+    explains, and about a toolchain whose channel is not taken from the record."""
     bad: list[str] = []
     known = set(pins.values())
-    for version in set(CACHE_KEY.findall(workflow)):
-        if version not in known:
+    for name, workflow in sorted(workflows.items()):
+        for version in sorted(set(CACHE_KEY.findall(workflow))):
+            if version not in known:
+                bad.append(
+                    f"{name}: cache key names {version}, which no pin in this tree derives "
+                    f"(derived: {sorted(known)})"
+                )
+        for channel in sorted(set(TOOLCHAIN_INSTALL.findall(workflow))):
             bad.append(
-                f"cache key names {version}, which no pin in this tree derives "
-                f"(derived: {sorted(known)})"
+                f"{name}: installs toolchain {channel} as a literal; a pinned "
+                f"release's channel is read from the record "
+                f"(`upstream_release_distance.py --toolchain <repo>`)"
             )
-    for channel in set(TOOLCHAIN_INSTALL.findall(workflow)):
+        code = "\n".join(line for line in workflow.splitlines() if not line.lstrip().startswith("#"))
+        if NETWORK_TOOLCHAIN.search(code):
+            bad.append(
+                f"{name}: fetches {ZENOH_REPO}'s rust-toolchain.toml while it runs; the "
+                f"record holds that channel (`--toolchain {ZENOH_REPO}`)"
+            )
+    if sum(record_installs(text, ZENOH_REPO) for text in workflows.values()) == 0:
         bad.append(
-            f"the workflow installs toolchain {channel} as a literal; a pinned "
-            f"release's channel is read from the record "
-            f"(`upstream_release_distance.py --toolchain <repo>`)"
-        )
-    if record_installs(workflow, ZENOH_REPO) == 0:
-        bad.append(
-            f"no step of the workflow installs {ZENOH_REPO}'s channel from the record "
+            f"no step of any workflow installs {ZENOH_REPO}'s channel from the record "
             f"(`--toolchain {ZENOH_REPO}`), so there is no install to hold to it"
         )
-    return sorted(bad)
+    return bad
 
 
 # ── 2026-11-07: the upstream answer is an INPUT, read from the tree ─────────
@@ -972,18 +994,25 @@ def toolchain_disagreement(body: dict, key: str, channel: str) -> str | None:
             f"{SNAPSHOT.relative_to(ROOT)} records {recorded} for it")
 
 
-def recorded_toolchain(body: dict, repo: str) -> str:
-    """The channel the snapshot `body` records for the one pinned ref of `repo`.
+def recorded_toolchain(body: dict, spec: str) -> str:
+    """The channel the snapshot `body` records for the one pinned ref of `spec`'s repository.
+
+    `spec` is `<repo>` or `<repo>@<ref>`; with a ref, it must be the pinned one, so a
+    workflow that reads its version from a script (`ZENOHD_VERSION`) is refused when the
+    script and the record name different releases.
 
     The workflow installs an upstream oracle's channel from here, so the release is written once
     (the snapshot `--fetch` writes) and not again as a literal beside it. [`Unmeasurable`] when
     the snapshot holds no ref of `repo` or more than one (it answers only for the pins, and the
     verdict refuses an answer no pin names), or records no toolchain for it.
     """
+    repo, _, ref = spec.partition("@")
     keys = sorted(k for k in body["toolchains"] if k.startswith(f"{repo}@"))
     if len(keys) != 1:
         raise Unmeasurable(f"the snapshot holds {len(keys)} pinned ref(s) of {repo} "
                            f"({', '.join(keys) or 'none'}), and one is asked for")
+    if ref and keys[0] != spec:
+        raise Unmeasurable(f"{spec} was asked for, and the snapshot's pinned ref is {keys[0]}")
     channel = body["toolchains"][keys[0]]
     if not channel:
         raise Unmeasurable(f"the snapshot records no toolchain for {keys[0]}")
@@ -1042,12 +1071,19 @@ def run(fetch=None, tc_fetch=None, stale: list[str] | None = None) -> int:
     toolchains, tc_failures = declared_toolchains(repos, pins, tc_fetch)
     failures.extend(tc_failures)
     failures.extend(stale or [])
-    workflow_path = ROOT / ".github" / "workflows" / "ci.yml"
+    workflow_dir = ROOT / ".github" / "workflows"
     drift: list[str] = []
     try:
-        drift = pin_consistency(workflow_path.read_text(errors="replace"), pins)
+        workflows = {
+            str(path.relative_to(ROOT)): path.read_text(errors="replace")
+            for path in sorted([*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml")])
+        }
+        if workflows:
+            drift = pin_consistency(workflows, pins)
+        else:
+            failures.append(f"no workflow under {workflow_dir.relative_to(ROOT)} to read")
     except OSError as exc:
-        failures.append(f"cannot read {workflow_path}: {exc}")
+        failures.append(f"cannot read the workflows under {workflow_dir}: {exc}")
 
     print(f"upstream-release-distance: {len(repos)} repository(ies) derived from the tree")
     for repo in sorted(observed):
@@ -1460,15 +1496,52 @@ def selftest() -> int:
         ("a cache key at the old release", stale_key, ["cache key names 1.5.0"]),
         ("a literal channel beside the record install", agreeing + literal_step, ["toolchain 1.97.1 as a literal"]),
         ("a literal channel and no record install", cache_step + literal_step,
-         ["toolchain 1.97.1 as a literal", "no step of the workflow installs"]),
-        ("no toolchain install at all", cache_step, ["no step of the workflow installs"]),
-        ("only a checkout's channel", cache_step + checkout_step, ["no step of the workflow installs"]),
-        ("only another repository's record", cache_step + other_repo, ["no step of the workflow installs"]),
+         ["toolchain 1.97.1 as a literal", "no step of any workflow installs"]),
+        ("no toolchain install at all", cache_step, ["no step of any workflow installs"]),
+        ("only a checkout's channel", cache_step + checkout_step, ["no step of any workflow installs"]),
+        ("only another repository's record", cache_step + other_repo, ["no step of any workflow installs"]),
         ("the record read in one step, the install in another",
          cache_step + record_step.replace('          rustup toolchain install "$channel" --profile minimal\n', "")
-         + checkout_step, ["no step of the workflow installs"]),
+         + checkout_step, ["no step of any workflow installs"]),
     ):
-        got = pin_consistency(wf, fx_pins)
+        got = pin_consistency({"ci.yml": wf}, fx_pins)
+        if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
+            bad += 1
+            print(f"  selftest FAIL: {label} gave {got}, want one complaint naming each of {want}")
+    # Every workflow file is read, each complaint names its file, and the record install may
+    # be in any of them. platform.yml's shape: the version from the builder script, the channel
+    # from the record for that version, handed to the install step through $GITHUB_ENV.
+    env_step = (
+        "      - name: Read the router's pin\n"
+        "        run: |\n"
+        '          channel="$(python scripts/lib/upstream_release_distance.py --toolchain '
+        '"eclipse-zenoh/zenoh@${version}" | tr -d \'\\r\')"\n'
+        '          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"\n'
+        "      - name: Install the router's Rust toolchain\n"
+        '        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal\n'
+    )
+    fetch_step = env_step.replace(
+        '"$(python scripts/lib/upstream_release_distance.py --toolchain '
+        '"eclipse-zenoh/zenoh@${version}" | tr -d \'\\r\')"',
+        '"$(curl -fsSL "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml")"',
+    )
+    commented_fetch = "      # read https://raw.githubusercontent.com/eclipse-zenoh/zenoh/1.10.2/rust-toolchain.toml\n"
+    if record_installs(env_step, ZENOH_REPO) != 1 or record_installs(fetch_step, ZENOH_REPO) != 0:
+        bad += 1
+        print("  selftest FAIL: an install of a record read handed through $GITHUB_ENV was not "
+              "counted once, or one of a fetched channel was")
+    for label, files, want in (
+        ("a second file in the record's env form", {"ci.yml": agreeing, "platform.yml": env_step}, []),
+        ("the record install only in a second file", {"ci.yml": cache_step, "platform.yml": env_step}, []),
+        ("a literal in a second file", {"ci.yml": agreeing, "platform.yml": literal_step},
+         ["platform.yml: installs toolchain 1.97.1 as a literal"]),
+        ("a fetched toolchain file in a second file", {"ci.yml": agreeing, "platform.yml": fetch_step},
+         ["platform.yml: fetches eclipse-zenoh/zenoh's rust-toolchain.toml"]),
+        ("a fetched toolchain file and no record install anywhere", {"a.yml": cache_step + fetch_step},
+         ["a.yml: fetches", "no step of any workflow installs"]),
+        ("a fetch named in a comment", {"ci.yml": agreeing + commented_fetch}, []),
+    ):
+        got = pin_consistency(files, fx_pins)
         if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
             bad += 1
             print(f"  selftest FAIL: {label} gave {got}, want one complaint naming each of {want}")
@@ -1584,7 +1657,7 @@ def selftest() -> int:
     # repository has no pinned ref, more than one, or a ref with no toolchain recorded.
     two_refs = {**no_tc, "toolchains": {**no_tc["toolchains"], "a/one@v3": "1.97.1"}}
     snap_cases += 1
-    if recorded_toolchain(no_tc, "a/one") != "1.97.1":
+    if recorded_toolchain(no_tc, "a/one") != "1.97.1" or recorded_toolchain(no_tc, "a/one@v1") != "1.97.1":
         bad += 1
         print("  selftest FAIL: the one pinned ref's channel was not the recorded one")
     for label, fx, repo, needle in (
@@ -1592,6 +1665,7 @@ def selftest() -> int:
         ("a repository with two pinned refs", two_refs, "a/one", "2 pinned ref(s)"),
         ("a pinned ref with no toolchain", no_tc, "a/two", "no toolchain for a/two@v2"),
         ("a name that only begins another's", no_tc, "a/on", "0 pinned ref(s)"),
+        ("a ref that is not the pinned one", no_tc, "a/one@v9", "pinned ref is a/one@v1"),
     ):
         snap_cases += 1
         try:
@@ -1715,10 +1789,10 @@ def agrees(key: str, channel: str) -> int:
     return 1
 
 
-def toolchain(repo: str) -> int:
-    """`--toolchain`: print the channel the snapshot records for `repo`'s pinned ref."""
+def toolchain(spec: str) -> int:
+    """`--toolchain`: print the channel the snapshot records for `spec`'s pinned ref."""
     try:
-        print(recorded_toolchain(load_snapshot(), repo))
+        print(recorded_toolchain(load_snapshot(), spec))
     except Unmeasurable as exc:
         print(f"upstream-release-distance --toolchain: FAIL — {exc}", file=sys.stderr)
         return 1
@@ -1735,8 +1809,9 @@ def main() -> int:
                       help="fail when upstream differs from the snapshot (needs gh)")
     mode.add_argument("--agrees", nargs=2, metavar=("REPO@REF", "CHANNEL"),
                       help="fail when the snapshot records another toolchain for REPO@REF")
-    mode.add_argument("--toolchain", metavar="REPO",
-                      help="print the toolchain the snapshot records for REPO's pinned ref")
+    mode.add_argument("--toolchain", metavar="SPEC",
+                      help="print the toolchain the snapshot records for the pinned ref of "
+                           "SPEC, REPO or REPO@REF (REF, when given, must be that ref)")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
