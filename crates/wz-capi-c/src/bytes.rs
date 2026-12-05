@@ -661,31 +661,6 @@ pub(crate) unsafe fn take_query_value(
     }
 }
 
-/// What a put door publishes through: the registry of faces, whose own calls still carry what
-/// the port does not yet carry as the registry does, or, in a build with `router-node`, a node,
-/// which the port carries whole.
-#[cfg(feature = "engine-tokio")]
-#[derive(Clone, Copy)]
-pub(crate) enum Publishing<'a> {
-    /// The registry of faces.
-    Registry(&'a wz_capi_core::faces::SharedSession),
-    /// A node that forwards between the faces it holds.
-    #[cfg(feature = "router-node")]
-    Node(&'a wz_capi_core::drive::RouterState),
-}
-
-#[cfg(feature = "engine-tokio")]
-impl<'a> Publishing<'a> {
-    /// The session as the port's engine, for the length of one call.
-    pub(crate) fn engine(self) -> &'a wz_capi_port::PortEngine {
-        match self {
-            Self::Registry(shared) => shared.engine_ref(),
-            #[cfg(feature = "router-node")]
-            Self::Node(node) => node,
-        }
-    }
-}
-
 /// How the wire names a key: by the declaration `mapping` where the key was declared, literally
 /// otherwise.
 #[cfg(feature = "engine-tokio")]
@@ -709,7 +684,7 @@ pub(crate) fn wire_key(mapping: Option<wz_session_core::wire_id::ExprId>) -> wz_
 /// sample and not a second beside the put's own.
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn publish_outbound(
-    via: Publishing<'_>,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     payload: Outbound,
@@ -717,14 +692,13 @@ pub(crate) fn publish_outbound(
 ) -> Result<usize, wz_capi_port::FanoutError> {
     match payload {
         Outbound::Bytes(bytes) => {
-            via.engine()
-                .publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
+            engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &bytes, opts)
         }
         #[cfg(all(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        Outbound::Chunk(chunk) => via.engine().publish_shm_on_wire_all(
+        Outbound::Chunk(chunk) => engine.publish_shm_on_wire_all(
             keyexpr,
             &wire_key(mapping),
             wz_runtime_tokio::shm_buffer::IssuedBuffer::into_send_handle(chunk),
@@ -737,13 +711,12 @@ pub(crate) fn publish_outbound(
 /// key was declared (`mapping`), as a put is ([`publish_outbound`]).
 #[cfg(feature = "engine-tokio")]
 pub(crate) fn delete_outbound(
-    via: Publishing<'_>,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     opts: &wz_session_core::publish_options::PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    via.engine()
-        .publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
+    engine.publish_on_wire_all(keyexpr, &wire_key(mapping), &[], opts)
 }
 
 /// Build a payload from a NUL-terminated string (zenoh-c
@@ -2331,7 +2304,7 @@ mod outbound_chunk_tests {
             .expect("an id is free");
         let put = |mapping, payload| {
             publish_outbound(
-                Publishing::Registry(&shared),
+                shared.engine_ref(),
                 KEY,
                 mapping,
                 Outbound::Chunk(payload),

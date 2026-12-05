@@ -1006,7 +1006,7 @@ pub unsafe extern "C" fn z_publisher_put(
             #[cfg(feature = "router-node")]
             PublisherHandle::Node(node) => {
                 let publish = overrides.apply(node.base.clone());
-                let via = crate::bytes::Publishing::Node(&node.node);
+                let engine: &wz_capi_port::PortEngine = &*node.node;
                 // A large plain payload the session copies into its provider, as a put made
                 // on the session itself is.
                 #[cfg(all(
@@ -1020,7 +1020,7 @@ pub unsafe extern "C" fn z_publisher_put(
                     )
                 }) {
                     return match crate::put::publish_promoted(
-                        via,
+                        engine,
                         &node.keyexpr.keyexpr,
                         None,
                         handle,
@@ -1032,7 +1032,7 @@ pub unsafe extern "C" fn z_publisher_put(
                 }
                 // A node names every key whole on the wire, so the put states no declaration.
                 return match crate::bytes::publish_outbound(
-                    via,
+                    engine,
                     &node.keyexpr.keyexpr,
                     None,
                     payload,
@@ -1057,7 +1057,7 @@ pub unsafe extern "C" fn z_publisher_put(
         }) {
             let publish = overrides.apply(state.base.clone());
             return match crate::put::publish_promoted(
-                crate::bytes::Publishing::Registry(&state.shared),
+                state.shared.engine_ref(),
                 &state.keyexpr.keyexpr,
                 state.wire_mapping(),
                 handle,
@@ -1093,7 +1093,7 @@ pub unsafe extern "C" fn z_publisher_put(
         // A payload that is a chunk of shared memory goes out as its descriptor on
         // either key (R3059).
         let sent = crate::bytes::publish_outbound(
-            crate::bytes::Publishing::Registry(&state.shared),
+            state.shared.engine_ref(),
             &state.keyexpr.keyexpr,
             state.wire_mapping(),
             payload,
@@ -1156,19 +1156,16 @@ pub unsafe extern "C" fn z_publisher_delete(
         };
         let sent = match held {
             PublisherHandle::Registry(state) => crate::bytes::delete_outbound(
-                crate::bytes::Publishing::Registry(&state.shared),
+                state.shared.engine_ref(),
                 &state.keyexpr.keyexpr,
                 state.wire_mapping(),
                 &options,
             ),
             // A node names every key whole on the wire, so the Del states no declaration.
             #[cfg(feature = "router-node")]
-            PublisherHandle::Node(node) => crate::bytes::delete_outbound(
-                crate::bytes::Publishing::Node(&node.node),
-                &node.keyexpr.keyexpr,
-                None,
-                &options,
-            ),
+            PublisherHandle::Node(node) => {
+                crate::bytes::delete_outbound(&*node.node, &node.keyexpr.keyexpr, None, &options)
+            }
         };
         match sent {
             Ok(_) => Z_OK,

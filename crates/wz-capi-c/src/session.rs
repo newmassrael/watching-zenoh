@@ -79,12 +79,13 @@ impl SessionHandle {
         }
     }
 
-    /// What a put door publishes through: the registry of faces or the node.
-    pub(crate) fn publishing(&self) -> crate::bytes::Publishing<'_> {
+    /// The session as the port's engine, borrowed for the length of one call: what a put door
+    /// publishes through, with no count taken.
+    pub(crate) fn engine_ref(&self) -> &wz_capi_port::PortEngine {
         match self {
-            Self::Registry(state) => crate::bytes::Publishing::Registry(&state.shared),
+            Self::Registry(state) => state.shared.engine_ref(),
             #[cfg(feature = "router-node")]
-            Self::Node(node) => crate::bytes::Publishing::Node(node),
+            Self::Node(node) => &**node,
         }
     }
 

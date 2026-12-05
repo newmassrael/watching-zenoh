@@ -383,12 +383,12 @@ pub(crate) unsafe fn put_stated(
             not(feature = "zenoh-c-no-unstable-api")
         ))]
         if let Some(handle) = crate::shm::promoted_put(held, &payload) {
-            return match publish_promoted(held.publishing(), keyexpr, mapping, handle, &publish) {
+            return match publish_promoted(held.engine_ref(), keyexpr, mapping, handle, &publish) {
                 Ok(_) => Z_OK,
                 Err(why) => publish_refusal(why),
             };
         }
-        match publish_outbound(held.publishing(), keyexpr, mapping, payload, &publish) {
+        match publish_outbound(held.engine_ref(), keyexpr, mapping, payload, &publish) {
             Ok(_) => Z_OK,
             // The only fan-out failure is a message too large to send (a payload
             // past the session's cap, or a key the bounded codec cannot carry): a
@@ -408,14 +408,13 @@ pub(crate) unsafe fn put_stated(
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub(crate) fn publish_promoted(
-    via: crate::bytes::Publishing<'_>,
+    engine: &wz_capi_port::PortEngine,
     keyexpr: &str,
     mapping: Option<wz_session_core::wire_id::ExprId>,
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
-    via.engine()
-        .publish_shm_on_wire_all(keyexpr, &crate::bytes::wire_key(mapping), handle, options)
+    engine.publish_shm_on_wire_all(keyexpr, &crate::bytes::wire_key(mapping), handle, options)
 }
 
 /// Delete the data behind `key_expr` (zenoh-c `z_delete`).
@@ -476,7 +475,7 @@ pub(crate) unsafe fn delete_stated(
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
         let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };
-        match delete_outbound(held.publishing(), keyexpr, mapping, &publish) {
+        match delete_outbound(held.engine_ref(), keyexpr, mapping, &publish) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
         }
