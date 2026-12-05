@@ -1189,7 +1189,7 @@ struct DatagramResume {
 /// on a session that reads its units as they arrive; on an established lean
 /// lowlatency session, a unit that is a bare network message batch is read the
 /// same way, the whole unit being the batch ([`DatagramPath::LowLatencyInPlace`]).
-/// Every unit's header is read once (`read_unit`) and the unit handed to the arm that reads it
+/// Every unit's header is read once (`unit_walk::read_head`) and the unit handed to the arm that reads it
 /// (`dispatch_unit`): a handshake, KeepAlive or Close at the front is read where it lies as one
 /// transport message and judged ([`DatagramPath::Control`]); a `Frame` whose head does not decode
 /// or whose own extension chain must be refused takes the FSM's `framing.error` arm whole
@@ -1437,7 +1437,7 @@ fn dispatch_units<F: crate::driver_loop::EventSink + ?Sized>(
 
 /// The one dispatch of the unit at the front of `unit`, whichever receive reads the datagram
 /// ([`dispatch_datagram`], [`dispatch_datagram_reassembling`]): its header read once
-/// ([`read_unit`]) and the unit handed to the arm that reads it, `stage` being what the receive
+/// (`unit_walk::read_head`; a lean session's unit off its id alone) and the unit handed to the arm that reads it, `stage` being what the receive
 /// does with a `Fragment` and with the channel of a `Frame` its SN gate dropped
 /// ([`UnitStage`]). Answered with the path the unit took, how many bytes of `unit` it was, and
 /// whether it stopped part-way. A `Fragment`, a lean batch and a refused unit consume what is left
@@ -1460,8 +1460,33 @@ fn dispatch_unit<
     stage: &mut G,
     on_event: &mut F,
 ) -> (DatagramPath, usize, bool) {
-    match read_unit(unit, actions) {
-        Unit::Frame(head, payload_at) => {
+    use crate::unit_walk::Head;
+    // The lean transport frames nothing (zenoh's lean receive, `codec/transport/mod.rs`): a unit
+    // is a bare network message batch, or a KeepAlive or a Close, whose wire form is the same in
+    // both modes and which the control arm reads as on any session. An empty unit is no batch.
+    #[cfg(feature = "transport-lowlatency")]
+    if actions.is_lowlatency() && actions.is_established() {
+        return match unit.first().map(|header| header & 0x1F) {
+            None | Some(wire_const::T_MID_KEEP_ALIVE) => (
+                DatagramPath::Control,
+                control_unit(unit, actions, engine, on_event),
+                false,
+            ),
+            #[cfg(feature = "codec-close")]
+            Some(wire_const::T_MID_CLOSE) => (
+                DatagramPath::Control,
+                control_unit(unit, actions, engine, on_event),
+                false,
+            ),
+            Some(_) => (
+                lean_in_place(unit, actions, engine, step.received_ms, on_event),
+                unit.len(),
+                false,
+            ),
+        };
+    }
+    match crate::unit_walk::read_head(actions.chain_rules(), unit) {
+        Ok(Head::Frame(head, payload_at)) => {
             let (priority, reliable) = (head.priority(), head.reliable);
             let (admitted, used, stopped) = frame_in_place(
                 unit,
@@ -1478,21 +1503,15 @@ fn dispatch_unit<
             (DatagramPath::InPlace, used, stopped)
         }
         #[cfg(feature = "reassembly")]
-        Unit::Fragment(head, payload_at) => {
+        Ok(Head::Fragment(head, payload_at)) => {
             stage.fragment(unit, (head, payload_at), step, actions, engine, on_event)
         }
-        #[cfg(feature = "transport-lowlatency")]
-        Unit::Lean => (
-            lean_in_place(unit, actions, engine, step.received_ms, on_event),
-            unit.len(),
-            false,
-        ),
-        Unit::Control => (
+        Ok(Head::Control) => (
             DatagramPath::Control,
             control_unit(unit, actions, engine, on_event),
             false,
         ),
-        Unit::Refused(refused, error) => {
+        Err((refused, error)) => {
             refused_unit(error, actions, engine, on_event);
             (DatagramPath::Refused(refused), unit.len(), false)
         }
@@ -2647,60 +2666,6 @@ where
     )))]
     crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
     (DatagramPath::FragmentInPlace, unit.len(), false)
-}
-
-/// What the front of a unit is, read once off its header ([`read_unit`]): an admissible `Frame`,
-/// or (on a path that reassembles) an admissible `Fragment`, each decoded up to its payload, with
-/// the offset at which the payload starts; on a lean lowlatency session, a unit that is a batch
-/// from its first byte; a transport message that carries no data, read by the control arm; or a
-/// `Frame` or a `Fragment` refused whole, with the error its head's decode gave, if it gave one.
-#[cfg(feature = "codec-frame")]
-enum Unit {
-    Frame(
-        crate::inbound::FrameHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    #[cfg(feature = "reassembly")]
-    Fragment(
-        crate::inbound::FragmentHead<crate::inbound::InPlaceExtChain>,
-        usize,
-    ),
-    /// A lean lowlatency unit: the whole unit is the batch.
-    #[cfg(feature = "transport-lowlatency")]
-    Lean,
-    Control,
-    Refused(Refused, Option<crate::parse_error::InboundParseError>),
-}
-
-/// The unit at `unit`'s front, by the message id its header names, read once: a `Frame`'s head,
-/// and a `Fragment`'s in a build that reassembles, decoded where the unit lies and judged by its
-/// own extension chain; every other id is the control arm's, which a build that reassembles none
-/// reads a `Fragment` by too, as one more id it reads no data from.
-#[cfg(feature = "codec-frame")]
-fn read_unit<R: SessionRuntime, T: TimeSource>(
-    unit: &[u8],
-    actions: &SessionLinkActions<R, T>,
-) -> Unit {
-    use crate::unit_walk::Head;
-    // The lean transport frames nothing (zenoh's lean receive, `codec/transport/mod.rs`): a unit
-    // is a bare network message batch, or a KeepAlive or a Close, whose wire form is the same in
-    // both modes and which the control arm reads as on any session. An empty unit is no batch.
-    #[cfg(feature = "transport-lowlatency")]
-    if actions.is_lowlatency() && actions.is_established() {
-        return match unit.first().map(|header| header & 0x1F) {
-            None | Some(wire_const::T_MID_KEEP_ALIVE) => Unit::Control,
-            #[cfg(feature = "codec-close")]
-            Some(wire_const::T_MID_CLOSE) => Unit::Control,
-            Some(_) => Unit::Lean,
-        };
-    }
-    match crate::unit_walk::read_head(actions.chain_rules(), unit) {
-        Ok(Head::Frame(head, payload_at)) => Unit::Frame(head, payload_at),
-        #[cfg(feature = "reassembly")]
-        Ok(Head::Fragment(head, payload_at)) => Unit::Fragment(head, payload_at),
-        Ok(Head::Control) => Unit::Control,
-        Err((refused, error)) => Unit::Refused(refused, error),
-    }
 }
 
 /// R77/R84 — compare the session's lease baseline against `params.lease` and
