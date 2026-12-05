@@ -12879,13 +12879,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked: &Asked<'p>,
         droppable: bool,
     ) -> Result<usize, FanoutError> {
+        // One body of the leg for both holds of the dial role's face, its blocking put's and its
+        // droppable put's: a closure of each would carry `Self::put_leg` inlined whole.
+        let leg = |tx: LinkTxOf<'_, C, L>| self.put_leg(put, asked, tx);
         #[cfg(wz_dial_alone)]
         if !droppable {
-            return self.on_dial_unheld(|tx| self.put_leg(put, asked, tx));
+            return self.on_dial_unheld(&leg);
         }
         self.on_faces(
             droppable,
-            |tx| self.put_leg(put, asked, tx),
+            leg,
             // A put dropped at a face's place another send holds, before anything of the session
             // is taken, is answered as one dropped behind the session. The one-lock form holds no
             // place apart from the session's lock and asks this never.
