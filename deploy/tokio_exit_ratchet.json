@@ -179,7 +179,6 @@
         "config-verdict",
         "default",
         "engine-tokio",
-        "event-ring",
         "gossip",
         "group",
         "identity-make",
@@ -214,6 +213,7 @@
       "forward": [
         "clock-source",
         "e2e-sender",
+        "event-ring",
         "lease-expiry-close",
         "lifecycle-doors",
         "liveliness",

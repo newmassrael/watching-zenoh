@@ -115,7 +115,6 @@ tokio_only!(
     "stats",
     "zenoh-c-shared-memory",
     "config-verdict",
-    "event-ring",
     "supervision",
     "resource-snapshot",
     "time-base",

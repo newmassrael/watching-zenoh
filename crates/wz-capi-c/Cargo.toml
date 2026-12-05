@@ -479,7 +479,8 @@ config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
 # A registered clock is read by the node clock `wz-node-time` builds, which both engines hold, so
 # `clock-source` selects neither.
 clock-source = ["timestamping", "wz-capi-core?/clock-source", "wz-node-time/clock-source"]
-event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-node-time/event-ring"]
+# The ring is `wz-node-time`'s, which both engines write to, so `event-ring` selects neither.
+event-ring = ["wz-capi-core?/event-ring", "wz-capi-coop?/event-ring", "wz-node-time/event-ring"]
 supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-node-time/supervision"]
 resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-node-time/resource-snapshot"]
 # A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
