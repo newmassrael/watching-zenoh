@@ -160,6 +160,13 @@ const NO_VALUE: [&str; 7] = [
     "help",
     "version",
 ];
+/// The argparse calls that parse a command line: given no list, the script's own.
+const PARSES: [&str; 4] = [
+    "parse_args",
+    "parse_known_args",
+    "parse_intermixed_args",
+    "parse_known_intermixed_args",
+];
 const UNREAD_MODES: [&str; 11] = [
     "sys.argv",
     "set_defaults",
@@ -625,9 +632,7 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         let K::Attribute { attr, .. } = t.kind(*func) else {
             continue;
         };
-        if (attr == "parse_args" || attr == "parse_known_args")
-            && !(args.is_empty() && keywords.is_empty())
-        {
+        if PARSES.contains(&attr.as_str()) && !(args.is_empty() && keywords.is_empty()) {
             return None;
         }
         if attr != "add_argument" {
@@ -699,7 +704,7 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             K::Assign { targets, value } => {
                 let parses = match t.kind(*value) {
                     K::Call { func, .. } => {
-                        matches!(t.kind(*func), K::Attribute { attr, .. } if attr == "parse_args" || attr == "parse_known_args")
+                        matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()))
                     }
                     _ => false,
                 };
@@ -1485,6 +1490,18 @@ pub(crate) mod tests {
         // read as this run alone.
         assert_eq!(reads(moded, &["a"]), strs(&["docs/x.md"]));
         assert_eq!(reads(moded, &["b"]), strs(&["docs/y.md"]));
+        // Red if a command line parsed with its options and words intermixed is not read as one,
+        // or a list the script builds and parses itself is read as its command line.
+        let intermixed = moded.replace(
+            "args, rest = parser.parse_known_args()",
+            "args = parser.parse_intermixed_args()",
+        );
+        assert_eq!(reads(&intermixed, &["b"]), strs(&["docs/y.md"]));
+        let listed = intermixed.replace("parse_intermixed_args()", "parse_intermixed_args(words)");
+        assert_eq!(
+            reads(&listed, &["b"]),
+            strs(&["docs/x.md", "docs/y.md", "docs/z.md"])
+        );
         assert_eq!(reads(moded, &[]), strs(&["docs/z.md"]));
         assert_eq!(
             reads(&spawning, &["a"]),
