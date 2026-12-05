@@ -52,6 +52,16 @@ weighted by time.
 commit, which stands for the time of the first landing whose candidate holds it: when it took
 effect on main. Each `--split` cuts the window, and the windows print side by side.
 
+## By day (`daily`)
+
+One line a UTC day of three measures, each as count, p50, p90 and max: submit to landed of each
+item that landed that day (the queue's log, as `flow` reads it); the red dwell of each row of
+`deploy/red-lanes.json` that went that day, from its tip's time (when the unit first failed on
+main) to the tip whose pass opened it (the parent of the sheriff's commit that removed it), read
+from the file's history along main's first parents; and the plan at a new commit, the first plan
+`verify-once.sh` kept for each head (`gate_ledger.py plan-time`, this clone's store alone). The
+rows still standing follow, each with how long it has been red.
+
 ## The hooks (`hooks`)
 
 The hooks print no timing, so their sections are timed from bash's own trace: each hook runs
@@ -66,6 +76,7 @@ however the hook ends.
 
 Usage:
     land_flow_stats.py flow [--log REF] [--since T] [--until T] [--split T]... [--no-accounts]
+    land_flow_stats.py daily [--log REF] [--main REF] [--since T] [--until T]
     land_flow_stats.py hooks --commit C [--tree DIR] [--hook pre-commit|pre-push|both]
                              [--base REF]
     land_flow_stats.py --selftest
@@ -77,6 +88,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import math
 import os
 import re
@@ -89,6 +101,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 LOG_REF = "refs/remotes/bxland/log"
+#: The rows of the units red on main (`red_lanes.py`), whose history gives the red dwell.
+RED_LANES = "deploy/red-lanes.json"
 FIVE_MINUTES = 300
 CAUSES = {"conflict": "conflict", "derive-failed": "derive", "violated": "judge"}
 CAUSE_ORDER = ("conflict", "derive", "judge", "other")
@@ -745,6 +759,130 @@ def hooks(root: Path, args) -> int:
     return 1 if refused else 0
 
 
+# -- by day (`daily`) -------------------------------------------------------------------------
+
+
+def day_of(at: int) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d")
+
+
+def land_times(items: dict[int, dict]) -> list[tuple[int, float]]:
+    """(landed at, submit to landed) of each landed item."""
+    out = []
+    for item in items.values():
+        sub, land = item.get("submit", {}).get("at"), item.get("land", {}).get("at")
+        if isinstance(sub, int) and isinstance(land, int):
+            out.append((land, float(land - sub)))
+    return out
+
+
+def red_dwells(states: list[tuple[int, list[dict]]], red_at: dict[str, int]
+               ) -> tuple[list[tuple[int, float]], list[tuple[str, int]]]:
+    """From the red lanes file's states along main (when each took effect, its rows), oldest
+    first: (opened at, red_at to the pass that opened it) of each row that went, and (unit,
+    red_at) of each still standing. A row's red_at is its tip's time (`red_at`); a row whose tip
+    has none is left out."""
+    went: list[tuple[int, float]] = []
+    before: list[dict] = []
+    for at, rows in states:
+        now = {str(r.get("lane")) for r in rows}
+        for r in before:
+            since = red_at.get(str(r.get("tip")))
+            if str(r.get("lane")) not in now and since is not None:
+                went.append((at, float(at - since)))
+        before = rows
+    standing = [(str(r.get("lane")), red_at[str(r.get("tip"))]) for r in before if str(r.get("tip")) in red_at]
+    return went, standing
+
+
+def first_plans(records: list[dict]) -> list[tuple[int, float]]:
+    """(when, seconds) of the first kept plan of each head: its plan at a new commit."""
+    seen: set[str] = set()
+    out = []
+    for rec in sorted(records, key=lambda r: int(r.get("recorded_ns") or 0)):
+        head = str(rec.get("head"))
+        if head in seen:
+            continue
+        seen.add(head)
+        try:
+            at = int(datetime.fromisoformat(str(rec.get("at")).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+        out.append((at, float(rec["seconds"])))
+    return out
+
+
+def render_daily(lands: list[tuple[int, float]], dwells: list[tuple[int, float]],
+                 standing: list[tuple[str, int]], plans: list[tuple[int, float]], now: int) -> list[str]:
+    """One line a UTC day: submit to landed, red dwell (red_at to the pass that opened the row)
+    and the plan at a new commit, each as count: p50/p90/max; then each row still standing."""
+    days = sorted({day_of(at) for at, _ in (*lands, *dwells, *plans)})
+
+    def on(rows: list[tuple[int, float]], day: str) -> list[float]:
+        return [v for at, v in rows if day_of(at) == day]
+
+    out = [f"{d}  submit-to-land {summary(on(lands, d))}  red dwell {summary(on(dwells, d))}  "
+           f"plan at a new commit {summary(on(plans, d))}" for d in days]
+    out += [f"  red now: {unit} since {day_of(since)} ({span(now - since)})" for unit, since in standing]
+    return out or ["no landing, red row or plan in the window"]
+
+
+def red_states(root: Path, main: str) -> tuple[list[tuple[int, list[dict]]], dict[str, int]]:
+    """The red lanes file's states along `main`'s first parents, each with the time of the tip
+    the sheriff judged when it wrote it (the parent of its own commit), and the time of each row's
+    tip."""
+    commits = git(root, "rev-list", "--first-parent", "--reverse", main).split()
+    checks = git(root, "cat-file", "--batch-check",
+                 stdin="".join(f"{c}:{RED_LANES}\n" for c in commits)).split("\n")
+    states: list[tuple[int, list[dict]]] = []
+    blob = None
+    for commit, line in zip(commits, checks):
+        oid = None if line.endswith(" missing") else line.split(" ", 1)[0]
+        if oid == blob:
+            continue
+        blob = oid
+        rows: list[dict] = []
+        if oid is not None:
+            try:
+                doc = json.loads(git(root, "cat-file", "-p", oid))
+                rows = [r for r in doc.get("rows", []) if isinstance(r, dict)]
+            except (ValueError, AttributeError):
+                rows = []
+        parents = git(root, "show", "-s", "--format=%P", commit).split()
+        judged = (git(root, "rev-parse", "--verify", "--quiet", f"{parents[1]}^1").strip()
+                  if len(parents) > 1 else (parents[0] if parents else commit))
+        at = int(git(root, "show", "-s", "--format=%ct", judged or commit).strip())
+        states.append((at, rows))
+    tips = sorted({str(r.get("tip")) for _, rows in states for r in rows})
+    red_at: dict[str, int] = {}
+    for tip in tips:
+        try:
+            red_at[tip] = int(git(root, "show", "-s", "--format=%ct", tip).strip())
+        except (ReadError, ValueError):
+            continue
+    return states, red_at
+
+
+def daily(root: Path, args) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gate_ledger  # noqa: PLC0415 -- the receipt store's plan times, read only here
+
+    items = read_items(root, args.log)
+    states, red_at = red_states(root, args.main)
+    dwells, standing = red_dwells(states, red_at)
+    plans = first_plans(gate_ledger.plan_times(root))
+    start = point(root, args.since, items) if args.since else 0
+    end = point(root, args.until, items) + 1 if args.until else 2 ** 62
+
+    def inside(rows: list[tuple[int, float]]) -> list[tuple[int, float]]:
+        return [(at, v) for at, v in rows if start <= at < end]
+
+    print("\n".join(render_daily(inside(land_times(items)), inside(dwells), standing, inside(plans),
+                                 int(time.time()))))
+    print(f"  plans read from {gate_ledger.store_root(root) / gate_ledger.PLANS_DIR}: this clone's alone")
+    return 0
+
+
 # -- selftest --------------------------------------------------------------------------------
 
 _LANDED = """seq = 8
@@ -925,6 +1063,30 @@ def selftest() -> int:
                            2: {"return": {"report": "mb:2/attempt-2.log", "at": 9}},
                            3: {"return": {"report": "ma:3/attempt-1.log", "at": 2}}}), ["mb", "ma"])
 
+    # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
+    # removed it, a row still standing is listed and not counted; a head's first plan alone counts.
+    day = 86400 * 20000
+    expect("submit to landed of each landed item", sorted(land_times(items)), [(1600, 600.0), (1600, 700.0),
+                                                                                (2100, 350.0)])
+    states = [(day + 10, [{"lane": "A", "tip": "t1"}]),
+              (day + 50, [{"lane": "A", "tip": "t1"}, {"lane": "B", "tip": "t2"}]),
+              (day + 90, [{"lane": "B", "tip": "t2"}]),
+              (day + 99, [{"lane": "B", "tip": "t2"}, {"lane": "C", "tip": "gone"}])]
+    expect("a row's dwell is red_at to the pass that removed it; a standing row is listed",
+           red_dwells(states, {"t1": day, "t2": day + 40}), ([(day + 90, 90.0)], [("B", day + 40)]))
+    plans = [{"head": "h1", "at": "2024-10-04T00:00:10Z", "recorded_ns": 1, "seconds": 55.0},
+             {"head": "h1", "at": "2024-10-04T00:05:00Z", "recorded_ns": 2, "seconds": 3.0},
+             {"head": "h2", "at": "2024-10-05T00:00:00Z", "recorded_ns": 3, "seconds": 19.5}]
+    firsts = first_plans(plans)
+    expect("only the first plan of a head is a plan at a new commit", [s for _, s in firsts], [55.0, 19.5])
+    lines = render_daily([(firsts[0][0], 600.0)], [(firsts[0][0], 90.0)], [("B", firsts[0][0])], firsts,
+                         firsts[0][0] + 3600)
+    expect("one line a day, then the rows standing",
+           [ln.split("  ")[0] for ln in lines], ["2024-10-04", "2024-10-05", ""])
+    expect("a day's line says each measure",
+           lines[0], "2024-10-04  submit-to-land 1: 10m00s/10m00s/10m00s  red dwell 1: 1m30s/1m30s/1m30s  "
+                     "plan at a new commit 1: 55s/55s/55s")
+
     failed = arms.count(False)
     print(f"land-flow-stats selftest: {len(arms) - failed}/{len(arms)} arm(s) pass")
     return 1 if failed else 0
@@ -941,6 +1103,11 @@ def main(argv: list[str]) -> int:
     f.add_argument("--until")
     f.add_argument("--split", action="append", default=[])
     f.add_argument("--no-accounts", action="store_true")
+    d = sub.add_parser("daily")
+    d.add_argument("--log", default=LOG_REF)
+    d.add_argument("--main", default="origin/main")
+    d.add_argument("--since")
+    d.add_argument("--until")
     h = sub.add_parser("hooks")
     h.add_argument("--commit", required=True)
     h.add_argument("--tree")
@@ -949,6 +1116,8 @@ def main(argv: list[str]) -> int:
     args = p.parse_args(argv)
     try:
         root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").strip())
+        if args.mode == "daily":
+            return daily(root, args)
         return flow(root, args) if args.mode == "flow" else hooks(root, args)
     except ReadError as exc:
         print(f"land-flow-stats: {exc}", file=sys.stderr)
