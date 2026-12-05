@@ -3615,16 +3615,24 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml, for wz)
         # See the `ci` job's step of the same name — the pin is the SSOT for
-        # channel + components + targets. zenohd's own channel (1.97.1 at the
-        # pinned 1.10.2) is installed separately below and selected explicitly
-        # with `cargo +<that channel>`, which overrides the toolchain file and
-        # is unaffected by it.
+        # channel + components + targets. zenohd's own channel (the one the
+        # pinned release declares) is installed separately below and selected
+        # explicitly with `cargo +<that channel>`, which overrides the toolchain
+        # file and is unaffected by it.
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
-      - name: Install Rust toolchain 1.97.1 (zenoh 1.10.2's pinned channel)
+      - name: Install the Rust toolchain the pinned zenoh release declares
         # scripts/build-zenohd.sh REQUIRES this exact channel and hard-errors
-        # without it — zenoh 1.10.2 pins it, and building zenohd on a different
-        # channel is not a reproducibility trade this project makes.
+        # without it — the pinned zenoh release declares it, and building zenohd
+        # on a different channel is not a reproducibility trade this project makes.
+        #
+        # The channel is read from scripts/lib/upstream_releases.json, the
+        # record `upstream_release_distance.py --fetch` takes of each pinned
+        # release's own `rust-toolchain.toml`. It is written there once: the
+        # build machines are given it from the same record
+        # (`[tools.rust-upstream-zenoh]` in bx.toml), build-zenohd.sh holds the
+        # checkout it builds to it (`--agrees`), and Layer U refuses a pin the
+        # record does not answer for, so moving the pin moves this step too.
         #
         # R3976 — the 1.10.1 -> 1.10.2 bump did not move it either: `diff` of
         # the two releases' trees names no `rust-toolchain.toml`, and the 1.10.2
@@ -3633,15 +3641,15 @@ jobs:
         # R2527 — the 1.10.0 -> 1.10.1 bump did NOT move this channel, and that
         # is measured rather than assumed: both releases' own
         # `rust-toolchain.toml` declare `channel = "1.97.1"` (and
-        # `rust-version = "1.75.0"`). The literal below is unchanged BECAUSE the
-        # release did not change it, not because the bump forgot it.
+        # `rust-version = "1.75.0"`).
         #
         # R2229 (open-debt item 579) — 1.5.0 pinned 1.85.0 and 1.10.0 pins
-        # 1.97.1, so this channel MOVES WITH THE RELEASE. The script derives it
-        # from the release's own `rust-toolchain.toml`; this step cannot call a
-        # shell before `rustup`, so the channel is written here and Layer U
-        # checks the two against each other rather than trusting them to agree.
-        run: rustup toolchain install 1.97.1 --profile minimal
+        # 1.97.1, so this channel MOVES WITH THE RELEASE.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
 
       - name: Cache Cargo registry + build artifacts
         # R2625 — `oracles -> target` joins the list, and it is a REPAIR rather
@@ -7730,13 +7738,16 @@ jobs:
           path: target/zenoh-c-unstable
           key: ${{ steps.zenoh-c-unstable-cache.outputs.cache-primary-key }}
 
-      - name: Install Rust toolchain 1.97.1 (zenoh 1.10.2's pinned channel, for the SHM oracle)
+      - name: Install the Rust toolchain the pinned zenoh release declares (for the SHM oracle)
         # Open-debt item 901. `scripts/build-zenohd.sh` builds zenoh with ITS
         # release's channel and hard-errors without it; the steps above install
-        # zenoh-c's own channel, which is a different one. The literal is the
-        # `interop` job's, and `upstream_release_distance.py` holds every
-        # `toolchain install` line in this file against the pinned release.
-        run: rustup toolchain install 1.97.1 --profile minimal
+        # zenoh-c's own channel, which can be a different one. Read from the
+        # release record as the `interop` job's step reads it.
+        run: |
+          set -euo pipefail
+          channel="$(python3 scripts/lib/upstream_release_distance.py --toolchain eclipse-zenoh/zenoh)"
+          echo "zenoh's pinned release declares $channel"
+          rustup toolchain install "$channel" --profile minimal
 
       - name: Cache the shared-memory zenohd oracle (pinned 1.10.2)
         # Open-debt item 901. Ten legs of Layer C1cc

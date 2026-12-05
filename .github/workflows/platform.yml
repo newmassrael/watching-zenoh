@@ -43,6 +43,9 @@ on:
       - "scripts/lib/upstream_link_axis_gate.py"
       - "scripts/pico-c-program.sh"
       - "scripts/lib/rust-toolchain-pinned.sh"
+      # The router's pin: the release record the router steps read its channel from, and its reader.
+      - "scripts/lib/upstream_releases.json"
+      - "scripts/lib/upstream_release_distance.py"
       # What the Windows package of the pico library is made from beyond the crates below: its
       # packager and the steps that run it, the preset and the configuration reader that resolve its
       # features, the header tree and licences it copies, and the schemas it ships.
@@ -443,22 +446,32 @@ jobs:
         shell: bash
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
-      - name: Read the router's pin (version from the builder script, channel from its release)
+      - name: Set up Python (the router's pin and the promoted-test list are read by python)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      - name: Read the router's pin (version from the builder script, channel from the release record)
         # The router version and the channel it is built on were literals here, which is
         # one fact in two places: the builder script declares the version, and the release
         # declares its own channel. Moving the pin would have left the host legs testing
         # against the old router and saying nothing. The version is READ from the script
-        # that owns it; the channel is read from that release's `rust-toolchain.toml`, the
-        # same file the script reads, over plain HTTPS (no token, no API quota). An empty
-        # answer fails the step, so a changed shape cannot become a build with no version.
+        # that owns it; the channel from the release record (scripts/lib/upstream_releases.json,
+        # what `upstream_release_distance.py --fetch` read from that release's own
+        # `rust-toolchain.toml`), the one source the build machines and ci.yml read too, with no
+        # network read. An empty answer fails the step, so a changed shape cannot become a build
+        # with no version.
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         shell: bash
         run: |
           version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml" > zenoh-toolchain.toml
-          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' zenoh-toolchain.toml | head -1)"
-          [ -n "$channel" ] || { echo "::error::zenoh ${version} declares no toolchain channel"; exit 1; }
+          # Asked for this version, the record also refuses a builder script and a record that
+          # name different releases. Windows' python ends its line with CR, which is dropped.
+          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
+            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
+          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
           echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
           echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
           echo "router pin: zenohd ${version} on channel ${channel}"
@@ -567,12 +580,6 @@ jobs:
           fi
           verdict "wz reaches Established against zenohd:" "$handshake"
           [ "$handshake" = PASS ] && [ "$all" = PASS ]
-
-      - name: Set up Python (the promoted-test list is read from the matrix gate)
-        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .github/python-version
 
       - name: Name the cache series this job saves
         # Handed to `evict-superseded` as this job's `cache_spec` output; see
@@ -1921,16 +1928,18 @@ jobs:
         with:
           python-version-file: .github/python-version
 
-      # The router's version is read from the script that owns it and its channel from that
-      # release's own toolchain file, as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from its release)
+      # The router's version is read from the script that owns it and its channel from the
+      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
+      - name: Read the router's pin (version from the builder script, channel from the release record)
         shell: bash
         run: |
           version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml" > zenoh-toolchain.toml
-          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' zenoh-toolchain.toml | head -1)"
-          [ -n "$channel" ] || { echo "::error::zenoh ${version} declares no toolchain channel"; exit 1; }
+          # Asked for this version, the record also refuses a builder script and a record that
+          # name different releases. Windows' python ends its line with CR, which is dropped.
+          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
+            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
+          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
           echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
           echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
           echo "router pin: zenohd ${version} on channel ${channel}"
@@ -2011,16 +2020,18 @@ jobs:
         with:
           python-version-file: .github/python-version
 
-      # The router's version is read from the script that owns it and its channel from that
-      # release's own toolchain file, as the interop job reads them.
-      - name: Read the router's pin (version from the builder script, channel from its release)
+      # The router's version is read from the script that owns it and its channel from the
+      # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
+      - name: Read the router's pin (version from the builder script, channel from the release record)
         shell: bash
         run: |
           version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
           [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
-          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml" > zenoh-toolchain.toml
-          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' zenoh-toolchain.toml | head -1)"
-          [ -n "$channel" ] || { echo "::error::zenoh ${version} declares no toolchain channel"; exit 1; }
+          # Asked for this version, the record also refuses a builder script and a record that
+          # name different releases. Windows' python ends its line with CR, which is dropped.
+          channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
+            || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
+          [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
           echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
           echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
           echo "router pin: zenohd ${version} on channel ${channel}"
