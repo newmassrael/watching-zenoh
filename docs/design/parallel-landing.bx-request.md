@@ -1,7 +1,8 @@
 # Request to bx: the landing bundle's plan sees the range, and a shorthand names its arch
 
-From watching-zenoh, 2026-12-05. Design: `parallel-landing.md` (this directory). Nothing in this
-repository changes bx; each item below is a request, and bx decides whether and how.
+From watching-zenoh, 2026-12-05. Design: `parallel-landing.md` (this directory). Withdrawn the
+same day with the steps that needed it (`parallel-landing.md`, section 8); nothing here is asked
+of bx any more.
 
 ## What
 

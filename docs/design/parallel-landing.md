@@ -1,8 +1,8 @@
 # Parallel landing: an item waits only for the items it conflicts with
 
-Status: design, 2026-12-05, branch `landpar-1205`. The structure is bx RFC 0083 (sections 4.2 to
-4.4); this note is what this repository declares so the queue can compute it. Two prerequisites
-are bx's (section 3).
+Status: steps 2 to 5 of section 7 withdrawn on 2026-12-05 (section 8); step 6 is open. The
+structure is bx RFC 0083 (sections 4.2 to 4.4); this note is what this repository would declare so
+the queue can compute it.
 
 ## 1. The defect, measured
 
@@ -176,3 +176,22 @@ Acceptance, measured by the coordinator once step 5 runs:
 | a D lane the author passed with `verify-once.sh` | a cache hit in the queue | |
 | time per item, before (hook judgement, window 1) and after | | |
 | `bx-fleet land independence` waits by kind | "everything" replaced by paths, unit, derive | |
+
+## 8. Steps 2 to 5 withdrawn (owner decision 2026-12-05)
+
+The owner ruled that local verification and landing each finish in under five minutes and that,
+but for a few checks, automated verification runs only on hosted CI. The queue therefore runs no
+lane: `[land]` names no checks and its judge is the pre-push hook cut to the publication, pin and
+SSOT gates (`two-tier-verification.md`, section 11). Withdrawn with that:
+
+- steps 2, 4 and 5: the landing bundle `[checks.land]` judged presubmit lanes in the queue, which
+  the ruling moves to hosted CI, and section 4's split of the hook is replaced by the cut one;
+- the two requests of `parallel-landing.bx-request.md`, which only the bundle needed;
+- step 3, `file-round`'s exact inputs. Its use was reach (section 5). A shorter derive is not
+  what the queue's record shows: over the 161 landings it holds (2026-12-02 to 2026-12-05) the
+  derive phase took 125 s median and 317 s at the 90th percentile, a landing with nothing to
+  derive spent about as long between its candidate and its push (193 s median, against a 75 s
+  judge and push), and `abi-file` wrote nothing in any of them. The phase is the fixed cost of
+  two remote actions, not the size of their inputs.
+
+Step 6, the window, is not withdrawn; it is measured again once the derive phase is shortened.
