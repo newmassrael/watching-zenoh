@@ -5,8 +5,9 @@
 //! session takes with a dictionary reaches Established only with a peer that presents a user of it
 //! and that user's password, as upstream's responder admits
 //! (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`), and a link it dials
-//! presents its user and password to a peer that asks. A session that asks nothing admits every
-//! peer, one that presents a credential among them.
+//! presents its user and password, and owes them a challenge: a peer that asks nothing is not
+//! reached by a session that presents a credential, as upstream's initiator refuses an InitAck
+//! with no challenge.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client
 //! that dials it, under each seed of its list.
@@ -46,18 +47,15 @@ fn a_client_that_presents_a_user_of_the_dictionary_exchanges_puts() {
     two_sessions_exchange_puts(asking, || presenting(b"secret"), false);
 }
 
-/// A listener that asks nothing admits a client that presents a credential, as upstream's does.
-/// Turned red by a responder installed on a session that states no dictionary.
-#[test]
-fn a_listener_that_asks_nothing_admits_a_client_that_presents_a_user() {
-    two_sessions_exchange_puts(client_config, || presenting(b"secret"), false);
-}
-
-/// The open of a client of `config` that must reach the listener `asking` makes, and whether
-/// the listener then holds the client's face: what a refused handshake leaves at both ends.
-fn dial_one_that_must_reach(seed: u64, config: CoopConfig) -> (bool, usize) {
+/// The open of a client of `config` that must reach a listener of `at_listener`, and whether the
+/// listener then holds the client's face: what a refused handshake leaves at both ends.
+fn dial_one_that_must_reach(
+    seed: u64,
+    at_listener: CoopConfig,
+    config: CoopConfig,
+) -> (bool, usize) {
     let sim = Sim::new(seed);
-    let (listener, endpoint) = listener(&sim, asking());
+    let (listener, endpoint) = listener(&sim, at_listener);
     let config = CoopConfig {
         endpoints: vec![endpoint],
         zid: config_zid(0xc1),
@@ -87,19 +85,39 @@ fn dial_one_that_must_reach(seed: u64, config: CoopConfig) -> (bool, usize) {
 fn a_listener_that_asks_admits_no_client_without_the_right_password() {
     each_seed(|seed| {
         assert_eq!(
-            dial_one_that_must_reach(seed, presenting(b"secret")),
+            dial_one_that_must_reach(seed, asking(), presenting(b"secret")),
             (true, 1),
             "CONTROL: the right password reaches the listener"
         );
         assert_eq!(
-            dial_one_that_must_reach(seed, presenting(b"wrong")),
+            dial_one_that_must_reach(seed, asking(), presenting(b"wrong")),
             (false, 0),
             "a wrong password"
         );
         assert_eq!(
-            dial_one_that_must_reach(seed, client_config()),
+            dial_one_that_must_reach(seed, asking(), client_config()),
             (false, 0),
             "no credential"
+        );
+    });
+}
+
+/// A client that presents a credential reaches no listener that asks none: upstream's initiator
+/// takes the challenge of the listener's InitAck as owed and ends a handshake whose InitAck
+/// carries none (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`, the
+/// initiator's `recv_init_ack`). The CONTROL is the same pair with neither stating anything,
+/// which opens. Turned red by an initiator that presents its credential only when asked.
+#[test]
+fn a_client_that_presents_a_user_reaches_no_listener_that_asks_none() {
+    each_seed(|seed| {
+        assert_eq!(
+            dial_one_that_must_reach(seed, client_config(), client_config()),
+            (true, 1),
+            "CONTROL: neither end states anything"
+        );
+        assert_eq!(
+            dial_one_that_must_reach(seed, client_config(), presenting(b"secret")),
+            (false, 0)
         );
     });
 }
