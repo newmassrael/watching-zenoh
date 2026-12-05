@@ -133,6 +133,9 @@ members = [
     # The node's time (§5.18): the wall clock in NTP64, the node HLC with its per-role switch, and
     # the stamper that borrows it, which every engine that stamps shares.
     "wz-node-time",
+    # The reader of a node's configuration document and the defaults it plans from, which every
+    # engine opens from and the plan door and the offline tool read with no engine at all.
+    "wz-open-plan",
     # What a node or a driver sends over time (docs/target-build-contract.md 5c): arrivals, payloads,
     # the pacing of a recorded sequence and payload mutation, which the replay tool and the traffic
     # driver both play.

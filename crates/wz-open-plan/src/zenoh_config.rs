@@ -6,7 +6,7 @@
 //!
 //! ## What was missing
 //!
-//! [`WzConfig`](crate::config::WzConfig) is deliberately wz's own TYPED config,
+//! `wz_runtime_tokio::config::WzConfig` is deliberately wz's own TYPED config,
 //! positioned against zenoh's stringly JSON5 blob — illegal states
 //! unrepresentable, no JSON pointer into an untyped tree. That is the right
 //! shape for configuring wz. It is no help at all to anything that has to
@@ -156,7 +156,7 @@ use wz_session_core::zid_hex::zenoh_hex_to_zid;
 // off all round.
 use wz_session_core::locator::{parse_any_locator, AnyLocator, Proto};
 // The one reading of `scouting/multicast/address`, which builds without this module read too.
-use crate::config::scout_multicast_socket;
+use crate::node_defaults::scout_multicast_socket;
 
 /// Link protocols a stock zenoh 1.5.0 can carry, read off the reference's own
 /// `io/zenoh-links/*/src/lib.rs` `*_LOCATOR_PREFIX` constants plus
@@ -179,7 +179,7 @@ pub const ZENOH_LINK_PROTOCOLS: &[&str] = &[
 /// its backend in.
 ///
 /// R2070 (open-debt item 487) — the catalogue, as opposed to
-/// `crate::compiled_in_link_schemes()`, which is what ONE build has. Both
+/// `wz_runtime_tokio::compiled_in_link_schemes()`, which is what ONE build has. Both
 /// answers are needed and they are different sentences: a 2026-08-23 external
 /// review read this tree and reported `ws` as a MISSING transport, when `ws`
 /// is implemented, feature-gated, and carries two zenohd interop witnesses —
@@ -992,7 +992,7 @@ impl core::fmt::Debug for SecretText {
 /// R311y849 dropped `Eq` from the derive and kept `PartialEq`. `connect/retry`
 /// carries upstream's `period_increase_factor`, which is an `f64`
 /// (`connection_retry.rs:36`), and `Eq` is a promise of reflexivity that no
-/// float type can make. [`RetryPolicy`](crate::retry_period::RetryPolicy) is
+/// float type can make. [`RetryPolicy`](wz_session_core::retry_period::RetryPolicy) is
 /// `PartialEq`-only for exactly this reason, so the bound was going to be lost
 /// at whichever key first carried a real number. Nothing keyed a map or a set on
 /// this struct (checked, not assumed), so the removal costs no caller anything —
@@ -1022,7 +1022,7 @@ pub struct ZenohNodeConfig {
     /// Carrying the PATH rather than the loaded table keeps this struct a
     /// faithful mirror of the config file — every field maps to exactly one key,
     /// as this struct's contract says — and leaves the read to
-    /// [`UsrPwdStore::from_dictionary_file`](crate::extauth_usrpwd_store::UsrPwdStore::from_dictionary_file),
+    /// `wz_runtime_tokio::extauth_usrpwd_store::UsrPwdStore::from_dictionary_file`,
     /// which is where the filesystem belongs.
     pub usrpwd_dictionary_file: Option<String>,
     /// `transport/auth/usrpwd/user`, the name this node presents when it DIALS a peer that
@@ -1104,7 +1104,7 @@ pub struct ZenohNodeConfig {
     /// group it is a member of. Upstream's transport manager reads the key into its own resolution
     /// (`io/zenoh-transport/src/manager.rs` @
     /// `resolution.set(Field::FrameSN, *link.tx().sequence_number_resolution());`).
-    pub sn_resolution: crate::policy::SnResolution,
+    pub sn_resolution: wz_session_core::policy::SnResolution,
     /// `transport/link/tx/keep_alive`: keepalives in one lease, so a session sends one whenever
     /// its line has been idle for the lease divided by this. Read by the zenoh-c session
     /// ([`C_ABI_SESSION_HONOURED_KEYS`]), which divides its own lease as upstream does
@@ -1328,7 +1328,7 @@ pub struct ZenohNodeConfig {
     /// This is the sharpest shape of the R311y844 class rather than another
     /// instance of it: the socket layer has taken the group, the interface and
     /// the TTL as PARAMETERS since R311y454
-    /// ([`McastSocketConfig`](crate::McastSocketConfig)), so wz could always
+    /// (`wz_runtime_tokio::McastSocketConfig`), so wz could always
     /// have joined another group. A node that cannot be told where to look
     /// discovers nothing on a network that moved its group — and discovery is
     /// the first thing that has to work for a drop-in.
@@ -1440,12 +1440,12 @@ pub struct ZenohNodeConfig {
     /// its `null`. Reading it as three keys would invent a surface the census
     /// denominator does not have.
     ///
-    /// [`RetryPolicy`](crate::retry_period::RetryPolicy) rather than a local
+    /// [`RetryPolicy`](wz_session_core::retry_period::RetryPolicy) rather than a local
     /// triple: it is the type the consumer already takes, and the round that
     /// added it made the point that one transcription of the arithmetic is what
     /// keeps the two re-dial substrates from drifting. A second shape here would
     /// be a third.
-    pub connect_retry: Option<crate::retry_period::RetryPolicy>,
+    pub connect_retry: Option<wz_session_core::retry_period::RetryPolicy>,
     /// R2159 (open-debt item 229) — `connect/timeout_ms`: how long the DIAL
     /// phase gets before the node stops waiting for it.
     ///
@@ -1454,19 +1454,19 @@ pub struct ZenohNodeConfig {
     /// "retry":null,"timeout_ms":null}` (measured), so `None` here is that
     /// `null` and NOT a resolved default. The resolved default is per-mode and
     /// lives in
-    /// [`PhasePolicy::connect_default_for`](crate::startup_phase::PhasePolicy::connect_default_for),
+    /// `wz_runtime_tokio::startup_phase::PhasePolicy::connect_default_for`,
     /// which is where the
     /// consumer reaches for it — carrying it here would make an unmentioned key
     /// indistinguishable from a stated one at the expansion boundary.
-    pub connect_timeout_ms: Option<crate::startup_phase::PhaseBudget>,
+    pub connect_timeout_ms: Option<crate::phase_budget::PhaseBudget>,
     /// R2159 (open-debt item 229) — `connect/exit_on_failure`: whether spending
     /// that budget without a session ENDS the process.
     pub connect_exit_on_failure: Option<bool>,
     /// R2159 (open-debt item 229) — `listen/timeout_ms`: how long the BIND
     /// phase gets. Upstream's default is `0` for every mode, which is not "no
     /// time" but "do not retry the bind" — see
-    /// [`PhaseBudget::NO_RETRY`](crate::startup_phase::PhaseBudget::NO_RETRY).
-    pub listen_timeout_ms: Option<crate::startup_phase::PhaseBudget>,
+    /// [`PhaseBudget::NO_RETRY`](crate::phase_budget::PhaseBudget::NO_RETRY).
+    pub listen_timeout_ms: Option<crate::phase_budget::PhaseBudget>,
     /// R2159 (open-debt item 229) — `listen/exit_on_failure`: whether a
     /// listener that never binds ENDS the process. Upstream's default is `true`
     /// everywhere, and it is what wz already did.
@@ -1478,7 +1478,7 @@ pub struct ZenohNodeConfig {
     /// It is honoured in the same round as [`Self::listen_timeout_ms`] because
     /// the budget alone cannot pace anything: upstream's `add_listener_retry`
     /// takes its wait from THIS block (`orchestrator.rs:534`).
-    pub listen_retry: Option<crate::retry_period::RetryPolicy>,
+    pub listen_retry: Option<wz_session_core::retry_period::RetryPolicy>,
     /// R2633 — `routing/router/linkstate/transport_weights`: the weights this
     /// ROUTER advertises on its links to named neighbours.
     ///
@@ -1586,13 +1586,13 @@ pub struct ZenohNodeConfig {
     /// `zext/policies`, `zext/limits`), resolved over the build defaults, with the layer each value
     /// came from. The limits are `policies.limits`, resolved in the same resolution: the
     /// snapshot of a session's, and the snapshot of a runtime's, which the node holds
-    /// ([`Base::node`](crate::policy_document::Base::node)). A document with no `zext` member, or
+    /// ([`Base::node`](wz_session_core::policy_document::Base::node)). A document with no `zext` member, or
     /// one that states it `null`, leaves every value at the build default. The snapshots are for
     /// the creator of a session the node opens to hand its machines; a member the resolution
     /// refuses is [`ConfigIngestError::PoliciesRefused`], never this field at the defaults.
     /// [`Self::to_json5`] writes it as a `zext` member that this build reads back to equal
     /// snapshots and provenance.
-    pub policies: crate::policy_document::Resolved,
+    pub policies: wz_session_core::policy_document::Resolved,
     /// `zext/key-ids`: the key ids every node of the deployment shares and the endpoints whose
     /// key-wire form the document states apart from the session's, read with the policies of the
     /// same member and refused in the same list ([`ConfigIngestError::PoliciesRefused`]). Nothing
@@ -1650,11 +1650,11 @@ impl Default for ZenohNodeConfig {
             // (`commons/zenoh-config/src/defaults.rs` @
             // `sequence_number_resolution: Bits::from(TransportSn::MAX),`, a `u32`), and not the
             // build's `sn-resolution` policy: this struct is what a zenoh node makes of a file.
-            sn_resolution: crate::policy::SnResolution::Bits32,
+            sn_resolution: wz_session_core::policy::SnResolution::Bits32,
             keep_alive: wz_session_core::session_init_params::KEEP_ALIVE_PER_LEASE,
             open_timeout_ms: UPSTREAM_OPEN_TIMEOUT_MS,
-            accept_timeout_ms: crate::config::ACCEPT_TIMEOUT_MS,
-            accept_pending: crate::config::ACCEPT_PENDING,
+            accept_timeout_ms: crate::node_defaults::ACCEPT_TIMEOUT_MS,
+            accept_pending: crate::node_defaults::ACCEPT_PENDING,
             // Upstream's batching bound is a millisecond (`commons/zenoh-config/src/defaults.rs`
             // @ `time_limit: 1,`). This struct is what a zenoh node makes of a file, so it holds
             // upstream's; a session that is given no bound keeps its writer's own, shorter one
@@ -1667,7 +1667,7 @@ impl Default for ZenohNodeConfig {
             },
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             max_links: 1,
-            max_sessions: crate::config::DEFAULT_MAX_SESSIONS,
+            max_sessions: crate::node_defaults::DEFAULT_MAX_SESSIONS,
             qos: true,
             lowlatency: false,
             compression: false,
@@ -1810,9 +1810,9 @@ impl Default for ZenohNodeConfig {
 #[cfg(feature = "access-extauth-pubkey")]
 impl ZenohNodeConfig {
     /// The parsed pubkey identity, borrowed as the loader's input. Pass it to
-    /// [`keypair_from_config`](crate::extauth_pubkey_store::keypair_from_config).
-    pub fn pubkey_pem_config(&self) -> crate::extauth_pubkey_store::PubKeyPemConfig<'_> {
-        crate::extauth_pubkey_store::PubKeyPemConfig {
+    /// `wz_runtime_tokio::extauth_pubkey_store::keypair_from_config`.
+    pub fn pubkey_pem_config(&self) -> crate::pubkey_pem::PubKeyPemConfig<'_> {
+        crate::pubkey_pem::PubKeyPemConfig {
             public_key_pem: self.pubkey_public_key_pem.as_deref(),
             private_key_pem: self.pubkey_private_key_pem.as_deref(),
             public_key_file: self.pubkey_public_key_file.as_deref(),
@@ -1822,44 +1822,6 @@ impl ZenohNodeConfig {
 }
 
 impl ZenohNodeConfig {
-    /// Carry wz's own negotiated transport parameters onto a stock zenoh node.
-    ///
-    /// This is the whole point of the type: a zenohd stood up next to a wz
-    /// deployment should not be configured by hand to a batch size and lease
-    /// that wz already knows. Only the parameters wz genuinely holds are
-    /// taken — topology (endpoints, scouting) is not in `WzConfig` and stays
-    /// the caller's to set.
-    pub fn from_wz(cfg: &crate::config::WzConfig) -> Self {
-        let mut out = Self {
-            mode: cfg.whatami,
-            batch_size: cfg.batch_size,
-            lease_ms: cfg.lease_ms,
-            ..Self::default()
-        };
-        #[cfg(feature = "transport-multilink")]
-        {
-            out.max_links = cfg.max_links;
-        }
-        // R2758 — ungated, because the bound is not a multilink capability.
-        out.max_sessions = cfg.max_sessions;
-        #[cfg(feature = "transport-qos")]
-        {
-            out.qos = cfg.qos;
-        }
-        // A `WzConfig` built by `from_init_params` mirrors handshake-fixed
-        // values; a default-constructed one carries the `0` sentinels. Emitting
-        // a 0 would produce a config zenoh accepts and cannot run, so the
-        // sentinel falls back to zenoh's default and `validate` still reports
-        // a genuine 0 the caller set on purpose.
-        if out.batch_size == 0 {
-            out.batch_size = Self::default().batch_size;
-        }
-        if out.lease_ms == 0 {
-            out.lease_ms = Self::default().lease_ms;
-        }
-        out
-    }
-
     /// Add a listen endpoint (`listen/endpoints`).
     pub fn listening_on(mut self, endpoint: impl Into<String>) -> Self {
         self.listen.push(endpoint.into());
@@ -1915,7 +1877,7 @@ impl ZenohNodeConfig {
     /// was built with. Folding the second into the first would make the emit
     /// path reject correct files, so the caller says which question it is
     /// asking. `wz-runtime-tokio`'s answer for its own binary is
-    /// `crate::compiled_in_link_schemes()`.
+    /// `wz_runtime_tokio::compiled_in_link_schemes()`.
     ///
     /// A scheme zenoh does not carry AT ALL stays a single
     /// [`ConfigDefect::UnknownProtocol`]: it is already refused, and saying it
@@ -2417,18 +2379,18 @@ impl ZenohNodeConfig {
 /// The limits a layer set are written under `zext/limits` the same way, those of a session first
 /// and then those of a runtime, each in its table's order; no profile states a limit.
 ///
-/// [`Origin::Api`]: crate::policy_document::Origin::Api
+/// [`Origin::Api`]: wz_session_core::policy_document::Origin::Api
 ///
 /// `key_ids` is the member's `key-ids`, already written ([`ZenohNodeConfig::key_ids_member`]),
 /// and `owned_address` its `owned-address` ([`ZenohNodeConfig::owned_address_member`]), which
 /// come last, and either makes the member written when no policy needs it.
 fn push_ext_member(
-    policies: &crate::policy_document::Resolved,
+    policies: &wz_session_core::policy_document::Resolved,
     key_ids: Option<String>,
     owned_address: Option<String>,
     out: &mut String,
 ) {
-    use crate::policy_document::Origin;
+    use wz_session_core::policy_document::Origin;
 
     let profile = policies
         .provenance
@@ -2509,7 +2471,7 @@ fn push_ext_member(
 /// The limits a layer over the build defaults set in `limits`, each with its value: those of a
 /// session's snapshot and then those of a runtime's, each in the order of its table.
 fn stated_limits(
-    limits: &crate::policy_document::ResolvedLimits,
+    limits: &wz_session_core::policy_document::ResolvedLimits,
 ) -> Vec<(&'static str, LimitValue)> {
     let session = SESSION_LIMITS
         .iter()
@@ -2521,7 +2483,9 @@ fn stated_limits(
         .provenance
         .iter()
         .zip(session.chain(runtime))
-        .filter(|((_, origin), _)| *origin != crate::policy_document::Origin::BuildDefault)
+        .filter(|((_, origin), _)| {
+            *origin != wz_session_core::policy_document::Origin::BuildDefault
+        })
         .map(|((limit, _), value)| (limit, value))
         .collect()
 }
@@ -2936,7 +2900,7 @@ pub const HONOURED_CONFIG_KEYS: &[&str] = &[
     // column of upstream's default table (`connect: { timeout_ms: -1,
     // exit_on_failure: false }`) and had no substrate for any other value, so
     // the missing half was the NON-default — a bounded give-up, and a process
-    // that ends on it. `crate::startup_phase` is that substrate; these keys are
+    // that ends on it. `wz_runtime_tokio::startup_phase` is that substrate; these keys are
     // what reaches it.
     //
     // `listen/retry` moves WITH `listen/timeout_ms` rather than in a later
@@ -3383,7 +3347,7 @@ pub const UNHONOURED_UPSTREAM_CONFIG_KEYS: &[&str] = &[
     // Those are lifecycle behaviours wz had no substrate for, which is a
     // different kind of debt from a reader that was never taught a key.
     //
-    // R2159 (open-debt item 229) BUILT the substrate (`crate::startup_phase`)
+    // R2159 (open-debt item 229) BUILT the substrate (`wz_runtime_tokio::startup_phase`)
     // and moved all five -- `connect/{timeout_ms,exit_on_failure}` and the
     // three `listen/*` -- to `HONOURED_CONFIG_KEYS`. The paragraph above is
     // kept in the past tense rather than deleted because it is the reason the
@@ -3505,7 +3469,7 @@ pub const UNHONOURED_UPSTREAM_CONFIG_KEYS: &[&str] = &[
     // [`SESSION_HONOURED_KEYS`]: a session copies a large message into its provider by them.
     // Open-debt item 925 — `transport/unicast/accept_pending` and `accept_timeout` LEFT this
     // list for [`C_ABI_SESSION_HONOURED_KEYS`]: the zenoh-c session's accept loop bounds its
-    // handshakes by them ([`crate::accept_loop::AcceptBounds`]).
+    // handshakes by them (`wz_runtime_tokio::accept_loop::AcceptBounds`).
     // R2758 — `transport/unicast/max_sessions` LEFT this list: wz honours it.
     // It never resembled the neighbours it sat between — `accept_pending` and
     // the two timeouts quantify over a half-open accept pipeline wz did not
@@ -3624,7 +3588,7 @@ pub const UNHONOURED_BEYOND_WZ: &[&str] = &[
     // R2159 (open-debt item 229) — `connect/exit_on_failure` and the three
     // `listen/*` LEFT here, and the `ListenConfig` group left with them: their
     // group sentence said wz would need "a dial/listen failure policy", which
-    // was true when it was written and is what `crate::startup_phase` now is.
+    // was true when it was written and is what `wz_runtime_tokio::startup_phase` now is.
     // That is the group table working as designed — a capability wz grows reds
     // its own row.
     // §5.23 `adminspace-core` — `metadata` LEFT this list. Its group row said
@@ -3756,10 +3720,10 @@ pub const UNHONOURED_BEYOND_WZ: &[&str] = &[
 /// * (`transport/link/rx/buffer_size` LEFT this list: a session's `LinkRxConf` carries it to the
 ///   RX pool of every stream link the session wires, [`HONOURED_CONFIG_KEYS`].)
 /// * (`transport/link/tls/close_link_on_expiration` LEFT this list: the reader renders it onto
-///   the tls, quic and quic-datagram layers of `crate::link_socket::LinkDefaults`,
+///   the tls, quic and quic-datagram layers of `wz_runtime_tokio::link_socket::LinkDefaults`,
 ///   [`HONOURED_CONFIG_KEYS`].)
 /// * (`transport/link/unixpipe/file_access_mask` LEFT this list: the reader renders it onto the
-///   unixpipe layer of `crate::link_socket::LinkDefaults`, [`HONOURED_CONFIG_KEYS`].)
+///   unixpipe layer of `wz_runtime_tokio::link_socket::LinkDefaults`, [`HONOURED_CONFIG_KEYS`].)
 ///
 /// ⚠ Being here is NOT a claim that the move is mechanical. R311y844's ten were
 /// moved one at a time, and `scouting/multicast/autoconnect` needed R2141 to
@@ -3925,7 +3889,7 @@ pub const UNHONOURED_BEYOND_GROUPS: &[(&str, &str, &[&str])] = &[
     // with no key is a hard failure, so the row went with its last key.
     // R2159 (open-debt item 229) — the `ListenConfig` group ("a dial/listen
     // failure policy") STOOD HERE with four keys and is GONE, because wz grew
-    // the thing it named. `crate::startup_phase` carries the budget, the
+    // the thing it named. `wz_runtime_tokio::startup_phase` carries the budget, the
     // exit-on-failure decision and upstream's four-arm fork, and the two mesh
     // run-modes drive both phases through it. This is the outcome R2151 built
     // the table FOR: the day wz grows a capability, its group reds rather than
@@ -4285,7 +4249,7 @@ pub const UNHONOURED_DISPOSITIONS: &[(&str, &str, &str)] = &[
 /// Until R2095 these keys were proven on ONE of wz's two dial paths. The leg's
 /// fixture said `mode: "client"` and the comment beside it said why: a peer
 /// document had begun selecting the peer MESH, and the mesh built no
-/// [`SessionOffer`](crate::session_open::SessionOffer) at all, so
+/// `wz_runtime_tokio::session_open::SessionOffer` at all, so
 /// `initiator_offer` was reached from the single-session `Role::Initiator` arm
 /// and from nowhere else. The three capability keys were therefore proven of
 /// `--connect` and of nothing else — a narrowing that was written down rather
@@ -4652,7 +4616,7 @@ pub const UPSTREAM_SURFACE_SIZE: usize = 113;
 ///
 /// R2646 lifted this out of the `ignored` partition inside
 /// [`ZenohNodeConfig::from_json5`] so it has two callers rather than one. The
-/// second is [`crate::config::WzConfig::remove_by_key`], the DELETE half of the
+/// second is `wz_runtime_tokio::config::WzConfig::remove_by_key`, the DELETE half of the
 /// admin write gate, which has no document to partition — a delete carries no
 /// value — and so must ask the question directly. Two spellings of "does wz
 /// honour this key" is precisely how the set half and the delete half of one
@@ -4938,7 +4902,7 @@ fn plugins_leaf_disposition(path: &str) -> ConfigKeyDisposition {
 
 /// R2658 — WIDENED TO `pub(crate)`, because it is the root of the config-key
 /// vocabulary the adminspace config-write decoder had none of.
-/// `crate::config::accepts_config_key` wraps it with the member-key shape and
+/// `wz_runtime_tokio::config::accepts_config_key` wraps it with the member-key shape and
 /// hands the result to `wz-session-core`'s `parse_admin_config_write`, which
 /// takes that vocabulary as a parameter.
 ///
@@ -4955,7 +4919,7 @@ fn plugins_leaf_disposition(path: &str) -> ConfigKeyDisposition {
 /// ([`C_ABI_SESSION_HONOURED_KEYS`]) was honoured and REFUSED at once — a C
 /// program setting `transport_optimization/pool_size` could not open a session
 /// — which is the drift two spellings of one set always produce.
-pub(crate) fn wz_accepts(path: &str) -> bool {
+pub fn wz_accepts(path: &str) -> bool {
     if honours_config_key(path) {
         return true;
     }
@@ -5056,7 +5020,7 @@ pub struct ZenohConfigIngest {
 
 impl ZenohConfigIngest {
     /// R3064 -- the `timestamping.enabled` map this document means, for building a node's clock
-    /// ([`crate::node_clock::NodeHlc::for_node_by`]).
+    /// ([`wz_node_time::node_clock::NodeHlc::for_node_by`]).
     ///
     /// A document that NAMES the key states ONE role's entry, the one this node plays, so that
     /// entry is replaced and the other two stay at zenoh's shipped values
@@ -5066,11 +5030,11 @@ impl ZenohConfigIngest {
     /// and a router's own default is `true`. Reading the field alone would switch a router's clock
     /// off for a config that said nothing.
     ///
-    /// [`TimestampingEnabled`]: crate::node_clock::TimestampingEnabled
-    /// [`TimestampingEnabled::with_role`]: crate::node_clock::TimestampingEnabled::with_role
+    /// [`TimestampingEnabled`]: wz_node_time::node_clock::TimestampingEnabled
+    /// [`TimestampingEnabled::with_role`]: wz_node_time::node_clock::TimestampingEnabled::with_role
     /// [`named`]: ZenohConfigIngest::named
-    pub fn timestamping_enabled(&self) -> crate::node_clock::TimestampingEnabled {
-        let shipped = crate::node_clock::TimestampingEnabled::default();
+    pub fn timestamping_enabled(&self) -> wz_node_time::node_clock::TimestampingEnabled {
+        let shipped = wz_node_time::node_clock::TimestampingEnabled::default();
         if self.named.contains(&"timestamping/enabled") {
             shipped.with_role(self.config.mode, self.config.timestamping)
         } else {
@@ -5190,7 +5154,7 @@ pub enum ConfigIngestError {
     /// The `zext` member, wz's own statements about the node, is refused: a policy, a value, a
     /// profile or a limit the build does not have, a value the build's domain leaves out, a limit
     /// only the build decides, a member of `zext` this build does not read, a member stated twice,
-    /// a shape that is not the one it reads ([`crate::policy_document::Reason`]). One refusal
+    /// a shape that is not the one it reads ([`wz_session_core::policy_document::Reason`]). One refusal
     /// refuses the document, so a node is never opened on part of what the member states.
     PoliciesRefused {
         /// Each refusal held, in the order found, as a sentence naming the policy, the value,
@@ -5316,7 +5280,7 @@ pub fn ext_member_path_is_read(path: &str) -> bool {
             below,
             "version" | "transport" | "profile" | "policies" | "limits" | "owned-address"
         ),
-        Some(("policies", policy)) => crate::policy::POLICIES
+        Some(("policies", policy)) => wz_session_core::policy::POLICIES
             .iter()
             .any(|entry| entry.id() == policy),
         Some(("limits", limit)) => {
@@ -5365,21 +5329,23 @@ fn take_ext_member(members: &mut Vec<(String, Json5Value)>) -> Json5Value {
 /// from the build. The one read of the build in this reader: what a document with no such member
 /// leaves (the `Default` of [`ZenohNodeConfig`]) and what a member is resolved over
 /// ([`policies_of`]).
-fn build_policies() -> crate::policy_document::Resolved {
-    crate::policy_document::Resolved::unchanged(crate::policy::SessionPolicy::defaults())
+fn build_policies() -> wz_session_core::policy_document::Resolved {
+    wz_session_core::policy_document::Resolved::unchanged(
+        wz_session_core::policy::SessionPolicy::defaults(),
+    )
 }
 
 /// The snapshot the `zext` member of a document resolves to over the build defaults, the profile it
-/// names and then its own policies and limits ([`crate::policy_document::resolve_document`]), or
+/// names and then its own policies and limits ([`wz_session_core::policy_document::resolve_document`]), or
 /// every refusal found, as the sentences [`ConfigIngestError::PoliciesRefused`] carries. The node
 /// holds the limits of a runtime as well as a session's
-/// ([`Base::node`](crate::policy_document::Base::node)), so a runtime's limit the member states
+/// ([`Base::node`](wz_session_core::policy_document::Base::node)), so a runtime's limit the member states
 /// is selected into its snapshot.
 fn policies_of(
     ext_member: &Json5Value,
-) -> Result<crate::policy_document::Resolved, ConfigIngestError> {
-    let base = crate::policy_document::Base::node(build_policies().policy);
-    crate::policy_document::resolve_document(base, ext_member).map_err(member_refused)
+) -> Result<wz_session_core::policy_document::Resolved, ConfigIngestError> {
+    let base = wz_session_core::policy_document::Base::node(build_policies().policy);
+    wz_session_core::policy_document::resolve_document(base, ext_member).map_err(member_refused)
 }
 
 /// The key ids the `zext` member of a document states (`zext/key-ids`), read by the reader that
@@ -5389,7 +5355,7 @@ fn policies_of(
 fn key_ids_of(
     ext_member: &Json5Value,
 ) -> Result<wz_session_core::shared_key_ids::KeyIdsAtOpen, ConfigIngestError> {
-    crate::policy_document::statements_from_json5(ext_member)
+    wz_session_core::policy_document::statements_from_json5(ext_member)
         .map(|read| read.key_ids)
         .map_err(member_refused)
 }
@@ -5398,14 +5364,14 @@ fn key_ids_of(
 /// the reader that resolves its policies ([`policies_of`]), which refuses the member first when
 /// it refuses any of it; `None` when the member states none.
 fn owned_address_of(ext_member: &Json5Value) -> Result<Option<[u8; 4]>, ConfigIngestError> {
-    crate::policy_document::statements_from_json5(ext_member)
+    wz_session_core::policy_document::statements_from_json5(ext_member)
         .map(|read| read.owned_address)
         .map_err(member_refused)
 }
 
 /// Every refusal of the `zext` member, as the sentences [`ConfigIngestError::PoliciesRefused`]
 /// carries.
-fn member_refused(refusals: crate::policy_document::Refusals<'_>) -> ConfigIngestError {
+fn member_refused(refusals: wz_session_core::policy_document::Refusals<'_>) -> ConfigIngestError {
     ConfigIngestError::PoliciesRefused {
         refusals: refusals.iter().map(ToString::to_string).collect(),
         unreported: refusals.unreported(),
@@ -6468,7 +6434,7 @@ pub struct DownsamplingRuleConf {
 
 /// R2651 — one `downsampling[]` entry as the OPERATOR's document spells it.
 ///
-/// Here rather than [`crate::interceptor::downsampling::DownsamplingRule`] for
+/// Here rather than `wz_runtime_tokio::interceptor::downsampling::DownsamplingRule` for
 /// the reason `LowPassFilterConf` records: that type is gated twice over and
 /// [`ZenohNodeConfig`]'s fields are carried in every build, while the read of
 /// the key is the `access-downsampling` capability's.
@@ -7187,7 +7153,7 @@ pub fn acl_config_with_origins(
 /// crate denies dead code. Gate 2h names that leg, and found this twice in one
 /// round — once for the caller, once for the callee.
 #[cfg(all(test, feature = "zenoh-config", feature = "adminspace-core"))]
-pub(crate) fn first_unhonoured_key_outside(exclude: &[&str]) -> &'static str {
+pub fn first_unhonoured_key_outside(exclude: &[&str]) -> &'static str {
     UNHONOURED_UPSTREAM_CONFIG_KEYS
         .iter()
         .copied()
@@ -7481,7 +7447,7 @@ pub const INTERCEPTOR_FLOW_LITERALS: &[&str] = &["egress", "ingress"];
 
 /// R2650 — one `low_pass_filter[]` entry as the OPERATOR's document spells it.
 ///
-/// # Why this is not [`crate::interceptor::low_pass::LowPassRule`]
+/// # Why this is not `wz_runtime_tokio::interceptor::low_pass::LowPassRule`
 ///
 /// That type is doubly feature-gated -- its module is `routing-peer` and the
 /// type is `access-quota` -- and [`ZenohNodeConfig`]'s fields are
@@ -8556,8 +8522,8 @@ impl ZenohNodeConfig {
             let max = want_u64(&doc, "connect/retry/period_max_ms")?;
             let factor = want_f64(&doc, "connect/retry/period_increase_factor")?;
             if init.is_some() || max.is_some() || factor.is_some() {
-                let base = crate::retry_period::RetryPolicy::ZENOH_DEFAULT;
-                out.connect_retry = Some(crate::retry_period::RetryPolicy {
+                let base = wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT;
+                out.connect_retry = Some(wz_session_core::retry_period::RetryPolicy {
                     period_init_ms: init.unwrap_or(base.period_init_ms),
                     period_max_ms: max.unwrap_or(base.period_max_ms),
                     period_increase_factor: factor.unwrap_or(base.period_increase_factor),
@@ -8571,7 +8537,7 @@ impl ZenohNodeConfig {
         // resolved with this node's own mode, exactly as `.get(whatami)` does.
         match want_i64_for_mode(&doc, "connect/timeout_ms", out.mode)? {
             ModeRead::Value(ms) => {
-                out.connect_timeout_ms = Some(crate::startup_phase::PhaseBudget::from_ms(ms));
+                out.connect_timeout_ms = Some(crate::phase_budget::PhaseBudget::from_ms(ms));
                 named.push("connect/timeout_ms");
             }
             ModeRead::ForOtherModes => other_modes.push("connect/timeout_ms"),
@@ -8607,8 +8573,8 @@ impl ZenohNodeConfig {
             let max = want_u64(&doc, "listen/retry/period_max_ms")?;
             let factor = want_f64(&doc, "listen/retry/period_increase_factor")?;
             if init.is_some() || max.is_some() || factor.is_some() {
-                let base = crate::retry_period::RetryPolicy::ZENOH_DEFAULT;
-                out.listen_retry = Some(crate::retry_period::RetryPolicy {
+                let base = wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT;
+                out.listen_retry = Some(wz_session_core::retry_period::RetryPolicy {
                     period_init_ms: init.unwrap_or(base.period_init_ms),
                     period_max_ms: max.unwrap_or(base.period_max_ms),
                     period_increase_factor: factor.unwrap_or(base.period_increase_factor),
@@ -8618,7 +8584,7 @@ impl ZenohNodeConfig {
         }
         match want_i64_for_mode(&doc, "listen/timeout_ms", out.mode)? {
             ModeRead::Value(ms) => {
-                out.listen_timeout_ms = Some(crate::startup_phase::PhaseBudget::from_ms(ms));
+                out.listen_timeout_ms = Some(crate::phase_budget::PhaseBudget::from_ms(ms));
                 named.push("listen/timeout_ms");
             }
             ModeRead::ForOtherModes => other_modes.push("listen/timeout_ms"),
@@ -8919,7 +8885,7 @@ impl ZenohNodeConfig {
         const SN_RESOLUTION: &str = "transport/link/tx/sequence_number_resolution";
         const SN_RESOLUTION_EXPECTED: &str = "one of \"8bit\", \"16bit\", \"32bit\", \"64bit\"";
         if let Some(text) = want_string(&doc, SN_RESOLUTION, SN_RESOLUTION_EXPECTED)? {
-            let width = crate::policy::SnResolution::from_zenoh_name(&text).ok_or(
+            let width = wz_session_core::policy::SnResolution::from_zenoh_name(&text).ok_or(
                 ConfigIngestError::WrongType {
                     path: SN_RESOLUTION,
                     expected: SN_RESOLUTION_EXPECTED,
@@ -8929,7 +8895,7 @@ impl ZenohNodeConfig {
             // domain: a width the build leaves out is one its sessions hold no word for
             // (`wz_session_core::sn::Sn`), and is refused here rather than run on a narrower ring.
             use wz_session_core::policy_binding::PolicyValue;
-            if !<crate::policy::SnResolution as PolicyValue>::DOMAIN.contains(width) {
+            if !<wz_session_core::policy::SnResolution as PolicyValue>::DOMAIN.contains(width) {
                 return Err(ConfigIngestError::OutOfRange {
                     path: SN_RESOLUTION,
                     value: text,
@@ -9555,7 +9521,7 @@ mod tests {
     /// leaves out is refused at the key by name, so it never reaches a session.
     #[test]
     fn a_sequence_number_width_outside_the_domain_is_refused_at_the_key() {
-        use crate::policy::SnResolution;
+        use wz_session_core::policy::SnResolution;
         use wz_session_core::policy_binding::PolicyValue;
         for width in SnResolution::WIDTHS {
             let doc = format!(
@@ -10064,7 +10030,7 @@ mod tests {
     #[test]
     fn the_clock_map_a_document_means_follows_the_role_it_names_and_the_shipped_default_otherwise()
     {
-        use crate::node_clock::TimestampingEnabled;
+        use wz_node_time::node_clock::TimestampingEnabled;
         let map = |doc: &str| {
             ZenohNodeConfig::from_json5(doc)
                 .expect("the document parses")
@@ -10280,98 +10246,6 @@ mod tests {
                 list: EndpointList::Connect,
             }]
         );
-    }
-
-    // R2070 (open-debt item 487) — the census is only worth anything if it
-    // says what the BUILD does rather than what a list says, so the oracle
-    // here is `bind_locator` itself, asked once per upstream scheme. Gated on
-    // the session-open module's own predicate: without it there is nothing to
-    // ask, which is exactly the case `compiled_in_link_schemes` answers with
-    // an empty set.
-    #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
-    #[tokio::test]
-    async fn the_compiled_in_scheme_census_agrees_with_what_bind_locator_does() {
-        use crate::session_open::{
-            bind_endpoint, COMPILED_IN_LINK_SCHEMES, NOT_COMPILED_IN_MARKER,
-        };
-
-        // One probe endpoint per scheme, each chosen so that a build which DOES
-        // carry the backend leaves nothing behind: port 0 for the IP family
-        // (an ephemeral bind, dropped at once), a path under `/proc` for the
-        // two filesystem schemes (no directory can be made there, so no socket
-        // can be left), and a device name that is not a tty for serial.
-        const PROBES: &[(&str, &str)] = &[
-            ("tcp", "tcp/127.0.0.1:0"),
-            ("udp", "udp/127.0.0.1:0"),
-            ("tls", "tls/127.0.0.1:0"),
-            ("quic", "quic/127.0.0.1:0"),
-            ("serial", "serial//dev/wz-no-such-tty#baudrate=9600"),
-            ("unixsock-stream", "unixsock-stream//proc/wz-no-dir/x.sock"),
-            ("unixpipe", "unixpipe//proc/wz-no-dir/x.pipe"),
-            ("vsock", "vsock/2:0"),
-            ("ws", "ws/127.0.0.1:0"),
-        ];
-
-        // The population is the UPSTREAM surface, so a scheme zenoh gains
-        // arrives here as a missing probe rather than as silence.
-        for proto in ZENOH_LINK_PROTOCOLS {
-            assert!(
-                PROBES.iter().any(|(scheme, _)| scheme == proto),
-                "{proto} has no probe: a scheme entered ZENOH_LINK_PROTOCOLS \
-                 without anyone deciding whether this build can open it"
-            );
-        }
-        // And the census may not name a scheme the upstream list does not —
-        // the ratchet that keeps `quic-datagram` from acquiring a scheme of
-        // its own here while its link crate keeps sharing `"quic"`.
-        for scheme in COMPILED_IN_LINK_SCHEMES {
-            assert!(
-                ZENOH_LINK_PROTOCOLS.contains(scheme),
-                "{scheme} is compiled in but is not a scheme stock zenoh carries"
-            );
-        }
-
-        for (scheme, endpoint) in PROBES {
-            let refusal = match bind_endpoint(endpoint).await {
-                Ok(listener) => {
-                    drop(listener);
-                    None
-                }
-                // Every other failure — no cert, address unavailable, no such
-                // device — means the backend IS here and the address is not.
-                Err(e) => {
-                    let message = e.to_string();
-                    message.contains(NOT_COMPILED_IN_MARKER).then_some(message)
-                }
-            };
-            assert_eq!(
-                refusal.is_none(),
-                COMPILED_IN_LINK_SCHEMES.contains(scheme),
-                "{scheme}: the census says compiled-in={}, but bind_endpoint({endpoint:?}) says {}",
-                COMPILED_IN_LINK_SCHEMES.contains(scheme),
-                if refusal.is_some() {
-                    "the backend is absent"
-                } else {
-                    "the backend is here"
-                },
-            );
-            // And the SECOND column of the catalogue is checked against the
-            // arm's own words. Each cfg-off arm names the feature that would
-            // turn it on, a literal sitting beside the `#[cfg(feature = ...)]`
-            // the compiler checks — so a scheme paired with the wrong feature
-            // here is caught by the refusal itself rather than by a second
-            // copy of the pairing. Nothing else reads that column, which is
-            // how a hint like "enable transport-link-tls" could otherwise end
-            // up printed for a `ws/...` endpoint.
-            if let Some(message) = refusal {
-                let feature = link_scheme_feature(scheme)
-                    .unwrap_or_else(|| panic!("{scheme} is refusable but has no catalogue entry"));
-                assert!(
-                    message.contains(feature),
-                    "{scheme}: the catalogue says {feature}, but the arm refusing it says {message:?}"
-                );
-            }
-        }
     }
 
     // R2070b (open-debt item 486) — the topology pass. Every defect is stated
@@ -10729,56 +10603,6 @@ mod tests {
         );
     }
 
-    // R2070 — the census the binary actually answers with must agree with the
-    // module's, which is what makes `compiled_in_link_schemes()` safe to call
-    // from a caller that has no session-open module to reach into.
-    #[test]
-    fn the_always_compiled_accessor_answers_what_the_module_holds() {
-        #[cfg(all(feature = "transport-link-tcp", feature = "transport-unicast"))]
-        assert_eq!(
-            crate::compiled_in_link_schemes(),
-            crate::session_open::COMPILED_IN_LINK_SCHEMES
-        );
-        #[cfg(not(all(feature = "transport-link-tcp", feature = "transport-unicast")))]
-        assert!(
-            crate::compiled_in_link_schemes().is_empty(),
-            "a build with no session-open module can open no scheme at all"
-        );
-    }
-
-    #[test]
-    fn wz_transport_parameters_carry_onto_the_emitted_node() {
-        // Built by FIELD ASSIGNMENT, not a struct literal with
-        // `..Default::default()`: under `routing-peer` `WzConfig` carries a
-        // PRIVATE `interceptors` field, and the literal form then fails to
-        // compile with E0451 — on that feature arm only, which is why Layer
-        // C1bf's per-crate `--all-features` clippy is where it surfaces and
-        // why clippy's `field_reassign_with_default` suggestion must be
-        // declined here.
-        #[allow(clippy::field_reassign_with_default)]
-        let wz = {
-            let mut wz = crate::config::WzConfig::default();
-            wz.whatami = WhatAmI::Router;
-            wz.batch_size = 4096;
-            wz.lease_ms = 7000;
-            wz
-        };
-        let z = ZenohNodeConfig::from_wz(&wz);
-        assert_eq!(z.mode, WhatAmI::Router);
-        assert_eq!(z.batch_size, wz.batch_size);
-        assert_eq!(z.lease_ms, wz.lease_ms);
-        let json = z.to_json5();
-        assert!(json.contains("\"mode\": \"router\""), "{json}");
-        assert!(
-            json.contains(&format!("\"batch_size\": {}", wz.batch_size)),
-            "{json}"
-        );
-        assert!(
-            json.contains(&format!("\"lease\": {}", wz.lease_ms)),
-            "{json}"
-        );
-    }
-
     /// The emit and the ingest are inverses over [`HONOURED_CONFIG_KEYS`].
     ///
     /// This is the property that keeps the two directions from drifting: a
@@ -10799,7 +10623,7 @@ mod tests {
                 mode: WhatAmI::Router,
                 batch_size: 4096,
                 lease_ms: 7000,
-                sn_resolution: crate::policy::SnResolution::Bits8,
+                sn_resolution: wz_session_core::policy::SnResolution::Bits8,
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
                     batching: false,
                     allocation: wz_session_core::link::QueueAllocation::Init,
@@ -11761,14 +11585,14 @@ mod tests {
     /// zenoh's defaults", which `to_json5` and the argv expansion both act on.
     #[test]
     fn a_partial_connect_retry_block_fills_the_rest_from_zenoh_defaults() {
-        let base = crate::retry_period::RetryPolicy::ZENOH_DEFAULT;
+        let base = wz_session_core::retry_period::RetryPolicy::ZENOH_DEFAULT;
 
         let only_init =
             ZenohNodeConfig::from_json5(r#"{ "connect": { "retry": { "period_init_ms": 25 } } }"#)
                 .expect("a lone period_init_ms is a valid block");
         assert_eq!(
             only_init.config.connect_retry,
-            Some(crate::retry_period::RetryPolicy {
+            Some(wz_session_core::retry_period::RetryPolicy {
                 period_init_ms: 25,
                 period_max_ms: base.period_max_ms,
                 period_increase_factor: base.period_increase_factor,
@@ -11786,7 +11610,7 @@ mod tests {
         .expect("a lone factor is a valid block");
         assert_eq!(
             only_factor.config.connect_retry,
-            Some(crate::retry_period::RetryPolicy {
+            Some(wz_session_core::retry_period::RetryPolicy {
                 period_init_ms: base.period_init_ms,
                 period_max_ms: base.period_max_ms,
                 // `1` arrives as an integer token and must still read as a float.
@@ -13739,59 +13563,6 @@ mod tests {
         assert_eq!(without.config.pubkey_private_key_file, None);
     }
 
-    /// R2627 — the JOIN: a config document, through the reader, through
-    /// `pubkey_pem_config`, through the loader, yields the key it named.
-    ///
-    /// The reader test above and the loader's own tests are each correct about
-    /// their half, and the transposition this guards against lives in neither —
-    /// it lives in the mapping between them. A real keypair is used, because the
-    /// assertion is that the SAME key comes back, and only a real key can be
-    /// wrong in the way a swapped mapping would make it wrong: the public and
-    /// private PEMs are not interchangeable text, so a swap fails to decode.
-    #[cfg(feature = "access-extauth-pubkey")]
-    #[test]
-    fn a_configured_pubkey_identity_loads_through_the_one_mapping() {
-        use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
-        use rsa::{RsaPrivateKey, RsaPublicKey};
-
-        let private =
-            RsaPrivateKey::new(&mut rand::rngs::OsRng, 512).expect("512-bit test RSA key");
-        let public_pem = RsaPublicKey::from(&private)
-            .to_pkcs1_pem(LineEnding::LF)
-            .expect("public PEM");
-        let private_pem = private.to_pkcs1_pem(LineEnding::LF).expect("private PEM");
-
-        // Built as a JSON value so the multi-line PEM is escaped correctly rather
-        // than hand-quoted into a raw string.
-        let doc = serde_json::json!({
-            "transport": { "auth": { "pubkey": {
-                "public_key_pem": public_pem,
-                "private_key_pem": private_pem.as_str(),
-            } } }
-        })
-        .to_string();
-
-        let ingest = ZenohNodeConfig::from_json5(&doc).unwrap();
-        let loaded =
-            crate::extauth_pubkey_store::keypair_from_config(ingest.config.pubkey_pem_config())
-                .expect("a configured, matched pair loads")
-                .expect("and is reported configured");
-        assert_eq!(loaded, private);
-    }
-
-    #[test]
-    fn the_zero_sentinel_of_an_unpopulated_wz_config_is_not_emitted() {
-        // A default `WzConfig` carries `0` for the handshake-fixed fields (it
-        // has not opened anything yet). Emitting that produces a config zenoh
-        // accepts and cannot run, so the sentinel takes zenoh's default.
-        let wz = crate::config::WzConfig::default();
-        assert_eq!(wz.batch_size, 0);
-        let z = ZenohNodeConfig::from_wz(&wz);
-        assert_eq!(z.batch_size, 65_535);
-        assert_eq!(z.lease_ms, 10_000);
-        assert!(z.validate().is_empty(), "{:?}", z.validate());
-    }
-
     // ── R2075 (open-debt item 499) — upstream's mode-dependent spelling ──
     //
     // Each witness below states the spelling that was REFUSED and the one that
@@ -15506,11 +15277,11 @@ mod tests {
 #[cfg(test)]
 mod wz_member_tests {
     use super::*;
-    use crate::policy::{SessionPolicy, SubscriberOverload, POLICIES};
-    use crate::policy_document::{
+    use wz_session_core::policy::{SessionPolicy, SubscriberOverload, POLICIES};
+    use wz_session_core::policy_binding::PolicyValue;
+    use wz_session_core::policy_document::{
         resolve, Layer, Origin, Profile, Resolved, Statement, MAX_REPORTED,
     };
-    use wz_session_core::policy_binding::PolicyValue;
 
     /// A value of `subscriber-overload` other than the build default that the build's domain
     /// allows, by its id; the build default itself where the build allows one value.
@@ -16029,7 +15800,7 @@ mod wz_member_tests {
                 SessionPolicy::defaults(),
                 &[Layer {
                     origin: Origin::Api,
-                    statements: crate::policy_document::Stated::Read(&stated),
+                    statements: wz_session_core::policy_document::Stated::Read(&stated),
                 }],
             )
             .expect("a value the build allows"),

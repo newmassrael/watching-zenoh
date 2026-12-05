@@ -110,7 +110,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-runtime-tokio/src/zenoh_config.rs",
+        crate::pylib::config_reader_source::ZENOH_CONFIG_RS,
         "build_policies",
         "the base a zenoh document's zext member is resolved over, and a document without one",
     ),

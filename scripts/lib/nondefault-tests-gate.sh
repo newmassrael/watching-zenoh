@@ -164,11 +164,39 @@ LEGS=(
     #
     # `zenoh_config::` is the module the two instruments live in; the filter is
     # the module path so a test ADDED there is covered without touching this row.
-    "wz-runtime-tokio|hook|zenoh-config|zenoh_config::"
+    "wz-open-plan|hook|zenoh-config|zenoh_config::"
     # The document's `zext/key-ids`, read with the member's policies and written back by the export
     # (`zenoh_config::wz_member_tests`, its key-id tests built with `shared-key-ids`); the twin a
     # build without the capability runs is on the row above.
-    "wz-runtime-tokio|hook|zenoh-config,shared-key-ids|zenoh_config::wz_member_tests::"
+    "wz-open-plan|hook|zenoh-config,shared-key-ids|zenoh_config::wz_member_tests::"
+    # The reader's tests that need the tokio runtime (the link schemes a build binds, the typed
+    # configuration's mapping onto the document, the key loader) stay beside that runtime.
+    "wz-runtime-tokio|hook|zenoh-config|zenoh_config_runtime_tests::"
+    # The configuration reader's crate at every feature it has: the reader's tests that a capability
+    # gates (the access-control compile, the interceptor and QoS sections, the link keys) are built by
+    # those features alone, and no other crate's leg runs a dependency's tests.
+    "wz-open-plan|lane|\
+        zenoh-config,\
+        access-acl,\
+        access-downsampling,\
+        access-extauth-pubkey,\
+        access-qos-overwrite,\
+        access-quota,\
+        adminspace-config-hotreload,\
+        adminspace-core,\
+        keyexpr-includes,\
+        plugin-dynamic-loading,\
+        routing-router-hat,\
+        runtime-zero-copy,\
+        shared-key-ids,\
+        transport-link-tcp,\
+        transport-link-quic,\
+        transport-link-tls,\
+        transport-link-unixpipe,\
+        transport-multilink,\
+        transport-qos,\
+        transport-stats,\
+        transport-unicast|"
     # ── the empty endpoint and locator ──
     #
     # Two tests of `zenoh-protocol` (`core::endpoint::empty_endpoint_address` and

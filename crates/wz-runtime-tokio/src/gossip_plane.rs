@@ -963,10 +963,10 @@ mod tests {
     #[test]
     fn a_target_that_names_clients_is_refused() {
         let resolved = |target: WhatAmIMatcher| {
-            let config = ZenohNodeConfig {
-                scout_gossip_target: Some(target),
-                ..ZenohNodeConfig::default()
-            };
+            // Field by field: the document's type is `#[non_exhaustive]` in its own crate.
+            #[allow(clippy::field_reassign_with_default)]
+            let mut config = ZenohNodeConfig::default();
+            config.scout_gossip_target = Some(target);
             GossipPolicy::resolve(&config, WhatAmI::Peer)
         };
         assert_eq!(
