@@ -495,7 +495,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`routing-namespace` gates `SessionNamespace`, the routing namespace "
         "`CoopConfig::namespace` opens a session under (an empty enum of the same name without "
         "it, so the config names the field in either build), which the crate's own "
-        "`tests::namespace` runs over the simulated world",
+        "`tests::namespace` runs over the simulated world; `open-plan` gates `open_plan`, this "
+        "engine's factory of the open plan (`CoopBuild`, `CoopChoices`, `PlannedOpen`), which "
+        "makes a zenoh document's plan into the config the engine opens a session from and which "
+        "the module's own tests run on documents of each role",
         frozenset(
             {
                 "advanced-cache",
@@ -507,6 +510,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "link-peer",
                 "listen",
                 "node-clock",
+                "open-plan",
                 "query",
                 "queryable",
                 "raweth",

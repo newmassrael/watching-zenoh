@@ -3963,6 +3963,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-host-sync",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",
