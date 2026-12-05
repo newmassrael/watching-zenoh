@@ -62,7 +62,6 @@
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
-        "transport_serial",
         "transport_vsock"
       ],
       "forward": [
@@ -98,6 +97,7 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_serial",
         "transport_tls",
         "transport_unixpipe",
         "transport_unixsock-stream",

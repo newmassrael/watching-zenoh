@@ -633,8 +633,8 @@ group = [
 # group as one with it does.
 group-host = ["group", "dep:wz-runtime-posix"]
 # The `serial/` links an ABI composes over the host's ttys beside the links of its sockets
-# (`host_serial`): the lines of `wz-runtime-posix`'s `serial`, on Linux and Android, placed beside
-# the sockets as every ABI places them.
+# (`host_serial`): the lines of `wz-runtime-posix`'s `serial`, ttys on Linux, Android and macOS and
+# COM ports on Windows, placed beside the sockets as every ABI places them.
 serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
 # The `unixpipe/` links an ABI composes over the host's named FIFOs beside the links of its sockets
 # (`host_unixpipe`): the FIFOs of `wz-runtime-posix`'s `unixpipe`, on Linux, Android and macOS,

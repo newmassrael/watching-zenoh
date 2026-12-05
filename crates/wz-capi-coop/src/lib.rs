@@ -115,15 +115,21 @@ compile_error!(
      with `scout-datagram` over its own stack"
 );
 
-// The host's ttys are `wz-runtime-posix`'s on Linux and Android, and the module is empty on another
-// system: a build for one is refused here by name, rather than by the paths it lacks.
+// The host's serial lines are `wz-runtime-posix`'s, ttys on Linux, Android and macOS and COM
+// ports on Windows, and the module is empty on another system: a build for one is refused here by name,
+// rather than by the paths it lacks.
 #[cfg(all(
     feature = "serial-host",
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))
 ))]
 compile_error!(
-    "wz-capi-coop: `serial-host` opens the host's ttys, which `wz-runtime-posix` opens on Linux \
-     and Android only"
+    "wz-capi-coop: `serial-host` opens the host's serial lines, which `wz-runtime-posix` opens \
+     on Linux, Android, macOS and Windows only"
 );
 
 // The host's named FIFOs are `wz-runtime-posix`'s on Linux, Android and macOS. Another Unix host

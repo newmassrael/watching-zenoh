@@ -1308,9 +1308,9 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 transport-link-ws = ["wz-runtime-posix?/ws"]
 # The `serial/<device>#baudrate=<n>` link, dial and accept: zenoh-pico's
 # `Z_FEATURE_LINK_SERIAL` (default 0). The listener serves one peer at a time, as one line
-# carries one; the dial runs the serial-link handshake before the session's, over the host's ttys
-# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets, composed as the engine
-# composes them for every ABI (`wz-capi-coop`'s `serial-host`).
+# carries one; the dial runs the serial-link handshake before the session's, over the host's serial
+# lines (`wz-runtime-posix`'s, ttys on Linux, Android and macOS, COM ports on Windows) beside its
+# sockets, composed as the engine composes them for every ABI (`wz-capi-coop`'s `serial-host`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
 transport-link-serial = ["wz-capi-coop?/serial-host"]
 # Never built: every other feature of this crate but `default`, for a repository that pins wz and

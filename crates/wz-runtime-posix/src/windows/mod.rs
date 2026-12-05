@@ -57,6 +57,9 @@ wz_runtime_coop::with_heap_link_seams! {
 pub mod completion;
 pub mod group;
 pub mod net;
+// The host's COM ports as the lines of the cooperative engine's serial links.
+#[cfg(feature = "serial")]
+pub mod serial;
 pub mod stream;
 // Winsock's TCP connections, the counter and the generator as what the cooperative engine's
 // WebSocket links open with.

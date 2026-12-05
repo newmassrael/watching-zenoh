@@ -185,24 +185,19 @@ compile_error!(
      library is one without it, which no release library may become: name `host-std` beside it \
      to build a library with `std`, or drop the feature"
 );
-// The cooperative engine's serial lines are the host's ttys (`wz-runtime-posix`'s `serial`), which
-// it opens on Linux and Android; a host without them, and a Zephyr image, whose UARTs no module
-// opens yet, are refused by name rather than by the missing opener of `src/coop_host.rs`.
+// The cooperative engine's serial lines are the host's, composed as every ABI composes them
+// (`wz-capi-coop`'s `serial-host`), which refuses by name a host whose lines `wz-runtime-posix`
+// does not open. A Zephyr image, whose UARTs no module opens yet, is refused here by name rather
+// than by the missing opener of `src/coop_host.rs`.
 #[cfg(all(
     feature = "transport-link-serial",
-    any(
-        all(
-            feature = "os-host",
-            not(any(target_os = "linux", target_os = "android"))
-        ),
-        all(feature = "os-zephyr", not(feature = "os-host"))
-    )
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's ttys, \
-     which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no serial \
-     line in src/coop_host.rs: drop the feature from this library, or give that file the \
-     target's serial lines"
+    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's serial \
+     lines, and a Zephyr image has no serial line in src/coop_host.rs: drop the feature from this \
+     library, or give that file the target's serial lines"
 );
 // `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
 // own: a secure channel provides it. A build that names it with none would have the switch on and

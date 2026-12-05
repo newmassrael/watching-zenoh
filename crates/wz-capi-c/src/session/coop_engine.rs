@@ -185,8 +185,8 @@ mod host {
 pub(super) type Build = CoopBuild;
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
-/// their stack states it (`IpLinks::carries`), and `ws` and `unixpipe` where the stacks wrapping
-/// them are composed (`Links`), so the list moves with the links the build gives the engine and is spelled
+/// their stack states it (`IpLinks::carries`), and `ws`, `serial` and `unixpipe` where the stacks
+/// wrapping them are composed (`Links`), so the list moves with the links the build gives the engine and is spelled
 /// nowhere else.
 #[cfg(feature = "config-verdict")]
 pub(crate) fn link_schemes() -> &'static [&'static str] {
@@ -202,6 +202,8 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
         // The Unix-domain stream links stand beside the host's sockets where the build has them.
         #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
         let carried = carried.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
+        #[cfg(feature = "transport_serial")]
+        let carried = carried.chain([wz_session_core::link::LinkKind::Serial.scheme()]);
         #[cfg(all(feature = "transport_unixpipe", unix))]
         let carried = carried.chain([wz_session_core::link::LinkKind::Unixpipe.scheme()]);
         carried.collect()
@@ -217,16 +219,35 @@ type SecuredLinks = <host::Counted as ComposedLinks>::WithTls<
 #[cfg(not(feature = "transport_tls"))]
 type SecuredLinks = host::Counted;
 
-/// The place of the host's sockets, and of the two FIFOs a `unixpipe/` link holds beside them where
-/// the build opens them (`transport_unixpipe` on a Unix host). A `ws/` link runs over the host's
-/// own TCP stream, which that place holds already.
+/// The place of the host's sockets, and of the line a `serial/` link holds beside them where the
+/// build has serial links (`transport_serial`). A `ws/` link runs over the host's own TCP stream,
+/// which that place holds already.
+#[cfg(feature = "transport_serial")]
+type TtyPlace = wz_capi_coop::OneOf<
+    <SecuredLinks as ComposedLinks>::Place,
+    wz_capi_coop::host_serial::SerialStream,
+>;
+#[cfg(all(
+    not(feature = "transport_serial"),
+    any(
+        all(feature = "transport_unixpipe", unix),
+        all(feature = "transport_unixsock-stream", not(windows))
+    )
+))]
+type TtyPlace = <SecuredLinks as ComposedLinks>::Place;
+
+/// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens them
+/// (`transport_unixpipe` on a Unix host).
 #[cfg(all(feature = "transport_unixpipe", unix))]
-type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<<SecuredLinks as ComposedLinks>::Place>;
+type PipePlace = wz_capi_coop::host_unixpipe::PipePlace<TtyPlace>;
 #[cfg(all(
     not(all(feature = "transport_unixpipe", unix)),
-    all(feature = "transport_unixsock-stream", not(windows))
+    any(
+        feature = "transport_serial",
+        all(feature = "transport_unixsock-stream", not(windows))
+    )
 ))]
-type PipePlace = <SecuredLinks as ComposedLinks>::Place;
+type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the Unix-domain stream socket a `unixsock-stream/` link holds beside it where
 /// the build has those links on a POSIX host: every stream the stacks wrapping the host's links
@@ -234,22 +255,27 @@ type PipePlace = <SecuredLinks as ComposedLinks>::Place;
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
 type Place = wz_capi_coop::OneOf<PipePlace, host::UnixsockStream>;
 #[cfg(all(
-    all(feature = "transport_unixpipe", unix),
+    any(
+        feature = "transport_serial",
+        all(feature = "transport_unixpipe", unix)
+    ),
     not(all(feature = "transport_unixsock-stream", not(windows)))
 ))]
 type Place = PipePlace;
 
 /// The host's links as the sessions read them, every link of their stack one type: placed in
-/// [`Place`] where the build has unixpipe or Unix-domain stream links, so a FIFO pair or a socket
-/// is one of their stream links.
+/// [`Place`] where the build has serial, unixpipe or Unix-domain stream links, so a line, a FIFO
+/// pair or a socket is one of their stream links.
 #[cfg(any(
-    all(feature = "transport_unixsock-stream", not(windows)),
-    all(feature = "transport_unixpipe", unix)
+    feature = "transport_serial",
+    all(feature = "transport_unixpipe", unix),
+    all(feature = "transport_unixsock-stream", not(windows))
 ))]
 type ClosedLinks = <<SecuredLinks as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
 #[cfg(not(any(
-    all(feature = "transport_unixsock-stream", not(windows)),
-    all(feature = "transport_unixpipe", unix)
+    feature = "transport_serial",
+    all(feature = "transport_unixpipe", unix),
+    all(feature = "transport_unixsock-stream", not(windows))
 )))]
 type ClosedLinks = <SecuredLinks as ComposedLinks>::Closed;
 
@@ -260,12 +286,19 @@ type NetLinks = host::WithWs<ClosedLinks>;
 #[cfg(not(feature = "transport_ws"))]
 type NetLinks = ClosedLinks;
 
-/// [`NetLinks`], and links over the host's Unix-domain stream sockets beside them where the build
+/// [`NetLinks`], and links over the host's serial lines beside them where the build has them
+/// (`transport_serial`): ttys on a POSIX host, COM ports on Windows.
+#[cfg(feature = "transport_serial")]
+type TtyLinks = wz_capi_coop::host_serial::WithSerial<NetLinks>;
+#[cfg(not(feature = "transport_serial"))]
+type TtyLinks = NetLinks;
+
+/// [`TtyLinks`], and links over the host's Unix-domain stream sockets beside them where the build
 /// has them on a POSIX host (`transport_unixsock-stream`).
 #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-type SockLinks = host::WithUnixsock<NetLinks>;
+type SockLinks = host::WithUnixsock<TtyLinks>;
 #[cfg(not(all(feature = "transport_unixsock-stream", not(windows))))]
-type SockLinks = NetLinks;
+type SockLinks = TtyLinks;
 
 /// The links a session of this ABI reads, as the engine composes the host's: [`SockLinks`], and
 /// links over the host's named FIFOs beside them where the build has them (`transport_unixpipe`).
@@ -922,22 +955,28 @@ fn open_planned(
         )
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
-    // Every link the session reads is the one type the host's links are, a FIFO pair or a
+    // Every link the session reads is the one type the host's links are, a line, a FIFO pair or a
     // Unix-domain stream socket placed as its variant where the build opens them.
     #[cfg(any(
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_unixpipe", unix)
+        feature = "transport_serial",
+        all(feature = "transport_unixpipe", unix),
+        all(feature = "transport_unixsock-stream", not(windows))
     ))]
     let links: ClosedLinks = links.closed().placed_in::<Place>().waited_by_owner();
     #[cfg(not(any(
-        all(feature = "transport_unixsock-stream", not(windows)),
-        all(feature = "transport_unixpipe", unix)
+        feature = "transport_serial",
+        all(feature = "transport_unixpipe", unix),
+        all(feature = "transport_unixsock-stream", not(windows))
     )))]
     let links: ClosedLinks = links.closed().waited_by_owner();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport_ws")]
     let links: NetLinks = host::with_ws(links, config.accept_pending).waited_by_owner();
+    // The host's serial lines are links beside those, waited for the same way: a `serial/`
+    // locator is dialled and listened on over them.
+    #[cfg(feature = "transport_serial")]
+    let links: TtyLinks = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
     // The Unix-domain stream links stand beside those, waited for as they are, each listener
     // holding its path as zenoh's holds it.
     #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
@@ -4613,6 +4652,14 @@ mod tests {
             cfg!(feature = "transport_tls"),
             "tls in {listed:?}"
         );
+        // A `serial/` listener opens only on a line of the host's, which
+        // `a_serial_listener_opens_on_a_tty_and_refuses_what_is_none` states; the scheme is listed
+        // exactly where the links carry it.
+        assert_eq!(
+            listed.contains(&"serial".to_owned()),
+            cfg!(feature = "transport_serial"),
+            "serial in {listed:?}"
+        );
         for (scheme, opens) in [
             ("tcp", true),
             ("udp", cfg!(feature = "link-udp")),
@@ -6520,7 +6567,8 @@ mod tests {
     /// `connect`), and the code it answered.
     #[cfg(any(
         feature = "transport_ws",
-        all(feature = "transport_unixpipe", target_os = "linux")
+        all(feature = "transport_unixpipe", target_os = "linux"),
+        all(feature = "transport_serial", target_os = "linux")
     ))]
     unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
         // SAFETY: the caller's.
@@ -6584,6 +6632,48 @@ mod tests {
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
+    /// line, and one listening on a path that is no terminal is refused. Turned red by links built
+    /// without the host's serial lines (the endpoint is a scheme the stack does not carry and the
+    /// listen fails), or by a line opened on what is no tty.
+    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    #[test]
+    fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
+        use crate::abi::z_moved_session_t;
+
+        // SAFETY: value arguments and a buffer of its length, each call answering for itself.
+        let (master, slave) = unsafe {
+            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+            assert!(master >= 0, "a pseudo-terminal");
+            assert_eq!(libc::grantpt(master), 0);
+            assert_eq!(libc::unlockpt(master), 0);
+            let mut name = [0 as libc::c_char; 128];
+            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+            let slave = std::ffi::CStr::from_ptr(name.as_ptr())
+                .to_str()
+                .expect("a UTF-8 path")
+                .to_owned();
+            (master, slave)
+        };
+        // SAFETY: each session is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_on(
+                "peer",
+                "listen/endpoints",
+                &format!("serial/{slave}#baudrate=115200"),
+            );
+            assert_eq!(code, Z_OK, "the peer listens on the tty");
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            let (code, _refused) = open_on(
+                "peer",
+                "listen/endpoints",
+                "serial//dev/null#baudrate=115200",
+            );
+            assert_ne!(code, Z_OK, "a path that is no terminal opens no line");
+            libc::close(master);
         }
     }
 

@@ -995,6 +995,9 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # Its `unixpipe/` links on that engine (`transport_unixpipe`): a put across a FIFO pair, the
     # request FIFO's mode, and the scheme door listing the scheme. No other leg builds it so.
     "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|unixpipe"
+    # Its `serial/` links on that engine (`transport_serial`): a listener on a pseudo-terminal and
+    # one refused on what is no terminal, and the scheme door listing the scheme.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_serial|serial"
     "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with

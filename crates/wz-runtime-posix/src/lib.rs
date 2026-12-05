@@ -193,8 +193,9 @@ pub mod net;
 pub mod raweth;
 // A host name as the host's resolver is handed it, for `net` and `windows`.
 mod resolve;
-// The host's ttys as the lines of the cooperative engine's serial links, on Linux and Android
-// (documented from inside, so its links resolve in the module).
+// The host's ttys as the lines of the cooperative engine's serial links, on Linux, Android and
+// macOS (documented from inside, so its links resolve in the module); Windows' COM ports are
+// `windows::serial`.
 #[cfg(feature = "serial")]
 pub mod serial;
 #[cfg(feature = "session-slot")]
