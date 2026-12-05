@@ -971,6 +971,40 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
     });
 }
 
+/// The close ends the gets of every owner, each once, by the walk an owner's cancellation ends
+/// its own by, and a cancellation after the close finds none of them left. The CONTROL is each
+/// owner's get before the close, standing. Turned red by a close whose walk picks gets by an
+/// owner (`GetsEnder::Close` in `CoopEngine::retire_gets_by`), or one made under the hold an
+/// owner's cancellation takes, which finds nothing once the close let go of the session: either
+/// leaves the gets standing and their tags unhanded.
+#[test]
+fn the_close_ends_every_owners_gets_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let first: &'static Owner = Box::leak(Box::default());
+        let second: &'static Owner = Box::leak(Box::default());
+        for (key, owner, tag) in [("demo/g/a", first, 1), ("demo/g/b", second, 2)] {
+            assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
+        }
+        for owner in [first, second] {
+            assert!(
+                owner.ended.lock().unwrap().is_empty(),
+                "CONTROL: each get stands before the close"
+            );
+        }
+        SessionDrive::close(&*engine);
+        assert_eq!(*first.ended.lock().unwrap(), [1], "the close ends it once");
+        assert_eq!(*second.ended.lock().unwrap(), [2], "and the other owner's");
+        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(first), true);
+        assert_eq!(
+            *first.ended.lock().unwrap(),
+            [1],
+            "a cancellation after the close ends nothing again"
+        );
+    });
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is

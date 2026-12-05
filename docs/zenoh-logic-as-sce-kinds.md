@@ -68,7 +68,7 @@ image.
   | S6 | the `wz-zenoh*` crates; `wz-storage`, `wz-admin`, `wz-ext-pubsub`, `wz-auth`, `wz-access-control` | 93 |
   | S7 | the zenoh-pico preset's C ABI: `wz-capi-pico`, `wz-capi-port`, `wz-capi-coop`, `wz-capi-core` | 106 |
   | S8 | the zenoh-c preset's C ABI: `wz-capi-c` | 73 |
-  | S9 | MCU and hosted runtimes, links, network stacks, TLS, time: 22 crates | 87 |
+  | S9 | MCU and hosted runtimes, links, network stacks, TLS, time: 26 crates | 87 |
   | S10 | application framing, bridges, the demo, and the files S1 to S6 left out | 85 |
   | S11 | the application frame layer (`.proto` schemas, instance keys, the message catalogue, end-to-end receive and send, segment joining) and its replay, with the SCE documents written for them | 38 |
   | S12 | the application transport, stream supervision and key ids in the session core and both runtimes, and the zenoh-pico doors to S11's code | 44 |
