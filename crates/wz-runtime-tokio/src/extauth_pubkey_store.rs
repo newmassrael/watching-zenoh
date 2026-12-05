@@ -40,10 +40,9 @@
 //! `extauth_usrpwd_store` draws, for the same
 //! reason.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
+use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 
 /// A SHARED, mutable accepted-peer-key policy — the wz analogue of zenoh's
@@ -212,125 +211,23 @@ impl Default for PubKeyLookup {
 // turns them into a key pair.
 pub use wz_open_plan::pubkey_pem::PubKeyPemConfig;
 
-/// Why an RSA identity could not be built from config.
-#[derive(Debug)]
-pub enum PubKeyLoadError {
-    /// A public key was given without its private half.
-    MissingPrivateKey {
-        /// Whether the half that WAS given came from `*_pem` or `*_file`.
-        from_file: bool,
-    },
-    /// A private key was given without its public half.
-    MissingPublicKey {
-        /// Whether the half that WAS given came from `*_pem` or `*_file`.
-        from_file: bool,
-    },
-    /// The public key could not be decoded (or its file could not be read).
-    PublicKey(rsa::pkcs1::Error),
-    /// The private key could not be decoded (or its file could not be read).
-    PrivateKey(rsa::pkcs1::Error),
-    /// The configured public key is not the public half of the configured
-    /// private key. See [`keypair_from_config`] for why this is refused here.
-    Mismatched,
-}
+// Why the identity could not be read, as the configuration's reader says.
+pub use wz_open_plan::pubkey_identity::PubKeyLoadError;
 
-impl core::fmt::Display for PubKeyLoadError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let src = |from_file: &bool| if *from_file { "file" } else { "PEM" };
-        match self {
-            Self::MissingPrivateKey { from_file } => {
-                write!(f, "missing Rsa Private Key: {}", src(from_file))
-            }
-            Self::MissingPublicKey { from_file } => {
-                write!(f, "missing Rsa Public Key: {}", src(from_file))
-            }
-            Self::PublicKey(e) => write!(f, "invalid Rsa Public Key: {e}"),
-            Self::PrivateKey(e) => write!(f, "invalid Rsa Private Key: {e}"),
-            Self::Mismatched => write!(
-                f,
-                "the configured Rsa Public Key is not the public half of the \
-                 configured Rsa Private Key"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for PubKeyLoadError {}
-
-/// Build the node's RSA identity from the four config keys — the wz analogue of
-/// zenoh `AuthPubKey::from_config`.
-///
-/// `Ok(None)` means "pubkey is not configured", which is upstream's answer when
-/// none of the four keys is present; the caller decides whether that is fine.
-///
-/// # Precedence and the asymmetric refusals are upstream's
-///
-/// The inline PEM pair is tried FIRST and the file pair second, and giving one
-/// half of either pair is an ERROR rather than a fall-through to the other pair.
-/// Both are load-bearing: an operator who sets `public_key_pem` and misspells
-/// `private_key_pem` must be told, not silently demoted to the file pair or to no
-/// identity at all.
-///
-/// # The one stated divergence: a mismatched pair is refused HERE
-///
-/// Upstream stores the configured public key ALONGSIDE the private one and
-/// advertises it on the wire, so a mismatched pair is accepted by `from_config`
-/// and fails later — the peer encrypts its challenge under a key this node has no
-/// private half for, and the handshake dies on a decrypt error with no mention of
-/// config. wz's [`PubKeyMethod`](crate::extauth_pubkey::PubKeyMethod) DERIVES its
-/// public key from its private one (`RsaPublicKey::from(&private_key)`), so the
-/// same mismatched config would otherwise be silently repaired here and diverge
-/// the other way — wz completing a handshake upstream refuses.
-///
-/// Refusing at load is the only one of the three that is both faithful in OUTCOME
-/// (the pair authenticates nobody either way) and honest about WHY. It moves the
-/// refusal earlier and names the cause; it never accepts a configuration upstream
-/// rejects, nor rejects one upstream accepts and uses.
+/// The node's RSA identity from the four config keys, as the configuration's reader reads and
+/// checks it (`wz_open_plan::pubkey_identity::identity_from_config`, where its precedence, its
+/// refusals and its one stated divergence from upstream are argued), as this runtime's key.
 pub fn keypair_from_config(
     config: PubKeyPemConfig<'_>,
 ) -> Result<Option<RsaPrivateKey>, PubKeyLoadError> {
-    // First, inline PEM text — upstream's first arm.
-    match (config.public_key_pem, config.private_key_pem) {
-        (Some(public), Some(private)) => {
-            let public =
-                RsaPublicKey::from_pkcs1_pem(public).map_err(PubKeyLoadError::PublicKey)?;
-            let private =
-                RsaPrivateKey::from_pkcs1_pem(private).map_err(PubKeyLoadError::PrivateKey)?;
-            return checked_pair(public, private).map(Some);
-        }
-        (Some(_), None) => return Err(PubKeyLoadError::MissingPrivateKey { from_file: false }),
-        (None, Some(_)) => return Err(PubKeyLoadError::MissingPublicKey { from_file: false }),
-        (None, None) => {}
-    }
-
-    // Second, PEM files — upstream's second arm.
-    match (config.public_key_file, config.private_key_file) {
-        (Some(public), Some(private)) => {
-            let public = RsaPublicKey::read_pkcs1_pem_file(Path::new(public))
-                .map_err(PubKeyLoadError::PublicKey)?;
-            let private = RsaPrivateKey::read_pkcs1_pem_file(Path::new(private))
-                .map_err(PubKeyLoadError::PrivateKey)?;
-            return checked_pair(public, private).map(Some);
-        }
-        (Some(_), None) => return Err(PubKeyLoadError::MissingPrivateKey { from_file: true }),
-        (None, Some(_)) => return Err(PubKeyLoadError::MissingPublicKey { from_file: true }),
-        (None, None) => {}
-    }
-
-    Ok(None)
-}
-
-/// Refuse a public key that is not the public half of `private`. See
-/// [`keypair_from_config`] for the argument.
-fn checked_pair(
-    public: RsaPublicKey,
-    private: RsaPrivateKey,
-) -> Result<RsaPrivateKey, PubKeyLoadError> {
-    if RsaPublicKey::from(&private) == public {
-        Ok(private)
-    } else {
-        Err(PubKeyLoadError::Mismatched)
-    }
+    let Some(identity) = wz_open_plan::pubkey_identity::identity_from_config(config)? else {
+        return Ok(None);
+    };
+    // The reader checked the key as `rsa` does, so this decodes; were the two ever to part, the
+    // key is refused here and not held half-read.
+    RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
+        .map(Some)
+        .map_err(PubKeyLoadError::PrivateKey)
 }
 
 #[cfg(test)]

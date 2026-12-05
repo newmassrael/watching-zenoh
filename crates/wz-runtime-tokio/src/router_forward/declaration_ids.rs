@@ -27,6 +27,7 @@
 //! tables stay as they are.
 
 use super::*;
+use wz_router_core::face_io::FaceIo;
 
 /// What a declaration is about, as a face tells the ids apart: its subscribers, its queryables
 /// and its tokens each have their own.
@@ -88,11 +89,11 @@ impl Numbered {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
+impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// What leaves numbered for `state`: everything for the router that holds this node as a
     /// client, tokens for a face of a south region the peer hat serves (its subscribers and
     /// queryables carry the id of the interest that asked for them).
-    fn numbered_for(&self, state: &RouterFaceState) -> Numbered {
+    fn numbered_for(&self, state: &RouterFaceState<F>) -> Numbered {
         if self.tables.numbers_every_declaration_to(state.tier) {
             Numbered::Everything
         } else if self.tables.serves_asking_peers(state.tier) {
@@ -106,7 +107,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// declarations by key, is returned as it came.
     pub(super) fn number_declaration(
         &self,
-        state: &RouterFaceState,
+        state: &RouterFaceState<F>,
         mut msg: NetworkMessage,
     ) -> NetworkMessage {
         let numbered = self.numbered_for(state);

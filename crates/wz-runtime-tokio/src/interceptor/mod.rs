@@ -65,7 +65,8 @@ pub mod low_pass;
 #[cfg(feature = "access-qos-overwrite")]
 pub mod qos_overwrite;
 
-use std::any::Any;
+use core::any::Any;
+use core::time::Duration;
 // The policy engine's types, nameable from the seam that takes them: `InterceptorConfig::with_acl`
 // is public, and a caller that cannot name its argument cannot call it. Without this they are
 // reachable only through `routing_policy`, which is a routing build, so a host that governs a SESSION (the
@@ -79,6 +80,9 @@ pub use wz_access_control::{
 // The subject a rule names and `InterceptorContext::subject` returns, public for the reason the
 // engine's types above are: a caller describing a subject to the policy has to name it.
 pub use wz_routing_graph::Zid;
+// The direction a rule applies in is the rules' own, read from a document with no engine.
+pub use wz_open_plan::interceptor_rules::InterceptorFlow;
+use wz_open_plan::policy_statement::PolicyStatement;
 pub use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkSubject;
 
@@ -169,6 +173,17 @@ pub trait InterceptorContext {
     /// not UTF-8 (upstream keeps no username then either), and every face this
     /// node DIALED, since only the accepting side learns who connected.
     fn username(&self) -> Option<String>;
+
+    /// When the message is judged, as the engine's monotonic clock reads it: the
+    /// time since an origin the engine fixes. The interceptors read no clock of
+    /// their own, so they run wherever the engine does, and a rate is measured on
+    /// the clock that also stamps everything else the engine times.
+    ///
+    /// Every context one chain is called with must read the same clock from the
+    /// same origin, since a rate compares a reading taken through one face with
+    /// one taken through another. Read only by an interceptor that times
+    /// messages, and only for a message a rule of it governs.
+    fn now(&self) -> Duration;
 }
 
 /// What an operator is told about a policy that is installed beside a multicast GROUP, or `None`
@@ -215,6 +230,8 @@ pub(crate) fn group_policy_notice(
 pub(crate) struct GroupContext<'a> {
     link: &'a LinkSubject,
     keyexpr: Option<String>,
+    /// The engine's clock, read only when an interceptor times the message.
+    clock: fn() -> Duration,
 }
 
 #[cfg(feature = "access-acl-multicast")]
@@ -223,10 +240,11 @@ impl<'a> GroupContext<'a> {
     /// Only the router's group face has the literal in hand, so only a build with that face
     /// compiles this.
     #[cfg(feature = "router-multicast-faces")]
-    pub(crate) fn resolved(link: &'a LinkSubject, keyexpr: &str) -> Self {
+    pub(crate) fn resolved(link: &'a LinkSubject, keyexpr: &str, clock: fn() -> Duration) -> Self {
         Self {
             link,
             keyexpr: Some(keyexpr.to_owned()),
+            clock,
         }
     }
 
@@ -234,13 +252,21 @@ impl<'a> GroupContext<'a> {
     /// has no alias table at the point it is judged (the dispatcher has already turned a member's
     /// declared aliases into literals, and a session sends literals), so a key that does not
     /// resolve is `None`, which the chain denies for a governed message, as everywhere in it.
-    pub(crate) fn of_facts(link: &'a LinkSubject, facts: &JudgedFacts<'_>) -> Self {
+    pub(crate) fn of_facts(
+        link: &'a LinkSubject,
+        facts: &JudgedFacts<'_>,
+        clock: fn() -> Duration,
+    ) -> Self {
         let no_aliases = hashbrown::HashMap::new();
         let keyexpr = keyexpr::resolve_governed_keyexpr_in(
             facts,
             wz_session_core::wireexpr_resolve::MappingSpaces::peer_only(&no_aliases),
         );
-        Self { link, keyexpr }
+        Self {
+            link,
+            keyexpr,
+            clock,
+        }
     }
 }
 
@@ -263,6 +289,10 @@ impl InterceptorContext for GroupContext<'_> {
     // Resolved at construction; one message per context, so the argument is ignored.
     fn full_keyexpr(&self, _facts: &JudgedFacts<'_>) -> Option<String> {
         self.keyexpr.clone()
+    }
+
+    fn now(&self) -> Duration {
+        (self.clock)()
     }
 }
 
@@ -633,60 +663,6 @@ impl InterceptorChain {
     }
 }
 
-/// Which message flow a chain enforces — ingress (the inbound relay-admission
-/// point) or egress (the outbound fan-out point). The SEAM-LOCAL flow
-/// descriptor, kept free of the access-acl engine's [`AclFlow`] so a chain
-/// builds for the downsampling / low-pass interceptors alone (access-acl
-/// elided); it maps to `AclFlow` only where the ACL enforcer is constructed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InterceptorFlow {
-    /// Inbound messages arriving on a face (the relay-admission point).
-    Ingress,
-    /// Outbound messages leaving toward a face (the fan-out point).
-    Egress,
-}
-
-impl InterceptorFlow {
-    /// Both flows — the default a per-rule `flows` selector inherits when a
-    /// deploy does not narrow it, mirroring zenoh's
-    /// `flows.get_or_insert(nev![Ingress, Egress])`
-    /// (`net/routing/interceptor/low_pass.rs:83-85`). R311y451.
-    pub const ALL: [InterceptorFlow; 2] = [InterceptorFlow::Ingress, InterceptorFlow::Egress];
-
-    /// R2650 — upstream's wire spelling, from its
-    /// `commons/zenoh-config/src/lib.rs`
-    /// @ `pub enum InterceptorFlow`, which a config document names on the
-    /// `flows` axis of both interceptor keys.
-    ///
-    /// Exhaustive on purpose: a third direction would stop this COMPILING
-    /// rather than quietly acquiring no spelling.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            InterceptorFlow::Ingress => "ingress",
-            InterceptorFlow::Egress => "egress",
-        }
-    }
-
-    /// The flow upstream spells `text`, or `None` — derived from [`Self::ALL`]
-    /// through [`Self::as_str`], so the inverse cannot drift from the table.
-    pub fn from_upstream_str(text: &str) -> Option<InterceptorFlow> {
-        InterceptorFlow::ALL
-            .iter()
-            .copied()
-            .find(|f| f.as_str() == text)
-    }
-}
-
-#[cfg(feature = "access-acl")]
-impl From<InterceptorFlow> for AclFlow {
-    fn from(flow: InterceptorFlow) -> Self {
-        match flow {
-            InterceptorFlow::Ingress => AclFlow::Ingress,
-            InterceptorFlow::Egress => AclFlow::Egress,
-        }
-    }
-}
-
 /// The full §5.16 interceptor configuration — the SINGLE funnel a deploy fills,
 /// the wz mirror of the config slices zenoh's `interceptor_factories` reads
 /// (`config.downsampling()` / `config.access_control()` /
@@ -757,6 +733,42 @@ impl InterceptorConfig {
             inert &= self.qos_overwrite.is_empty();
         }
         inert
+    }
+
+    /// The interceptors a node's policy statement asks for, each rule as the statement holds it
+    /// and the access-control configuration compiled into its policy. A statement that asks for
+    /// nothing becomes an [inert](Self::is_inert) config. The statement is the policy of the
+    /// node's unicast sessions, so the config governs no multicast group: a host that wants its
+    /// groups held to it says so with `with_govern_multicast`.
+    pub fn from_statement(statement: &PolicyStatement) -> Self {
+        #[cfg_attr(
+            not(any(
+                feature = "access-acl",
+                feature = "access-quota",
+                feature = "access-downsampling",
+                feature = "access-qos-overwrite"
+            )),
+            allow(unused_mut)
+        )]
+        let mut config = Self::default();
+        let _ = statement;
+        #[cfg(feature = "access-acl")]
+        {
+            config.acl = statement.acl().cloned().map(AclPolicy::new);
+        }
+        #[cfg(feature = "access-downsampling")]
+        {
+            config.downsampling = statement.downsampling().to_vec();
+        }
+        #[cfg(feature = "access-quota")]
+        {
+            config.low_pass = statement.low_pass().to_vec();
+        }
+        #[cfg(feature = "access-qos-overwrite")]
+        {
+            config.qos_overwrite = statement.qos_overwrite().to_vec();
+        }
+        config
     }
 
     /// Set whether the pipeline also governs multicast sessions, returning `self` for chaining.

@@ -204,8 +204,9 @@ Tests (`door::tests`), each with the change that turns it red:
   its kind does not.
 
 What D1 leaves to other steps:
-- The connectivity listeners' five rows still declare through `Declare::Place` and `DeclareKind`, which
-  doors-g P1d moves to the one handle.
+- The connectivity listeners' five rows declare through `Declare::Written` (doors-g P1d): each kind
+  writes its engine and its id on its session's hub into the block, none for a background door.
+  No kind declared through `Declare::Place` and `DeclareKind` after that, so both are gone.
 - The publisher and the querier write their own handle (`Declare::Written`), which is D2.
 - The doors' bytes this step moved are measured by `nm` when the lane lands, against the estimate in
   section 4.

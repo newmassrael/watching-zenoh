@@ -17,7 +17,7 @@
 //! waits for it to reach a number. What it must keep is that no increment is lost, which every
 //! atomic read-modify-write does at any ordering.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// A count that rises, shared between threads without a lock.
 #[derive(Debug, Default)]

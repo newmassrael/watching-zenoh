@@ -56,10 +56,14 @@
 //! not correctness): zenoh folds declarations into a prefix RESOURCE TREE for
 //! sublinear matching; wz does an O(declarations) scan per lookup.
 
-use std::collections::{HashMap, HashSet};
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use wz_routing_graph::{Versioned, Zid};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
+
+use crate::hash::{RemoteKeyHasher, RemoteKeyMap, RemoteKeySet};
 
 /// Per-key-expression map of interested PEER zid -> the per-peer value `V` they
 /// declared — the linkstate-peer interest table, instantiated once per interest
@@ -78,25 +82,27 @@ pub struct LinkstatepeerInterest<V> {
     /// R2908 — [`Versioned`], so every change to the table moves
     /// [`version`](Self::version) whichever method made it; a route cached
     /// against this table reads its freshness there.
-    by_key: Versioned<HashMap<String, HashMap<Zid, V>>>,
+    ///
+    /// The keyexprs and the zids are the peers' to choose, so every map hashes under the keys of
+    /// the router the table belongs to.
+    by_key: Versioned<RemoteKeyMap<String, RemoteKeyMap<Zid, V>>>,
     /// How many `(keyexpr, peer)` registrations `by_key` holds, moved by each method that adds
     /// or drops one, so that [`count`](Self::count) reads it instead of walking every key.
     declarations: usize,
 }
 
-impl<V> Default for LinkstatepeerInterest<V> {
-    fn default() -> Self {
+impl<V> LinkstatepeerInterest<V> {
+    /// An empty interest table of the router whose keys are `hasher`.
+    pub fn new(hasher: RemoteKeyHasher) -> Self {
         Self {
-            by_key: Versioned::new(HashMap::new()),
+            by_key: Versioned::new(RemoteKeyMap::with_hasher(hasher)),
             declarations: 0,
         }
     }
-}
 
-impl<V> LinkstatepeerInterest<V> {
-    /// An empty interest table.
-    pub fn new() -> Self {
-        Self::default()
+    /// The keys of the router the table belongs to.
+    fn remote_hasher(&self) -> RemoteKeyHasher {
+        *self.by_key.hasher()
     }
 
     /// R2908 — a number that changes whenever the table may have: the
@@ -162,12 +168,15 @@ impl<V> LinkstatepeerInterest<V> {
     /// WITHOUT dropping. The router forwarder reads it before a purge, so the
     /// propagate can compare each keyexpr's fold against the state the purge
     /// is about to change.
-    pub fn keys_held_by(&self, peers: &[Zid]) -> HashSet<String> {
-        self.by_key
-            .iter()
-            .filter(|(_key, holders)| peers.iter().any(|peer| holders.contains_key(peer)))
-            .map(|(key, _holders)| key.clone())
-            .collect()
+    pub fn keys_held_by(&self, peers: &[Zid]) -> RemoteKeySet<String> {
+        let mut held = RemoteKeySet::with_hasher(self.remote_hasher());
+        held.extend(
+            self.by_key
+                .iter()
+                .filter(|(_key, holders)| peers.iter().any(|peer| holders.contains_key(peer)))
+                .map(|(key, _holders)| key.clone()),
+        );
+        held
     }
 
     /// Every `(keyexpr, interested-peer, declared value)` triple, as an owned
@@ -217,7 +226,7 @@ impl<V> LinkstatepeerInterest<V> {
         // peer: the shared `keyexpr_intersects` rejects it at the matcher.
         // Dedup peers across multiple matching keys via a `HashSet` (`Zid` is
         // `Copy + Hash`), not an O(matches^2) linear membership scan.
-        let mut out: HashSet<Zid> = HashSet::new();
+        let mut out: RemoteKeySet<Zid> = RemoteKeySet::with_hasher(self.remote_hasher());
         for (decl, peers) in self.by_key.iter() {
             if keyexpr_intersects(decl, target) {
                 out.extend(peers.keys().filter(|p| exclude != Some(*p)).copied());
@@ -370,11 +379,12 @@ impl<V: PartialEq> LinkstatepeerInterest<V> {
     /// "new peer only" subscription gate exactly. The caller re-floods only on
     /// `true` (the loop-bounding change-gate).
     pub fn register(&mut self, keyexpr: &str, peer: Zid, value: V) -> bool {
-        use std::collections::hash_map::Entry;
+        use hashbrown::hash_map::Entry;
+        let hasher = self.remote_hasher();
         match self
             .by_key
             .entry(keyexpr.to_owned())
-            .or_default()
+            .or_insert_with(|| RemoteKeyMap::with_hasher(hasher))
             .entry(peer)
         {
             Entry::Vacant(slot) => {
@@ -403,9 +413,35 @@ mod tests {
         Zid::from_slice(&[b, b, b, b])
     }
 
+    /// The keys of a router of these tests.
+    fn keys() -> RemoteKeyHasher {
+        RemoteKeyHasher::new(0x15e7_0001, 0x15e7_0002)
+    }
+
+    /// The table, the map a key's peers are made in and the sets it answers with hash under the
+    /// keys of the router that built it: the keyexprs and the zids are the peers' to choose.
+    #[test]
+    fn every_map_of_the_table_hashes_under_the_routers_keys() {
+        use core::hash::BuildHasher;
+        let mut table = subs();
+        assert!(table.register("demo/a", zid(1), ()));
+        let probe = "demo/probe";
+        assert_eq!(
+            table.by_key.hasher().hash_one(probe),
+            keys().hash_one(probe)
+        );
+        let peers = table.by_key.get("demo/a").expect("the key is held");
+        assert_eq!(peers.hasher().hash_one(probe), keys().hash_one(probe));
+        let held = table.keys_held_by(&[zid(1)]);
+        assert!(held.contains("demo/a"));
+        assert_eq!(held.hasher().hash_one(probe), keys().hash_one(probe));
+        let other = RemoteKeyHasher::new(0x15e7_0001, 0x15e7_0003);
+        assert_ne!(peers.hasher().hash_one(probe), other.hash_one(probe));
+    }
+
     // A subscription-plane table (V = ()), the common case the route filter uses.
     fn subs() -> LinkstatepeerInterest<()> {
-        LinkstatepeerInterest::new()
+        LinkstatepeerInterest::new(keys())
     }
 
     #[test]
@@ -433,7 +469,7 @@ mod tests {
         // The R311ul value-diff change-gate (zenoh queries.rs:268): a queryable
         // that flips `complete` re-propagates. The subscription `V = ()` gate
         // never sees a value change, so it reduces to new-peer (covered above).
-        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new();
+        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new(keys());
         let incomplete = QueryableInfo {
             complete: false,
             distance: 0,
@@ -466,7 +502,7 @@ mod tests {
         // (declaration, peer) pair WITH its stored QueryableInfo, one tuple PER
         // declaration (no peer dedup — the per-declaration completeness is what
         // the select needs), self excluded.
-        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new();
+        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new(keys());
         let complete = QueryableInfo {
             complete: true,
             distance: 0,
@@ -640,7 +676,9 @@ mod tests {
         want.sort();
         assert_eq!(got, want);
         assert!(
-            LinkstatepeerInterest::<()>::new().entries().is_empty(),
+            LinkstatepeerInterest::<()>::new(keys())
+                .entries()
+                .is_empty(),
             "an empty table yields no entries"
         );
     }
@@ -649,7 +687,7 @@ mod tests {
     fn entries_carry_the_per_peer_queryable_info() {
         // R311uq — entries() is value-bearing so the tree-change re-advertise can
         // carry a queryable's completeness onto a late-joining branch.
-        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new();
+        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new(keys());
         let complete = QueryableInfo {
             complete: true,
             distance: 0,
@@ -701,7 +739,7 @@ mod tests {
 
     #[test]
     fn count_moves_on_a_new_or_gone_peer_only() {
-        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new();
+        let mut qabls: LinkstatepeerInterest<QueryableInfo> = LinkstatepeerInterest::new(keys());
         let incomplete = QueryableInfo {
             complete: false,
             distance: 0,

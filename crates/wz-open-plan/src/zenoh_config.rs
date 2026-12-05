@@ -955,33 +955,8 @@ pub struct AdminspaceConfig {
     pub write: bool,
 }
 
-/// A credential read from a config, which a `Debug` print of the config must not show.
-///
-/// [`ZenohNodeConfig`] derives `Debug`, and a node's config is printed: in assertion failures, in
-/// logs a host writes of what it started with, in a bug report. A password held as a plain
-/// `String` would be in every one of them. This type holds the text, hands it out only through
-/// [`Self::expose`] (the one place a reader of the code has to look to see it used), and prints
-/// as `SecretText(<redacted>)`. It compares by value so the config still compares.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecretText(String);
-
-impl SecretText {
-    /// Hold `text` as a secret.
-    pub fn new(text: impl Into<String>) -> Self {
-        Self(text.into())
-    }
-
-    /// The text. Called where the credential is presented, and nowhere else.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl core::fmt::Debug for SecretText {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("SecretText(<redacted>)")
-    }
-}
+// Held where every reader of a credential reaches it, the document's typed form among them.
+pub use crate::secret_text::SecretText;
 
 /// The topology-and-transport subset of a stock zenoh node's config.
 ///
@@ -6434,10 +6409,10 @@ pub struct DownsamplingRuleConf {
 
 /// R2651 — one `downsampling[]` entry as the OPERATOR's document spells it.
 ///
-/// Here rather than `wz_runtime_tokio::interceptor::downsampling::DownsamplingRule` for
-/// the reason `LowPassFilterConf` records: that type is gated twice over and
-/// [`ZenohNodeConfig`]'s fields are carried in every build, while the read of
-/// the key is the `access-downsampling` capability's.
+/// Here rather than `crate::interceptor_rules::downsampling::DownsamplingRule` for
+/// the reason `LowPassFilterConf` records: that type is the `access-downsampling`
+/// capability's and [`ZenohNodeConfig`]'s fields are carried in every build, while
+/// the read of the key is that capability's too.
 ///
 /// ONE item carries N rules and the axes they SHARE. The arm expands that into N
 /// wz rules, copying the shared axes onto each — upstream's own shape, where the
@@ -7445,10 +7420,9 @@ pub const INTERCEPTOR_FLOW_LITERALS: &[&str] = &["egress", "ingress"];
 
 /// R2650 — one `low_pass_filter[]` entry as the OPERATOR's document spells it.
 ///
-/// # Why this is not `wz_runtime_tokio::interceptor::low_pass::LowPassRule`
+/// # Why this is not `crate::interceptor_rules::low_pass::LowPassRule`
 ///
-/// That type is doubly feature-gated -- its module is `routing-peer` and the
-/// type is `access-quota` -- and [`ZenohNodeConfig`]'s fields are
+/// That type is feature-gated (`access-quota`) and [`ZenohNodeConfig`]'s fields are
 /// feature-INDEPENDENT: the emitter and the validators carry them in every
 /// build. The READ of the key is the `access-quota` capability's
 /// ([`CAPABILITY_HONOURED_KEYS`]), and a build with it reads the same document
@@ -7457,9 +7431,9 @@ pub const INTERCEPTOR_FLOW_LITERALS: &[&str] = &["egress", "ingress"];
 ///
 /// The trick that lets `router_transport_weights` name a foreign type does not
 /// reach here: `zenoh-config` pulls `dep:wz-routing-graph` so that one is always
-/// available, but the interceptor types are behind a FEATURE of this same crate,
-/// and making the config reader imply the whole peer plane would be a far larger
-/// claim than reading a key.
+/// available, but the rule types are behind the capability features of this
+/// crate, and making the config reader imply every capability would be a far
+/// larger claim than reading a key.
 ///
 /// Literals rather than enums, and it is the honest shape: this struct is an
 /// ECHO OF THE DOCUMENT, which `to_json5` re-emits verbatim. They are still
@@ -7759,8 +7733,8 @@ pub struct QosNetworkFilter {
 /// checked against the vocabulary upstream deserializes it into.
 ///
 /// An echo of the document, for the reason [`LowPassFilterConf`] is one: this struct is feature-
-/// independent and the rule it becomes (`interceptor::qos_overwrite::QosOverwriteRule`) is not.
-/// The compile is `interceptor::document::qos_overwrite_rules`.
+/// independent and the rule it becomes (`interceptor_rules::qos_overwrite::QosOverwriteRule`) is
+/// not. The compile is `policy_statement::qos_overwrite_rules`.
 ///
 /// A list that upstream types `NEVec` is `Some(non-empty)` or `None` here: an empty list in the
 /// document is refused when it is read, so no value of this type holds one.

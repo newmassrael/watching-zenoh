@@ -24,7 +24,15 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::session_actions::SessionLinkActions;
 
-/// This face's remote peer zid as the routing [`Zid`], or `None` if the
+/// This face's remote peer zid as the routing [`Zid`] ([`zid_of_wire`]).
+#[cfg(feature = "access-acl")]
+pub(crate) fn peer_zid_routing<R: SessionRuntime, T: TimeSource>(
+    actions: &SessionLinkActions<R, T>,
+) -> Option<Zid> {
+    zid_of_wire(actions.peer_zid())
+}
+
+/// A face's remote peer zid, as its INIT carried it, as the routing [`Zid`], or `None` if the
 /// handshake did not surface one OR surfaced a non-conformant one — the SINGLE
 /// session(`Vec<u8>`) -> routing(`Zid`) boundary every flood / forward path and
 /// every §5.16 subject read goes through. The peer zid is captured verbatim from
@@ -39,16 +47,12 @@ use wz_session_core::session_actions::SessionLinkActions;
 /// load-bearing: open-debt item 655 records that a peer chooses its own zid
 /// bytes, so an interceptor that skipped an unattributable face would let the
 /// peer choose to be unfiltered. The policy takes the `Option` and answers.
-pub(crate) fn peer_zid_routing<R: SessionRuntime, T: TimeSource>(
-    actions: &SessionLinkActions<R, T>,
-) -> Option<Zid> {
-    actions
-        .peer_zid()
-        .and_then(|bytes| Zid::try_from(bytes).ok())
+pub(crate) fn zid_of_wire(wire: Option<Vec<u8>>) -> Option<Zid> {
+    wire.and_then(|bytes| Zid::try_from(bytes).ok())
 }
 
 /// R2631 — the name this face's peer AUTHENTICATED as, for an ACL `usernames`
-/// subject: [`peer_zid_routing`]'s twin for the other session-derived identity,
+/// subject: [`zid_of_wire`]'s twin for the other session-derived identity,
 /// and the one place every interceptor context reads it, so they cannot drift.
 ///
 /// The bytes-to-name decision is `AuthIdentity::acl_username`'s, not this

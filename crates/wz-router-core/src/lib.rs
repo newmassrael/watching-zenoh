@@ -6,13 +6,30 @@
 //! back through. An engine calls them and holds them under its own lock; none of them reads a
 //! socket, runs a task or waits.
 //!
-//! Without `routing-peer` the crate is `no_std` and holds the face ids alone ([`face`]). The
-//! tables come with `routing-peer`, which brings `std`: they are written over `std`'s hash maps
-//! and its monotonic clock.
+//! The crate is `no_std`. Without `routing-peer` it holds the face ids alone ([`face`]). The
+//! tables come with `routing-peer` and need an allocator: their maps hash a key a remote chooses
+//! under keys the router holds and a key this node assigns with a fixed hasher ([`hash`]), and the
+//! caller tells them the time as a reading of its own monotonic clock ([`tick`]).
 
-#![cfg_attr(not(any(test, feature = "routing-peer")), no_std)]
+#![cfg_attr(not(test), no_std)]
+
+#[cfg(feature = "routing-peer")]
+extern crate alloc;
 
 pub mod face;
+
+// The hashers of the tables, by who chooses the keys they hash.
+#[cfg(feature = "routing-peer")]
+pub mod hash;
+
+// The time the tables are told, as the caller's monotonic clock reads it.
+#[cfg(feature = "routing-peer")]
+pub mod tick;
+
+// A face as the router reads and writes it: the session at its other end, as a type the router is
+// generic over, so the tables name no engine.
+#[cfg(feature = "routing-peer")]
+pub mod face_io;
 
 // The router's witnesses and the route memo's: counts that rise and are read from any thread,
 // each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1).

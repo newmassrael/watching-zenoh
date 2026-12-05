@@ -177,14 +177,10 @@ pub(crate) struct Counts {
     pub(crate) gets: usize,
     /// Liveliness gets each session holds pending.
     pub(crate) liveliness_gets: usize,
-    /// Transport events listeners of each session.
-    pub(crate) transport_events_listeners: usize,
     /// Advanced publishers of each session.
     pub(crate) advanced_publishers: usize,
     /// Advanced subscribers of each session, owned and background.
     pub(crate) advanced_subscribers: usize,
-    /// Link events listeners of each session.
-    pub(crate) link_events_listeners: usize,
 }
 
 impl Counts {
@@ -201,10 +197,8 @@ impl Counts {
         encodings: 0,
         gets: 0,
         liveliness_gets: 0,
-        transport_events_listeners: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
-        link_events_listeners: 0,
     };
 }
 
@@ -452,10 +446,8 @@ pub(crate) struct Bounds {
     keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
-    transport_events_listeners: Option<usize>,
     advanced_publishers: Option<usize>,
     advanced_subscribers: Option<usize>,
-    link_events_listeners: Option<usize>,
 }
 
 #[cfg(any(test, feature = "object-pool"))]
@@ -472,17 +464,11 @@ impl Bounds {
             liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
                 limits.max_pending_liveliness_gets(),
             ),
-            transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
-                limits.max_transport_events_listeners(),
-            ),
             advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
                 limits.max_advanced_publishers(),
             ),
             advanced_subscribers: each::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
                 limits.max_advanced_subscribers(),
-            ),
-            link_events_listeners: each::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
-                limits.max_link_events_listeners(),
             ),
         }
     }
@@ -565,12 +551,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             stated.liveliness_gets,
             bounds.liveliness_gets,
         )),
-        transport_events_listeners: planned!(bounded(
-            cfg!(feature = "connectivity"),
-            sessions,
-            stated.transport_events_listeners,
-            bounds.transport_events_listeners,
-        )),
         advanced_publishers: planned!(bounded(
             cfg!(feature = "advanced"),
             sessions,
@@ -582,12 +562,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
             sessions,
             stated.advanced_subscribers,
             bounds.advanced_subscribers,
-        )),
-        link_events_listeners: planned!(bounded(
-            cfg!(feature = "connectivity"),
-            sessions,
-            stated.link_events_listeners,
-            bounds.link_events_listeners,
         )),
     })
 }
@@ -710,13 +684,6 @@ impl Plan {
             plan = plan
                 .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
         }
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        {
-            plan = plan.with::<crate::connectivity::ListenerPlace>(
-                Kind::TransportEventsListener,
-                objects.transport_events_listeners,
-            );
-        }
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         {
             plan = plan.with::<crate::advanced::AdvPubPlace>(
@@ -726,13 +693,6 @@ impl Plan {
             plan = plan.with::<crate::advanced::AdvSubPlace>(
                 Kind::AdvancedSubscriber,
                 objects.advanced_subscribers,
-            );
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        {
-            plan = plan.with::<crate::connectivity::ListenerPlace>(
-                Kind::LinkEventsListener,
-                objects.link_events_listeners,
             );
         }
         plan
@@ -1327,17 +1287,11 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
         ),
-        transport_events_listeners: each::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
-            limits.max_transport_events_listeners(),
-        ),
         advanced_publishers: each::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             limits.max_advanced_publishers(),
         ),
         advanced_subscribers: each::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
             limits.max_advanced_subscribers(),
-        ),
-        link_events_listeners: each::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
-            limits.max_link_events_listeners(),
         ),
     };
     let built = Counts {
@@ -1354,10 +1308,8 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         encodings,
         gets: 0,
         liveliness_gets: 0,
-        transport_events_listeners: 0,
         advanced_publishers: 0,
         advanced_subscribers: 0,
-        link_events_listeners: 0,
     };
     resolve(&built, &bounds)
 }
@@ -1424,13 +1376,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
             limits.max_pending_liveliness_gets(),
             sessions,
         )),
-        transport_events_listeners: planned!(entity_count::<
-            { caps::MAX_TRANSPORT_EVENTS_LISTENERS },
-        >(
-            cfg!(feature = "connectivity"),
-            limits.max_transport_events_listeners(),
-            sessions,
-        )),
         advanced_publishers: planned!(entity_count::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
             cfg!(feature = "advanced"),
             limits.max_advanced_publishers(),
@@ -1439,11 +1384,6 @@ const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Coun
         advanced_subscribers: planned!(entity_count::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
             cfg!(feature = "advanced"),
             limits.max_advanced_subscribers(),
-            sessions,
-        )),
-        link_events_listeners: planned!(entity_count::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
-            cfg!(feature = "connectivity"),
-            limits.max_link_events_listeners(),
             sessions,
         )),
         ..entities
@@ -1578,10 +1518,8 @@ impl Counts {
             encodings,
             gets,
             liveliness_gets,
-            transport_events_listeners,
             advanced_publishers,
             advanced_subscribers,
-            link_events_listeners,
         } = *self;
         let each = |count: usize| count.saturating_mul(programs);
         Self {
@@ -1596,10 +1534,8 @@ impl Counts {
             encodings: each(encodings),
             gets: each(gets),
             liveliness_gets: each(liveliness_gets),
-            transport_events_listeners: each(transport_events_listeners),
             advanced_publishers: each(advanced_publishers),
             advanced_subscribers: each(advanced_subscribers),
-            link_events_listeners: each(link_events_listeners),
         }
     }
 }
@@ -1852,19 +1788,6 @@ const LIVELINESS_GET_POOL: usize = {
     pool
 };
 
-/// The pools of transport and of link events listeners, or none in a build without them.
-#[cfg(any(test, feature = "object-pool"))]
-const EVENTS_LISTENER_POOLS: [usize; 2] = {
-    #[cfg(feature = "connectivity")]
-    let pools = [
-        Kind::TransportEventsListener as usize,
-        Kind::LinkEventsListener as usize,
-    ];
-    #[cfg(not(feature = "connectivity"))]
-    let pools = [POOLS; 2];
-    pools
-};
-
 /// The pools of advanced publishers and subscribers, or none in a build without them.
 #[cfg(any(test, feature = "object-pool"))]
 const ADVANCED_POOLS: [usize; 2] = {
@@ -1895,10 +1818,8 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
         14 => Kind::Encoding as usize,
         15 => GET_POOL,
         16 => LIVELINESS_GET_POOL,
-        19 => EVENTS_LISTENER_POOLS[0],
         20 => ADVANCED_POOLS[0],
         21 => ADVANCED_POOLS[1],
-        22 => EVENTS_LISTENER_POOLS[1],
         // The pools of payload blocks follow the kinds, by the class their counts are stated in.
         23 => payload_pool(0),
         24 => payload_pool(1),
@@ -1996,10 +1917,8 @@ mod tests {
             encodings: 17,
             gets: 18,
             liveliness_gets: 19,
-            transport_events_listeners: 22,
             advanced_publishers: 23,
             advanced_subscribers: 24,
-            link_events_listeners: 25,
         };
         assert_eq!(
             one.times(3),
@@ -2015,10 +1934,8 @@ mod tests {
                 encodings: 51,
                 gets: 54,
                 liveliness_gets: 57,
-                transport_events_listeners: 66,
                 advanced_publishers: 69,
                 advanced_subscribers: 72,
-                link_events_listeners: 75,
             }
         );
         assert_eq!(
@@ -2121,20 +2038,16 @@ mod tests {
         keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
-        transport_events_listeners: Some(12),
         advanced_publishers: Some(10),
         advanced_subscribers: Some(11),
-        link_events_listeners: Some(13),
     };
 
     const UNBOUNDED: Bounds = Bounds {
         keyexprs: None,
         gets: None,
         liveliness_gets: None,
-        transport_events_listeners: None,
         advanced_publishers: None,
         advanced_subscribers: None,
-        link_events_listeners: None,
     };
 
     /// An object takes the smallest slot that holds it; one larger than the largest slot, or
@@ -2220,10 +2133,8 @@ mod tests {
             encodings: 12,
             gets: 1,
             liveliness_gets: 1,
-            transport_events_listeners: 1,
             advanced_publishers: 1,
             advanced_subscribers: 1,
-            link_events_listeners: 1,
         };
         let objects = resolve(&stated, &UNBOUNDED).expect("every count is stated");
         assert_eq!(
@@ -2600,12 +2511,6 @@ mod tests {
             Kind::LivelinessGet,
             core::mem::size_of::<crate::get_row::GetRecord>(),
         );
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        row(
-            "transport_events_listener",
-            Kind::TransportEventsListener,
-            core::mem::size_of::<crate::connectivity::ListenerPlace>(),
-        );
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         row(
             "advanced_publisher",
@@ -2617,12 +2522,6 @@ mod tests {
             "advanced_subscriber",
             Kind::AdvancedSubscriber,
             core::mem::size_of::<crate::advanced::AdvSubPlace>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        row(
-            "link_events_listener",
-            Kind::LinkEventsListener,
-            core::mem::size_of::<crate::connectivity::ListenerPlace>(),
         );
         // What a config is made of, the largest object: its entries' rows and text, and the
         // statements of wz's own doors beside them.
@@ -2856,14 +2755,10 @@ mod tests {
         check(Kind::Get);
         #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
         check(Kind::LivelinessGet);
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        check(Kind::TransportEventsListener);
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         check(Kind::AdvancedPublisher);
         #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
         check(Kind::AdvancedSubscriber);
-        #[cfg(all(feature = "engine-tokio", feature = "connectivity"))]
-        check(Kind::LinkEventsListener);
         assert_eq!(pools.held(), 0);
     }
 
@@ -2920,13 +2815,6 @@ mod tests {
             )
         );
         assert_eq!(
-            bounds.transport_events_listeners,
-            bound_within(
-                limits.max_transport_events_listeners(),
-                caps::MAX_TRANSPORT_EVENTS_LISTENERS
-            )
-        );
-        assert_eq!(
             bounds.advanced_publishers,
             bound_within(
                 limits.max_advanced_publishers(),
@@ -2938,13 +2826,6 @@ mod tests {
             bound_within(
                 limits.max_advanced_subscribers(),
                 caps::MAX_ADVANCED_SUBSCRIBERS
-            )
-        );
-        assert_eq!(
-            bounds.link_events_listeners,
-            bound_within(
-                limits.max_link_events_listeners(),
-                caps::MAX_LINK_EVENTS_LISTENERS
             )
         );
     }
@@ -3534,7 +3415,7 @@ mod tests {
         for class in 0..PAYLOAD_CLASSES {
             assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
         }
-        for gap in [1, 2, 3, 4, 5, 9, 12, 17, KIND_NUMBERS, usize::MAX] {
+        for gap in [1, 2, 3, 4, 5, 9, 12, 17, 19, 22, KIND_NUMBERS, usize::MAX] {
             assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
         #[cfg(not(feature = "engine-tokio"))]

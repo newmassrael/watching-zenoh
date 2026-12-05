@@ -18,7 +18,9 @@ use wz_capi_core::drive::{FaceDrive, OpenError, SessionState};
 #[cfg(feature = "router-node")]
 use wz_capi_core::drive::{NodeRole, RouterState};
 use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
-use wz_capi_core::open_plan::{dial_role, AbiChoices, OpenPlan, OpenRefusal, StatedEndpoints};
+use wz_capi_core::open_plan::{
+    dial_role, AbiChoices, IntoArguments, OpenPlan, OpenRefusal, StatedEndpoints, TokioEngine,
+};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -502,10 +504,10 @@ pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
 /// mode-dependent upstream ([`ConfigState::with_default_mode`]). It goes through wz's one reader
 /// of a stock config, in the plan.
 fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
-    let role = dial_role(cfg.first(MODE_KEY));
+    let role = dial_role::<TokioEngine>(cfg.first(MODE_KEY));
     let stated = stated_endpoints(cfg);
     let document = cfg.with_default_mode(role.to_str()).render_nested().ok();
-    let plan = OpenPlan::resolve(role, stated, document.as_deref(), STANDS_IN_FOR)?;
+    let plan = OpenPlan::resolve::<TokioEngine>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
     // Subregions of `gateway/south` are placed by a node alone. A build with `router-node` opens
     // one where the plan fits it; a build without it has nothing here to place a remote by, and
     // the open says so and does not run without them.

@@ -23,11 +23,12 @@
 
 use super::peer_differential_tests::{decode, make, zid, Mode, NodeSession, Seen, Wire};
 use super::*;
-use crate::session_glue::{parse_frame_payload, parse_inbound, InboundFrame};
 use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use std::collections::BTreeMap;
 use wz_session_core::declare_build::build_declare_subscriber;
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::interest_build::InterestKinds;
+use wz_session_core::network_message::parse_frame_payload;
 
 /// Frames a settle may move before it is called a loop. Every scene here moves
 /// a few hundred.
