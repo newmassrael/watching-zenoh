@@ -548,7 +548,7 @@ fn counted_by_hand(lines: &[&str], run: &TestRun) -> bool {
 const PREDATES: &str = "predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
 const LIST_PINNED: &str = "the same package, features and filter are listed by libtest's list mode just above it and the names compared with a pinned set, so a filter that selects nothing already fails there; this run only proves those tests pass";
 const ONE_ARM_PINNED: &str = "a count from libtest's list mode between the two runs pins the filter in the arm with neither feature; the two runs themselves are not counted -- predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
-const EXECUTED_SET: &str = "both runs write one log that `scripts/lib/own_space_witness_lint.py` reads in its executed mode, and it fails unless every witness derived from the source is in cargo's executed list -- a set held by name, stronger than a count";
+const EXECUTED_SET: &str = "both runs write one log that `tools/wz-verify/wz-verify/src/gates/own_space_witness_lint.rs` reads in its executed mode, and it fails unless every witness derived from the source is in cargo's executed list -- a set held by name, stronger than a count";
 const LOOPED_EXACT: &str = "one `--exact` run per name of a loop, and nothing counts what each selected; predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
 
 /// One row of the exemption table: lane function, filter words, members, reason.
