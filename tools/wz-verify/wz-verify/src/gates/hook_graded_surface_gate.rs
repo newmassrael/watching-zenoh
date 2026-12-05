@@ -57,7 +57,7 @@ static WORKTREE_CMD: LazyLock<[Re; 6]> = LazyLock::new(|| {
         Re::new(r"cargo\s+clippy", pyre::NONE),
         Re::new(r"mnemosyne-cli\s+validate-workspace", pyre::NONE),
         Re::new(r"\bvalidate_once\.py\b", pyre::NONE),
-        Re::new(r"\brustfmt\b", pyre::NONE),
+        Re::new(r"\brustfmt(?![\w.-])", pyre::NONE),
         Re::new(r"run-ci\.sh\s+--layer\s+L\b", pyre::NONE),
     ]
 });
@@ -250,6 +250,22 @@ fn cases() -> Vec<(&'static str, bool, String)> {
             true,
             sec(c1, Some("worktree"), "exec python3 -I scripts/lib/validate_once.py\n"),
         ),
+        (
+            "worktree declared over rustfmt on a checkout file",
+            true,
+            sec(c1, Some("worktree"), "rustfmt --check --edition 2021 src/lib.rs\n"),
+        ),
+        (
+            "an index query for rustfmt config files is not rustfmt",
+            true,
+            sec(
+                c1,
+                Some("index-content"),
+                &format!(
+                    "cfgs=\"$(git ls-files --cached -- '*/rustfmt.toml' '*/.rustfmt.toml')\"\n{READ_BLOB}"
+                ),
+            ),
+        ),
         ("not-a-file, and it really is not", true, sec(c1, Some("not-a-file"), IDENT)),
         ("not-a-file while touching the index", false, sec(c1, Some("not-a-file"), SELECT)),
         (
@@ -401,7 +417,7 @@ mod tests {
         let report = HookGradedSurface.selftest(&cx);
         assert_eq!(
             report.stdout,
-            "  hook-surface: selftest passed (19 cases, both verdicts)\n"
+            "  hook-surface: selftest passed (21 cases, both verdicts)\n"
         );
     }
 
