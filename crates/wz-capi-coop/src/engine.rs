@@ -11729,6 +11729,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (!guard.0.engine.released).then_some(guard)
     }
 
+    /// `f` on the session's state under the hold [`Self::live`] takes, else, on a session a step
+    /// ended, under the one [`Self::unreleased`] takes. `None` once the close let go of it.
+    // One call of `f` whichever hold it runs under: a call in each arm would carry `f` inlined
+    // twice.
+    #[cfg(feature = "query")]
+    fn live_or_unreleased<U>(&self, f: impl FnOnce(&mut Core<L, C, Abi>) -> U) -> Option<U> {
+        let mut live = self.live();
+        let mut ended = None;
+        let core = match live.as_mut() {
+            Some(live) => &mut live.0,
+            None => &mut ended.insert(self.unreleased()?).0,
+        };
+        Some(f(core))
+    }
+
     /// `decide` on the session's state, telling the faces through `legs`, where no plan is written
     /// (`wz_plans` off): each send made now, through the hold an operation takes
     /// (`Self::live_on_link`), as one thread, or the round under the session's lock, has nothing
@@ -14756,10 +14771,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         end: impl FnOnce(Dispatch<'_, FaceRec<C, L, Abi>, Abi>) -> Option<U>,
     ) -> Option<U> {
-        match self.live() {
-            Some(mut guard) => end(guard.0.hand()),
-            None => self.unreleased().and_then(|mut guard| end(guard.0.hand())),
-        }
+        self.live_or_unreleased(|core| end(core.hand())).flatten()
     }
 
     /// The core's one get ([`SessionEngine::get`]), of either kind, its kind read as data: its legs
@@ -15703,18 +15715,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if generation == query::LOCAL_QUERY {
             // The Final may have ended its get, which this release hands out once the lock is
             // let go of.
-            let end_leg = |core: &mut Core<L, C, Abi>| {
+            let Some(ended) = self.live_or_unreleased(|core| {
                 due(false).1.is_some() && {
                     core.hand().end_local_leg(rid);
                     self.ended_gets(&core.session)
                 }
-            };
-            let ended = match self.live() {
-                Some(mut core) => end_leg(&mut core.0),
-                None => match self.unreleased() {
-                    Some(mut core) => end_leg(&mut core.0),
-                    None => return,
-                },
+            }) else {
+                return;
             };
             self.end_gets(ended);
             return;
