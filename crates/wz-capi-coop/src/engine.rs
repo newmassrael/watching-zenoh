@@ -437,7 +437,7 @@ use wz_session_core::face::{
 #[cfg(feature = "connectivity")]
 use wz_session_core::face_plane::FaceReports;
 #[cfg(feature = "local-queryable")]
-use wz_session_core::query::QueryEnvelope;
+use wz_session_core::query_options::OwnQuery;
 
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::query_options::DEFAULT_QUERY_TIMEOUT_MS;
@@ -15335,17 +15335,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // succeeded. A get whose row no longer holds the leg (cancelled since) asks none.
         #[cfg(feature = "local-queryable")]
         if let (Some(own), Some(opts)) = (own, asked_for.opts) {
+            let rid = own.rid();
+            // A get whose Query the wire refuses is one no link could carry either: it asks no
+            // queryable, and its Final is owed as one that matched none.
+            let get = opts.own_query(rid, keyexpr).ok();
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
-            let rid = own.rid();
             let asked = registry::own_get_of(tables(&core.session.app), rid)
-                .map(|_| self.ask_own_queryables(core, own, keyexpr, opts, ended));
+                .map(|_| self.ask_own_queryables(core, own, opts, get.as_ref(), ended));
             drop(guard);
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
-                self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
+                self.hand_own_get(asked, get.as_ref());
             }
         }
         drop(unbegun);
@@ -15980,37 +15983,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_z_session_deliver_query_locally` does after the query went out: each queryable that
     /// matches holds the get's Final, the Final is owed now and the row `own` took for it is let
     /// go, so it reaches the get once the last of them has answered, at once when none matched.
+    /// `get` is the get read off `opts`, none where the wire refuses its Query, which asks none.
     /// The queryables it matched, which the get hands its query itself ([`Self::hand_own_get`]).
     #[cfg(feature = "local-queryable")]
     fn ask_own_queryables(
         &self,
         core: &mut Core<L, C, Abi>,
         own: query::OwnFinalHold<'_, Abi>,
-        keyexpr: &str,
         opts: &QueryOptionsOf<'_>,
+        get: Option<&OwnQuery<'_>>,
         ended: &core::cell::Cell<bool>,
     ) -> query::Asked<Abi> {
         let rid = own.rid();
         let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
-        let envelope = QueryEnvelope {
-            rid,
-            target: opts.effective_target(),
-            qos,
-            reply_keys: self.reply_keys,
-        };
-        // A body the codec refuses is one no link could carry either: no queryable is asked, and
-        // the Final is owed as one that matched none.
-        let query = opts.loopback_query().ok();
         // The session's queryables only begin a call and hold the query's Final
         // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none writes a reply here, under
         // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
-        if let Some(query) = &query {
+        if let Some(get) = get {
+            let query = get.record();
             self.plane.asking_locally(|| {
                 hand.ask_own_queryables(
-                    envelope,
-                    keyexpr,
-                    query,
+                    opts.effective_target(),
+                    self.reply_keys,
+                    &query,
                     &mut wz_session_core::reply_pass::NoReplyUnderLock,
                 )
             });
@@ -16035,11 +16031,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `qle_info->_callback(&query, qle_info->_arg);`): a callback is called through a shared
     /// borrow, from inside itself too, so nothing of the query is kept or copied.
     #[cfg(feature = "local-queryable")]
-    fn hand_own_get(&self, asked: query::Asked<Abi>, get: &query::OwnGet<'_>) {
+    fn hand_own_get(&self, asked: query::Asked<Abi>, get: Option<&OwnQuery<'_>>) {
         // A callback that steps the session or asks a get from inside one of these hands out
         // nothing itself, as one inside a delivery does.
-        let get = get.record();
+        let get = get.map(OwnQuery::record);
         self.deliveries.within(|_| {
+            // A get whose Query the wire refuses asked none of them.
+            let Some(get) = get else {
+                return;
+            };
             for call in asked {
                 self.run_queryable(&call, &get, query::LOCAL_QUERY);
                 self.end_own_call(call);
