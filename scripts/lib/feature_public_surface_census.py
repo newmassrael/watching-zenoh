@@ -488,7 +488,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
         "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
         "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
-        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run; `routing-namespace` gates "
+        "`SessionNamespace`, the routing namespace `CoopConfig::namespace` opens a session under "
+        "(an empty enum of the same name without it, so the config names the field in either "
+        "build), which the crate's own `tests::namespace` runs over the simulated world",
         frozenset(
             {
                 "advanced-cache",
@@ -503,6 +506,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "queryable",
                 "raweth",
                 "resource-snapshot",
+                "routing-namespace",
                 "runtime-plan",
                 "scout",
                 "scout-datagram",
