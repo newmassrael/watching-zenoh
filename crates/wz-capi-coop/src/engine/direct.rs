@@ -4774,7 +4774,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.engine.transport.endpoints.dials(),
                 core.engine.transport.endpoints.listens(),
                 core.engine.config.groups.len(),
-            ) {
+            ) || core.starts_alone()
+            {
                 // A dial role that dials nothing has no link to look at and no time of its own:
                 // its face rests from the open on.
                 #[cfg(any(feature = "listen", feature = "group"))]

@@ -552,6 +552,52 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A peer that states nothing to dial, listen on or join starts alone under the session's
+    /// `listen-in-background` policy, as zenoh's peer does, and its open ends with no endpoint
+    /// under the policy off, as zenoh-pico's does; a client ends either way, as zenoh's client
+    /// that reaches no node does. Turned red by an open that does not ask
+    /// `Core::starts_alone`, or by one that starts a client alone.
+    #[cfg(feature = "listen-in-background")]
+    #[test]
+    fn a_peer_with_nothing_to_open_starts_alone_only_under_the_policy() {
+        use wz_session_core::policy::{ListenInBackground, SessionPolicy};
+        use wz_session_core::WhatAmI;
+        let sim = Sim::new(SEED);
+        for (whatami, value, starts) in [
+            (WhatAmI::Peer, ListenInBackground::On, true),
+            (WhatAmI::Peer, ListenInBackground::Off, false),
+            (WhatAmI::Client, ListenInBackground::On, false),
+        ] {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_listen_in_background(value)
+                .expect("a build carrying listen-in-background admits both values");
+            let (transport, _, word) = bound_transport();
+            let config = CoopConfig {
+                whatami,
+                ..client_config()
+            };
+            let links = app_links(SessionTransport::new(
+                Arc::clone(&transport),
+                &config.limits,
+            ));
+            let opened: Result<Held, OpenError> =
+                CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
+            match opened {
+                Ok(engine) => {
+                    assert!(starts, "{whatami:?} {value:?}: started alone");
+                    assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+                    drop(engine);
+                }
+                Err(refused) => {
+                    assert!(!starts, "{whatami:?} {value:?}: refused as {refused:?}");
+                    assert_eq!(refused, OpenError::NoEndpoint, "{whatami:?} {value:?}");
+                }
+            }
+            transport.release_drive(word);
+        }
+    }
+
     /// A port the open requires, which the program reports failed after the open returned, is
     /// listened on again at the pace of the open's persistence (`OpenPersistence::listen`), as
     /// the open retries a port it could not listen on: not before the first wait, again after it,

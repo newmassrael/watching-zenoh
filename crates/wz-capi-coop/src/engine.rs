@@ -8784,6 +8784,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the session dials nothing and starts alone, whatever else it holds: under the
+    /// session's `listen-in-background` policy a peer or a router that states nothing to open
+    /// starts, as zenoh's does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `async fn start_peer(&self) -> ZResult<()> {`); otherwise a session with nothing to
+    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client never does:
+    /// zenoh's client fails an open that reaches no node.
+    pub(super) fn starts_alone(&self) -> bool {
+        #[cfg(feature = "listen-in-background")]
+        {
+            self.engine.transport.endpoints.dials() == 0
+                && self.engine.config.whatami != WhatAmI::Client
+                && self.engine.policy.listen_in_background()
+        }
+        #[cfg(not(feature = "listen-in-background"))]
+        {
+            false
+        }
+    }
+
     /// Have the dial role's face rest where no endpoint answers its open, the open's connect retry
     /// over, exactly while the session goes on without its endpoints to dial
     /// (`Self::goes_on_without`), and end the session otherwise
@@ -9694,10 +9713,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Without::Listen(_) => persistence.listen_required,
             Without::Dial => persistence.connect_required,
         };
-        // Under `listen-in-background` a listen locator is judged as zenoh judges a listener,
-        // by its requirement alone: its open ends for none it does not require, whatever is left.
+        // Under `listen-in-background` a locator is judged as zenoh judges it, by its requirement
+        // alone, whatever is left: zenoh's open ends for no listener it does not require, and a
+        // peer's or a router's for no endpoint it does not, so one left with nothing starts alone
+        // (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_peer(&self) -> ZResult<()> {`).
+        // A client's endpoints stay judged by what else it holds: zenoh's client fails an open
+        // that reaches no node.
         #[cfg(feature = "listen-in-background")]
-        if matches!(without, Without::Listen(_)) && self.engine.policy.listen_in_background() {
+        if self.engine.policy.listen_in_background()
+            && (matches!(without, Without::Listen(_))
+                || self.engine.config.whatami != WhatAmI::Client)
+        {
             return !required;
         }
         !required && (ahead || self.holds_else(without))

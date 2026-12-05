@@ -853,7 +853,7 @@ config WZ_CAP_LISTEN_IN_BACKGROUND
 	default n
 	select WZ_CAP_PEER
 	help
-	  A listen locator the open does not require is tried once and the open goes on: one the network refuses is listened on again behind it at the pace of its retry, and none it could not listen on fails it, as zenoh's open does. Off, the open retries the locator in the call and fails when it is left with nothing to open, as zenoh-pico's does.
+	  A listen locator the open does not require is tried once and the open goes on: one the network refuses is listened on again behind it at the pace of its retry, and none it could not listen on fails it, as zenoh's open does, a peer or a router left with nothing to open starting alone. Off, the open retries the locator in the call and fails when it is left with nothing to open, as zenoh-pico's does.
 	  Exported by: pico, c.
 
 config WZ_CAP_ACCEPT_PENDING_CLOSE

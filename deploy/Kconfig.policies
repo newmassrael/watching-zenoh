@@ -2084,7 +2084,8 @@ config WZ_POLICY_LISTEN_IN_BACKGROUND
 	  tried once and the open goes on: one the network refuses is listened on again
 	  behind the open at the pace of its retry, and a locator it could not listen on
 	  fails no open, as zenoh's and zenoh-c's opens add such a listener on a task of
-	  their own. A locator the open requires is waited for either way. A build without
+	  their own; a peer or a router left with nothing to open starts alone, as theirs
+	  do. A locator the open requires is waited for either way. A build without
 	  the listen-in-background capability has only off.
 	  Upstream: zenoh-pico's open retries a listen locator in the call and fails
 	  when it is left with nothing to open (`vendor/zenoh-pico/src/net/session.c` @
