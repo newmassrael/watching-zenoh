@@ -6773,8 +6773,9 @@ struct GetSend<'a> {
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
     /// Why the last link that did not take the request refused it.
     refused: core::cell::Cell<Option<SendWireError>>,
-    /// The places of the faces whose link took the request.
-    took: core::cell::Cell<registry::GetColumn>,
+    /// The places of the faces whose link took the request: a column noted in place, never
+    /// copied out and back for a bit (`Self::told`).
+    took: core::cell::RefCell<registry::GetColumn>,
     /// Whether the session passes over a face whose link ended under the send
     /// (`Core::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
@@ -6784,7 +6785,7 @@ struct GetSend<'a> {
     ended_now: core::cell::Cell<bool>,
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
-    ended: core::cell::Cell<registry::GetColumn>,
+    ended: core::cell::RefCell<registry::GetColumn>,
 }
 
 #[cfg(feature = "query")]
@@ -6809,9 +6810,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         } else {
             return;
         };
-        let mut noted = column.get();
-        let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
-        column.set(noted);
+        // No other borrow of a column runs while a face is told, so the note is never lost.
+        if let Ok(mut noted) = column.try_borrow_mut() {
+            let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
+        }
     }
 
     // A leg the plan's write found on no link was decided on a link that ended before the write:
@@ -6873,10 +6875,10 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         request: None,
         rid: core::cell::Cell::new(7),
         refused: core::cell::Cell::new(None),
-        took: core::cell::Cell::new(registry::GetColumn::NONE),
+        took: core::cell::RefCell::new(registry::GetColumn::NONE),
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
-        ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        ended: core::cell::RefCell::new(registry::GetColumn::NONE),
     };
     let told = |at, took| {
         <GetSend<'_> as SendTo<wz_runtime_posix::PosixClock, SinkOf<crate::tests::PosixLinks>>>::told(
@@ -6886,7 +6888,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
     told(1, true);
     told(2, false);
     told(3, true);
-    let took = send.took.get();
+    let took = send.took.borrow();
     assert!(
         took.owes(1) && took.owes(3),
         "the faces whose links took it"
@@ -6914,18 +6916,18 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             request: None,
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
-            took: core::cell::Cell::new(registry::GetColumn::NONE),
+            took: core::cell::RefCell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::Cell::new(registry::GetColumn::NONE),
+            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
         assert_eq!(
-            send.ended.get().owes(2),
+            send.ended.borrow().owes(2),
             passes_ended,
             "passes over ended links: {passes_ended}"
         );
-        assert!(!send.took.get().owes(2), "no link took it");
+        assert!(!send.took.borrow().owes(2), "no link took it");
         assert!(!send.ended_now.get(), "the note is that face's alone");
     }
 }
@@ -15079,10 +15081,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             request,
             rid: core::cell::Cell::new(0),
             refused: core::cell::Cell::new(None),
-            took: core::cell::Cell::new(registry::GetColumn::NONE),
+            took: core::cell::RefCell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::Cell::new(registry::GetColumn::NONE),
+            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
         };
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
@@ -15246,7 +15248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         // A face whose link ended under it is not asked where the session passes
                         // over such a face, as one whose link went before the walk is not: no
                         // refusal.
-                        if !send.ended.get().owes(at) {
+                        if !send.ended.borrow().owes(at) {
                             unsent = Some(unsent_refusal(took.and_then(|_| send.refused.get())));
                         }
                         // A get its forget ended in this hold had no leg go out: no other leg
@@ -15282,15 +15284,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // write reported (`GetSend::told`) the get takes back under the session's lock
         // (`SessionTables::unsent_leg`), told why when no other leg goes out, not ended as one that
         // reached nobody. Where every leg went out no hold is taken.
-        let took = send.took.get();
+        let took = send.took.borrow();
         let mut untaken = registry::GetColumn::NONE;
-        for at in (0..registry::LEG_FACES).filter(|&at| planned.owes(at)) {
+        // The places that owe are walked by the column's words, not by every place of the build.
+        let mut from = 0;
+        while let Some(at) = planned.next_owed(from) {
+            from = at.saturating_add(1);
             if took.owes(at) {
                 issued = issued.saturating_add(1);
             } else {
                 let _ = untaken.owe(at, wz_session_core::get_legs::LegOwes::Final);
             }
         }
+        drop(took);
         if let (Some(get), false) = (planned_get, untaken.is_empty()) {
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
@@ -15298,13 +15304,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let core = &mut guard.0;
             // A face whose link ended under the write, which the session passes over, is not asked,
             // as one whose link went before the walk is not: no refusal of its is the get's.
-            let link_ended = send.ended.get();
+            let link_ended = send.ended.borrow();
             let mut refused_by_a_link = false;
             let mut over = false;
-            for at in (0..registry::LEG_FACES).filter(|&at| untaken.owes(at)) {
+            let mut from = 0;
+            while let Some(at) = untaken.next_owed(from) {
+                from = at.saturating_add(1);
                 over |= forget_unsent_leg(core.hand(), get, at);
                 refused_by_a_link |= !link_ended.owes(at);
             }
+            drop(link_ended);
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
             }

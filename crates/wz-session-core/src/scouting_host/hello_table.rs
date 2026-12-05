@@ -17,6 +17,7 @@
 
 use wz_codecs::whatami::WhatAmI;
 
+use crate::bounded::{rows_of, rows_of_mut};
 use crate::caps;
 use crate::ext_admit::{ChainRules, ScoutingExtRule};
 use crate::limits::RuntimeLimits;
@@ -152,11 +153,22 @@ impl HelloTable {
         self.refused = 0;
     }
 
+    /// The ends of the rows, their count read as data (`bounded::rows_of`): every walk and lookup of them is
+    /// one body whatever the build's `MAX_SCOUT_HELLOS`, where the array's own is compiled to it.
+    fn ends(&self) -> &[usize] {
+        rows_of(&self.ends)
+    }
+
+    /// The arena of the rows' bytes, its length read as data, as [`Self::ends`].
+    fn bytes(&self) -> &[u8] {
+        rows_of(&self.bytes)
+    }
+
     /// Where the recorded Hellos end, and the next one begins.
     fn recorded_end(&self) -> usize {
         self.held
             .checked_sub(1)
-            .and_then(|last| self.ends.get(last))
+            .and_then(|last| self.ends().get(last))
             .copied()
             .unwrap_or(0)
     }
@@ -167,12 +179,12 @@ impl HelloTable {
             return None;
         }
         let start = match k.checked_sub(1) {
-            Some(before) => *self.ends.get(before)?,
+            Some(before) => *self.ends().get(before)?,
             None => 0,
         };
-        let end = *self.ends.get(k)?;
+        let end = *self.ends().get(k)?;
         Some(TableHello {
-            bytes: self.bytes.get(start..end)?,
+            bytes: self.bytes().get(start..end)?,
             chains: self.chains(),
             rules: self.chain_rules(),
         })
@@ -210,11 +222,11 @@ impl HelloTable {
     pub fn deliver_in_upstream_order(&self, mut on_hello: impl FnMut(TableHello<'_>)) -> usize {
         // Walked from the last end down: each Hello begins where the one before it ends, so one
         // pass reads each bound once, where an iterator of entries reversed bounds-checked both.
-        let mut ends = self.ends.get(..self.held).unwrap_or_default();
+        let mut ends = self.ends().get(..self.held).unwrap_or_default();
         let (chains, rules) = (self.chains(), self.chain_rules());
         while let Some((&end, before)) = ends.split_last() {
             let start = before.last().copied().unwrap_or(0);
-            if let Some(bytes) = self.bytes.get(start..end) {
+            if let Some(bytes) = self.bytes().get(start..end) {
                 on_hello(TableHello {
                     bytes,
                     chains,
@@ -239,10 +251,12 @@ impl HelloRecord for HelloTable {
         // Copied after the Hellos recorded when there is a row and room for it; one that has
         // neither still advances the window, and is counted when the machine takes it.
         let start = self.recorded_end();
-        let room = (self.held < caps::MAX_SCOUT_HELLOS)
+        let rows = self.ends().len();
+        let arena = rows_of_mut(&mut self.bytes);
+        let room = (self.held < rows)
             .then(|| start.checked_add(bytes.len()))
             .flatten()
-            .and_then(|end| self.bytes.get_mut(start..end));
+            .and_then(|end| arena.get_mut(start..end));
         if let Some(room) = room {
             room.copy_from_slice(bytes);
             self.staged = bytes.len();
@@ -252,7 +266,7 @@ impl HelloRecord for HelloTable {
 
     fn commit(&mut self) {
         let end = self.recorded_end().saturating_add(self.staged);
-        match self.ends.get_mut(self.held) {
+        match rows_of_mut(&mut self.ends).get_mut(self.held) {
             Some(slot) if self.staged != 0 => {
                 *slot = end;
                 self.held = self.held.saturating_add(1);

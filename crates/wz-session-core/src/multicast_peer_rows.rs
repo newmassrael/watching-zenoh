@@ -27,6 +27,8 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
+use crate::bounded::{room, rows_of, rows_of_mut};
+
 /// Whether a member table grows past its fixed rows, as the types of what it holds for growth.
 pub trait TableGrowth {
     /// Whether the table adds rows past its fixed ones, so that a stated cap above them is held
@@ -252,7 +254,7 @@ impl<T, const N: usize, G: TableGrowth> Drop for PeerRows<T, N, G> {
             unsafe {
                 crate::bounded::drop_rows(
                     self.fixed.as_mut_ptr().cast::<u8>(),
-                    N,
+                    room::<N>(),
                     core::mem::size_of::<T>(),
                     crate::bounded::drop_row::<T>,
                 );
@@ -284,7 +286,7 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
         // above names every field. With all written the table is whole.
         unsafe {
             let fixed = addr_of_mut!((*at).fixed).cast::<MaybeUninit<T>>();
-            for index in 0..N {
+            for index in 0..room::<N>() {
                 init(&mut *fixed.add(index));
             }
             addr_of_mut!((*at).grown).write(<G::Rows<T> as GrownRows<T>>::empty());
@@ -306,35 +308,48 @@ impl<T, const N: usize, G: TableGrowth> PeerRows<T, N, G> {
         )
     ))]
     pub(crate) fn len(&self) -> usize {
-        self.grown.rows().len().saturating_add(N)
+        self.grown.rows().len().saturating_add(room::<N>())
     }
 
     /// Row `index`, or `None` past the last.
     pub(crate) fn get(&self, index: usize) -> Option<&T> {
-        match index.checked_sub(N) {
-            None => self.fixed.get(index),
+        let fixed = self.fixed_rows();
+        match index.checked_sub(fixed.len()) {
+            None => fixed.get(index),
             Some(grown) => self.grown.rows().get(grown),
         }
     }
 
     /// Row `index` to change, or `None` past the last.
     pub(crate) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        match index.checked_sub(N) {
-            None => self.fixed.get_mut(index),
+        match index.checked_sub(room::<N>()) {
+            None => self.fixed_rows_mut().get_mut(index),
             Some(grown) => self.grown.rows_mut().get_mut(grown),
         }
     }
 
     /// Every row in index order: the fixed ones, then the grown ones.
     pub(crate) fn iter(&self) -> impl Iterator<Item = &T> + '_ {
-        self.fixed.iter().chain(self.grown.rows().iter())
+        self.fixed_rows().iter().chain(self.grown.rows().iter())
     }
 
     /// Every row in index order, to change.
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> + '_ {
-        self.fixed
+        let Self { fixed, grown } = self;
+        rows_of_mut(fixed)
             .iter_mut()
-            .chain(self.grown.rows_mut().iter_mut())
+            .chain(grown.rows_mut().iter_mut())
+    }
+
+    /// The fixed rows, their count read as data (`room`): every walk and lookup of them is one
+    /// body whatever the table's `N`, where the array's own is compiled to it.
+    fn fixed_rows(&self) -> &[T] {
+        rows_of(&self.fixed)
+    }
+
+    /// [`Self::fixed_rows`], borrowed alone.
+    fn fixed_rows_mut(&mut self) -> &mut [T] {
+        rows_of_mut(&mut self.fixed)
     }
 
     /// Add a row past the last, written in its own cell by `init`, and return its index; `None`,

@@ -96,6 +96,22 @@ pub fn room<const N: usize>() -> usize {
     unsafe { core::ptr::read_volatile(&N) }
 }
 
+/// The rows of `array`, as a slice whose length is its room read as data ([`room`]): what a walk
+/// of a fixed array goes through, so the walk compiles to one body over a slice whatever `N` is,
+/// where one over the array would compile once per width.
+#[inline(always)]
+pub fn rows_of<T, const N: usize>(array: &[T; N]) -> &[T] {
+    // SAFETY: `room::<N>()` is `N`, the array's length, and the slice borrows the array shared.
+    unsafe { core::slice::from_raw_parts(array.as_ptr(), room::<N>()) }
+}
+
+/// [`rows_of`], to change.
+#[inline(always)]
+pub fn rows_of_mut<T, const N: usize>(array: &mut [T; N]) -> &mut [T] {
+    // SAFETY: as `rows_of`'s; the slice borrows the array exclusively.
+    unsafe { core::slice::from_raw_parts_mut(array.as_mut_ptr(), room::<N>()) }
+}
+
 /// Whether this build's [`Profile`] is the FIXED policy, on which every push past
 /// the declared capacity `N` is refused. `false` means the `Heap` policy, on
 /// which `N` is advisory and no push fails.
@@ -4323,6 +4339,23 @@ impl<const N: usize, P: Storage> fmt::Write for BoundedString<N, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An array's rows are its every element, in order, as a slice of its length, to read and to
+    /// change, and an array of none is a slice of none. Turned red by a length other than the
+    /// array's, or a slice that starts anywhere but at its first element.
+    #[test]
+    fn an_arrays_rows_are_its_every_element() {
+        let mut array = [1u16, 2, 3];
+        assert_eq!(rows_of(&array), &[1, 2, 3]);
+        for row in rows_of_mut(&mut array) {
+            *row *= 10;
+        }
+        assert_eq!(array, [10, 20, 30]);
+        assert!(rows_of::<u64, 0>(&[]).is_empty());
+        let wide = [[7u64; 4]; 5];
+        assert_eq!(rows_of(&wide).len(), 5);
+        assert!(core::ptr::eq(rows_of(&wide).as_ptr(), wide.as_ptr()));
+    }
 
     /// The bodies every column shares reach a row from the first row they are handed alone, never
     /// from the length's place: a column whose length and rows lie in one block, both reached from
