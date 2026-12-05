@@ -126,3 +126,8 @@ es256 = ["dep:wz-command-seal"]
 
 [lints]
 workspace = true
+
+# The directories outside this package that its build script reads, as it names them: a cargo git
+# checkout of wz keeps the submodules they lie in (scripts/lib/pinned_library_gate.py, outside_reads).
+[package.metadata.wz-build]
+reads = ["../../vendor/mbedtls", "../../vendor/tf-psa-crypto"]
