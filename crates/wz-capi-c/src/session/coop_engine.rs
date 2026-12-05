@@ -220,7 +220,9 @@ impl NotOpened {
             Self::Read(refusal) | Self::Planned(PlanNotOpened::Refused(refusal)) => {
                 refusal_code(*refusal)
             }
-            Self::Planned(PlanNotOpened::Arena(_)) => Z_EINVAL,
+            // A capability the document asks of the links and this build does not carry is a
+            // setting the open cannot honour, refused before anything is dialled.
+            Self::Planned(PlanNotOpened::Arena(_) | PlanNotOpened::NotInBuild(_)) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
                 | OpenError::Listen(_)
@@ -442,6 +444,16 @@ mod tests {
         assert_eq!(
             NotOpened::Planned(PlanNotOpened::Refused(OpenRefusal::NothingToDial)).code(),
             Z_ENETWORK
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::NotInBuild(
+                wz_session_core::transport_mode::UnsupportedCapability {
+                    capability: "compression",
+                    feature: "transport-compression",
+                }
+            ))
+            .code(),
+            Z_EINVAL
         );
     }
 
