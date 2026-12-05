@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-open-plan — the reader of a node's configuration document and what it plans: zenoh's JSON5
+# document read into wz's typed form, its verdicts as fields, the keys wz honours, and the
+# defaults a document states where it names none.
+#
+# It was a module of `wz-runtime-tokio`, which was the first host to open a node from a document.
+# Every engine opens from the same document (docs/design/tokio-engine-exit.md, step T1a and
+# section 6, decision 2), and the owner's plan door and the offline tool read it with no engine at
+# all, so the reader is a crate of its own with no runtime in it. Neither a client image nor an MCU
+# image links it: the session core holds no JSON5 reader of a node's document.
+#
+# The tokio runtime re-exports its modules at the paths they always had there.
+#
+# `rlib` only: a Rust-internal seam, like `wz-node-time`.
+
+[package]
+name = "wz-open-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The reader of a node's configuration document and the defaults it plans from; independent of any runtime."
+publish = false
+
+[lib]
+name = "wz_open_plan"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[features]
+# zenoh's JSON5 document read into wz's typed form (`zenoh_config`) and its verdicts as fields
+# (`zenoh_config_finding`). The tokio runtime's feature of the same name forwards here.
+zenoh-config = ["dep:wz-routing-graph"]
+# The features below gate the reader's handling of the keys a capability owns. Each is forwarded
+# by the tokio runtime's feature of the same name, and turns on what that feature turns on in the
+# session core, so the reader is built against the same core in either crate.
+access-acl = ["transport-unicast", "dep:wz-access-control", "wz-session-core/reply-egress-gate"]
+access-downsampling = []
+access-extauth-pubkey = []
+access-qos-overwrite = ["wz-session-core/query-value"]
+access-quota = ["wz-session-core/attachment-bytes", "wz-session-core/query-value"]
+adminspace-config-hotreload = []
+adminspace-core = []
+keyexpr-includes = ["wz-session-core/keyexpr-includes"]
+plugin-dynamic-loading = []
+routing-router-hat = ["keyexpr-includes"]
+runtime-zero-copy = []
+shared-key-ids = ["wz-session-core/shared-key-ids"]
+# What a session applies itself above its links (`session_defaults`): the publication QoS rules,
+# read with the inclusion test of key expressions and written over a publication's own QoS.
+session-defaults = ["keyexpr-includes", "wz-session-core/pubsub-qos"]
+transport-link-tcp = []
+transport-link-quic = ["transport-link-tcp", "wz-session-core/secure-channel"]
+transport-link-tls = ["transport-link-tcp", "wz-session-core/secure-channel"]
+transport-link-unixpipe = ["transport-link-tcp"]
+transport-multilink = ["wz-session-core/transport-multilink", "access-extauth-pubkey", "transport-unicast"]
+transport-qos = ["wz-session-core/transport-qos"]
+transport-stats = ["wz-session-core/transport-stats"]
+transport-unicast = [
+    "wz-session-core/session-unicast",
+    "wz-session-core/rx-in-place",
+    "wz-session-core/rx-push",
+    "wz-session-core/rx-response",
+    "wz-session-core/rx-control",
+]
+
+[dependencies]
+# A node's role.
+wz-codecs = { path = "../wz-codecs", default-features = false, features = ["alloc"] }
+# The JSON5 reader, the policy document, the limits, the locators and the regions the document
+# names, with the core's default features as the tokio runtime builds it.
+wz-session-core = { path = "../wz-session-core", features = ["alloc"] }
+# The per-role timestamping switch the document states.
+wz-node-time = { path = "../wz-node-time" }
+# The link weights and the autoconnect strategies of the document (`zenoh-config`).
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The access-control rules the document compiles to (`access-acl`).
+wz-access-control = { path = "../wz-access-control", optional = true }
+
+[dev-dependencies]
+# The plugin search directories are read off real directories.
+tempfile = "3"
+
+[lints]
+workspace = true

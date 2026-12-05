@@ -1223,6 +1223,69 @@ impl<'a> QueryOptionsOf<'a> {
     }
 }
 
+/// The session's own get as each of its own queryables is shown it, read where the options and the
+/// key lie: what a Query of the same options carries ([`crate::query_parts::QueryParts::carried`]),
+/// so a queryable of the session is shown what `QueryOptionsOf::loopback_query`'s body would
+/// show it, with no body built and none read back.
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+pub struct OwnQuery<'a> {
+    keyexpr: &'a str,
+    carried: crate::query_parts::CarriedQuery<'a>,
+    /// The parameters in one piece: copied only where the flag follows stated ones.
+    parameters: Option<Cow<'a, [u8]>>,
+    rid: crate::wire_id::RequestId,
+    qos: QosLevel,
+}
+
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+impl<'o> QueryOptionsOf<'o> {
+    /// The get `rid` of these options on `keyexpr`, as the session's own queryables are shown it.
+    /// Refused as the wire refuses the Query, so a get no link could carry asks none of them.
+    pub fn own_query<'a>(
+        &'a self,
+        rid: crate::wire_id::RequestId,
+        keyexpr: &'a str,
+    ) -> Result<OwnQuery<'a>, sce_forge_runtime::codec::CodecError> {
+        let parts = self.query_parts();
+        let carried = parts.carried()?;
+        let parameters = carried.parameters.map(|(stated, flag)| {
+            if flag.is_empty() {
+                Cow::Borrowed(stated)
+            } else if stated.is_empty() {
+                Cow::Borrowed(flag)
+            } else {
+                Cow::Owned([stated, flag].concat())
+            }
+        });
+        Ok(OwnQuery {
+            keyexpr,
+            carried,
+            parameters,
+            rid,
+            qos: parts.qos,
+        })
+    }
+}
+
+#[cfg(all(feature = "query-get", feature = "storage-profile"))]
+impl OwnQuery<'_> {
+    /// The record each of the session's own queryables is handed.
+    pub fn record(&self) -> crate::query_sink::QueryRef<'_> {
+        let carried = &self.carried;
+        crate::query_sink::QueryRef {
+            parameters: self.parameters.as_deref(),
+            payload: carried.value.map(|(_, payload)| payload),
+            encoding: carried
+                .value
+                .map(|(encoding, _)| (encoding.packed_id, encoding.schema)),
+            attachment: carried.attachment,
+            source_info: carried.source_info,
+            is_local: true,
+            ..crate::query_sink::QueryRef::new(self.rid, self.keyexpr, self.qos)
+        }
+    }
+}
+
 #[cfg(all(test, feature = "query-get"))]
 mod tests {
     use super::*;

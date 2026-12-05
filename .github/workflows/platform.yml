@@ -131,6 +131,7 @@ on:
       - "crates/wz-packet-fixtures/**"
       - "crates/wz-rest/**"
       - "crates/wz-routing-graph/**"
+      - "crates/wz-router-core/**"
       - "crates/wz-runtime-core/**"
       - "crates/wz-heap/**"
       - "crates/wz-runtime-tokio-test-support/**"

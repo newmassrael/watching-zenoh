@@ -80,6 +80,7 @@ wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: public docum
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: public documentation for `run_acceptor_e2e_on` links to private item `FRAG_SN_1`: this item is private
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: unresolved link to `DataMode::FragmentChainOoo`: the enum `DataMode` has no variant or associated item named `FragmentChainOoo`
 wz-mcu-session-acceptor	wz-mcu-session-acceptor/src/lib.rs	1	error: unresolved link to `DataMode::FragmentChainStalled`: the enum `DataMode` has no variant or associated item named `FragmentChainStalled`
+wz-open-plan	wz-open-plan/src/zenoh_config.rs	1	error: unresolved link to `AclCompileError::BlankUsername`: no item named `AclCompileError` in scope
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: redundant explicit link target: explicit target is redundant
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	1	error: unresolved link to `PoolStorage::owned`: no item named `PoolStorage` in scope
 wz-runtime-coop	wz-runtime-coop/src/session_drive.rs	2	error: unresolved link to `Self::with_reassembly_arena`: the struct `SessionPump` has no field or associated item named `with_reassembly_arena`
@@ -132,7 +133,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `Li
 wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `RemoteQueryableRegistry`: no item named `RemoteQueryableRegistry` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `RemoteSubscriberRegistry`: no item named `RemoteSubscriberRegistry` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/dynamic_volume.rs	1	error: unresolved link to `crate::filesystem_storage::FilesystemVolume`: no item named `filesystem_storage` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/future_interest.rs	1	error: unresolved link to `crate::router_forward`: no item named `router_forward` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/group.rs	1	error[E0432]: unresolved import `crate::session_glue`: could not find `session_glue` in the crate root
 wz-runtime-tokio	wz-runtime-tokio/src/group.rs	1	error[E0432]: unresolved imports `crate::session::QueryOptions`, `crate::session::Queryable`, `crate::session::QueryableError`, `crate::session::QueryableOptions`, `crate::session::SubscribeError`, `crate::session::Unicast`: no `QueryOptions` in `session`, no `Queryable` in `session`, no `QueryableError` in `session`, no `QueryableOptions` in `session`, no `SubscribeError` in `session`, no `Unicast` in `session`
 wz-runtime-tokio	wz-runtime-tokio/src/interceptor/document.rs	1	error: unresolved link to `crate::interceptor::downsampling::DownsamplingRule`: no item named `downsampling` in module `interceptor`
@@ -150,8 +150,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/link_pipeline.rs	1	error: unresolved link 
 wz-runtime-tokio	wz-runtime-tokio/src/link_pipeline.rs	1	error: unresolved link to `crate::tls_pipeline`: no item named `tls_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/link_ring_fd.rs	1	error: unresolved link to `crate::unixpipe_pipeline::FifoReadEnd`: no item named `unixpipe_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/link_ring_fd.rs	1	error: unresolved link to `crate::vsock_pipeline::VsockReadHalf`: no item named `vsock_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/linkstate_interest.rs	1	error: unresolved link to `crate::router_forward::RouterForwarder::mesh_subs_seen`: no item named `router_forward` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/linkstate_interest.rs	1	error: unresolved link to `crate::router_forward::RouterForwarder::queryables_seen`: no item named `router_forward` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/multicast_glue.rs	1	error: unresolved link to `crate::UdpDriver::bind_multicast_link`: no item named `UdpDriver` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/multicast_glue.rs	2	error: unresolved link to `crate::router_forward::RouterForwarder::attach_mcast_group`: no item named `router_forward` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/multicast_glue.rs	2	error: unresolved link to `crate::router_forward::RouterForwarder::attach_mcast_group`: the struct `RouterForwarder` has no field or associated item named `attach_mcast_group`
@@ -281,13 +279,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/vsock_pipeline.rs	1	error: unresolved link
 wz-runtime-tokio	wz-runtime-tokio/src/writer_queue.rs	1	error: unresolved link to `outbound_channel_datagram`: no item named `outbound_channel_datagram` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpReadDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpWriteDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `AclCompileError::BlankUsername`: no item named `AclCompileError` in scope
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::config::WzConfig::remove_by_key`: the struct `WzConfig` has no field or associated item named `remove_by_key`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::extauth_usrpwd_store::UsrPwdStore::from_dictionary_file`: no item named `extauth_usrpwd_store` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::interceptor::downsampling::DownsamplingRule`: no item named `downsampling` in module `interceptor`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::interceptor::downsampling::DownsamplingRule`: no item named `interceptor` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::interceptor::low_pass::LowPassRule`: no item named `interceptor` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/zenoh_config.rs	1	error: unresolved link to `crate::interceptor::low_pass::LowPassRule`: no item named `low_pass` in module `interceptor`
 wz-runtime-tokio	wz-runtime-tokio/src/zero_copy.rs	1	error: unresolved link to `crate::uring`: no item named `uring` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-session-core/src/lib.rs	1	refused: wz-session-core: `session-close-ingress` (the session lifecycle verbs) needs `secure-channel`, a link that proves its peer's key inside a protected channel (decision D2 of docs/session-lifecycle-intent.md). On AP enable `transport-link-tls` or `transport-link-quic`; on the fixed-memory profile the channel is `wz-tls-mbedtls`, which states `secure-channel` itself.
 wz-runtime-tokio	wz-session-core/src/pubsub.rs	1	error: unused import: `ATTACHMENT_EXT_ID_PUSH`

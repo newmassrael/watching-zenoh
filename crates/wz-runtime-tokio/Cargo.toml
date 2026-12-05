@@ -106,7 +106,7 @@ tracing-instrument = ["dep:tracing"]
 # serves for statically composed subsystems, and reporting a dlopen'd plugin
 # beside them — with its REAL `.so` path where a static one carries
 # `"__static__"` — is the only wire-visible difference this atom has.
-plugin-dynamic-loading = ["dep:libloading", "dep:wz-plugin-abi", "adminspace-core"]
+plugin-dynamic-loading = ["wz-open-plan/plugin-dynamic-loading", "dep:libloading", "dep:wz-plugin-abi", "adminspace-core"]
 # R311a1 — codec-init-body / codec-open-body forwards to the matching
 # wz-codecs feature. Forward-only (no force-ON): the wz-codecs dep
 # below switches to `default-features = false` so the codec emit/
@@ -236,7 +236,7 @@ remote-declaration-watch = []
 # The key ids every node of a deployment shares (`Session::install_link_keys`): the session's
 # inbound registries read an id only the dictionary names, and its link names keys as its
 # key-wire form says. The dictionary and the rules are session-core's.
-shared-key-ids = ["wz-session-core/shared-key-ids"]
+shared-key-ids = ["wz-open-plan/shared-key-ids", "wz-session-core/shared-key-ids"]
 # `query-get` implies `query-reply` (the get-side ReplyRegistry tracks
 # pending entries) + `codec-request` (R311j — the wire-emit path
 # `send_request_query` builds on Request/Query types gated by
@@ -276,6 +276,7 @@ query-queryable = ["codec-request", "codec-response", "wz-session-core/query-que
 # session's admin row is the `SessionAdminRow` trait the hosts here call, so the
 # admin crate's `session-unicast` comes with it.
 adminspace-core = [
+    "wz-open-plan/adminspace-core",
     "query-queryable",
     "dep:wz-admin",
     "wz-admin/adminspace-core",
@@ -328,6 +329,7 @@ rest-http-bridge = []
 # + storage-backend (the RuntimeStorageManager + StorageConfig) + the wz-admin
 # decoder. The wz-native superset of zenoh's config-hotreload (dlopen plugin start/stop).
 adminspace-config-hotreload = [
+    "wz-open-plan/adminspace-config-hotreload",
     # R2822 — a hot reload IS a config write (storage-add/del arrive as a PUT
     # under `config/**`), so it rides the write surface and its permit.
     "adminspace-write",
@@ -796,7 +798,7 @@ reassembly = ["wz-session-core/reassembly", "codec-frame"]
 # without the Router that stages into it; the flag was `[]` and toggled nothing
 # for the whole time the pool FSM had zero callers, which is what the
 # `preset-ap-full` INERT-MEMBER gate existed to say out loud.
-runtime-zero-copy = ["reassembly"]
+runtime-zero-copy = ["wz-open-plan/runtime-zero-copy", "reassembly"]
 
 # R311y589 — runtime-tokio-uring: ARCHITECTURE §9.5 row 3, the `AP linux +
 # io_uring fixed buffers` incarnation of the SAME §5.E pool lifecycle. Implies
@@ -832,7 +834,7 @@ transport-lowlatency = ["wz-session-core/transport-lowlatency"]
 
 # transport-qos (R311y215) — forwards the session-core QoS conduit gate
 # (per-priority SN conduits + is_qos Init negotiation + Frame ext_qos wire).
-transport-qos = ["wz-session-core/transport-qos"]
+transport-qos = ["wz-open-plan/transport-qos", "wz-session-core/transport-qos"]
 
 # session-extqos (R311y506) — forwards the z64 `init::ext::QoSLink` half of the
 # dual QoS establishment ext (priority-range + reliability metadata + the
@@ -849,7 +851,7 @@ transport-compression = ["wz-session-core/transport-compression"]
 # wz-session-core atom (where the send_wire/dispatch_link_event seams + the
 # TransportStats struct live); the AP `OpenedSession::stats()` accessor reads
 # the snapshot. Zero extra deps. Off by default; adminspace consumer is P4.
-transport-stats = ["wz-session-core/transport-stats"]
+transport-stats = ["wz-open-plan/transport-stats", "wz-session-core/transport-stats"]
 # `resource-snapshot` (the observation plane's sampled snapshot) — the session spaces the
 # transport messages it receives; `OpenedSession::message_reading()` reads the count. Forwards the
 # wz-session-core feature, where the meter and the seam that feeds it live. Zero extra deps.
@@ -976,7 +978,7 @@ codec-response = ["wz-codecs/codec-response", "codec-frame", "wz-session-core/co
 # graph had not compiled.
 # `socket2` reads a connection's MSS, which zenoh's rule sizes a TCP link's MTU by
 # (`TcpLinkMtu::HalfMssMultiple`).
-transport-link-tcp = ["link-interfaces", "dep:socket2"]
+transport-link-tcp = ["wz-open-plan/transport-link-tcp", "link-interfaces", "dep:socket2"]
 transport-link-udp = ["link-interfaces"]
 # R311y236 — locator-iface: honour the `#iface=<name>` locator config tail by
 # binding the dialing socket to the named NIC (SO_BINDTODEVICE, Linux/Android;
@@ -1020,7 +1022,7 @@ transport-link-serial = [
 # `wz-session-core/secure-channel`: TLS proves the peer's key and protects every
 # later frame, so it is a channel the session lifecycle verbs may be taken over
 # (decision D2 of docs/session-lifecycle-intent.md). The QUIC link says the same.
-transport-link-tls = ["transport-link-tcp", "dep:tokio-rustls", "dep:rustls-pemfile", "dep:wz-tls-pem", "dep:webpki-roots", "dep:x509-parser", "wz-session-core/secure-channel"]
+transport-link-tls = ["wz-open-plan/transport-link-tls", "transport-link-tcp", "dep:tokio-rustls", "dep:rustls-pemfile", "dep:wz-tls-pem", "dep:webpki-roots", "dep:x509-parser", "wz-session-core/secure-channel"]
 # The identity a client presents over the TLS link, made on the computer it runs on and
 # never replaced (`tls_identity`, decision D9 of docs/session-lifecycle-intent.md): a
 # P-256 key and a certificate self-signed over it, by the rule a declared node's
@@ -1099,7 +1101,7 @@ transport-link-vsock = ["transport-link-tcp", "dep:tokio-vsock"]
 # unix))]`, the host family upstream serves the link on (item 851 lowered it
 # from Linux by opening the FIFOs through std instead of tokio's Linux-only
 # `read_write`). NOT default — pico has no unixpipe transport (same-host IPC link).
-transport-link-unixpipe = ["transport-link-tcp", "dep:libc", "dep:rand"]
+transport-link-unixpipe = ["wz-open-plan/transport-link-unixpipe", "transport-link-tcp", "dep:libc", "dep:rand"]
 # R311xk — host QUIC link backend. Like tls (and UNLIKE ws), forwards
 # `transport-link-tcp`: QUIC frames a zenoh batch over ONE bidirectional stream
 # with the SAME StreamEnvelope length-prefix as TCP, reusing the entire
@@ -1118,7 +1120,7 @@ transport-link-unixpipe = ["transport-link-tcp", "dep:libc", "dep:rand"]
 # `bytes` carries the best-effort batches of a mixed-reliability link
 # (`zenoh-mr` / `zenoh-ms-mr`) on the connection's datagrams, which quinn takes
 # and hands back as `Bytes`; upstream's QUIC link always carries that companion.
-transport-link-quic = ["transport-link-tcp", "dep:quinn", "dep:tokio-rustls", "dep:rustls-pemfile", "dep:wz-tls-pem", "dep:x509-parser", "dep:webpki-roots", "dep:futures-util", "dep:bytes", "wz-session-core/secure-channel"]
+transport-link-quic = ["wz-open-plan/transport-link-quic", "transport-link-tcp", "dep:quinn", "dep:tokio-rustls", "dep:rustls-pemfile", "dep:wz-tls-pem", "dep:x509-parser", "dep:webpki-roots", "dep:futures-util", "dep:bytes", "wz-session-core/secure-channel"]
 # R311y8 — host QUIC unreliable-DATAGRAM link backend (RFC9221). IMPLIES
 # `transport-link-quic`: it reuses that backend's `quic_config` TLS-1.3 + ALPN
 # builders + the quinn/rustls stack, swapping the bidi stream for the
@@ -1189,6 +1191,8 @@ routing-routes = ["routing-peer"]
 # decodes inbound topology with.
 routing-peer = [
     "routing-accept",
+    # The tables the forwarder keeps, in their own crate.
+    "wz-router-core/routing-peer",
     # R2386 — a routing peer ANSWERS interests: `router_forward` closes a
     # CURRENT dump with
     # `build_declare_final_reply`, and that builder is now gated on the atom
@@ -1244,7 +1248,7 @@ routing-peer = [
 # pattern): the wz-ap-demo `--router-hat` run-mode gates on `cfg(feature="router-hat-router")`
 # (the A3 active site) and pulls this foundation. R311y132 flipped `router-hat-router`
 # reserved -> ACTIVE once the ACTIVATION E2E harness landed.
-routing-router-hat = ["routing-peer", "keyexpr-includes"]
+routing-router-hat = ["wz-open-plan/routing-router-hat", "routing-peer", "keyexpr-includes"]
 # §5.21 routing-token-tables — the router-tier liveliness-TOKEN propagation
 # plane (zenoh hat/router/token.rs), the TOKEN TWIN of the router_subs /
 # router_qabls declaration tables. Slice-1 = dual-tier NATIVE DeclareToken
@@ -1347,6 +1351,7 @@ link-interfaces = ["dep:libc", "dep:windows-sys", "dep:wz-host-net"]
 # The session's replies are judged through the action bundle's egress gate, which the session
 # core compiles only when asked (`reply-egress-gate`).
 access-acl = [
+    "wz-open-plan/access-acl",
     "link-interfaces",
     "transport-unicast",
     "dep:wz-access-control",
@@ -1382,6 +1387,7 @@ routing-interceptor-hotreload = ["routing-peer"]
 # answers a `Zid`, and every interceptor is handed that context. The trait needs
 # the identity type whichever enforcer is compiled in.
 access-downsampling = [
+    "wz-open-plan/access-downsampling",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",
@@ -1403,6 +1409,7 @@ access-downsampling = [
 # moves feature unification for every build that composes `access-quota`, and
 # that is a decision of its own.
 access-quota = [
+    "wz-open-plan/access-quota",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",
@@ -1419,6 +1426,7 @@ access-quota = [
 # the size of the payload it governs, which is the read the low-pass cap makes: the same two
 # session-core features, for the same reason. It composes none of the other access knobs.
 access-qos-overwrite = [
+    "wz-open-plan/access-qos-overwrite",
     "link-interfaces",
     "dep:wz-routing-graph",
     "codec-push",
@@ -1464,7 +1472,7 @@ config-mutate-runtime = ["routing-peer"]
 # reader, which is the drift this module removes elsewhere. The crate is a leaf
 # over wz-codecs (plus petgraph), so this adds no cycle, and no footprint preset
 # carries `zenoh-config` — measured, not assumed.
-zenoh-config = ["dep:wz-routing-graph"]
+zenoh-config = ["wz-open-plan/zenoh-config", "dep:wz-routing-graph"]
 # R3074 -- the gossip plane (`gossip_plane`): how two peers that each hold a link to a third come
 # to dial each other, which is what zenoh's peer does by default when multicast scouting
 # reaches nobody. It is the rules a session needs to be introduced, over the graph crate's own
@@ -1529,6 +1537,7 @@ live-capture = [
 # (`InPlaceRecord::to_message`). The namespace strip of `routing-namespace` is asked of each
 # record where it lies, and a build with it lends its records all the same.
 transport-unicast = [
+    "wz-open-plan/transport-unicast",
     "wz-session-core/session-unicast",
     "wz-session-core/rx-in-place",
     "wz-session-core/rx-push",
@@ -1809,7 +1818,7 @@ access-extauth-usrpwd = ["session-extauth", "dep:wz-auth"]
 # `rsa` needs std; it gates the local `extauth_pubkey` module + pulls `rsa` /
 # `rand`. Implies session-extauth (the dispatch kernel + the AuthMethod trait +
 # the vle::read_zbuf SSOT it consumes from wz-session-core).
-access-extauth-pubkey = ["session-extauth", "dep:rsa", "dep:rand"]
+access-extauth-pubkey = ["wz-open-plan/access-extauth-pubkey", "session-extauth", "dep:rsa", "dep:rand"]
 # transport-multilink — the §5.1 multi-link aggregation feature (the 0x4
 # Z_EXT_MULTILINK establishment ext). Forwards the no_std `extmultilink` 0x4
 # dispatch in wz-session-core AND pulls `access-extauth-pubkey` (dep:rsa +
@@ -1817,7 +1826,7 @@ access-extauth-pubkey = ["session-extauth", "dep:rsa", "dep:rand"]
 # injects into the (rsa-free) session-core dispatch. The `multilink` glue module
 # (process-wide ephemeral RSA-512 keypair + the open/accept dispatch
 # constructors) is gated here.
-transport-multilink = ["wz-session-core/transport-multilink", "access-extauth-pubkey", "transport-unicast"]
+transport-multilink = ["wz-open-plan/transport-multilink", "wz-session-core/transport-multilink", "access-extauth-pubkey", "transport-unicast"]
 # R311cf/R311fd — keyexpr domain. The other 7 keyexpr-* features are
 # cluster-wide behaviors with no single anchor cfg site (follow-up
 # cascade per-site wire-up).
@@ -1844,7 +1853,7 @@ keyexpr-canon = []
 keyexpr-wildcard-single = ["wz-session-core/keyexpr-wildcard-single"]
 keyexpr-wildcard-double = ["wz-session-core/keyexpr-wildcard-double"]
 keyexpr-dollar-star = ["wz-session-core/keyexpr-dollar-star"]
-keyexpr-includes = ["wz-session-core/keyexpr-includes"]
+keyexpr-includes = ["wz-open-plan/keyexpr-includes", "wz-session-core/keyexpr-includes"]
 # R311cj — query domain 3 additional wire-ups (6 active -> 9 active):
 #   query-attachment            — Query inbound attachment ext extraction.
 #                                 cfg-off: extract_query_attachment returns
@@ -2086,6 +2095,9 @@ zenoh-core = { path = "../wz-zenoh-core", optional = true }
 # which owns the `uhlc` dependency (zenoh's own Hybrid Logical Clock crate, at zenoh's pin); this
 # crate re-exports it at the paths it has always had and forwards the features below.
 wz-node-time = { path = "../wz-node-time" }
+# The reader of a node's configuration document (`zenoh_config`), its sections and its defaults,
+# re-exported at the paths they had here.
+wz-open-plan = { path = "../wz-open-plan" }
 # R311xk — host QUIC link backend, behind the optional `transport-link-quic`
 # feature. quinn is the async QUIC implementation zenoh-link-vsock... no:
 # zenoh-link-quic uses quinn 0.11.5 (workspace pin). wz pins the same 0.11.
@@ -2158,6 +2170,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 # owns the petgraph dependency now). Optional — pulled only by
 # `routing-peer` (AP/full-node mesh routing; the MCU profile never sees it).
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
+# The router's tables, lifted out of this crate (docs/design/tokio-engine-exit.md, step T1 (b)):
+# the face ids every build keys its faces by, and with `routing-peer` the stores and return tables
+# the router forwarder holds.
+wz-router-core = { path = "../wz-router-core" }
 # R311tt — the §5.16 access-control ACL policy KERNEL (pure decision engine,
 # zenoh interceptor/authorization.rs mirror). Optional — pulled only by
 # `routing-peer`: the interceptor seam + enforcer adapter that match on

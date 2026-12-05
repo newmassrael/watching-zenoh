@@ -208,24 +208,9 @@ impl Default for PubKeyLookup {
     }
 }
 
-/// The four upstream `transport/auth/pubkey` config keys that name an RSA
-/// identity, borrowed rather than owned so a caller can pass a parsed config
-/// without cloning it.
-///
-/// A struct rather than four positional arguments deliberately: the four are two
-/// interchangeable-looking pairs, and a transposed `public`/`private` would build
-/// a node that advertises its private key.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct PubKeyPemConfig<'a> {
-    /// `transport/auth/pubkey/public_key_pem` — the PEM text itself.
-    pub public_key_pem: Option<&'a str>,
-    /// `transport/auth/pubkey/private_key_pem` — the PEM text itself.
-    pub private_key_pem: Option<&'a str>,
-    /// `transport/auth/pubkey/public_key_file` — a path to a PEM file.
-    pub public_key_file: Option<&'a str>,
-    /// `transport/auth/pubkey/private_key_file` — a path to a PEM file.
-    pub private_key_file: Option<&'a str>,
-}
+// The four keys as the configuration's reader states them (`wz-open-plan`); the loader below
+// turns them into a key pair.
+pub use wz_open_plan::pubkey_pem::PubKeyPemConfig;
 
 /// Why an RSA identity could not be built from config.
 #[derive(Debug)]

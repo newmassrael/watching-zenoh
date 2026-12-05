@@ -148,7 +148,7 @@ and the engine begins, what each side owns, which engine, and in what order the 
   reader): `qos/publication`, `transport/shared_memory/mode` and the promotion's
   `message_size_threshold` and `messages`. Upstream applies each in its session or its runtime,
   above the transport. The reader reads them once, the open plan compiles them once into the
-  session's `SessionDefaults` (`wz-capi-core/src/session_defaults.rs`), the open carries that
+  session's `SessionDefaults` (`wz-open-plan/src/session_defaults.rs`), the open carries that
   value into the registry or the node, and the C ABI and this crate apply it from there: the
   QoS of a put, a delete and a publisher by `PublicationQos`, the subsystem made at the end of
   the open by `init_shared_memory`, and the copy of a large payload decided by
@@ -221,7 +221,7 @@ program of upstream's API means, `open(Config)`, is made today in one place only
 belongs to the zenoh-c ABI:
 
 - `z_open` (`wz-capi-c/src/session.rs`, 300 lines from `open_session`) reads a stock zenoh
-  config through `ZenohNodeConfig::from_json5` (`wz-runtime-tokio/src/zenoh_config.rs`, which is
+  config through `ZenohNodeConfig::from_json5` (`wz-open-plan/src/zenoh_config.rs`, which is
   already the table of D6: it names the keys it honours and keeps the lists of those it does not
   as `UNHONOURED_BEYOND_WZ` and `UNHONOURED_READER_GAP`, graded by a gate), decides the role,
   the endpoints to dial and to listen on, the groups, the scouting plan, the gossip policy, the

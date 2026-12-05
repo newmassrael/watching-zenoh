@@ -915,7 +915,15 @@ fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         .cast_mut()
         .cast::<core::ffi::c_void>();
     // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
-    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, tag, owner_end) };
+    let callback = unsafe {
+        ReplyCallback::of_owner(
+            owner_reply,
+            owner,
+            wz_capi_port::GetsOwner::of_place(owner),
+            tag,
+            owner_end,
+        )
+    };
     engine.get(
         wz_capi_port::GetAsk {
             keyexpr,
@@ -946,7 +954,7 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
         ] {
             assert_eq!(ask_of(&engine, key, owner, tag), Ok(1));
         }
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(first).cast(), true);
+        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(first), true);
         let mut ended = first.ended.lock().unwrap().clone();
         ended.sort_unstable();
         assert_eq!(ended, [1, 2], "each of the owner's gets ended once");
@@ -954,7 +962,7 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
             second.ended.lock().unwrap().is_empty(),
             "CONTROL: the other owner's get stands"
         );
-        SessionEngine::cancel_gets_of(&*engine, core::ptr::from_ref(second).cast(), true);
+        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(second), true);
         assert_eq!(
             *second.ended.lock().unwrap(),
             [3],

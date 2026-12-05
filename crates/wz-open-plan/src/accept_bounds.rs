@@ -3,14 +3,14 @@
 
 //! What an accepting node gives an inbound link before its handshake is complete.
 //!
-//! Plain configuration data, so it is a module of its own that every build has: the C interfaces
-//! carry it in structures they build for every role, and the accept loop that reads it
-//! (`accept_loop`, behind `routing-accept`) re-exports it, so a path through that module still
+//! Plain configuration data, read off the document by the open plan and held by every engine's
+//! accept: the tokio runtime re-exports it at `accept_bounds`, and its accept loop
+//! (`accept_loop`, behind `routing-accept`) re-exports it again, so a path through either still
 //! names it.
 
-use crate::config::{ACCEPT_PENDING, ACCEPT_TIMEOUT_MS};
+use crate::node_defaults::{ACCEPT_PENDING, ACCEPT_TIMEOUT_MS};
 #[cfg(feature = "transport-unicast")]
-use crate::session_glue::SessionTimeouts;
+use wz_session_core::session_timeouts::SessionTimeouts;
 
 /// How much an accepting node gives an inbound link before the handshake is complete, and how
 /// many it gives at once: upstream's `transport/unicast/accept_timeout` and `accept_pending`,

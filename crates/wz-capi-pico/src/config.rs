@@ -519,9 +519,11 @@ impl<'a> KeyValues<'a> {
         self.entries.walk(self.key)
     }
 
-    /// The value inserted last, which zenoh-pico's open tries first.
+    /// The value inserted last, which zenoh-pico's open tries first: the first of
+    /// [`Self::iter`], read by the one out-of-line read of a key's value
+    /// ([`ConfigEntries::get`]) rather than by a walk of each reader's own.
     pub(crate) fn first(self) -> Option<&'a str> {
-        self.iter().next()
+        self.entries.get(self.key)
     }
 
     /// Whether the key holds no value.

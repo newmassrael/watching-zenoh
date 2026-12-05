@@ -96,7 +96,7 @@
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::queryable_info::QueryableInfo;
 
-use crate::accept_loop::FaceId;
+use crate::face::FaceId;
 use crate::keyexpr_index::KeyexprIndex;
 use crate::persistent_map::{AssignedKeyMap, PersistentMap};
 
@@ -808,7 +808,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// POST-withdrawal survivors). `value_of(reply_ke, dest_face)` receives the
     /// ITERATING face as `dest` — exactly as [`pushes_for_new`](Self::pushes_for_new) —
     /// so a per-destination fold excludes that face's own co-hosted declaration
-    /// like-for-like (see [`crate::router_forward`] `merged_qabl_info`).
+    /// like-for-like (see `merged_qabl_info` of the tokio engine's router).
     ///
     /// Inert for `V = ()` — a `()` value never differs, so the SUBSCRIBER plane never
     /// downgrades (a `DeclareSubscriber` carries no value; only
@@ -904,7 +904,7 @@ impl<V: Copy + PartialEq> FutureInterestStore<V> {
     /// reporting only, and "the push store did not gain that face" is the
     /// assertion that separates that repair from a widened `is_client`.
     #[cfg(test)]
-    pub(crate) fn face_count(&self) -> usize {
+    pub fn face_count(&self) -> usize {
         self.by_face.len()
     }
 

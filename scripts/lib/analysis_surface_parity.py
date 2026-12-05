@@ -91,6 +91,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import rust_comments  # noqa: E402  -- after the path insert that finds it
+import config_reader_source  # noqa: E402  (the one path of the configuration reader)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CLI = ROOT / "crates" / "wz-analyze" / "src" / "lib.rs"
@@ -1253,7 +1254,7 @@ NO_REACH_PATH = {
     "through. The entry exists so that the absence is a statement.",
     2: "OUT OF SURFACE, and reached elsewhere in this tree rather than nowhere. "
     "What feeds it is configuration EMISSION -- "
-    "`crates/wz-runtime-tokio/src/zenoh_config.rs` -- which neither of these "
+    f"`{config_reader_source.ZENOH_CONFIG_RS}` -- which neither of these "
     "two surfaces reads or writes; they take capture bytes and hand back "
     "documents. Its own instrument is `scripts/lib/deepenable_audit.py`, and "
     "answering for it here would put one fact under two labels. R2210 (item "

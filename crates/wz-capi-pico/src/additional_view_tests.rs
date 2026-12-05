@@ -672,7 +672,8 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
     same_fields!(
         view::decl_watch::zext_owned_declaration_listener_t,
         crate::decl_watch::zext_owned_declaration_listener_t;
-        _handle
+        _handle,
+        _pad
     );
     same_size!(
         view::decl_watch::zext_owned_closure_declaration_event_t,
