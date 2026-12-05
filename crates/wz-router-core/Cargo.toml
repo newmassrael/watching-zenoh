@@ -88,6 +88,8 @@ transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]
 session-close-ingress = ["wz-session-core?/session-close-ingress"]
+# The node's authentication of a session (`session_auth`), over the session core's dispatch.
+session-extauth = ["wz-session-core?/session-extauth"]
 # A face as an admin `sessions[]` row, which the admin space writes.
 adminspace-core = ["dep:wz-admin", "wz-admin/adminspace-core", "wz-admin/session-unicast"]
 # The rules the interceptors enforce, as values (`interceptor_rules`): the direction a rule

@@ -399,9 +399,9 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
+use crate::accept_loop::DialIntentReceiver;
 #[cfg(any(test, doc))]
 use crate::accept_loop::FaceForwarder;
-use crate::accept_loop::{DialIntentReceiver, FaceId, ReservedFace};
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -423,7 +423,6 @@ use crate::linkstate_routes::{
     synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
     QueryCandidate,
 };
-use crate::node_clock::ForwardStamp;
 #[cfg(feature = "routing-token-tables")]
 use crate::persistent_map::PersistentSet;
 use crate::persistent_map::{AssignedKeyMap, PersistentMap};
@@ -432,6 +431,8 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+use wz_node_time::node_clock::ForwardStamp;
+use wz_router_core::face::{FaceId, ReservedFace};
 use wz_router_core::hash::RemoteKeyHasher;
 use wz_router_core::tick::Tick;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
@@ -3344,7 +3345,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// dials ([`set_session_auth`](Self::set_session_auth)); none until it is set, which is a
     /// router that authenticates nobody.
     #[cfg(feature = "session-extauth")]
-    session_auth: L::RwLock<Option<crate::accept_loop::SessionAuth>>,
+    session_auth: L::RwLock<Option<wz_router_core::session_auth::SessionAuth>>,
     /// §5.16 access-control EGRESS interceptor chain — consulted per outbound
     /// message in [`fan_out_tier`](Self::fan_out_tier) + [`send_to_face`](Self::send_to_face)
     /// through the `admit_outbound` gate, so every egress path of the router
@@ -3474,7 +3475,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// really does add timestamps to un-timestamped Puts it relays.
     /// That makes the forward stamp FOREIGN-OBSERVABLE here: a pico subscriber
     /// prints `with timestamp:` for a Put that entered this router bare.
-    node_hlc: crate::node_clock::NodeHlc,
+    node_hlc: wz_node_time::node_clock::NodeHlc,
     /// What the node records its routing on a timestamp stack with, when its session has a clock
     /// of its own to give ([`RouterForwarder::set_interception_source`]): upstream's runtime
     /// records an interception with the one callback or clock the application opened the
@@ -3599,7 +3600,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// clock with the node's identity would break the uniqueness of its stamps). It stamps only
     /// where the node's role does, which is zenoh's own rule: a router by default, a peer or a
     /// client not.
-    pub fn node_hlc(&self) -> crate::node_clock::NodeHlc {
+    pub fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
         self.node_hlc.clone()
     }
 }
@@ -5049,7 +5050,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// and the ones it presents to the peers it dials. Read once, when the loop starts, so it is
     /// set before the node is served.
     #[cfg(feature = "session-extauth")]
-    pub fn set_session_auth(&self, auth: crate::accept_loop::SessionAuth) {
+    pub fn set_session_auth(&self, auth: wz_router_core::session_auth::SessionAuth) {
         L::write(&self.session_auth, |session_auth| {
             *session_auth = Some(auth)
         });
@@ -5119,7 +5120,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub fn for_node(
         node_mode: WhatAmI,
         self_zid: Zid,
-        timestamping: crate::node_clock::TimestampingEnabled,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
@@ -5430,7 +5431,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             WhatAmI::Router,
             self_zid,
             clock,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5448,7 +5449,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         Self::for_node(
             WhatAmI::Client,
             self_zid,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5462,7 +5463,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             WhatAmI::Peer,
             self_zid,
             clock,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &Self::resolve_policy(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -5488,7 +5489,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         node_mode: WhatAmI,
         self_zid: Zid,
         clock: Box<dyn Fn() -> Instant + Send + Sync>,
-        timestamping: crate::node_clock::TimestampingEnabled,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
@@ -5537,7 +5538,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             // config document that says otherwise reaches the gate instead of
             // stopping at the reader. Its `clock-quality-stamping` policy is the node's snapshot's,
             // and its bound the node's runtime limits'.
-            node_hlc: crate::node_clock::NodeHlc::for_node_by(
+            node_hlc: wz_node_time::node_clock::NodeHlc::for_node_by(
                 self_zid.as_slice(),
                 node_mode,
                 timestamping,
@@ -9435,7 +9436,7 @@ impl<
         // The drop arm (`drop_future_timestamp`) is given to every block that
         // asks, so none sends anything, as zenoh's bare `return` out of
         // `route_data` reaches no destination.
-        let stamp = crate::node_clock::ForwardStamp::relayed(&self.node_hlc, push);
+        let stamp = wz_node_time::node_clock::ForwardStamp::relayed(&self.node_hlc, push);
         // The arrival of a data message, by the timestamp it arrived with: the start of the lines
         // [`Self::crosses`] and [`Self::egress_to_face`] write for it (debt item 934), which name
         // it as it is routed, stamp included.
@@ -22417,7 +22418,8 @@ mod tests {
         RouterForwarder::for_node(
             WhatAmI::Router,
             zid(0x01),
-            crate::node_clock::TimestampingEnabled::default().with_role(WhatAmI::Router, false),
+            wz_node_time::node_clock::TimestampingEnabled::default()
+                .with_role(WhatAmI::Router, false),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
@@ -26677,7 +26679,7 @@ mod tests {
     /// different claims and only the second is what a foreign subscriber sees.
     #[cfg(feature = "time-hlc")]
     fn relay_bare_put_through_router(
-        map: crate::node_clock::TimestampingEnabled,
+        map: wz_node_time::node_clock::TimestampingEnabled,
     ) -> Option<wz_session_core::sample::TimestampHint> {
         let fwd = RouterForwarder::for_node(
             WhatAmI::Router,
@@ -26733,7 +26735,7 @@ mod tests {
     #[cfg(feature = "time-hlc")]
     #[test]
     fn the_config_map_decides_whether_a_relaying_router_stamps() {
-        use crate::node_clock::TimestampingEnabled;
+        use wz_node_time::node_clock::TimestampingEnabled;
 
         let shipped = relay_bare_put_through_router(TimestampingEnabled::default());
         let stamp = shipped.expect(
@@ -26770,7 +26772,7 @@ mod tests {
         let fwd = RouterForwarder::for_node(
             WhatAmI::Router,
             zid(0x01),
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
@@ -26836,10 +26838,10 @@ mod tests {
     #[cfg(all(feature = "time-hlc", feature = "pubsub-timestamp"))]
     fn relay_a_put_ahead_of_the_clock(subscribed: bool) -> (u64, u64, usize) {
         let mut fwd = RouterForwarder::new(zid(0x01));
-        fwd.node_hlc = crate::node_clock::NodeHlc::for_node_over_source_by(
+        fwd.node_hlc = wz_node_time::node_clock::NodeHlc::for_node_over_source_by(
             zid(0x01).as_slice(),
             WhatAmI::Router,
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             FrozenEpoch,
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,

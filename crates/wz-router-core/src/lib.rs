@@ -34,6 +34,8 @@ pub mod face;
 // structure every routing table is keyed by.
 #[cfg(feature = "routing-regions")]
 pub mod routing_region;
+#[cfg(feature = "routing-regions")]
+pub mod session_auth;
 
 // The gossip of a peer: what a new link is told, what a received list changes and passes on, the
 // nodes worth dialling, and the policy a configuration's `scouting/gossip` keys resolve to.
