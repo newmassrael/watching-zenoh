@@ -179,6 +179,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "transport-compression"): Exemption(
+        "lane",
+        "the compression offer a session's transport state stages on each link's handshake, which "
+        "the cooperative engine forwards its `transport-compression` to; the engine's leg with it "
+        "runs the compression tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/transport-compression"'),
+            (
+                "scripts/lib/nondefault-tests-gate.sh",
+                '"wz-capi-coop|hook|connectivity,listen,transport-compression|tests::compression::"',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "shared-key-ids"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "
