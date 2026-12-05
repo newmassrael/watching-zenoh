@@ -337,17 +337,18 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
     cooperative engine.
   - The router tables of T1b, about 48,000 lines that move unchanged.
   - What T4's ports add back.
-- **Hence:** `capic-default` falls 10% to 30% when its default moves (with the router's swap) (about 1.1 to 3.4 MB of the 11,336,200 budget), and
-  `capic-router-node` falls 25% to 50% at its swap.
+- **Hence:** `capic-default` falls 10% to 30% when its default moves, with the router's swap (about
+  1.1 to 3.4 MB of the 11,336,200 budget), and `capic-router-node` falls 25% to 50% at its swap.
 - **A move (T1) is 0 under fat LTO** (`crates/Cargo.toml:450-453`), except where a seam becomes a call
   the compiler does not inline. The +0.5% bounds that, and is read at the step.
 - **`pico-default` is 0 at every step.** It links no tokio code: the gate forbids it (`:1596`). Every
   capability T4 adds is behind a feature the pico preset leaves off. The +0.3% of T3 bounds a port
   operation added to a body both ABIs share.
-- **T0 turns the estimates into a reading.** On the main session's lane it reads the share of the
-  `nm -C -S` text of `capic-default` and `capic-router-node` under the scope
-  `wz_runtime_tokio::|wz_capi_core::|tokio::` (the `footprint_attribution.py` scope form). That share
-  replaces the upper end of each range.
+- **T0 turns the estimates into a reading.** `scripts/lib/tokio_share_gate.py` reads, for every
+  `capic-*` size case the size lane built, the code bytes of `nm -S -C` whose names name
+  `wz_capi_core`, `wz_runtime_tokio`, `tokio` or a `tokio_*` crate, generic arguments included, and
+  holds them in `deploy/tokio_share.json`, only falling. Its first rows replace the upper end of each
+  range.
 
 ### 3.2 The first step to start now
 

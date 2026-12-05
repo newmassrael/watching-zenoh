@@ -3011,6 +3011,10 @@ layer_c0_test_discipline() {
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
     _runci_leg engine_swap_perf_gate --after engine_swap_perf_gate.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --check
+    # Its share of the zenoh-c cases' code (section 3.1): the gate's fixtures and the table's cases
+    # against the size gate's. The reading itself needs the size lane's builds (--check).
+    _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
+    _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
