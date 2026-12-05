@@ -107,15 +107,20 @@ pub struct Tables {
 impl Tables {
     /// `text` read as a file of items; the error names the line the grammar stopped at.
     pub fn parse(text: &str) -> Result<Tables, String> {
-        let parsed = syn::parse_file(text);
+        let read = syn::parse_file(text)
+            .map(|file| {
+                let mut tables = Tables::default();
+                let test_file = cfg::requires_test(&file.attrs);
+                for item in &file.items {
+                    tables.item(item, "", test_file, true);
+                }
+                tables
+            })
+            .map_err(|e| format!("line {}: {e}", e.span().start().line));
+        // Every location is read by now, an error's line included; the thread's map from spans
+        // to the text is let go of, as `Syntax::parse` lets it go.
         proc_macro2::extra::invalidate_current_thread_spans();
-        let file = parsed.map_err(|e| format!("line {}: {e}", e.span().start().line))?;
-        let mut tables = Tables::default();
-        let test_file = cfg::requires_test(&file.attrs);
-        for item in &file.items {
-            tables.item(item, "", test_file, true);
-        }
-        Ok(tables)
+        read
     }
 
     fn item(&mut self, item: &Item, prefix: &str, in_test: bool, top: bool) {
