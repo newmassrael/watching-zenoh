@@ -5112,6 +5112,18 @@ fn cancel_next_get<Rec: 'static, Abi: EngineCallbacks>(
     ))
 }
 
+/// Who ends a walk of the session's gets (`CoopEngine::retire_gets_by`), which says the gets it
+/// picks, the end each is told and the hold the walk is made under.
+#[cfg(feature = "query")]
+#[derive(Clone, Copy)]
+enum GetsEnder {
+    /// The cancellation of the gets one owner asked: each told it was cancelled, on a session that
+    /// stands or one a step ended, and none once the close let go of the session, which ended them.
+    Owner(wz_capi_port::GetsOwner),
+    /// The session's close, after it let go of the session: every get, each told it was closed.
+    Close,
+}
+
 /// End the get `get` names under the hold `hand` is, as [`cancel_next_get`] ends each it reads:
 /// marked cancelled and retired, its legs' column with its row. How its row left and the latch a
 /// canceller that `joins` waits on, or `None` for a handle that names no live get.
@@ -14476,6 +14488,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// End the gets `ender` picks, one walk of the tables carried across the holds of the
+    /// session, each get ended one at a time: marked with `ender`'s end and retired under the
+    /// session's lock, and its row dropped with no lock held, or, while a call of it runs, waited
+    /// for where `joins` (as zenoh-pico's close waits for the callbacks in flight) or left to the
+    /// call that ends last. Out of line: an owner's cancellation and the close end their gets
+    /// through this one body.
+    #[cfg(feature = "query")]
+    #[inline(never)]
+    fn retire_gets_by(&self, ender: GetsEnder, joins: bool) {
+        let end = match ender {
+            GetsEnder::Owner(_) => wz_capi_port::GetOutcome::Cancelled,
+            GetsEnder::Close => wz_capi_port::GetOutcome::Closed,
+        };
+        let mut cursor = 0;
+        let mut next = |hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>| {
+            cancel_next_get(
+                hand,
+                &mut cursor,
+                |row| match ender {
+                    GetsEnder::Owner(owner) => row.owned_by(owner),
+                    GetsEnder::Close => true,
+                },
+                end,
+                joins,
+            )
+        };
+        loop {
+            // The close has let go of the session already, which no other hold reaches.
+            let ended = match ender {
+                GetsEnder::Owner(_) => self.ending_gets(&mut next),
+                GetsEnder::Close => next(self.core.lock_called().0.hand()),
+            };
+            let Some((handle, retired, joined)) = ended else {
+                break;
+            };
+            match retired {
+                Removal::Taken(callback) => drop(callback),
+                // Unjoined, the call that ends last lets the row go.
+                Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
+                    tables
+                        .release_get(handle)
+                        .map(CoopGet::<Abi>::into_callback)
+                }),
+            }
+        }
+    }
+
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
     /// form: hand it `reply`, then end it ([`Self::end_get_call`]). A callback that steps the
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
@@ -18113,33 +18172,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    // One walk of the tables carried across the holds of the session, each get of the owner ended
-    // one at a time: marked cancelled and retired under the session's lock, and its row dropped
-    // with no lock held, or, while a call of it runs, waited for or left to the call's end, whose
-    // let-go the session's walk of its tables takes.
+    // Each get of the owner ended by the walk the close ends its gets by (`Self::end_gets`); one
+    // left to its call's end is let go of by the session's walk of its tables.
     #[cfg(feature = "query")]
     fn cancel_gets_of(&self, owner: wz_capi_port::GetsOwner, wait: bool) {
-        let joins = wait && self.joins();
-        let mut cursor = 0;
-        while let Some((handle, retired, joined)) = self.ending_gets(|hand| {
-            cancel_next_get(
-                hand,
-                &mut cursor,
-                |row| row.owned_by(owner),
-                wz_capi_port::GetOutcome::Cancelled,
-                joins,
-            )
-        }) {
-            match retired {
-                Removal::Taken(callback) => drop(callback),
-                // Unjoined, the call that ends last lets the row go.
-                Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
-                    tables
-                        .release_get(handle)
-                        .map(CoopGet::<Abi>::into_callback)
-                }),
-            }
-        }
+        self.retire_gets_by(GetsEnder::Owner(owner), wait && self.joins());
         // A get of the owner its deadline or its answer retired before the walk, whose last call
         // or drop still runs on another thread, is out of the tables: waited for as owed.
         if wait {
@@ -18460,33 +18497,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for the callbacks in flight; from inside a delivery by the call that ends last, a call the
         // round owes ended unhanded below.
         #[cfg(feature = "query")]
-        {
-            let mut cursor = 0;
-            loop {
-                let cancelled = {
-                    let mut guard = self.core.lock_called();
-                    let core = &mut guard.0;
-                    cancel_next_get(
-                        core.hand(),
-                        &mut cursor,
-                        |_| true,
-                        wz_capi_port::GetOutcome::Closed,
-                        joins,
-                    )
-                };
-                let Some((handle, retired, joined)) = cancelled else {
-                    break;
-                };
-                match retired {
-                    Removal::Taken(callback) => drop(callback),
-                    Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
-                        tables
-                            .release_get(handle)
-                            .map(CoopGet::<Abi>::into_callback)
-                    }),
-                }
-            }
-        }
+        self.retire_gets_by(GetsEnder::Close, joins);
         self.let_go_of_rows();
         // Last, what the session's rows left owed on other threads: a get its deadline retired
         // whose last call runs, a column's let-go deferred behind a delivery in flight.

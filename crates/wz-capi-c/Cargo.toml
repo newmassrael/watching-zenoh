@@ -184,19 +184,20 @@ scout-wildcard-ask = [
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as
 # zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
 # turn each on, and the zenoh-c original's own values are on (`deploy/wz-config.toml`).
+# Both engines deliver locally, so it selects neither.
 local-subscriber = [
-    "engine-tokio",
-    "wz-capi-core/local-subscriber",
+    "wz-capi-core?/local-subscriber",
+    "wz-capi-coop?/local-subscriber",
     "wz-session-core/carries-local-subscriber",
 ]
 # `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
 # lets the link go, as zenoh-pico's lease task does. Not in the default build: zenoh's receive task
 # ends such a link with nothing on the wire, and so does this library's session without it. The
 # session core's feature of the same name, which this crate turns on itself, since the core crate
-# carries only the capability's name.
+# carries only the capability's name. Both engines close so, so it selects neither.
 lease-expiry-close = [
-    "engine-tokio",
-    "wz-capi-core/lease-expiry-close",
+    "wz-capi-core?/lease-expiry-close",
+    "wz-capi-coop?/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
 local-queryable = [
@@ -223,9 +224,9 @@ interest-future = [
     "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
-query = ["engine-tokio", "wz-capi-core/query"]
+query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
-queryable = ["engine-tokio", "wz-capi-core/queryable"]
+queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects
 # neither.
 liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
