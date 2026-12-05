@@ -49,6 +49,9 @@ plugin-dynamic-loading = []
 routing-router-hat = ["keyexpr-includes"]
 runtime-zero-copy = []
 shared-key-ids = ["wz-session-core/shared-key-ids"]
+# What a session applies itself above its links (`session_defaults`): the publication QoS rules,
+# read with the inclusion test of key expressions and written over a publication's own QoS.
+session-defaults = ["keyexpr-includes", "wz-session-core/pubsub-qos"]
 transport-link-tcp = []
 transport-link-quic = ["transport-link-tcp", "wz-session-core/secure-channel"]
 transport-link-tls = ["transport-link-tcp", "wz-session-core/secure-channel"]

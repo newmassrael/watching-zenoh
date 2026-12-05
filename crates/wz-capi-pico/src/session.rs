@@ -3175,19 +3175,19 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             groups,
             // pico's config has no `qos/publication` and no `transport/shared_memory` keys, so
             // its session applies nothing above its links.
-            // And the key ids every node shares, when the config states them (`crate::key_ids`),
-            // and the time base the program supplies, when the config names one
-            // (`crate::time_base`), which the session's clock is made over.
+            // And the key ids every node shares, when the config states them (`crate::key_ids`).
             // And the node's own address the config states, which heads a zid the session
             // derives.
             session_defaults: wz_capi_core::session_defaults::SessionDefaults {
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
-                #[cfg(feature = "time-base")]
-                time_base,
                 owned_address,
                 ..Default::default()
             },
+            // The time base the program supplies, when the config names one
+            // (`crate::time_base`), which the session's clock is made over.
+            #[cfg(feature = "time-base")]
+            time_base,
             session_policy: policy,
             session_limits: limits,
             // The gate the session's `outbound-key-canon` policy states, which its doors read

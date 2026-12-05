@@ -1458,15 +1458,15 @@ pub struct ZenohNodeConfig {
     /// which is where the
     /// consumer reaches for it — carrying it here would make an unmentioned key
     /// indistinguishable from a stated one at the expansion boundary.
-    pub connect_timeout_ms: Option<crate::phase_budget::PhaseBudget>,
+    pub connect_timeout_ms: Option<crate::startup_phase::PhaseBudget>,
     /// R2159 (open-debt item 229) — `connect/exit_on_failure`: whether spending
     /// that budget without a session ENDS the process.
     pub connect_exit_on_failure: Option<bool>,
     /// R2159 (open-debt item 229) — `listen/timeout_ms`: how long the BIND
     /// phase gets. Upstream's default is `0` for every mode, which is not "no
     /// time" but "do not retry the bind" — see
-    /// [`PhaseBudget::NO_RETRY`](crate::phase_budget::PhaseBudget::NO_RETRY).
-    pub listen_timeout_ms: Option<crate::phase_budget::PhaseBudget>,
+    /// [`PhaseBudget::NO_RETRY`](crate::startup_phase::PhaseBudget::NO_RETRY).
+    pub listen_timeout_ms: Option<crate::startup_phase::PhaseBudget>,
     /// R2159 (open-debt item 229) — `listen/exit_on_failure`: whether a
     /// listener that never binds ENDS the process. Upstream's default is `true`
     /// everywhere, and it is what wz already did.
@@ -8535,7 +8535,7 @@ impl ZenohNodeConfig {
         // resolved with this node's own mode, exactly as `.get(whatami)` does.
         match want_i64_for_mode(&doc, "connect/timeout_ms", out.mode)? {
             ModeRead::Value(ms) => {
-                out.connect_timeout_ms = Some(crate::phase_budget::PhaseBudget::from_ms(ms));
+                out.connect_timeout_ms = Some(crate::startup_phase::PhaseBudget::from_ms(ms));
                 named.push("connect/timeout_ms");
             }
             ModeRead::ForOtherModes => other_modes.push("connect/timeout_ms"),
@@ -8582,7 +8582,7 @@ impl ZenohNodeConfig {
         }
         match want_i64_for_mode(&doc, "listen/timeout_ms", out.mode)? {
             ModeRead::Value(ms) => {
-                out.listen_timeout_ms = Some(crate::phase_budget::PhaseBudget::from_ms(ms));
+                out.listen_timeout_ms = Some(crate::startup_phase::PhaseBudget::from_ms(ms));
                 named.push("listen/timeout_ms");
             }
             ModeRead::ForOtherModes => other_modes.push("listen/timeout_ms"),
