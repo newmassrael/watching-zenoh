@@ -15,7 +15,9 @@ declaration nothing reads. Findings, each a word the reader can grep:
   DUPLICATE   an id declared by two entries
   FIELD       an entry breaks the schema (`lane_decl.py`), names another function than its
               dispatch line, declares a glob no tracked path matches, a package no workspace has,
-              a leg table that is missing or names such a package, or is class D while its hosted
+              a leg table that is missing or names such a package, is class S and does not write
+              out its `sample` (the reader's default is for trees from before the key; a lane of
+              this tree says the rule it is judged by), or is class D while its hosted
               job provisions something before it or the lane asks the machine for a program or a
               package (`runci_plan.py`'s requirements): such a verdict depends on the machine, which
               a D key does not hold (RFC 0001 5.5)
@@ -79,6 +81,10 @@ def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan
                 for name in sorted(set(rows)):
                     if not lane_graph.resolve(spaces, name):
                         out.append(f"{where}: a row of {e.legs} runs {name}, a local package of no workspace")
+        if e.cls == "S" and e.sample is None:
+            out.append(f"{where}: class S declares no `sample` (runs and passes); write out the rule "
+                       f"it is judged by, {lane_decl.DEFAULT_SAMPLE[1]} of {lane_decl.DEFAULT_SAMPLE[0]} "
+                       f"unless a `sample_reason` says why fewer")
         if e.cls == "D" and e.id in dispatch:
             why = []
             h = hosted.get(e.id)
@@ -130,7 +136,7 @@ _RUNCI = (
     "run_layer B layer_b_y || overall=1\n"
 )
 _DECL = (
-    'schema = "wz-lanes/2"\n\n'
+    'schema = "wz-lanes/3"\n\n'
     '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ndecl = ["docs/**"]\npackages = ["crates:app"]\n\n'
     '[[lane]]\nid = "B"\nfn = "layer_b_y"\nclass = "E"\nreason = "an oracle"\nlegs = "scripts/lib/legs.sh"\n'
 )
@@ -167,6 +173,8 @@ def selftest() -> int:
             (_RUNCI, _DECL.replace('legs = "scripts/lib/legs.sh"', 'legs = "docs/x.md"'), quiet, none, "FIELD", "a leg file with no LEGS table"),
             (_RUNCI, _DECL, {"A": runci_plan.Hosted({}, [({}, ["scripts/build-zenohd.sh"])]), "B": runci_plan.Hosted({})}, none, "FIELD", "class D under a provisioning job"),
             (_RUNCI, _DECL, quiet, {"A": runci_plan.Asks(["qemu-system-arm"])}, "FIELD", "class D asking for a program"),
+            (_RUNCI, _DECL.replace('class = "E"\nreason = "an oracle"\n', 'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\n'),
+             quiet, none, "FIELD", "an S lane that does not write out its sample"),
         ):
             got = findings(runci, decl, tree, hosted, asks)
             expect(f"refused: {rule}", any(f.startswith(word) for f in got), got)
@@ -180,6 +188,11 @@ def selftest() -> int:
         e_asks = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet, {"B": runci_plan.Asks(["zenohd"])})
         # Red if the class-D machine rule is applied to an E lane too.
         expect("an E lane may ask the machine", e_asks == [], e_asks)
+        sampled = _DECL.replace('class = "E"\nreason = "an oracle"\n',
+                                'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\nsample = { runs = 5, passes = 5 }\n')
+        got = findings(_RUNCI, sampled, WorkTree(fx.root), quiet, none)
+        # Red if the sample check refuses an S lane that writes its sample out.
+        expect("an S lane that writes out its sample has no finding", got == [], got)
     print(f"lanes_gate selftest: {cases} cases pass")
     return 0
 
