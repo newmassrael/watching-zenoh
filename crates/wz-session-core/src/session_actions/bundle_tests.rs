@@ -1608,6 +1608,349 @@ mod reply_egress_gate {
     }
 }
 
+/// The egress gate of everything a link sends (`SessionLinkActions::set_egress_gate`): each kind
+/// of message the link's owner sends is asked of it once, a refused one never reaches the link and
+/// an admitted one is written, a key named by an id the link declared while the gate judged it is
+/// read as its literal, and a link with no gate, or with the gate of replies alone, asks it nothing.
+#[cfg(all(
+    wz_egress_gate,
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "declare-subscriber",
+    feature = "declare-keyexpr",
+    feature = "declare-undeclare",
+    feature = "declare-interest"
+))]
+mod egress_gate {
+    use alloc::boxed::Box;
+    use alloc::string::String;
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{established_bundle, CountingLink, PlainRuntime, StillClock};
+    use crate::declare_reply_sink::DeclareReplySink;
+    use crate::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKey, JudgedKind, ReplyArm};
+    use crate::named_key::NamedKey;
+    use crate::network_message::NetworkMessage;
+    use crate::qos::Priority;
+    use crate::query_parts::{GetParts, QueryParts};
+    use crate::session_actions::{
+        DeclaredKind, EgressGate, ReplyEgressGate, SendAs, SessionLinkActions,
+    };
+    use crate::wire_key::WireKey;
+
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+
+    /// What the gate was asked: each message's kind and the literal key it was handed, `None` for
+    /// a key it was handed unresolved or none at all.
+    type Asked = Arc<std::sync::Mutex<Vec<(JudgedKind, Option<String>)>>>;
+
+    /// A gate that admits a message whose key is a literal outside `lab/secret/`, as an access
+    /// policy that denies that subtree does, and refuses one whose key it was not handed as a
+    /// literal, as such a policy refuses a key it cannot resolve. It records what it is asked.
+    fn gate(asked: &Asked) -> EgressGate<PlainRuntime, StillClock> {
+        let asked = Arc::clone(asked);
+        Box::new(move |facts: &JudgedFacts<'_>, _link: &Actions| {
+            let literal = match facts.key() {
+                Some(JudgedKey::Wire {
+                    id: 0,
+                    suffix: Some(literal),
+                    ..
+                }) => Some(String::from(literal)),
+                _ => None,
+            };
+            let admits = literal
+                .as_deref()
+                .is_some_and(|key| !key.starts_with("lab/secret/"));
+            asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((facts.kind(), literal));
+            admits
+        })
+    }
+
+    fn asked_of(asked: &Asked) -> Vec<(JudgedKind, Option<String>)> {
+        core::mem::take(
+            &mut *asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn written(link: &CountingLink) -> usize {
+        link.written.load(Ordering::SeqCst)
+    }
+
+    const SEND: SendAs = SendAs {
+        reliable: true,
+        express: true,
+        priority: Priority::DEFAULT,
+    };
+
+    /// One send of each kind the link's owner makes, on `key`.
+    fn put(actions: &Actions, key: &str) {
+        let key = NamedKey::literal(key).expect("a key");
+        assert_eq!(
+            actions.send_plain_put_qos(key, b"value", None, SEND),
+            Some(Ok(())),
+            "a put is sent, or consumed, from its parts"
+        );
+    }
+
+    fn owned_put(actions: &Actions, key: &str) {
+        let push = crate::push_build::build_push_literal(key, b"value").expect("a push");
+        assert_eq!(
+            actions.send_network_message_qos(
+                NetworkMessage::Push(Box::new(push)),
+                true,
+                true,
+                Priority::DEFAULT
+            ),
+            Ok(())
+        );
+    }
+
+    fn declare(actions: &Actions, key: &str) {
+        let key = NamedKey::literal(key).expect("a key");
+        assert_eq!(
+            actions.send_declare_entity(DeclaredKind::Subscriber, 7, key, false),
+            Ok(())
+        );
+    }
+
+    fn undeclare(actions: &Actions, key: &str) {
+        actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
+    }
+
+    fn get(actions: &Actions, key: &str) {
+        get_on(actions, WireKey::literal(key).expect("a key"));
+    }
+
+    fn get_on(actions: &Actions, key: WireKey<'_>) {
+        assert_eq!(
+            actions.send_get_parts(GetParts {
+                rid: 3,
+                key,
+                query: QueryParts::PLAIN,
+            }),
+            Ok(())
+        );
+    }
+
+    fn reply(actions: &Actions, key: &str) {
+        let reply = crate::response_build::build_response_reply(
+            5,
+            WireKey::literal(key).expect("a key"),
+            b"answer",
+        )
+        .expect("a reply");
+        assert_eq!(actions.try_send_response(reply), Ok(()));
+    }
+
+    fn answer(actions: &Actions, key: &str) {
+        actions.send_declare_subscriber_reply(9, key, 4);
+    }
+
+    fn token_interest(actions: &Actions, key: &str) {
+        assert_eq!(
+            actions.send_interest_liveliness_subscriber(11, true, 0, Some(key)),
+            Ok(())
+        );
+    }
+
+    /// Each kind of message the link's owner sends, by the kind the gate is asked it as.
+    type Sending = (fn(&Actions, &str), JudgedKind);
+
+    const SENDS: [Sending; 8] = [
+        (put, JudgedKind::Push(DataArm::Put)),
+        (owned_put, JudgedKind::Push(DataArm::Put)),
+        (
+            declare,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: false,
+            },
+        ),
+        (
+            undeclare,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: true,
+            },
+        ),
+        (get, JudgedKind::Request(crate::judged::RequestArm::Query)),
+        (reply, JudgedKind::Response(ReplyArm::Put)),
+        (
+            answer,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: false,
+            },
+        ),
+        (
+            token_interest,
+            JudgedKind::Interest {
+                current: true,
+                future: true,
+                tokens: true,
+            },
+        ),
+    ];
+
+    /// Each kind of send the gate refuses is consumed with nothing written, and the same send on a
+    /// key it admits is written; the gate is asked each once, as the kind it is, of the literal.
+    /// Turned red by a send that asks no gate (the refused one is written), by one that asks it
+    /// twice, or by a send that hands it another kind or key.
+    #[test]
+    fn each_send_the_gate_refuses_is_not_written_and_the_same_send_it_admits_is() {
+        for (index, (send, kind)) in SENDS.into_iter().enumerate() {
+            let (actions, link) = established_bundle();
+            let asked = Asked::default();
+            actions.set_egress_gate(Some(gate(&asked)));
+
+            send(&actions, "lab/secret/a");
+            assert_eq!(
+                written(&link),
+                0,
+                "send {index}: the refused one is not written"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(kind, Some(String::from("lab/secret/a")))],
+                "send {index}: asked once, as its kind, of its literal"
+            );
+
+            send(&actions, "lab/open/a");
+            assert_ne!(
+                written(&link),
+                0,
+                "send {index}: the admitted one is written"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(kind, Some(String::from("lab/open/a")))],
+                "send {index}: asked once of the admitted one"
+            );
+        }
+    }
+
+    /// A key named by an id the link declared while the gate judged it is handed as the literal
+    /// it was declared for, and one named by an id the link never declared is handed unresolved
+    /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
+    /// declaration retracted is forgotten. CONTROL: the same get by a declared id is written.
+    #[test]
+    fn a_key_named_by_an_id_is_read_as_the_literal_the_link_declared_it_for() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
+        let declared = written(&link);
+
+        get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
+        assert!(written(&link) > declared, "CONTROL: a declared id passes");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Request(crate::judged::RequestArm::Query),
+                Some(String::from("lab/open/k/x"))
+            )],
+            "the gate reads the literal the id names"
+        );
+
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
+        assert_eq!(written(&link), before, "an id never declared is refused");
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
+            "handed unresolved"
+        );
+
+        actions.send_undeclare_kexpr(6);
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(
+            written(&link),
+            before,
+            "a retracted declaration is forgotten"
+        );
+    }
+
+    /// The gate keeps only what the link declared after it was installed: a key declared before is
+    /// one it cannot read, so the owner installs it before the link carries anything. Turned red
+    /// by a table that kept declarations made with no gate.
+    #[test]
+    fn a_declaration_made_before_the_gate_is_not_read_by_it() {
+        let (actions, link) = established_bundle();
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(
+            written(&link),
+            before,
+            "the id declared before the gate is refused"
+        );
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
+        );
+    }
+
+    /// CONTROL for the tokio session, which installs the gate of replies alone and judges the
+    /// rest itself: a link with no gate writes every send and asks nothing, and a link with the
+    /// gate of replies alone asks it of a reply once and of nothing else. With the link's own gate
+    /// a reply is asked of it once too. Turned red by a send that asks the gate of replies, or by
+    /// a reply asked twice.
+    #[test]
+    fn a_link_with_no_gate_of_its_own_judges_nothing_but_its_replies() {
+        let (actions, link) = established_bundle();
+        for (index, (send, _)) in SENDS.into_iter().enumerate() {
+            let before = written(&link);
+            send(&actions, "lab/secret/a");
+            assert!(written(&link) > before, "send {index}: no gate, written");
+        }
+
+        let (actions, link) = established_bundle();
+        let replies = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&replies);
+        let reply_gate: ReplyEgressGate = Box::new(move |_: &JudgedFacts<'_>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        actions.set_egress_reply_gate(Some(reply_gate));
+        put(&actions, "lab/secret/a");
+        get(&actions, "lab/secret/a");
+        declare(&actions, "lab/secret/a");
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            0,
+            "the gate of replies judges no put"
+        );
+        assert_ne!(written(&link), 0, "and the sends are written");
+        reply(&actions, "lab/secret/a");
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            1,
+            "a reply is asked of it once"
+        );
+
+        let asked = Asked::default();
+        actions.set_egress_reply_gate(None);
+        actions.set_egress_gate(Some(gate(&asked)));
+        reply(&actions, "lab/open/a");
+        assert_eq!(
+            asked_of(&asked).len(),
+            1,
+            "the link's own gate is asked a reply once"
+        );
+        assert_eq!(replies.load(Ordering::SeqCst), 1);
+    }
+}
+
 /// What the bundle records of a peer's InitSyn and OpenSyn. Those facts are the acceptor's: a
 /// build with the accepting role takes an InitSyn's when its step admits it (`admit_init`) and an
 /// OpenSyn's cookie as it is read, and a build without it takes none, so what an initiator took

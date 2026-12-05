@@ -217,7 +217,7 @@ pub(crate) trait RecordActions:
     /// The face's peer as the session's ingress rules read it, `None` for a face they do not
     /// govern.
     #[cfg(feature = "interceptors")]
-    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer>;
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer>;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -249,7 +249,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     }
 
     #[cfg(feature = "interceptors")]
-    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
         Some(*self)
     }
 }
@@ -290,7 +290,7 @@ where
 
     // Upstream installs no access control on a multicast transport.
     #[cfg(feature = "interceptors")]
-    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
         None
     }
 }
@@ -334,7 +334,7 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
     }
 
     #[cfg(feature = "interceptors")]
-    fn ingress_peer(&self) -> Option<&dyn super::ingress::IngressPeer> {
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
         match self {
             FaceSink::Link(link) => link.ingress_peer(),
             FaceSink::Group(group) => group.ingress_peer(),
@@ -8538,6 +8538,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&half.config),
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
+            #[cfg(feature = "interceptors")]
+            access_control: half.config.access_control.as_ref(),
         };
         let placed = half.transport.place_wire(
             &mut calls,

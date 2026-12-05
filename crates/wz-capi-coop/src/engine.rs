@@ -286,6 +286,9 @@ mod direct;
 // The judgement of what a face's peer sends by the session's ingress rules.
 #[cfg(feature = "interceptors")]
 mod ingress;
+// The judgement of what each link sends by the session's egress rules.
+#[cfg(feature = "interceptors")]
+mod egress;
 // The seat of the session's one reader, which holds the buffer its waits are gathered in.
 mod seat;
 // The one wait of a send that may not be dropped for its links' room, made with nothing held.
@@ -704,9 +707,11 @@ pub struct CoopConfig<E = Vec<String>> {
     pub max_links: Option<SessionMaxLinks>,
     /// The access-control policy of the session's faces (zenoh's `access_control`), `None` for
     /// none: each record a face's peer sends is judged by the policy's ingress rules before it is
-    /// handed out, and one they refuse is handed nowhere. The open builds the session's rules of
-    /// it, so the config the engine keeps holds `None`. Always `None` in a build without
-    /// `interceptors`, whose [`SessionAccessControl`] has no value.
+    /// handed out, and one they refuse is handed nowhere; each message a link sends is judged by
+    /// its egress rules before it leaves, and one they refuse is sent nowhere, the send answering
+    /// as one that was. The open builds the session's ingress rules of it, and each link its own
+    /// egress rules when it is made. Always `None` in a build without `interceptors`, whose
+    /// [`SessionAccessControl`] has no value.
     pub access_control: Option<SessionAccessControl>,
 }
 
@@ -7692,6 +7697,10 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// ([`CoopConfig::namespace`]).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<&'a SessionNamespace>,
+    /// The session's access-control policy, whose egress rules each link is given as its gate
+    /// when it is made ([`CoopConfig::access_control`]).
+    #[cfg(feature = "interceptors")]
+    access_control: Option<&'a SessionAccessControl>,
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
@@ -7702,6 +7711,14 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
         actions: &LinkHandle<C, D>,
         key_form: Option<KeyWireForm>,
     ) {
+        // The egress rules are the link's gate before it sends anything, the replay of the
+        // session's declarations included: the gate keeps the keys the
+        // link declares from then on, which it reads the ids of what the link sends by, so a
+        // declaration sent before it would leave every key named by its id unread, and refused.
+        #[cfg(feature = "interceptors")]
+        if let Some(policy) = self.access_control {
+            actions.set_egress_gate(Some(egress::gate::<C, D>(policy)));
+        }
         // The session keeps its declarations in its one table set and names each key it sends
         // itself, so the link keeps none and reads none; what the peer sends by the session's
         // ids is read from the same tables, which the dispatch of every face reads. What the
@@ -10263,18 +10280,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
         // config the engine keeps holds no password and no private key.
-        #[cfg(any(
-            feature = "auth-usrpwd",
-            feature = "auth-pubkey",
-            feature = "interceptors"
-        ))]
+        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
         let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
         let usrpwd = config.usrpwd.take();
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
-        let ingress_rules = ingress::ingress_chain(config.access_control.take());
+        let ingress_rules = ingress::chain_of(
+            config.access_control.as_ref(),
+            wz_router_core::interceptor::InterceptorFlow::Ingress,
+        );
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;

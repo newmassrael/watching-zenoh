@@ -25,19 +25,19 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::Admission;
 use wz_session_core::link::LinkSubject;
 
-/// The session's ingress rules of `policy`: the access control's alone, whatever else the
-/// interceptor crate carries in the build, and none for no policy.
-pub(super) fn ingress_chain(policy: Option<AclPolicy>) -> InterceptorChain {
+/// The session's rules of `policy` in the direction `flow`: the access control's alone, whatever
+/// else the interceptor crate carries in the build, and none for no policy.
+pub(super) fn chain_of(policy: Option<&AclPolicy>, flow: InterceptorFlow) -> InterceptorChain {
     match policy {
         Some(policy) => InterceptorConfig::default()
-            .with_acl(policy)
-            .build_chain(InterceptorFlow::Ingress),
+            .with_acl(policy.clone())
+            .build_chain(flow),
         None => InterceptorChain::new(),
     }
 }
 
-/// What the session's ingress rules read of a face's peer.
-pub(crate) trait IngressPeer {
+/// What the session's rules read of a face's peer, in either direction.
+pub(crate) trait FacePeer {
     /// The peer's zid, `None` for a peer that named none or one that is no zid.
     fn peer_zid_routing(&self) -> Option<Zid>;
 
@@ -48,7 +48,7 @@ pub(crate) trait IngressPeer {
     fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>));
 }
 
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> IngressPeer for LinkActions<C, D> {
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> FacePeer for LinkActions<C, D> {
     // The zid is the peer's own bytes: one that is not a zid (empty, all zeros) names no peer, so
     // a rule naming a peer does not govern the face and a rule naming none still does.
     fn peer_zid_routing(&self) -> Option<Zid> {
@@ -73,14 +73,15 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> IngressPeer for LinkActions<
     }
 }
 
-/// One record's context: made for it and dropped with it, so the key it answers is that record's.
-struct IngressContext<'a> {
-    peer: &'a dyn IngressPeer,
-    keyexpr: Option<String>,
-    now: Duration,
+/// One message's context, received or sent: made for it and dropped with it, so the key it
+/// answers is that message's.
+pub(super) struct PeerContext<'a> {
+    pub(super) peer: &'a dyn FacePeer,
+    pub(super) keyexpr: Option<String>,
+    pub(super) now: Duration,
 }
 
-impl InterceptorContext for IngressContext<'_> {
+impl InterceptorContext for PeerContext<'_> {
     fn subject(&self) -> Option<Zid> {
         self.peer.peer_zid_routing()
     }
@@ -113,11 +114,11 @@ pub(super) fn admission<
     core: &mut Core<L, C, Abi>,
     face: HeldFace,
     facts: &JudgedFacts<'_>,
-    peer: &dyn IngressPeer,
+    peer: &dyn FacePeer,
 ) -> Admission {
     let keyexpr = core.hand().governed_key(face, facts);
     let now = Duration::from_micros(core.engine.session_time.now_monotonic_us());
-    let context = IngressContext { peer, keyexpr, now };
+    let context = PeerContext { peer, keyexpr, now };
     if chain.admit(&context, facts).is_admitted() {
         Admission::Deliver
     } else {

@@ -5,14 +5,17 @@
 //! sends that the policy's ingress rules refuse is handed nowhere, and one they allow is handed as
 //! before, as upstream's ingress interceptor filters what a transport receives
 //! (`zenoh/src/net/routing/interceptor/access_control.rs` @
-//! `impl InterceptorTrait for IngressAclEnforcer {`).
+//! `impl InterceptorTrait for IngressAclEnforcer {`); a message a link sends that the egress rules
+//! refuse is sent nowhere, as upstream's egress interceptor filters what a transport sends
+//! (`zenoh/src/net/routing/interceptor/access_control.rs` @
+//! `impl InterceptorTrait for EgressAclEnforcer {`).
 //!
-//! The links are the world's streams (`tests::sim`): a listener that states the policy and a
-//! client that dials it and puts, under each seed of its list.
+//! The links are the world's streams (`tests::sim`): a listener and a client that dials it and
+//! puts, either of which states the policy, under each seed of its list.
 
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
-use wz_capi_port::WireKey;
+use wz_capi_port::{SessionEngine, WireKey};
 use wz_router_core::interceptor::{
     AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector, Zid,
 };
@@ -35,13 +38,19 @@ fn zid(byte: u8) -> Zid {
 /// A policy that allows what no rule names and denies, on ingress, a put from `subject` on a key
 /// under `lab/secret/`.
 fn denying_secret_puts_of(subject: SubjectSelector) -> AclPolicy {
+    denying_secret_puts(subject, AclFlow::Ingress)
+}
+
+/// A policy that allows what no rule names and denies, in the direction `flow`, a put on a key
+/// under `lab/secret/` of a face whose peer `subject` selects.
+fn denying_secret_puts(subject: SubjectSelector, flow: AclFlow) -> AclPolicy {
     AclPolicy::new(AclConfig {
         default_permission: Permission::Allow,
         rules: vec![AclRule {
             subject,
             key_exprs: vec!["lab/secret/**".to_owned()],
             messages: vec![AclMessage::Put],
-            flow: AclFlow::Ingress,
+            flow,
             permission: Permission::Deny,
             link_protocols: Vec::new(),
             interfaces: Vec::new(),
@@ -55,16 +64,33 @@ fn denying_secret_puts_of(subject: SubjectSelector) -> AclPolicy {
 /// `lab/secret/a` and then on `lab/open/a`: read once the second is heard, which the link carries
 /// after the first, in its order.
 fn keys_heard_under(seed: u64, policy: Option<AclPolicy>) -> Vec<String> {
+    keys_heard(seed, policy, None)
+}
+
+/// [`keys_heard_under`] with the client stating `at_client` and the listener `at_listener`.
+fn keys_heard(
+    seed: u64,
+    at_listener: Option<AclPolicy>,
+    at_client: Option<AclPolicy>,
+) -> Vec<String> {
     let sim = Sim::new(seed);
     let (listener, endpoint) = listener(
         &sim,
         CoopConfig {
-            access_control: policy,
+            access_control: at_listener,
             ..client_config()
         },
     );
     let heard = hear(&listener, "lab/**");
-    let client = dialler(&sim, &listener, &endpoint, client_config());
+    let client = dialler(
+        &sim,
+        &listener,
+        &endpoint,
+        CoopConfig {
+            access_control: at_client,
+            ..client_config()
+        },
+    );
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     for key in ["lab/secret/a", "lab/open/a"] {
         client
@@ -130,5 +156,95 @@ fn a_rule_that_names_a_peer_governs_that_peers_face_alone() {
             ),
             ["lab/open/a"]
         );
+    });
+}
+
+/// A put on a key the egress rules of the session that sends it deny leaves nothing on its link,
+/// and the put after it, on a key no rule names, is sent and heard. The CONTROLS are the same pair
+/// of puts from a client that states no policy, and from one whose rule governs what it receives
+/// alone: the listener hears both. Turned red by a link given no egress gate when it is made
+/// (`LinkMaking::tell_made`), by a put that asks no gate, or by a gate built of the ingress rules.
+#[test]
+fn a_put_the_egress_rules_deny_leaves_nothing_and_one_they_allow_is_heard() {
+    each_seed(|seed| {
+        assert_eq!(
+            keys_heard(seed, None, None),
+            ["lab/secret/a", "lab/open/a"],
+            "CONTROL: no policy"
+        );
+        assert_eq!(
+            keys_heard(
+                seed,
+                None,
+                Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Ingress))
+            ),
+            ["lab/secret/a", "lab/open/a"],
+            "CONTROL: a rule of what the client receives"
+        );
+        assert_eq!(
+            keys_heard(
+                seed,
+                None,
+                Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Egress))
+            ),
+            ["lab/open/a"]
+        );
+    });
+}
+
+/// The egress gate is the link's before the link sends anything: a key the client declared while
+/// it had no link is told the link by the replay when the link comes up, and the gate, which reads
+/// a key a put names by that declaration's id as the literal the link declared it for, admits the
+/// put on it. A gate installed after the replay would hold no literal for the id and refuse the
+/// put, which the listener would then never hear. The puts on a key the rules deny, by its literal
+/// and by the same declaration, are refused.
+#[test]
+fn a_key_declared_before_the_link_is_read_by_the_gate_the_link_is_made_with() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = super::transport_mode::listener(&sim, client_config());
+        let heard = hear(&listener, "lab/**");
+        let client = sim.hand(sim.open_ip_on(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+            CoopConfig {
+                endpoints: vec![endpoint.clone()],
+                zid: super::config_zid(CLIENT_ZID),
+                access_control: Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Egress)),
+                ..client_config()
+            },
+        ));
+        assert_eq!(
+            client.faces_up(),
+            0,
+            "precondition: declared before the link is up"
+        );
+        let open = client.acquire_keyexpr("lab/open").expect("a declaration");
+        let secret = client.acquire_keyexpr("lab/secret").expect("a declaration");
+        sim.turns_until("the listener to hold the client's face", || {
+            listener.faces_up() == 1
+        });
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        for (key, id) in [
+            ("lab/secret/b", secret.mapping_id()),
+            ("lab/open/b", open.mapping_id()),
+        ] {
+            client
+                .publish_on_wire_all(key, &WireKey::aliased_tail(id, "/b".len()), b"x", &remote)
+                .expect("a put the link carries");
+        }
+        sim.turns_until("the listener to hear the put on lab/open/b", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(key, _)| key == "lab/open/b")
+        });
+        let keys: Vec<String> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        assert_eq!(keys, ["lab/open/b"]);
     });
 }

@@ -1221,6 +1221,15 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
         )
     ))]
     egress_reply_gate_set: core::sync::atomic::AtomicBool,
+    /// The egress gate of everything this link sends, the link's owner's
+    /// ([`Self::set_egress_gate`]): asked of each message the owner originates and, beside
+    /// [`Self::egress_reply_gate`], of each reply and each answer to a peer's Interest.
+    #[cfg(wz_egress_gate)]
+    egress_gate: R::Mutex<Option<EgressGate<R, T>>>,
+    /// Whether [`Self::egress_gate`] holds a gate: a send reads this and asks nothing when it is
+    /// clear.
+    #[cfg(wz_egress_gate)]
+    egress_gate_set: core::sync::atomic::AtomicBool,
     /// A4 (session-reconnect) — declaration cache. Mirrors zenoh-pico's
     /// `_z_session_t._declaration_cache` slot
     /// (`include/zenoh-pico/net/session.h` under
@@ -1703,6 +1712,12 @@ pub struct SessionFacts {
     /// outweigh the read parallelism it buys.
     #[cfg(feature = "alloc")]
     own_keyexprs: crate::declared_keyexprs::LinkKeyexprs,
+    /// The key expressions this link declared while an egress gate judged it
+    /// (`SessionLinkActions::set_egress_gate`), by the id it sent each under: what the gate reads a
+    /// key named by one of those ids as. Kept here whoever keeps the session's own table, which a
+    /// session of several links holds where no gate can read it; empty on a link with no gate.
+    #[cfg(wz_egress_gate)]
+    egress_keys: crate::declared_keyexprs::DeclaredKeyexprs<crate::bounded::Heap>,
     /// What this link knows of the key ids every node of the deployment shares
     /// (`shared-key-ids`), installed by the engine that opened the link
     /// ([`SessionLinkActions::install_link_keys`]): the dictionary, the link's key-wire form and the key form of
@@ -3056,6 +3071,50 @@ pub enum DeclaredKind {
     Token,
 }
 
+/// The arm an egress gate reads a declaration of `kind`, or its retraction, as.
+#[cfg(all(
+    wz_egress_gate,
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    )
+))]
+fn declared_arm(kind: DeclaredKind) -> crate::judged::DeclareArm {
+    match kind {
+        #[cfg(feature = "declare-subscriber")]
+        DeclaredKind::Subscriber => crate::judged::DeclareArm::Subscriber,
+        #[cfg(feature = "declare-queryable")]
+        DeclaredKind::Queryable => crate::judged::DeclareArm::Queryable,
+        #[cfg(feature = "declare-token")]
+        DeclaredKind::Token => crate::judged::DeclareArm::Token,
+    }
+}
+
+/// The key a message this link sends names by `id` and `suffix`, as an egress gate reads it: an
+/// id other than 0 is one of this link's own declarations (or of the shared dictionary), which
+/// the gate reads as the literal it names.
+#[cfg(all(
+    wz_egress_gate,
+    any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "codec-request",
+        feature = "declare-interest"
+    )
+))]
+fn sent_key(
+    id: crate::wire_id::ExprId,
+    suffix: Option<&str>,
+) -> Option<crate::judged::JudgedKey<'_>> {
+    (id != 0 || suffix.is_some()).then_some(crate::judged::JudgedKey::Wire {
+        id,
+        suffix,
+        senders: true,
+    })
+}
+
 #[cfg(any(
     feature = "declare-subscriber",
     feature = "declare-queryable",
@@ -3153,6 +3212,16 @@ where
 ))]
 pub type ReplyEgressGate =
     alloc::boxed::Box<dyn Fn(&crate::judged::JudgedFacts<'_>) -> bool + Send + Sync>;
+
+/// The egress gate of everything one link sends ([`SessionLinkActions::set_egress_gate`]):
+/// whether it admits the message whose facts it is handed, which the link it is handed sends.
+/// The link is handed so the gate reads what it governs by (the link's peer and its subject) as
+/// they stand when the message leaves, a gate being installed before the link's handshake names
+/// its peer. A `Box` for the reason a [`ReplyEgressGate`] is one.
+#[cfg(wz_egress_gate)]
+pub type EgressGate<R, T> = alloc::boxed::Box<
+    dyn Fn(&crate::judged::JudgedFacts<'_>, &SessionLinkActions<R, T>) -> bool + Send + Sync,
+>;
 
 // R2928 — the outcome and the deadline moved to `crate::tx_deadline`, which
 // the multicast transmission pipeline shares.
@@ -4226,6 +4295,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_shm: false,
                     #[cfg(feature = "alloc")]
                     own_keyexprs: crate::declared_keyexprs::LinkKeyexprs::new(),
+                    #[cfg(wz_egress_gate)]
+                    egress_keys: crate::declared_keyexprs::DeclaredKeyexprs::default(),
                     #[cfg(feature = "shared-key-ids")]
                     // Upstream's form until the engine that opened the link says otherwise.
                     link_keys: crate::shared_key_ids::LinkKeys::new(
@@ -4290,6 +4361,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     )
                 ))]
                 egress_reply_gate_set: core::sync::atomic::AtomicBool::new(false),
+                #[cfg(wz_egress_gate)]
+                egress_gate: R::new_mutex(None::<EgressGate<R, T>>),
+                #[cfg(wz_egress_gate)]
+                egress_gate_set: core::sync::atomic::AtomicBool::new(false),
                 #[cfg(feature = "session-reconnect")]
                 declaration_cache: R::new_mutex(DeclarationCache::new()),
                 #[cfg(feature = "session-reconnect")]
@@ -11733,6 +11808,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         express: bool,
         priority: Priority,
     ) -> Result<(), SendWireError> {
+        // A message the link's egress gate refuses is consumed, as one the link sent.
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_message(&msg, reliable))
+        {
+            return Ok(());
+        }
         // The same gate as `open_shm_tx`: a build with no codec that can carry a buffer of
         // shared memory has no message to open a transaction for.
         #[cfg(all(
@@ -11804,6 +11886,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
+        // Asked each time the message is offered: one with no room is the caller's again, and
+        // is offered as a message the link has not taken.
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_message(msg, reliable))
+        {
+            return Ok(());
+        }
         #[cfg(feature = "codec-push")]
         if let crate::network_message::NetworkMessage::Push(push) = msg {
             // The handoff transaction is opened before the message is built and given back
@@ -13240,8 +13330,61 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: Option<crate::sample::QosLevel>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        if self.push_refused(
+            key,
+            &PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &crate::metadata::PushMetadata {
+                    qos,
+                    ..Default::default()
+                },
+                head: None,
+            },
+            send,
+        ) {
+            return Some(Ok(()));
+        }
         self.send_push_at(DispatchStage::Fresh, key, value, qos, PushForm::Plain, send)
             .map(|sent| sent.map(|_| ()))
+    }
+
+    /// Whether the link's egress gate refuses the publication `parts` hold on `key`, sent as
+    /// `send` says: asked by each send that offers it to the link, but the one that follows its
+    /// probe (`Self::spent_push_qos`), and never of one this link's sends leave to the owned
+    /// message (a key the link rewrites), which the owned send asks. A link with no gate refuses
+    /// nothing.
+    #[cfg(all(wz_egress_gate, feature = "codec-push", feature = "alloc"))]
+    fn push_refused(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+        send: SendAs,
+    ) -> bool {
+        if !self.judges_egress() || self.rewrites_originated_keys() {
+            return false;
+        }
+        let arm = match parts.kind {
+            crate::sample::SampleKind::Put => crate::judged::DataArm::Put,
+            crate::sample::SampleKind::Del => crate::judged::DataArm::Delete,
+        };
+        let literal = crate::judged::JudgedKey::Wire {
+            id: 0,
+            suffix: Some(key.text()),
+            senders: false,
+        };
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Push(arm),
+            Some(literal),
+            send.reliable,
+        )
+        .carrying(
+            push_qos(parts.meta.qos),
+            parts.value.len(),
+            parts.meta.attachment.unwrap_or_default(),
+        );
+        !self.egress_gate_admits(&facts)
     }
 
     /// The caller's own send of the Put or the Del `parts` hold, on `key`, in the one form its
@@ -13257,6 +13400,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
         let form = parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        if self.push_refused(key, &parts, send) {
+            return Some(Ok(()));
+        }
         self.send_push_at(
             DispatchStage::Fresh,
             key,
@@ -13280,6 +13427,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
         let form = parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        if self.push_refused(key, &parts, send) {
+            return Some(Ok(Probed::Sent));
+        }
         let probed = self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13322,6 +13473,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
         let form = parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        if self.push_refused(key, &parts, send) {
+            return Some(Ok(Probed::Sent));
+        }
         self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13345,6 +13500,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         parts: PushParts<'_>,
         send: SendAs,
     ) -> Option<Result<(), SendWireError>> {
+        // No gate is asked: the probe that offered it first asked (`Self::probe_push_qos`).
         let form = parts.form(key)?;
         self.send_push_at(
             DispatchStage::Spent,
@@ -13372,6 +13528,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         send: SendAs,
     ) -> Option<Result<Probed, SendWireError>> {
         let form = parts.form(key)?;
+        #[cfg(wz_egress_gate)]
+        if self.push_refused(key, &parts, send) {
+            return Some(Ok(Probed::Sent));
+        }
         self.send_push_at(
             DispatchStage::Probe,
             key,
@@ -13502,6 +13662,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let keys = &mut facts.own_keyexprs;
                 keys.sent_declaration(mapping_id, suffix)
             });
+            // Kept for the link's egress gate too, which reads a key named by this id as the
+            // literal it was declared for, whoever keeps the session's table.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                self.with_facts(|facts| {
+                    let _ = facts.egress_keys.record(mapping_id, suffix);
+                });
+            }
             Ok(())
         }
         #[cfg(not(feature = "declare-keyexpr"))]
@@ -13834,6 +14002,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if self.rewrites_originated_keys() {
                 return self.send_owned_declaration(kind, id, key, complete);
             }
+            // A declaration the link's egress gate refuses is consumed, and kept for no replay.
+            #[cfg(wz_egress_gate)]
+            if self.declaration_refused(kind, key) {
+                return Ok(());
+            }
             key.check_outbound(self.params.key_gate)?;
             let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
             let what = match kind {
@@ -13916,6 +14089,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(not(feature = "declare-queryable"))]
         let _ = complete;
+        // A declaration the link's egress gate refuses is consumed, and kept for no replay.
+        #[cfg(wz_egress_gate)]
+        if self.declaration_refused(kind, key) {
+            return Ok(());
+        }
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         let send = |declare: crate::transport_profile::owned::DeclareOwned| -> Result<(), SendDeclareError> {
             #[cfg(feature = "routing-namespace")]
@@ -13959,6 +14137,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         id: u64,
         names: Option<(crate::wire_id::ExprId, &str)>,
     ) {
+        // Judged by the key it names, before anything of it is sent or forgotten. A retraction
+        // that names none is not asked: upstream's egress judges a retraction by its declaration's
+        // key, which this link does not keep, and the declaration was judged by that key on its
+        // way out, so the peer holds none the retraction could take back that the gate refused.
+        #[cfg(wz_egress_gate)]
+        if let (true, Some((mapping_id, suffix))) = (self.judges_egress(), names) {
+            let facts = crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Declare {
+                    arm: declared_arm(kind),
+                    undeclare: true,
+                },
+                sent_key(mapping_id, Some(suffix).filter(|rest| !rest.is_empty())),
+                true,
+            );
+            if !self.egress_gate_admits(&facts) {
+                return;
+            }
+        }
         #[cfg(all(feature = "tx-lend-only", feature = "declare-undeclare"))]
         {
             let emit = || {
@@ -14462,9 +14658,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // governs, still ends the peer's Interest. A build with no egress gate
         // (`reply-egress-gate`) asks nothing.
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
+        if self.replies_judged()
             && !self.reply_gate_admits(&crate::judged::JudgedFacts::of_declare(&declare, true))
         {
             return;
@@ -14507,10 +14701,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return;
         }
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
+        if self.replies_judged() {
             let Some(declare) = owned() else {
                 return;
             };
@@ -14565,6 +14756,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let keys = &mut facts.own_keyexprs;
                 keys.sent_retraction(mapping_id)
             });
+            // Forgotten by the gate after the retraction is sent, as by the link: a message sent
+            // before it was judged by the literal the id named.
+            #[cfg(wz_egress_gate)]
+            if self.judges_egress() {
+                self.with_facts(|facts| {
+                    let _ = facts.egress_keys.forget(mapping_id);
+                });
+            }
         }
         #[cfg(not(all(feature = "declare-keyexpr", feature = "declare-undeclare")))]
         let _ = mapping_id;
@@ -15286,6 +15485,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(history, true, true, keyexpr_mapping_id, keyexpr_suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts: the token interest with the declare
         // `ext_qos` the owned builder stamps.
         #[cfg(all(
@@ -15448,6 +15651,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(true, false, true, keyexpr_mapping_id, keyexpr_suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts: CURRENT alone, no `ext_qos`.
         #[cfg(all(
             feature = "declare-interest",
@@ -15705,6 +15912,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             future,
             aggregate,
         } = ask;
+        #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+        if self.interest_refused(
+            current,
+            future,
+            kinds.bits() & crate::interest_build::InterestKinds::TOKENS.bits() != 0,
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        ) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts. An interest with neither CURRENT nor
         // FUTURE is the Final form, which carries no keyexpr: the owned builder refuses it, and
         // so does this.
@@ -15950,6 +16167,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         parts: crate::query_parts::GetParts<'_>,
     ) -> Result<(), SendWireError> {
+        // A query the link's egress gate refuses is consumed: no reply comes, as for one no
+        // queryable answers.
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress() {
+            let facts = crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Request(crate::judged::RequestArm::Query),
+                sent_key(parts.key.id(), parts.key.suffix()),
+                true,
+            )
+            .carrying(
+                parts.query.qos,
+                parts.query.value.map_or(0, |(_, value)| value.len()),
+                parts.query.attachment,
+            );
+            if !self.egress_gate_admits(&facts) {
+                return Ok(());
+            }
+        }
         if self.rewrites_originated_keys() {
             return self.send_owned_get(parts);
         }
@@ -16183,10 +16418,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn reply_egress_verdict(&self, response: ResponseOwned) -> Option<ResponseOwned> {
         #[cfg(feature = "reply-egress-gate")]
         {
-            if !self
-                .egress_reply_gate_set
-                .load(core::sync::atomic::Ordering::Acquire)
-            {
+            if !self.replies_judged() {
                 return Some(response);
             }
             if !self.reply_gate_admits(&crate::judged::JudgedFacts::of_response(&response, true)) {
@@ -16211,10 +16443,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "codec-response", feature = "alloc"))]
     fn reply_can_be_written_from_parts(&self) -> bool {
         #[cfg(feature = "reply-egress-gate")]
-        if self
-            .egress_reply_gate_set
-            .load(core::sync::atomic::Ordering::Acquire)
-        {
+        if self.replies_judged() {
             return false;
         }
         !self.rewrites_originated_keys()
@@ -16268,7 +16497,140 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn reply_gate_admits(&self, reply: &crate::judged::JudgedFacts<'_>) -> bool {
         R::with_mutex_mut(&self.egress_reply_gate, |slot| {
             slot.as_ref().is_none_or(|gate| gate(reply))
+        }) && (!self.judges_egress() || self.egress_gate_admits(reply))
+    }
+
+    /// Whether a reply or an answer to an Interest is asked of a gate: of the gate of replies
+    /// ([`Self::set_egress_reply_gate`]) or of the link's own ([`Self::set_egress_gate`]).
+    #[cfg(wz_egress_gate)]
+    fn replies_judged(&self) -> bool {
+        self.egress_reply_gate_set
+            .load(core::sync::atomic::Ordering::Acquire)
+            || self.judges_egress()
+    }
+
+    /// Whether this link's own egress gate is installed ([`Self::set_egress_gate`]).
+    #[cfg(wz_egress_gate)]
+    fn judges_egress(&self) -> bool {
+        self.egress_gate_set
+            .load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the installed [`EgressGate`] admits the message of `facts`: `true` with none
+    /// installed. A key named by an id this link declared while the gate judged it, or by an id of
+    /// the shared dictionary, is handed as the literal the id names; one no such id names is
+    /// handed as it is sent, which an access policy denies as a key it cannot resolve, as
+    /// upstream's egress denies one its face's mappings do not hold.
+    ///
+    /// The link's facts are read and let go of before the gate's slot is taken, and the gate
+    /// reads the link's peer and subject, never its slot, so it cannot meet itself here.
+    #[cfg(wz_egress_gate)]
+    fn egress_gate_admits(&self, facts: &crate::judged::JudgedFacts<'_>) -> bool {
+        let literal = match facts.key() {
+            None | Some(crate::judged::JudgedKey::Wire { id: 0, .. }) => None,
+            Some(key) => self.with_facts(|held| {
+                let none =
+                    crate::declared_keyexprs::DeclaredKeyexprs::<crate::bounded::Heap>::default();
+                let spaces =
+                    crate::wireexpr_resolve::MappingSpaces::as_sent(&held.egress_keys, &none);
+                #[cfg(feature = "shared-key-ids")]
+                let spaces = match held.link_keys.ids() {
+                    Some(ids) => spaces.with_shared(ids),
+                    None => spaces,
+                };
+                key.resolve_in(spaces)
+            }),
+        };
+        let named = literal
+            .as_deref()
+            .map(|literal| facts.with_literal_key(literal));
+        let facts = named.as_ref().unwrap_or(facts);
+        R::with_mutex_mut(&self.egress_gate, |slot| {
+            slot.as_ref().is_none_or(|gate| gate(facts, self))
         })
+    }
+
+    /// Whether the link's egress gate refuses the declaration of an entity of `kind` on `key`:
+    /// asked by the one body each form writes a declaration in, whichever send reached it. A
+    /// link with no gate refuses nothing.
+    #[cfg(all(
+        wz_egress_gate,
+        any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )
+    ))]
+    fn declaration_refused(&self, kind: DeclaredKind, key: crate::named_key::NamedKey<'_>) -> bool {
+        if !self.judges_egress() {
+            return false;
+        }
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Declare {
+                arm: declared_arm(kind),
+                undeclare: false,
+            },
+            Some(crate::judged::JudgedKey::Wire {
+                id: 0,
+                suffix: Some(key.text()),
+                senders: false,
+            }),
+            true,
+        );
+        !self.egress_gate_admits(&facts)
+    }
+
+    /// Whether the link's egress gate refuses an Interest of the mode `current` and `future`
+    /// say, asking for tokens when `tokens`, on the key `id` and `suffix` name: an Interest
+    /// with neither mode is the Final, which carries no key and asks for nothing, as
+    /// [`crate::judged::JudgedFacts::of_message`] reads one. A link with no gate refuses nothing.
+    #[cfg(all(wz_egress_gate, feature = "declare-interest"))]
+    fn interest_refused(
+        &self,
+        current: bool,
+        future: bool,
+        tokens: bool,
+        id: crate::wire_id::ExprId,
+        suffix: Option<&str>,
+    ) -> bool {
+        if !self.judges_egress() {
+            return false;
+        }
+        let ends = !current && !future;
+        let facts = crate::judged::JudgedFacts::of_sent(
+            crate::judged::JudgedKind::Interest {
+                current,
+                future,
+                tokens: tokens && !ends,
+            },
+            if ends { None } else { sent_key(id, suffix) },
+            true,
+        );
+        !self.egress_gate_admits(&facts)
+    }
+
+    /// Install (or, with `None`, remove) the egress gate of everything this link sends: each
+    /// message its owner originates (a publication, a declaration and its retraction, a query,
+    /// an Interest), and each reply and each answer to a peer's Interest beside the gate of
+    /// replies, asked before it leaves, as upstream asks the egress interceptors of the face a
+    /// message leaves through
+    /// (`zenoh/src/net/primitives/mux.rs` @
+    /// `pub(crate) fn new(handler: TransportUnicast, interceptor: InterceptorsChain) -> Mux {`). A message
+    /// the gate refuses is consumed: nothing is sent and the send answers as one that was.
+    ///
+    /// Installed before the link carries anything: the key expressions the link declares from
+    /// then on are kept for the gate (`SessionFacts::egress_keys`), so a key one names that was
+    /// declared before is one the gate cannot read, and is refused. A link with no gate asks
+    /// nothing and keeps nothing; removing it forgets what was kept.
+    #[cfg(wz_egress_gate)]
+    pub fn set_egress_gate(&self, gate: Option<EgressGate<R, T>>) {
+        let set = gate.is_some();
+        R::with_mutex_mut(&self.egress_gate, |slot| *slot = gate);
+        if !set {
+            self.with_facts(|facts| facts.egress_keys = Default::default());
+        }
+        self.egress_gate_set
+            .store(set, core::sync::atomic::Ordering::Release);
     }
 
     /// Install (or, with `None`, remove) the egress admission of this bundle's replies. Called by

@@ -1527,7 +1527,8 @@ tests::arena::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
     # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
-    # handed nowhere, and a rule naming a peer governs that peer's face alone.
+    # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
+    # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
     "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_control::"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
@@ -3444,6 +3445,14 @@ declared_keyexprs::"
     # the bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,codec-response,reply-egress-gate|\
 session_actions::bundle_tests::reply_egress_gate::"
+    # The egress gate a link's owner installs on everything the link sends
+    # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
+    # send it refuses is not written and the same send it admits is, a key named by an id the link
+    # declared is read as its literal, and a link with no gate of its own judges nothing but its
+    # replies. The codecs and declarations are the sends the tests make.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate|\
+session_actions::bundle_tests::egress_gate::"
     # The group session's core with the three declaration planes and no Put body op
     # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put
