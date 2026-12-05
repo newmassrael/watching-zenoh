@@ -765,6 +765,14 @@ whatever the handler does with it, so `Formatter::pad_integral` (1,280), `str::c
 on the stable toolchain they leave only with `panic_immediate_abort` (the nightly way of T7).
 What wz's own code adds per panic site is a location (T5), not the formatter.
 
+Read again against the twin of 2026-12-02 (`nm` of the shipped `pico-api-coop-nostd`), this
+correction does not hold under fat LTO: with a handler that reads nothing of its `PanicInfo`,
+`core::fmt::write`, `Formatter::pad_integral` and `<char as Debug>::fmt` are absent and
+`panic_bounds_check` and `slice_error_fail` are 9-byte calls of the handler, since the stores of
+an `fmt::Arguments` nobody reads are dead. They came back with a handler that reads the message
+(`PanicMessage::as_str`); the handler of a build without `panic-report-formatted` reads only
+the place, and the report is the place alone.
+
 ### Per-limit setters: read
 
 `SESSION_LIMITS`, `RUNTIME_LIMITS` and `POLICIES` (whose entries hold the `select_at` and
