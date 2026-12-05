@@ -106,6 +106,12 @@ CLASS_ORDER = (RUN, SELFTESTED, IMPORTED, DECLARED_CLASS, UNCLASSIFIED)
 #: script -> (why no lane runs it, the owner action that exercises it). Removing a row is free;
 #: a row needs both strings, a script of the population, and that script in no other class.
 DECLARED: dict[str, tuple[str, str]] = {
+    "scripts/abi-file.sh": (
+        "files the pico C ABI's pending records on a landing candidate and writes its baselines "
+        "with the pinned zig, which no lane may; the filer it runs, abi_register.py, is selftested "
+        "in Layer C0",
+        "run by the landing queue's integrator as the abi-file action (bx.toml)",
+    ),
     "scripts/capture-validation.sh": (
         "captures the validation corpus of the flow verdict in docker containers, once per "
         "corpus revision; no lane has docker or the pinned release's programs",
