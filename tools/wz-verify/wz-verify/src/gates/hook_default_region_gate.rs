@@ -13,13 +13,18 @@
 //!    .githooks/pre-push: <why>`, as the script's does, but `<why>` is the corpus's sentence
 //!    (`not a file of the tree`, or its read error), not Python's `OSError` text. A hook that
 //!    is not UTF-8 is that read error here; the script reads it in the locale's encoding.
+//! 2. A dispatch script or workflow the hosted arm cannot read is the finding `cannot read what
+//!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
+//!    Python's `OSError` text.
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell;
 
 const HOOK_REL: &str = ".githooks/pre-push";
 
@@ -46,10 +51,14 @@ struct Required {
     judges: bool,
 }
 
-/// A check that stays hosted, and the written reason.
+/// A check that stays hosted, the written reason, and where hosted CI runs it: the
+/// `run-ci.sh` lane (none for a check no lane runs, `why` saying why that is no gap) and a
+/// token the code that lane reaches carries.
 struct Deferred {
     needle: &'static str,
     why: &'static str,
+    lane: Option<&'static str>,
+    runs: &'static str,
 }
 
 const REQUIRED: &[Required] = &[
@@ -89,52 +98,81 @@ const DEFERRED: &[Deferred] = &[
     Deferred {
         needle: "scripts/wz-verify.sh upstream_citation_anchor_gate",
         why: HOSTED,
+        lane: Some("Z"),
+        runs: "upstream_citation_anchor_gate",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer C0d",
         why: HOSTED,
+        lane: Some("C0d"),
+        runs: "doclink_dependents",
     },
     Deferred {
         needle: "scripts/lib/guarded_count_gate.py",
-        why: HOSTED,
+        why: "it predicts, from a per-clone cache, the verdicts of count guards that are lines \
+              of the lanes owning them, and every lane runs on hosted CI \
+              (\x60unwired_lane_lint.py\x60), so no lane of its own is owed (owner decision \
+              2026-12-05: local verification within minutes)",
+        lane: None,
+        runs: "",
     },
     Deferred {
         needle: "scripts/audit-crossimpl-proof.sh",
         why: HOSTED,
+        lane: Some("A4"),
+        runs: "audit-crossimpl-proof.sh",
     },
     Deferred {
         needle: "scripts/lib/previous-run-gate.sh",
-        why: HOSTED,
+        why: "it reads the verdict of the hosted run itself, so no hosted lane is owed; under the \
+              owner decision of 2026-12-05 a red is paid as a round of its own and holds no push \
+              back",
+        lane: None,
+        runs: "",
     },
     Deferred {
         needle: "scripts/wz-verify.sh store_reason_citation_gate",
         why: SELDOM,
+        lane: Some("Z"),
+        runs: "store_reason_citation_gate",
     },
     Deferred {
         needle: "scripts/lib/prose_feature_gate.py",
         why: SELDOM,
+        lane: Some("C0"),
+        runs: "prose_feature_gate.py",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer C0e",
         why: SELDOM,
+        lane: Some("C0e"),
+        runs: "layer_c0e_inventory_tag_reader",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer C0f",
         why: SELDOM,
+        lane: Some("C0f"),
+        runs: "layer_c0f_lane_demo_feature_restore",
     },
     Deferred {
         needle: "scripts/lib/count_guard_lint.py",
         why: SELDOM,
+        lane: Some("C0"),
+        runs: "count_guard_lint.py",
     },
     Deferred {
         needle: "scripts/lib/build_evidence_lint.py",
         why: SELDOM,
+        lane: Some("C0"),
+        runs: "build_evidence_lint.py",
     },
     Deferred {
         needle: "scripts/lib/hook_default_region_gate.py",
         why: "this gate grades the hook's TEXT, so only a change to the hook can move its \
               verdict; hosted Layer C0 runs it on every push, and the hook's extended sweep runs \
               it locally (owner decision 2026-10-27)",
+        lane: Some("C0"),
+        runs: "hook_default_region_gate.py",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer U",
@@ -143,8 +181,36 @@ const DEFERRED: &[Deferred] = &[
               happens; hosted CI runs it on every push. Whether upstream has published since is \
               a fact about the world, judged by \x60--watch\x60 on a schedule (upstream-watch.yml) \
               and by no push",
+        lane: Some("U"),
+        runs: "layer_u_upstream_release_distance",
     },
 ];
+
+/// The checks the pre-commit hook ran until the owner decision of 2026-12-05, held the same way:
+/// no longer run by that hook, and run by a hosted lane.
+const COMMIT_HOOK_REL: &str = ".githooks/pre-commit";
+const COMMIT_MOVED: &[Deferred] = &[
+    Deferred {
+        needle: "scripts/run-ci.sh --layer L",
+        why: HOSTED,
+        lane: Some("L"),
+        runs: "layer_l_lockfile_freshness",
+    },
+    Deferred {
+        needle: "scripts/lib/abi_register.py --check",
+        why: HOSTED,
+        lane: Some("C0"),
+        runs: "abi_register.py --check",
+    },
+];
+
+/// The hosted workflows, `runci_plan.HOSTED_WORKFLOWS` of the script.
+const HOSTED_WORKFLOWS: [&str; 2] = [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
+/// A lane the dispatch script registers, and its function.
+static RUN_LAYER: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][\w:.-]*)", pyre::M));
+/// A lane a hosted workflow runs (`unwired_lane_lint.py` reads the same spelling).
+static WIRED: LazyLock<Re> = LazyLock::new(|| Re::new(r"--layer ([A-Za-z0-9]+)", pyre::NONE));
 
 /// A default-region use of this module is allowed only with one of its companions.
 const FORBIDDEN_UNLESS: &[(&str, &[&str], &str)] = &[(
@@ -289,6 +355,85 @@ fn grade(src: &str) -> Vec<String> {
     findings
 }
 
+/// Every deferred or moved check that hosted CI does not run; empty means each does. The
+/// script's `hosted_findings`, whose docstring says what holds.
+fn hosted_findings(runci: &str, workflows: &[&str], commit_hook: &str) -> Vec<String> {
+    let funcs = match shell::parse_shell(runci) {
+        Ok(defs) => defs.funcs,
+        Err(e) => {
+            return vec![format!(
+                "scripts/run-ci.sh cannot be read as shell: {}",
+                e.0
+            )]
+        }
+    };
+    let mut lanes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for m in RUN_LAYER.finditer(runci) {
+        lanes
+            .entry(m.g(1).to_string())
+            .or_default()
+            .push(m.g(2).to_string());
+    }
+    let wired: BTreeSet<String> = workflows
+        .iter()
+        .flat_map(|text| WIRED.finditer(text))
+        .map(|m| m.g(1).to_string())
+        .collect();
+    let commit_code: Vec<String> = code_lines(commit_hook)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    let mut findings = Vec::new();
+    for d in DEFERRED.iter().chain(COMMIT_MOVED) {
+        let Some(lane) = d.lane else {
+            continue;
+        };
+        let Some(fns) = lanes.get(lane) else {
+            findings.push(format!(
+                "`{}` is left to lane {lane}, which scripts/run-ci.sh does not register",
+                d.needle
+            ));
+            continue;
+        };
+        if !wired.contains(lane) {
+            findings.push(format!(
+                "`{}` is left to lane {lane}, which no hosted workflow runs",
+                d.needle
+            ));
+            continue;
+        }
+        let reached = shell::function_closure(&funcs, fns.iter().map(String::as_str));
+        let code: Vec<String> = reached
+            .iter()
+            .map(|name| shell::executed(&funcs[name]))
+            .collect();
+        if !code.join("\n").contains(d.runs) {
+            findings.push(format!(
+                "`{}` is left to lane {lane}, whose code does not run `{}`",
+                d.needle, d.runs
+            ));
+        }
+    }
+    for d in COMMIT_MOVED {
+        if commit_code.iter().any(|text| text.contains(d.needle)) {
+            findings.push(format!(
+                "`{}` still runs in {COMMIT_HOOK_REL}, which it left: {}",
+                d.needle, d.why
+            ));
+        }
+    }
+    findings
+}
+
+/// How many deferred or moved checks name the hosted lane that runs them.
+fn hosted_count() -> usize {
+    DEFERRED
+        .iter()
+        .chain(COMMIT_MOVED)
+        .filter(|d| d.lane.is_some())
+        .count()
+}
+
 fn table(report: &mut Report) {
     report.out("hook-default-region: checks an ORDINARY push (no WZ_PREPUSH_EXTENDED) must run");
     for r in REQUIRED {
@@ -303,10 +448,12 @@ fn table(report: &mut Report) {
     }
 }
 
-fn check(src: &str) -> Report {
+/// The hook's findings and then `hosted`, the hosted arm's (or why it could not be read).
+fn check(src: &str, hosted: Vec<String>) -> Report {
     let mut report = Report::default();
     table(&mut report);
-    let findings = grade(src);
+    let mut findings = grade(src);
+    findings.extend(hosted);
     for f in &findings {
         report.err(format!("hook-default-region: FAIL -- {f}"));
     }
@@ -316,9 +463,10 @@ fn check(src: &str) -> Report {
     }
     report.out(format!(
         "hook-default-region: OK -- {} check(s) sit above the policy boundary of {HOOK_REL}, {} \
-         deferral(s) are still deferred",
+         deferral(s) are still deferred, {} check(s) left to hosted lanes run there",
         REQUIRED.len(),
-        DEFERRED.len()
+        DEFERRED.len(),
+        hosted_count()
     ));
     report
 }
@@ -533,6 +681,129 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// A dispatch script and a workflow that hold every lane-bearing row, less what is skipped.
+fn hosted_fixture(
+    skip_register: &str,
+    skip_wired: &str,
+    skip_token: &str,
+    via_helper: bool,
+) -> (String, Vec<String>) {
+    let mut by_lane: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for d in DEFERRED.iter().chain(COMMIT_MOVED) {
+        if let Some(lane) = d.lane {
+            by_lane.entry(lane).or_default().push(d.runs);
+        }
+    }
+    let (mut funcs, mut dispatch, mut wired) = (Vec::new(), Vec::new(), Vec::new());
+    for (lane, tokens) in &by_lane {
+        let kept: Vec<&str> = tokens
+            .iter()
+            .copied()
+            .filter(|t| *t != skip_token)
+            .collect();
+        let body = format!("echo {}", kept.join(" "));
+        if via_helper {
+            funcs.push(format!("fx_{lane}() {{\n    fx_{lane}_helper\n}}"));
+            funcs.push(format!("fx_{lane}_helper() {{\n    {body}\n}}"));
+        } else {
+            funcs.push(format!("fx_{lane}() {{\n    {body}\n}}"));
+        }
+        if *lane != skip_register {
+            dispatch.push(format!("run_layer {lane} fx_{lane} || overall=1"));
+        }
+        if *lane != skip_wired {
+            wired.push(format!(
+                "      - run: bash scripts/run-ci.sh --layer {lane}"
+            ));
+        }
+    }
+    funcs.extend(dispatch);
+    (
+        format!("{}\n", funcs.join("\n")),
+        vec![format!("{}\n", wired.join("\n"))],
+    )
+}
+
+/// A selftest row of the hosted arm: its label, the dispatch script and workflows, the pre-commit
+/// hook's text, the exit code it wants, and a substring one finding must carry.
+type HostedRow = (
+    &'static str,
+    (String, Vec<String>),
+    &'static str,
+    u8,
+    &'static str,
+);
+
+fn hosted_rows() -> Vec<HostedRow> {
+    vec![
+        (
+            "every deferred or moved check on a registered, wired lane that runs it",
+            hosted_fixture("", "", "", false),
+            "",
+            0,
+            "",
+        ),
+        (
+            "a lane that reaches the check through a function it calls",
+            hosted_fixture("", "", "", true),
+            "",
+            0,
+            "",
+        ),
+        (
+            "a lane run-ci.sh does not register",
+            hosted_fixture("U", "", "", false),
+            "",
+            1,
+            "does not register",
+        ),
+        (
+            "a lane no hosted workflow runs",
+            hosted_fixture("", "A4", "", false),
+            "",
+            1,
+            "no hosted workflow runs",
+        ),
+        (
+            "a lane whose code does not run the check",
+            hosted_fixture("", "", "doclink_dependents", false),
+            "",
+            1,
+            "does not run \x60doclink_dependents\x60",
+        ),
+        (
+            "a check moved off pre-commit that still runs there",
+            hosted_fixture("", "", "", false),
+            "bash scripts/run-ci.sh --layer L\n",
+            1,
+            "still runs in",
+        ),
+    ]
+}
+
+/// The failure of one hosted selftest row, if it fails.
+fn hosted_row_failure(
+    (label, (runci, workflows), commit_hook, want_rc, want_msg): &HostedRow,
+) -> Option<String> {
+    let workflows: Vec<&str> = workflows.iter().map(String::as_str).collect();
+    let got = hosted_findings(runci, &workflows, commit_hook);
+    let rc = u8::from(!got.is_empty());
+    if rc != *want_rc {
+        return Some(format!(
+            "{label}: expected rc={want_rc}, got {rc}: {}",
+            py_str_list(&got)
+        ));
+    }
+    if !want_msg.is_empty() && !got.iter().any(|g| g.contains(want_msg)) {
+        return Some(format!(
+            "{label}: no finding says {}: {}",
+            py_str(want_msg),
+            py_str_list(&got)
+        ));
+    }
+    None
+}
+
 /// The failure of one selftest row, if it fails.
 fn row_failure((label, text, want_rc, want_msg): &Row) -> Option<String> {
     let got = grade(text);
@@ -555,6 +826,7 @@ fn row_failure((label, text, want_rc, want_msg): &Row) -> Option<String> {
 
 fn selftest() -> Report {
     let mut failures: Vec<String> = rows().iter().filter_map(row_failure).collect();
+    failures.extend(hosted_rows().iter().filter_map(hosted_row_failure));
     if every_required().len() != REQUIRED.len() {
         failures.push("the fixture builder does not cover every REQUIRED row".to_string());
     }
@@ -573,7 +845,8 @@ fn selftest() -> Report {
          boundaries are red; the count gate without --count-only/--cached-only, a judging row \
          with its exit status discarded, and a deferred check in the ordinary region, the count \
          gate's build-free spelling among them, are red; an echo naming a command neither \
-         satisfies nor trips a row",
+         satisfies nor trips a row; a check left to a hosted lane that is unregistered, unwired \
+         or does not run it, or still run by the pre-commit hook it left, is red",
     );
     report
 }
@@ -581,6 +854,31 @@ fn selftest() -> Report {
 const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest")]).description(
     "R3150 (no register item) -- WHAT AN ORDINARY PUSH RUNS, AS A LIST THAT CAN FAIL.",
 );
+
+/// The hosted arm's findings over the tree, or the one finding that says what could not be read.
+fn hosted_in(cx: &Context) -> Vec<String> {
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
+        Err(e) => return vec![format!("cannot read what hosted CI runs: {e}")],
+    };
+    let read = |path: &str| match corpus.text(path) {
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => Err(format!("{path}: not a file of the tree")),
+        Err(e) => Err(format!("{path}: {e}")),
+    };
+    let texts = (|| -> Result<_, String> {
+        let runci = read("scripts/run-ci.sh")?;
+        let workflows = HOSTED_WORKFLOWS
+            .iter()
+            .map(|p| read(p))
+            .collect::<Result<Vec<&str>, String>>()?;
+        Ok((runci, workflows, read(COMMIT_HOOK_REL)?))
+    })();
+    match texts {
+        Ok((runci, workflows, commit_hook)) => hosted_findings(runci, &workflows, commit_hook),
+        Err(e) => vec![format!("cannot read what hosted CI runs: {e}")],
+    }
+}
 
 /// The gate.
 pub struct HookDefaultRegion;
@@ -607,7 +905,7 @@ impl Gate for HookDefaultRegion {
             Err(e) => Err(e.to_string()),
         };
         match text {
-            Ok(text) => check(text),
+            Ok(text) => check(text, hosted_in(cx)),
             Err(e) => Report::refused(format!(
                 "hook-default-region: FAIL -- cannot read {HOOK_REL}: {e}"
             )),
@@ -688,7 +986,7 @@ mod tests {
     fn hook_default_region_selftest_passes_and_prints_its_table() {
         assert_eq!(rows().len(), 15);
         assert_eq!(selftest().code, 0);
-        let report = check(&fixture_hook(&every_required(), &[], 1));
+        let report = check(&fixture_hook(&every_required(), &[], 1), Vec::new());
         assert_eq!(report.code, 0);
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
@@ -702,8 +1000,42 @@ mod tests {
         assert_eq!(
             lines[16],
             "hook-default-region: OK -- 2 check(s) sit above the policy boundary of \
-             .githooks/pre-push, 13 deferral(s) are still deferred"
+             .githooks/pre-push, 13 deferral(s) are still deferred, 13 check(s) left to hosted \
+             lanes run there"
         );
+        let refused = check(
+            &fixture_hook(&every_required(), &[], 1),
+            vec!["cannot read what hosted CI runs: x".to_string()],
+        );
+        assert_eq!(refused.code, 1);
+    }
+
+    fn hosted_holds(label: &str) {
+        let row = hosted_rows().into_iter().find(|r| r.0 == label).unwrap();
+        assert_eq!(hosted_row_failure(&row), None);
+    }
+
+    #[test]
+    fn hook_default_region_a_check_left_to_a_hosted_lane_that_runs_it_is_green() {
+        hosted_holds("every deferred or moved check on a registered, wired lane that runs it");
+        hosted_holds("a lane that reaches the check through a function it calls");
+    }
+
+    #[test]
+    fn hook_default_region_a_check_hosted_ci_does_not_run_is_red() {
+        hosted_holds("a lane run-ci.sh does not register");
+        hosted_holds("a lane no hosted workflow runs");
+        hosted_holds("a lane whose code does not run the check");
+        hosted_holds("a check moved off pre-commit that still runs there");
+        assert_eq!(hosted_rows().len(), 6);
+        assert_eq!(hosted_count(), 13);
+    }
+
+    #[test]
+    fn hook_default_region_a_dispatch_script_it_cannot_read_is_one_finding() {
+        let got = hosted_findings("f() {\n echo 'x\n}\n", &[], "");
+        assert_eq!(got.len(), 1);
+        assert!(got[0].starts_with("scripts/run-ci.sh cannot be read as shell: "));
     }
 
     #[test]
