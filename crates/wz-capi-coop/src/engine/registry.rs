@@ -2486,7 +2486,7 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state.departed.remove_face(
+        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -2505,7 +2505,7 @@ pub(super) mod test_faces {
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        state.departed.remove_face(
+        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),

@@ -1548,7 +1548,7 @@ unsafe fn queryable_asks(
 /// unlike the subscriber, which announces on the caller's key. Measured: `DeclKexpr =
 /// demo/kd/qbl` then `DeclQueryable on K + "/*/x"`. A peer or router-hat session retracts the
 /// queryable naming its key (`_z_undeclare_queryable`), the announced one.
-static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1711,7 +1711,7 @@ pub(crate) static QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
 /// door's facts, its order marked a cache's, so it takes a row the session's open kept for caches
 /// while the session's share of them has one (`MAX_HISTORY_QUERYABLES`).
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     own: wz_capi_port::OwnPrefix::NonWild,
     on_callers_key: false,
     retraction: crate::door::Retraction::ByRole,
@@ -1741,7 +1741,7 @@ unsafe fn history_queryable_order(
 
 /// The row of the door a history cache's queryable is declared by.
 #[cfg(feature = "replay-cache")]
-static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static HISTORY_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     declare: crate::door::Declare::Entity(&HISTORY_QUERYABLE_FACTS),
@@ -1775,7 +1775,7 @@ pub(crate) unsafe fn declare_history_queryable(
 }
 
 /// The background queryable door's row.
-static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
+pub(crate) static BACKGROUND_QUERYABLE: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_queryable_t>(),
     // No handle will undeclare it: the row keeps the closure until the session's close lets it go.

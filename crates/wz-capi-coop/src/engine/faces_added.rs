@@ -441,7 +441,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.transport
             .links
             .put_link(&mut session.faces, at, Link::Idle);
-        session.departed.remove_face(
+        session.departed.remove_face::<Abi>(
             #[cfg(feature = "query")]
             tables_mut(&mut session.app),
             &session.matching,

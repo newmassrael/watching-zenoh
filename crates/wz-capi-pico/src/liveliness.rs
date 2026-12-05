@@ -313,12 +313,13 @@ pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::
 
 /// The background liveliness subscriber door's row: no handle will undeclare it, and the row keeps
 /// the closure until the session's close lets it go.
-static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
-    takes_closure: true,
-    out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
-    background: true,
-};
+pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
+    crate::door::DeclareRow {
+        takes_closure: true,
+        out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
+        declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+        background: true,
+    };
 
 /// The liveliness subscriber's order: the moved sample closure adopted into the row's sink, which
 /// lets a background subscriber's session hold go after the closure, and whether the tokens
