@@ -35,7 +35,7 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   redial). The tokio engine also does the work of pico's single-threaded arm on its own schedule,
   where pico does it inside `zp_read` and `zp_spin_once` (same note, section 2).
 - **A failed allocation ends the process.** Both engines take memory from the heap as a session
-  runs. `crates/wz-capi-pico/tests/allocation_faults.rs:78` states it for every build:
+  runs. `crates/wz-capi-pico/tests/allocation_faults.rs:82` states it for every build:
   `MEMORY_TAKEN_AT_OPEN` is false, a failed allocation ends in Rust's allocation-failure handler,
   and every message allocates; the instrument measures and prints, and asserts only what holds of
   every build. pico answers the same failure with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.

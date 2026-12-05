@@ -1044,28 +1044,12 @@ impl FirstLink {
 
 #[cfg(feature = "session-multicast")]
 impl FaceLinkRow {
-    /// `member` of a group as its row, the transport [`FaceSnapshot::of_group_member`] reports
-    /// and its one link: from the group's locator to the address the member's datagrams come from,
-    /// held as the address, on a link of `kind`, the kind the group's members are reached on
-    /// ([`member_link_kind`]). The row names the group's endpoint by `group`, its row of the
-    /// session's list of groups, and copies no text of it, so an engine reads its members with
-    /// nothing allocated. `None` for a member whose zid is no session's.
-    pub fn of_group_member(
-        member: &crate::multicast_dispatch::MulticastMember,
-        group: EndpointId,
-        kind: Option<LinkKind>,
-        is_shm: bool,
-    ) -> Option<Self> {
-        let peer = crate::face_table::PeerFacts {
-            zid: crate::session_zid::SessionZid::new(member.peer.as_slice()).ok()?,
-            addr: member.locator,
-            whatami: member.whatami,
-        };
-        Some(Self::of_group_peer(&peer, group, kind, is_shm))
-    }
-
     /// `peer`, a member of a group as the group's face holds it among its peers, as its row: the
-    /// row [`Self::of_group_member`] makes of the same member.
+    /// transport [`FaceSnapshot::of_group_member`] reports and its one link, from the group's
+    /// locator to the address the member's datagrams come from, held as the address, on a link of
+    /// `kind`, the kind the group's members are reached on ([`member_link_kind`]). The row names
+    /// the group's endpoint by `group`, its row of the session's list of groups, and copies no
+    /// text of it, so an engine reads its members with nothing allocated.
     // Out of line: each reader of a group member's row inlined the row's making.
     #[inline(never)]
     pub fn of_group_peer(
@@ -1786,6 +1770,19 @@ mod tests {
         assert_eq!(link.auth_identifier(), None);
     }
 
+    /// `member` as the group's face holds it among its peers: the member table's record of it, as
+    /// the face keeps a member that joins.
+    #[cfg(feature = "session-multicast")]
+    fn peer_of(
+        member: &crate::multicast_dispatch::MulticastMember,
+    ) -> crate::face_table::PeerFacts {
+        crate::face_table::PeerFacts {
+            zid: crate::session_zid::SessionZid::new(member.peer.as_slice()).expect("a zid"),
+            addr: member.locator,
+            whatami: member.whatami,
+        }
+    }
+
     /// A group member's row is the row of its snapshot: it holds the address the member's datagrams
     /// come from, not its locator, and names the group's endpoint by its row of the session's list
     /// of groups, reading as the snapshot's text through that list, its group the snapshot's by its
@@ -1812,18 +1809,7 @@ mod tests {
         let endpoints = ["udp/224.0.0.224:7447", endpoint];
         let list = Groups(&endpoints);
         let kind = member_link_kind(endpoint);
-        let row =
-            FaceLinkRow::of_group_member(&member, EndpointId::new(1), kind, true).expect("its row");
-        let peer = crate::face_table::PeerFacts {
-            zid: crate::session_zid::SessionZid::new(&[0x0a, 0x0b]).expect("a zid"),
-            addr: member.locator,
-            whatami: crate::WhatAmI::Peer,
-        };
-        assert_eq!(
-            FaceLinkRow::of_group_peer(&peer, EndpointId::new(1), kind, true),
-            row,
-            "a peer of the group's face reads as the member it is"
-        );
+        let row = FaceLinkRow::of_group_peer(&peer_of(&member), EndpointId::new(1), kind, true);
         assert_eq!(
             (row.zid, row.whatami, row.is_multicast, row.is_shm, row.link),
             (
@@ -1861,21 +1847,18 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_members_row_names_the_endpoint_its_group_holds_by_its_row() {
-        use crate::multicast_dispatch::MulticastMember;
-        use crate::multicast_peer_lost::MulticastPeerId;
-        let member = |byte: u8| MulticastMember {
-            peer: MulticastPeerId::from_wire(&[byte]),
+        let member = |byte: u8| crate::face_table::PeerFacts {
+            zid: crate::session_zid::SessionZid::new(&[byte]).expect("a zid"),
+            addr: core::net::SocketAddr::from(([192, 0, 2, byte], 7447)),
             whatami: crate::WhatAmI::Peer,
-            locator: core::net::SocketAddr::from(([192, 0, 2, byte], 7447)),
         };
         let joined = "udp/239.1.2.3:7447?prio=1-3#iface=lo";
         let endpoints = [joined];
         let list = Groups(&endpoints);
         let group = EndpointId::new(0);
         let kind = member_link_kind(joined);
-        let first = FaceLinkRow::of_group_member(&member(1), group, kind, false).expect("a member");
-        let second =
-            FaceLinkRow::of_group_member(&member(2), group, kind, false).expect("a member");
+        let first = FaceLinkRow::of_group_peer(&member(1), group, kind, false);
+        let second = FaceLinkRow::of_group_peer(&member(2), group, kind, false);
         let copy = first;
         for row in [&first, &second, &copy] {
             assert_eq!(row.group, Some(group));
@@ -1919,17 +1902,14 @@ mod tests {
         assert_eq!(texts, LinkTexts::none());
         #[cfg(feature = "session-multicast")]
         {
-            use crate::multicast_dispatch::MulticastMember;
-            use crate::multicast_peer_lost::MulticastPeerId;
-            let member = MulticastMember {
-                peer: MulticastPeerId::from_wire(&[1]),
+            let member = crate::face_table::PeerFacts {
+                zid: crate::session_zid::SessionZid::new(&[1]).expect("a zid"),
+                addr: local,
                 whatami: crate::WhatAmI::Peer,
-                locator: local,
             };
             let list = Groups(&["udp/224.0.0.1:1", "udp/239.1.2.3:7447#iface=lo"]);
             let kind = member_link_kind(list.0[1]);
-            let row = FaceLinkRow::of_group_member(&member, EndpointId::new(1), kind, false)
-                .expect("a member");
+            let row = FaceLinkRow::of_group_peer(&member, EndpointId::new(1), kind, false);
             let (copy, texts) = LinkTexts::copied(&row, &list);
             assert_eq!(copy.group_endpoint(&texts), Some(list.0[1]));
             assert_eq!(
@@ -1965,13 +1945,12 @@ mod tests {
         );
         let endpoints = [endpoint];
         let list = Groups(&endpoints);
-        let row = FaceLinkRow::of_group_member(
-            &member,
+        let row = FaceLinkRow::of_group_peer(
+            &peer_of(&member),
             EndpointId::new(0),
             member_link_kind(endpoint),
             false,
-        )
-        .expect("its row");
+        );
         assert_eq!(
             (row.dst_text(&list).as_str(), row.kind),
             ("reth/30:03:8c:c8:00:a1", None)

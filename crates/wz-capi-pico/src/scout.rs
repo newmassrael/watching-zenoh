@@ -1045,6 +1045,23 @@ pub struct z_scout_options_t {
     pub what: z_what_t,
 }
 
+/// The scouting timeout's default as the options' `u32` holds it: the largest it holds for a
+/// default past it.
+const SCOUTING_TIMEOUT_DEFAULT_MS_U32: u32 = if SCOUTING_TIMEOUT_DEFAULT_MS > u32::MAX as u64 {
+    u32::MAX
+} else {
+    SCOUTING_TIMEOUT_DEFAULT_MS as u32
+};
+
+/// The defaults [`z_scout_options_default`] writes: the configuration's scouting timeout and
+/// what it scouts for, by default.
+static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::of::<
+    z_scout_options_t,
+>(&[
+    crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
+    crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
+]);
+
 /// Default scout options (pico `z_scout_options_default`) — the same values
 /// pico's config defaults carry, so the options form and the config form agree.
 ///
@@ -1052,10 +1069,8 @@ pub struct z_scout_options_t {
 /// `options` must point to writable storage.
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t) {
-    if let Some(options) = options.as_mut() {
-        options.timeout_ms = u32::try_from(SCOUTING_TIMEOUT_DEFAULT_MS).unwrap_or(u32::MAX);
-        options.what = z_what_t::from(SCOUTING_WHAT_DEFAULT);
-    }
+    // SAFETY: the caller's.
+    unsafe { crate::option_defaults::write_defaults(options.cast(), &SCOUT_DEFAULTS) };
 }
 
 /// A fresh random scouting identity, from the same entropy source the session plane mints its
@@ -1370,6 +1385,21 @@ mod tests {
     use wz_session_core::ext_admit::ScoutingExtRule;
     #[cfg(not(feature = "engine-tokio"))]
     use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
+
+    /// The scout's default is written by its own row through the one writer: the configuration's
+    /// timeout and what it scouts for. Turned red by a default door that writes its struct itself
+    /// or by another door's row, or a default that parts from the configuration's.
+    #[test]
+    fn the_scout_default_is_written_by_its_row() {
+        // SAFETY: the door fills a struct of its own type.
+        let bytes = crate::option_defaults::defaulted(&SCOUT_DEFAULTS, |at| unsafe {
+            z_scout_options_default(at.cast());
+        });
+        // SAFETY: `bytes` holds the struct the door wrote, every field written.
+        let options = unsafe { bytes.as_ptr().cast::<z_scout_options_t>().read_unaligned() };
+        assert_eq!(u64::from(options.timeout_ms), SCOUTING_TIMEOUT_DEFAULT_MS);
+        assert_eq!(options.what, z_what_t::from(SCOUTING_WHAT_DEFAULT));
+    }
 
     /// The three C-allocated structs of this plane, pinned against the sizes
     /// MEASURED off the pinned zenoh-pico headers on a 64-bit host (56 / 32 / 24). A C

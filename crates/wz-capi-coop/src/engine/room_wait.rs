@@ -10,8 +10,11 @@
 //! go of itself.
 
 use super::*;
+use wz_capi_port::EngineCallbacks;
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
     /// Send by `pass` until its links had room or its wait is spent: each pass asks every link
     /// for room once, with no wait (`RoomAsk::Tries`), and puts the place of each face that had
     /// none in the set it is handed, numbered at `mark`; it is handed too the set the pass before
@@ -129,8 +132,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.rooms
                 .waits()
                 .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
@@ -138,8 +139,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.rooms
                 .waits()
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
-            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
-            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]

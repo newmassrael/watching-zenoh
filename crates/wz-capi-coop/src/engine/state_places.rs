@@ -24,6 +24,7 @@ use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
+use wz_capi_port::EngineCallbacks;
 
 #[cfg(any(not(wz_on_use), feature = "queryable"))]
 use wz_session_core::bounded::BoundedVec;
@@ -92,11 +93,11 @@ impl PlacedTables {
 /// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
 /// that runs as a task holds in its table of faces.
 #[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-pub(crate) struct StatePlaces<Rec: 'static> {
+pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
-    record: PhantomData<fn() -> Rec>,
+    record: PhantomData<fn() -> (Rec, Abi)>,
     #[cfg(feature = "queryable")]
-    queries: MaybeUninit<QueryPlane>,
+    queries: MaybeUninit<QueryPlane<Abi>>,
     #[cfg(feature = "connectivity")]
     faces: MaybeUninit<FacePlane>,
     /// What the face holding each set names for a wait for its room, a place for each set the
@@ -115,7 +116,7 @@ pub(crate) struct StatePlaces<Rec: 'static> {
 // SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
 // the round's rows, which are `ZeroEmpty`.
 #[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-unsafe impl<Rec: 'static> ZeroEmpty for StatePlaces<Rec> {}
+unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StatePlaces<Rec, Abi> {}
 
 /// Where the value of the field at `field` is to lie.
 ///
@@ -129,7 +130,7 @@ unsafe fn value_at<T>(field: *mut MaybeUninit<T>) -> NonNull<T> {
 }
 
 #[cfg(any(not(wz_on_use), feature = "queryable", feature = "connectivity"))]
-impl<Rec: 'static> StatePlaces<Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> StatePlaces<Rec, Abi> {
     /// The session's plain tables over the rows of their fields of the places at `at`, each of the
     /// rows `rows` count, at most the region's.
     ///
@@ -189,7 +190,7 @@ impl<Rec: 'static> StatePlaces<Rec> {
     pub(super) unsafe fn queries(
         at: NonNull<Self>,
         holds: query::PlaneHolds,
-    ) -> Placed<QueryPlane> {
+    ) -> Placed<QueryPlane<Abi>> {
         // SAFETY: the caller's contract; the field is aligned for the plane, the owner's alone,
         // and stays where it is.
         unsafe {
@@ -224,13 +225,13 @@ impl<Rec: 'static> StatePlaces<Rec> {
 /// every place holding no value until its owner writes it, and it is reached through a pointer,
 /// each field projected from it, as a region is.
 #[cfg(wz_on_use)]
-pub(crate) struct OwnState<Rec: 'static> {
+pub(crate) struct OwnState<Rec: 'static, Abi: EngineCallbacks> {
     /// The places of the values the state owns that lie apart from its tables: none where the
     /// session has neither queryables nor watchers of its faces.
     #[cfg(any(feature = "queryable", feature = "connectivity"))]
-    places: StatePlaces<Rec>,
+    places: StatePlaces<Rec, Abi>,
     #[cfg(not(any(feature = "queryable", feature = "connectivity")))]
-    record: PhantomData<fn() -> Rec>,
+    record: PhantomData<fn() -> (Rec, Abi)>,
     /// The budget the session's keys are counted against, written by the open ([`Self::place`]):
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.
@@ -245,7 +246,7 @@ pub(crate) struct OwnState<Rec: 'static> {
 // SAFETY: the places are `ZeroEmpty`, the key budget is a `MaybeUninit`, valid as any bytes, and
 // a flag of the slots' count is free at zero (`CellFlag: ZeroEmpty`).
 #[cfg(wz_on_use)]
-unsafe impl<Rec: 'static> ZeroEmpty for OwnState<Rec> {}
+unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for OwnState<Rec, Abi> {}
 
 // The budget lies in a `MaybeUninit`, which the state's drop leaves alone: a budget whose drop did
 // anything would not have it done.
@@ -256,7 +257,7 @@ const _: () = assert!(
 );
 
 #[cfg(wz_on_use)]
-impl<Rec: 'static> OwnState<Rec> {
+impl<Rec: 'static, Abi: EngineCallbacks> OwnState<Rec, Abi> {
     /// Write the budget the session's keys are counted against in the zeroed state at `state`:
     /// its keys at most `limits`' `MAX_KEYEXPR_BYTES` long and together at most its
     /// `KEY_ARENA_BYTES`, counted as the key arena would count them; and hand back the handle the
@@ -297,7 +298,7 @@ impl<Rec: 'static> OwnState<Rec> {
     /// # Safety
     /// `state` points at an `OwnState`.
     #[cfg(any(feature = "queryable", feature = "connectivity"))]
-    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec>> {
+    pub(crate) unsafe fn places_at(state: NonNull<Self>) -> NonNull<StatePlaces<Rec, Abi>> {
         // SAFETY: the caller's contract: a field of a value that lies at a pointer that is not null
         // is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*state.as_ptr()).places)) }
@@ -433,14 +434,17 @@ mod tests {
             sets <= FACE_SETS,
             "the region holds every set the plan counts"
         );
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<
+            StatePlaces<(), wz_capi_port::PortCallbacks>,
+        >::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
         // SAFETY: the places are this test's box, holding no value and reached by the table alone,
         // which is dropped before the next one is placed and before the box.
         let rooms = unsafe { StatePlaces::rooms(at, sets) };
         assert_eq!(rooms.free_slots(), sets);
-        assert!((start..=start + core::mem::size_of::<StatePlaces<()>>())
+        assert!((start
+            ..=start + core::mem::size_of::<StatePlaces<(), wz_capi_port::PortCallbacks>>())
             .contains(&(rooms.as_ptr() as usize)));
         drop(rooms);
         // SAFETY: as above; the table before is gone.
@@ -494,10 +498,13 @@ mod tests {
             PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &SessionLimits::BUILD).expect("the build's client");
         let rows = plan.session();
-        let mut places = std::boxed::Box::new(MaybeUninit::<StatePlaces<()>>::uninit());
-        let at = NonNull::from(&mut *places).cast::<StatePlaces<()>>();
+        let mut places = std::boxed::Box::new(MaybeUninit::<
+            StatePlaces<(), wz_capi_port::PortCallbacks>,
+        >::uninit());
+        let at = NonNull::from(&mut *places).cast::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         let start = at.as_ptr() as usize;
-        let within = start..=start + core::mem::size_of::<StatePlaces<()>>();
+        let within =
+            start..=start + core::mem::size_of::<StatePlaces<(), wz_capi_port::PortCallbacks>>();
         // SAFETY: the places are this test's box, holding no value and reached by the tables alone,
         // which are dropped before it.
         let tables = unsafe { StatePlaces::tables(at, rows) };
@@ -592,9 +599,11 @@ mod tests {
         use wz_session_core::bounded::KeyMaker;
         use wz_session_core::key_arena::block_bytes;
         use wz_session_core::row_pool::PeerSlot;
-        let crate::image::Taken { state, engine } =
-            crate::image::take::<OwnState<()>, ()>(&crate::arena::AllocatorMemory)
-                .expect("the test allocator answers");
+        let crate::image::Taken { state, engine } = crate::image::take::<
+            OwnState<(), wz_capi_port::PortCallbacks>,
+            (),
+        >(&crate::arena::AllocatorMemory)
+        .expect("the test allocator answers");
         let limits = SessionLimits::BUILD;
         // SAFETY: the state is zeroed, aligned and this test's alone, and is given back after the
         // last key counted against its budget.
@@ -628,7 +637,8 @@ mod tests {
             // SAFETY: the state is the one taken above.
             let places = unsafe { OwnState::places_at(state.as_ptr()) }.as_ptr() as usize;
             assert!(
-                (start..start + core::mem::size_of::<OwnState<()>>()).contains(&places),
+                (start..start + core::mem::size_of::<OwnState<(), wz_capi_port::PortCallbacks>>())
+                    .contains(&places),
                 "the places lie in the state"
             );
         }

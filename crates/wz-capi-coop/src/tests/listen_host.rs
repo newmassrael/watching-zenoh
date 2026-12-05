@@ -1914,6 +1914,56 @@ fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
     );
 }
 
+/// A link taken while a send holds the place of the face row it is given waits for that send: the
+/// face whose place is held goes, the next client's link is given the same row, and its taking
+/// takes that place before the session's lock, so the link is placed only once the send lets go,
+/// no face up while the place is held, and its first write, the handshake's answer, goes on it:
+/// the face comes up. The CONTROL is the first client's face up at that row. Turned red by a taking
+/// that puts the link in a place a send holds (a face up while it is held) or one that loses the
+/// link (no face up after the send let go).
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+#[test]
+fn a_link_taken_while_a_send_holds_its_rows_place_is_placed_once_the_send_lets_go() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 1);
+    let mut first = Some(client(&endpoint, 0xc1));
+    until("CONTROL: the first face", || listener.faces_up() == 1);
+    let (reached, waits) = std::sync::mpsc::channel();
+    *listener
+        .takes
+        .before_placing_wait
+        .lock()
+        .expect("the hook's lock") = Some(Box::new(move || {
+        let _ = reached.send(());
+    }));
+    std::thread::scope(|scope| {
+        let mut opening = None;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            first = None;
+            until("the held face to go", || listener.faces_up() == 0);
+            // Opened on a thread of its own: the open returns once its link is up, which waits
+            // for the held place.
+            let endpoint = endpoint.as_str();
+            opening = Some(scope.spawn(move || client(endpoint, 0xc2)));
+            waits
+                .recv_timeout(STALL)
+                .expect("the taking reached the wait for the held place");
+            assert_eq!(
+                listener.faces_up(),
+                0,
+                "nothing placed while the place is held"
+            );
+        });
+        assert!(held, "the first client's face holds its link at place 1");
+        let second = opening
+            .take()
+            .expect("the second client began")
+            .join()
+            .expect("the second client opens once the place is free");
+        until("the taken link up", || listener.faces_up() == 1);
+        drop(second);
+    });
+}
+
 /// A get's leg to a face that went between the decision and the write is taken back by the face's
 /// place: the get counts the staying face's leg alone as issued, is answered by it, and ends once,
 /// at that face's Final, with no Final owed by the gone face's place. The CONTROL is the staying

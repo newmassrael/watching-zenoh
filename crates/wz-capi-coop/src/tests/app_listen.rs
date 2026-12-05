@@ -66,7 +66,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
             Box::new(Taking),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        if let Err(refused) = CoopEngine::open(links, sim.clock(), sim.entropy(), config) {
+        if let Err(refused) = CoopEngine::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
             panic!("a listener at the build's limits is refused: {refused:?}");
         }
     });
@@ -600,6 +600,50 @@ mod under_way {
         transport.release_drive(word);
     }
 
+    /// A JOIN asked of a session a step ended is refused as one asked after its close is: the
+    /// session's end is read where both ends write it, not off what only the close lets go of.
+    /// The CONTROL is the same ask before the end, answered with no group counted, the group's
+    /// join being under way. Turned red by an ask that reads the end off the session's release
+    /// (`Core::released`), which a step's end leaves unwritten, or that answers what it walked
+    /// past an end (`CoopEngine::send_join_on_groups`).
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_join_asked_of_a_session_a_step_ended_is_refused_as_after_its_close() {
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            engine.send_join_on_groups(),
+            Ok(0),
+            "CONTROL: a session under way is asked, and its group under way is not counted"
+        );
+        transport
+            .event(
+                asked.port(crate::tests::group_stack::GROUP),
+                ProgramEvent::Closed,
+            )
+            .unwrap();
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "the step ended the session"
+        );
+        assert_eq!(
+            engine.send_join_on_groups(),
+            Err(wz_capi_port::Refusal::Closed),
+            "a session a step ended is refused"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.send_join_on_groups(),
+            Err(wz_capi_port::Refusal::Closed),
+            "and after its close, the same"
+        );
+        drop(engine);
+        transport.release_drive(word);
+    }
+
     /// A session that joins a group with `persistence` and listens on `listen`, opened with a
     /// config that joins the group again a second after it is lost.
     #[cfg(feature = "group")]
@@ -652,6 +696,51 @@ mod under_way {
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(group), "the join's first JOIN");
         assert!(engine.has_transport(), "the group joined is a transport");
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A group's session is read where its join placed it: the join writes the session in the
+    /// group's place before the program reports the group joined, its receive half there; the
+    /// session the report opens is that one, at the same address, and its first step sends its
+    /// JOIN; a join again after the group was lost writes its session in the same place. The
+    /// CONTROL is the session before the report, written and not opened. Turned red by a join that
+    /// builds a value it moves into the place (`Core::join_group` handing the row's column a seed
+    /// the seat builds the session of), which leaves the place empty until the report.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_groups_session_is_read_where_its_join_placed_it() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let engine = open_joining(&sim, &transport, OpenPersistence::default(), Vec::new());
+        let group = asked.port(group_at);
+        let (placed, opened) = engine
+            .group_session_at(0)
+            .expect("the join wrote its session in the group's place");
+        assert!(!opened, "CONTROL: a join under way is not opened");
+        transport.event(group, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(group), "the join's first JOIN");
+        assert_eq!(
+            engine.group_session_at(0),
+            Some((placed, true)),
+            "the session opened where the join wrote it"
+        );
+        transport.event(group, ProgramEvent::Closed).unwrap();
+        for _ in 0..4 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+            if asked.opens(group_at) > 1 {
+                break;
+            }
+            sim.advance_ms(1_000);
+        }
+        assert_eq!(asked.opens(group_at), 2, "the lost group is joined again");
+        assert_eq!(
+            engine.group_session_at(0),
+            Some((placed, false)),
+            "the join again wrote its session in the same place"
+        );
         drop(engine);
         transport.release_drive(word);
     }

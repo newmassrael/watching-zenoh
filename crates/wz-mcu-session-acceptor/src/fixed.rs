@@ -75,8 +75,7 @@ impl EventSink for AcceptorSink {
 /// the run and the fragment hook), and not a figure written beside it. An image declares its
 /// statics with it: `AcceptorStatics<C, E, { acceptor_task_cell_bytes::<C>() }>`.
 pub const fn acceptor_task_cell_bytes<C: ClockSource + 'static>() -> usize {
-    pump_task_cell_bytes::<C, LwipPump<&'static LwipLink>, LwipBody<&'static LwipLink>, AcceptorSink>(
-    )
+    pump_task_cell_bytes::<C, LwipPump<&'static LwipLink>, Body, AcceptorSink>()
 }
 
 /// Timers the runtime holds: the handshake and the lease deadlines of one session.
@@ -101,6 +100,12 @@ const _: () = {
 /// as the heap form's iteration cap is, since a run that never admitted its session
 /// has no pump whose own budget would end it.
 const MAX_TURNS: usize = MAX_ITERS * 4;
+
+/// The session link's body: the lwIP link the e2e's one session runs over.
+type Body = LwipBody<&'static LwipLink>;
+
+/// The one session slot of the e2e, on the cooperative runtime over [`Body`].
+type Sessions<C, E> = SessionSlots<CoopRuntime<C, Body>, CoopTime<C>, Body, E, 1>;
 
 /// What the acceptor e2e declares, as an image declares it, in a `static`:
 ///
@@ -127,14 +132,8 @@ pub struct AcceptorStatics<
     const TASK_BYTES: usize,
 > {
     runtime: RuntimeCell<C, TASKS, TASK_BYTES, TIMERS>,
-    sessions: SessionSlots<
-        CoopRuntime<C, LwipBody<&'static LwipLink>>,
-        CoopTime<C>,
-        LwipBody<&'static LwipLink>,
-        E,
-        1,
-    >,
-    pumps: PumpSlots<C, LwipPump<&'static LwipLink>, 1, LwipBody<&'static LwipLink>>,
+    sessions: Sessions<C, E>,
+    pumps: PumpSlots<C, LwipPump<&'static LwipLink>, 1, Body>,
     listener: SessionListener<1>,
     /// The listener's socket.
     sockets: SessionRxPool<1>,
@@ -220,10 +219,7 @@ where
 
     // ── The stack, the runtime and the host the session is opened by.
     let link = LwipLink::init_static();
-    let Some(runtime) = statics
-        .runtime
-        .start::<LwipBody<&'static LwipLink>>(clock_source)
-    else {
+    let Some(runtime) = statics.runtime.start::<Body>(clock_source) else {
         return never_established(statics);
     };
     let local = CoopLocalSet::new(&runtime);
@@ -266,7 +262,7 @@ where
     ));
     let mut entropy = Some(entropy);
     let mut on_fragment = Some(on_fragment);
-    let mut session: Option<OpenedSession<C, LwipBody<&'static LwipLink>>> = None;
+    let mut session: Option<OpenedSession<C, Body>> = None;
 
     // Open the handshake: the initiator's first move. The reactive peer drives OpenSyn
     // and the application data off the acceptor's real replies.

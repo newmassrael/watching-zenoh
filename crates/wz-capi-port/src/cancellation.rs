@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The ONE cancellation token both C ABIs hand out, and the fan a get registers on it.
+//! The ONE cancellation token both C ABIs hand out, and the link a get registers on it.
 //!
 //! ## Why it lives here
 //!
@@ -20,29 +20,28 @@
 //!   (`vendor/zenoh-pico/src/session/cancellation.c` @ `_z_sync_group_wait(&ct->_sync_group);`).
 //!
 //! It is the port's and not an engine's: an ABI hands the token out, and the engine that issues
-//! a get is told which fan each leg belongs to, whichever engine that is.
+//! a get names itself to the link it registers, whichever engine that is.
 //!
 //! ## The contract
 //!
-//! * A get's registration IS its [`CancellableFan`]: [`CancellableFan::register`] links the fan
-//!   into its token's list, so registering takes no memory, and the fan lies wherever the get
-//!   keeps it (a place of the session's, or a value of the caller's). Registering is refused once
-//!   a cancel has STARTED, so a query issued with an already-cancelled token fails instead of
+//! * A get's registration IS its [`TokenLink`]: [`TokenLink::register`] links it into its
+//!   token's list, so registering takes no memory, and the link lies wherever the get keeps it
+//!   (the get's row in the session's tables, or a place of the caller's). Registering is refused
+//!   once a cancel has STARTED, so a query issued with an already-cancelled token fails instead of
 //!   running uncancellably (upstream's "Query was cancelled" / `Z_ERR_CANCELLED`).
-//! * The fan is dropped when the get is over by any route (completed, timed out, its face lost,
+//! * A link names what ends its get from the moment it registers: ONE engine canceller
+//!   ([`FanCanceller`]) and the key that engine knows the get by ([`FanKey`]), the get's own row
+//!   where the engine keeps one. The cancel is the engine's end of that get, whenever it comes,
+//!   and whether the get was already ended is the engine's to know (a row's generation, a table
+//!   of the engine's): the link keeps no state of the get of its own, and no leg carries an undo.
+//! * The link is dropped when the get is over by any route (completed, timed out, its face lost,
 //!   cancelled), after its callbacks: its drop unlinks it and leaves the token's sync group.
-//! * [`CancellationToken::cancel`] takes each linked fan off the list under the token's lock and
-//!   cancels it with no lock held (the engine's cancel drops a pending leg, whose callback's drop
+//! * [`CancellationToken::cancel`] takes each link off the list under the token's lock and tells
+//!   its engine with no lock held (the engine's cancel drops a pending leg, whose callback's drop
 //!   runs the C `drop(context)`, and a C callback may re-enter the session), then blocks until
-//!   every registered fan has been dropped. A concurrent second `cancel` waits for the first's
-//!   cancels as well as the fans.
-//! * A fan cancels its get through ONE engine canceller ([`FanCanceller`]), which the engine
-//!   attaches once it has issued the get ([`CancellableFan::attach`]), naming the fan by the key
-//!   it will know the get by ([`FanKey`]): the get's own row where the engine keeps one, so the
-//!   fan names its get and the get names no fan; no leg carries an undo of its own. A fan
-//!   cancelled before the engine attached refuses the attachment, and the engine then ends what
-//!   it issued itself and issues nothing further.
-//! * [`CancellationToken::is_cancelled`] is true once the fans have been cancelled, which is
+//!   every registered link has been dropped. A concurrent second `cancel` waits for the first's
+//!   cancels as well as the links.
+//! * [`CancellationToken::is_cancelled`] is true once the links have been cancelled, which is
 //!   upstream zenoh's `cancel_result.get().is_some()`.
 //!
 //! ## What a cancelled query's CALLER must not do
@@ -61,7 +60,7 @@
 //! Wherever the port does. The token BLOCKS: its cancel waits until every
 //! registration is dropped, on the port's condition variable ([`wz_platform::os`]):
 //! `std`'s on a host, the host's own calls' in a host library without `std`,
-//! an MCU kernel's in an image. The fan only takes a lock ([`wz_platform::sync::Lock`]).
+//! an MCU kernel's in an image. A link takes no lock of its own.
 
 use core::cell::UnsafeCell;
 use core::ptr::{addr_of_mut, NonNull};
@@ -86,19 +85,26 @@ use wz_session_core::caps;
 /// The token's state, under one lock so "cancel has started", "the fans are off the list" and
 /// "no registration can land" are one fact rather than three.
 struct Inner {
-    /// The first registered fan not yet cancelled; each links the next.
-    head: Option<NonNull<CancellableFan>>,
-    /// A cancel has started: no fan registers from now on.
+    /// The first registered link not yet cancelled; each links the next.
+    head: Option<NonNull<TokenLink>>,
+    /// A cancel has started: no link registers from now on.
     started: bool,
-    /// Fans registered and not yet dropped, plus one while a cancel is RUNNING its fans'
+    /// Links registered and not yet dropped, plus one while a cancel is RUNNING its links'
     /// cancels (upstream's `execution_finished_notifier`), so a concurrent cancel cannot return
     /// before those have finished.
     active: usize,
-    /// The fans have been cancelled.
+    /// The links have been cancelled.
     cancelled: bool,
+    /// The link whose engine the running cancel is telling, off the list, where it lay: it may be
+    /// dropped or moved under the telling (its engine's end of the get lets it go), and hands the
+    /// cancel its over then ([`TokenLink::hand_over`]).
+    telling: Option<NonNull<TokenLink>>,
+    /// The link `telling` named handed the cancel its over: the cancel tells its engine it is
+    /// over once it told the cancel, so an engine is never told a cancel after the over.
+    over_handed: bool,
 }
 
-// SAFETY: the fans `head` reaches are `Sync`, and the list is read and changed only under the
+// SAFETY: the links `head` reaches are `Sync`, and the list is read and changed only under the
 // token's lock.
 unsafe impl Send for Inner {}
 
@@ -127,6 +133,8 @@ impl CancellationToken {
                     started: false,
                     active: 0,
                     cancelled: false,
+                    telling: None,
+                    over_handed: false,
                 })
             });
             wz_platform::os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).idle)));
@@ -151,12 +159,12 @@ impl CancellationToken {
         self.inner.lock()
     }
 
-    /// Whether the fans have been cancelled.
+    /// Whether the links have been cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.lock().cancelled
     }
 
-    /// Cancel: cancel every registered fan, then wait until every registered fan has been
+    /// Cancel: cancel every registered link's get, then wait until every registered link has been
     /// dropped.
     pub fn cancel(&self) {
         self.cancel_without_waiting();
@@ -166,12 +174,12 @@ impl CancellationToken {
         }
     }
 
-    /// Cancel every registered fan, as [`Self::cancel`] does, and return without waiting for them
-    /// to be dropped: for a caller inside a call that a registered fan's drop follows (its get's
-    /// own callback, below on this stack) or under a lock the gets' calls take, whose wait would
-    /// be for itself. Each fan is dropped as its get's calls end, and what the get reaches stands
-    /// until then by a count of its own. A cancel started before this one runs its fans' cancels
-    /// on its own thread, and this one returns at once.
+    /// Cancel every registered link's get, as [`Self::cancel`] does, and return without waiting
+    /// for the links to be dropped: for a caller inside a call that a registered link's drop
+    /// follows (its get's own callback, below on this stack) or under a lock the gets' calls take,
+    /// whose wait would be for itself. Each link is dropped as its get's calls end, and what the
+    /// get reaches stands until then by a count of its own. A cancel started before this one runs
+    /// its links' cancels on its own thread, and this one returns at once.
     // One body for both forms.
     #[inline(never)]
     pub fn cancel_without_waiting(&self) {
@@ -186,11 +194,21 @@ impl CancellationToken {
             runs
         };
         if runs {
-            // One fan at a time, taken off the list under the lock and cancelled after it: once
-            // off the list the fan is not touched again here, since its cancel may end its get
-            // and give back the place it lies in.
-            while let Some(taken) = self.take_first() {
-                taken.run();
+            // One link at a time, taken off the list under the lock and its engine told after
+            // it: once off the list the link is not touched again here, since its cancel may end
+            // its get and give back the place it lies in.
+            while let Some(target) = self.take_first() {
+                if let Some(target) = target {
+                    tell(target, FanEnd::Cancel);
+                }
+                let handed = {
+                    let mut inner = self.lock();
+                    inner.telling = None;
+                    core::mem::take(&mut inner.over_handed)
+                };
+                if let (Some(target), true) = (target, handed) {
+                    tell(target, FanEnd::Over);
+                }
             }
             let mut inner = self.lock();
             inner.cancelled = true;
@@ -202,27 +220,29 @@ impl CancellationToken {
         }
     }
 
-    /// Take the first registered fan off the list and mark it cancelled, answering what cancels
-    /// its legs; `None` once the list is empty.
-    fn take_first(&self) -> Option<Cancelling> {
+    /// Take the first registered link off the list, as the link the cancel is telling, answering
+    /// what ends its get; `None` once the list is empty.
+    fn take_first(&self) -> Option<Option<(Canceller, FanKey)>> {
         let mut inner = self.lock();
         let node = inner.head?;
-        // SAFETY: a linked fan stands until its drop unlinks it, which takes this lock.
-        let fan = unsafe { node.as_ref() };
-        // SAFETY: a fan's link is read and written only under its token's lock, held here.
-        let link = unsafe { &mut *fan.link.get() };
+        // SAFETY: a listed link stands until its drop unlinks it, which takes this lock.
+        let listed = unsafe { node.as_ref() };
+        // SAFETY: a link's place in the list is read and written only under its token's lock,
+        // held here.
+        let link = unsafe { &mut *listed.link.get() };
         inner.head = link.next.take();
         link.linked = false;
-        Some(fan.mark_cancelled().unwrap_or_default())
+        inner.telling = Some(node);
+        Some(listed.target())
     }
 
-    /// Fans registered and not yet dropped, plus a running cancel. For tests and diagnostics.
+    /// Links registered and not yet dropped, plus a running cancel. For tests and diagnostics.
     pub fn active(&self) -> usize {
         self.lock().active
     }
 }
 
-/// The token a fan is registered on: one its handles share, or one lying in its owner's place.
+/// The token a link is registered on: one its handles share, or one lying in its owner's place.
 pub struct TokenRef(Held);
 
 enum Held {
@@ -231,7 +251,7 @@ enum Held {
 }
 
 impl TokenRef {
-    /// A token the program's handles share; the fan holds one more of them.
+    /// A token the program's handles share; the link holds one more of them.
     pub fn shared(token: Strong<CancellationToken>) -> Self {
         Self(Held::Shared(token))
     }
@@ -239,7 +259,7 @@ impl TokenRef {
     /// A token lying in its owner's place, as a querier's does.
     ///
     /// # Safety
-    /// `token` does not move, and is not dropped until every fan registered on it has been
+    /// `token` does not move, and is not dropped until every link registered on it has been
     /// dropped: its owner cancels it, which waits for them, before letting it go.
     pub unsafe fn placed(token: &CancellationToken) -> Self {
         Self(Held::Placed(NonNull::from(token)))
@@ -248,18 +268,18 @@ impl TokenRef {
     fn get(&self) -> &CancellationToken {
         match &self.0 {
             Held::Shared(token) => token,
-            // SAFETY: `placed`'s caller keeps the token standing while a fan holds it.
+            // SAFETY: `placed`'s caller keeps the token standing while a link holds it.
             Held::Placed(token) => unsafe { token.as_ref() },
         }
     }
 }
 
-/// What the engine attached to a fan knows the fan's get by, named by that engine as it attaches
-/// ([`CancellableFan::attach`]) and handed back to it when the fan is cancelled or over: the get's
-/// row where the engine keeps one ([`Self::of_row`]), whose generation tells a later get in the
-/// same row apart, or a serial of its own ([`Self::serial`]). A fan's place is given back with its
-/// get and may hold the next get's fan, so a cancel still running for the first must not name the
-/// second: either form tells them apart.
+/// What the engine of a link knows the link's get by, named by that engine as the link is
+/// registered ([`TokenLink::register`]) and handed back to it when the get is cancelled or the link
+/// is over: the get's row where the engine keeps one ([`Self::of_row`]), whose generation tells a
+/// later get in the same row apart, or a serial of its own ([`Self::serial`]). A link's place is
+/// given back with its get and may hold the next get's link, so a cancel still running for the
+/// first must not name the second: either form tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FanKey(u64);
 
@@ -278,7 +298,7 @@ impl FanKey {
         self.0
     }
 
-    /// A key no other serial is, for an engine that keeps no row of the fan's get to name it by.
+    /// A key no other serial is, for an engine that keeps no row of the link's get to name it by.
     pub fn serial() -> Self {
         Self(SERIALS.with(|next| {
             *next = next.wrapping_add(1).max(1);
@@ -287,16 +307,17 @@ impl FanKey {
     }
 }
 
-/// The engine end of a fan's cancellation: the engine that issued the get ends it.
+/// The engine end of a link's cancellation: the engine that issued the get ends it.
 pub trait FanCanceller: Send + Sync {
-    /// End the get the engine named `key` as it attached the fan, every leg of it still pending.
-    /// Called with no lock of the fan's or its token's held, and possibly more than once for one
-    /// fan.
+    /// End the get the engine named `key` as the link was registered, every leg of it still
+    /// pending; nothing for a get the engine ended already. Called with no lock of the link's or
+    /// its token's held, at any time from the registration on (while the get is still being issued
+    /// among them), and possibly more than once for one link.
     fn cancel_fan(&self, key: FanKey);
 
-    /// The fan `key` is dropped without having been cancelled: forget whatever is kept for it.
-    /// An engine whose pending legs end before their fan does keeps nothing past them, which is
-    /// the provided answer.
+    /// The link of `key` is dropped, cancelled or not: forget whatever is kept for it. An engine
+    /// whose pending legs end before their link does keeps nothing past them, which is the
+    /// provided answer.
     fn fan_over(&self, key: FanKey) {
         let _ = key;
     }
@@ -313,12 +334,12 @@ pub struct EngineAt {
     pub generation: u32,
 }
 
-/// What a fan tells the engine that ends its legs.
+/// What a link tells the engine that ends its get's legs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FanEnd {
-    /// The fan was cancelled: end its legs ([`FanCanceller::cancel_fan`]).
+    /// The get was cancelled: end its legs ([`FanCanceller::cancel_fan`]).
     Cancel(FanKey),
-    /// The fan was dropped uncancelled ([`FanCanceller::fan_over`]).
+    /// The link was dropped ([`FanCanceller::fan_over`]).
     Over(FanKey),
 }
 
@@ -332,14 +353,14 @@ impl FanEnd {
     }
 }
 
-/// The engine end a fan is attached to: one that stands for the whole process, or a session's
+/// The engine end a link names: one that stands for the whole process, or a session's
 /// engine named in its crate's table ([`EngineAt`]), which keeps nothing of the engine standing
 /// and reaches nothing once its session closed.
 #[derive(Clone, Copy)]
 pub enum Canceller {
     /// A canceller of the process's, which every engine of a kind shares.
     Static(&'static dyn FanCanceller),
-    /// The engine `at` names, told a fan's end by `ends`, its crate's: under a count of the
+    /// The engine `at` names, told a link's end by `ends`, its crate's: under a count of the
     /// engine taken for the call while its session is open, and not at all once it closed.
     Engine {
         /// The engine, in its crate's table.
@@ -359,89 +380,87 @@ impl Canceller {
     }
 }
 
-/// What cancels a fan's get, taken from it as it is cancelled: nothing for a fan no engine
-/// attached yet.
-#[derive(Default)]
-struct Cancelling {
-    attached: Option<(Canceller, FanKey)>,
+/// Tell the engine `target` names that its get ended as `end` says, with no lock held.
+fn tell((canceller, key): (Canceller, FanKey), end: fn(FanKey) -> FanEnd) {
+    canceller.tell(end(key));
 }
 
-impl Cancelling {
-    fn run(self) {
-        if let Some((canceller, key)) = self.attached {
-            canceller.tell(FanEnd::Cancel(key));
-        }
-    }
-}
-
-/// The fan's own state, under its lock.
-struct FanState {
-    /// Cancelled: by its token, or by its owner. Nothing further is issued.
-    cancelled: bool,
-    /// The engine that ends the fan's get, and the key it named the get by, both written by its
-    /// attachment.
-    attached: Option<(Canceller, FanKey)>,
-}
-
-/// A fan's place in its token's list, read and written under the token's lock.
+/// A link's place in its token's list, read and written under the token's lock.
 struct Link {
-    next: Option<NonNull<CancellableFan>>,
+    next: Option<NonNull<TokenLink>>,
     linked: bool,
+    /// The link handed its over to the cancel telling it ([`TokenLink::hand_over`]).
+    over_handed: bool,
 }
 
-/// One get, issued across a fan of faces, as one thing to cancel, and the get's registration on
-/// its token.
-///
-/// The engine names the get by the key it attaches the fan with (its row, where it keeps one) and
-/// ends it, every leg with it, through the one canceller it attaches. The fan is registered BEFORE
-/// the first face is issued (upstream's ordering), so a token cancelled mid-fan must be able to
-/// stop the loop: a cancelled fan refuses the engine's attachment, and the engine issues nothing
-/// further.
-pub struct CancellableFan {
-    state: Lock<FanState>,
-    /// The token this fan is registered on; written once by its owner before the fan is handed
-    /// to an engine, and read in its drop.
+impl Link {
+    const UNLISTED: Self = Self {
+        next: None,
+        linked: false,
+        over_handed: false,
+    };
+}
+
+/// A get's registration on its token: the get's place in the token's list, and what ends the get
+/// when the token is cancelled, the engine that issued it and the key it knows the get by. The
+/// link keeps nothing of the get's state: the engine ends a get it finds standing, whenever the
+/// cancel comes (while the get is still being issued among them), and nothing for one it ended
+/// already.
+pub struct TokenLink {
+    /// What ends the link's get, written once by its owner before the link is shared (as it is
+    /// registered, or as it is made for no token), and read after.
+    target: UnsafeCell<Option<(Canceller, FanKey)>>,
+    /// The token this link is registered on; written once by its owner as it registers the link,
+    /// and read in its drop.
     token: UnsafeCell<Option<TokenRef>>,
     link: UnsafeCell<Link>,
 }
 
-// SAFETY: `state` is behind its lock; `link` is read and written only under the token's lock;
-// `token` is written by `register`, whose caller has the fan to itself, and read by the drop.
-unsafe impl Send for CancellableFan {}
+// SAFETY: `link` is read and written only under the token's lock; `target` and `token` are
+// written by `register`, whose caller has the link to itself, and only read after.
+unsafe impl Send for TokenLink {}
 // SAFETY: as `Send`'s.
-unsafe impl Sync for CancellableFan {}
+unsafe impl Sync for TokenLink {}
 
-impl Default for CancellableFan {
+impl Default for TokenLink {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl CancellableFan {
-    /// An empty, uncancelled fan, registered on no token.
+impl TokenLink {
+    /// A link on no token that names no engine yet, for a get whose key is known only once it
+    /// lies where it stays ([`Self::register`]).
     pub const fn new() -> Self {
         Self {
-            state: Lock::new(FanState {
-                cancelled: false,
-                attached: None,
-            }),
+            target: UnsafeCell::new(None),
             token: UnsafeCell::new(None),
-            link: UnsafeCell::new(Link {
-                next: None,
-                linked: false,
-            }),
+            link: UnsafeCell::new(Link::UNLISTED),
         }
     }
 
-    /// Register the fan on `token`, before any leg is issued. `false` when the token has
-    /// already started cancelling: the caller then fails the get without issuing it.
+    /// A link on no token that names `canceller` and `key`: what an engine cancels a get by
+    /// that no token reaches ([`Self::cancel`]), as an owner's undeclaration does.
+    pub const fn to(canceller: Canceller, key: FanKey) -> Self {
+        Self {
+            target: UnsafeCell::new(Some((canceller, key))),
+            token: UnsafeCell::new(None),
+            link: UnsafeCell::new(Link::UNLISTED),
+        }
+    }
+
+    /// Register the link on `token`, naming `canceller` and `key` as what ends its get, before
+    /// any leg is issued. `false` when the token has already started cancelling: the caller then
+    /// fails the get without issuing it.
     ///
     /// # Safety
-    /// Called once, by the fan's owner before it hands the fan to an engine; the fan does not
-    /// move from here until it is dropped or taken off its token's list ([`Self::leave_token`]).
-    pub unsafe fn register(&self, token: TokenRef) -> bool {
+    /// Called once, by the link's owner before it shares the link; the link does not move from
+    /// here until it is dropped or taken off its token's list ([`Self::leave_token`]).
+    pub unsafe fn register(&self, token: TokenRef, canceller: Canceller, key: FanKey) -> bool {
+        // SAFETY: the caller's: nothing else reaches the link's target or its token slot yet.
+        unsafe { *self.target.get() = Some((canceller, key)) };
         let slot = self.token.get();
-        // SAFETY: the caller's: nothing else reaches the token slot yet.
+        // SAFETY: as above.
         let token = unsafe { (*slot).insert(token) }.get();
         let linked = {
             let mut inner = token.lock();
@@ -453,6 +472,7 @@ impl CancellableFan {
                     *self.link.get() = Link {
                         next: inner.head,
                         linked: true,
+                        over_handed: false,
                     };
                 }
                 inner.head = Some(NonNull::from(self));
@@ -468,28 +488,67 @@ impl CancellableFan {
         linked
     }
 
-    /// Take the fan off its token's list where it lies, the token's count of it kept until its
-    /// drop: what the holder of a fan registered where it lay does before it moves the fan, as a
-    /// table moves a row it retired out of its slot to let it go. The token reaches a listed fan
+    /// What ends the link's get, once named.
+    fn target(&self) -> Option<(Canceller, FanKey)> {
+        // SAFETY: written only by the owner before the link was shared.
+        unsafe { *self.target.get() }
+    }
+
+    /// The key the link's engine knows its get by, once named.
+    pub fn key(&self) -> Option<FanKey> {
+        self.target().map(|(_, key)| key)
+    }
+
+    /// Cancel the link's get through its engine, as its token's cancel does: for an owner that
+    /// ends the gets it asked with no token. Nothing for a link that names no engine.
+    pub fn cancel(&self) {
+        if let Some(target) = self.target() {
+            tell(target, FanEnd::Cancel);
+        }
+    }
+
+    /// Take the link off its token's list where it lies, the token's count of it kept until its
+    /// drop: what the holder of a link registered where it lay does before it moves the link, as a
+    /// table moves a row it retired out of its slot to let it go. The token reaches a listed link
     /// by where it lies, so a later cancel reaches nothing of the moved one, and still waits for
-    /// its drop. A fan not listed (registered on no token, cancelled, or taken off already) is
-    /// left as it is. Called where nothing writes the fan's token, which is written only by
-    /// [`Self::register`], before the fan is handed on, and by its drop.
+    /// its drop. A link a running cancel is telling hands it its over ([`Self::hand_over`]). A
+    /// link not listed (registered on no token, or taken off already) is left as it is. Called
+    /// where nothing writes the link's token, which is written only by [`Self::register`], before
+    /// the link is shared, and by its drop.
     pub fn leave_token(&self) {
-        // SAFETY: as said above, nothing writes the token slot while the fan is shared.
+        // SAFETY: as said above, nothing writes the token slot while the link is shared.
         let Some(token) = (unsafe { &*self.token.get() }).as_ref() else {
             return;
         };
-        self.unlink(&mut token.get().lock().head);
+        let mut inner = token.get().lock();
+        self.unlink(&mut inner.head);
+        self.hand_over(&mut inner);
     }
 
-    /// Take the fan off the list `head` begins, its token's, read under that token's lock, which
+    /// Hand the cancel telling this link's engine the link's over, where it is that cancel's
+    /// link, under the token's lock, which the caller holds as `inner`: from here the cancel
+    /// tells it, after the cancel, and the link reaches nothing of the token's but its count.
+    /// Whether the link's over is the cancel's to tell, this call's or an earlier one's.
+    fn hand_over(&self, inner: &mut Inner) -> bool {
+        // SAFETY: the link's place is read and written under the token's lock, which the caller
+        // holds.
+        let link = unsafe { &mut *self.link.get() };
+        if inner.telling == Some(NonNull::from(self)) {
+            // The link may move from where the cancel took it: nothing names that place now.
+            inner.telling = None;
+            inner.over_handed = true;
+            link.over_handed = true;
+        }
+        link.over_handed
+    }
+
+    /// Take the link off the list `head` begins, its token's, read under that token's lock, which
     /// the caller holds; nothing when it is not listed.
     fn unlink(&self, head: &mut Option<NonNull<Self>>) {
         let me: *const Self = self;
         let link = self.link.get();
         // SAFETY: the links are read and written under the token's lock, which the caller holds,
-        // and a linked fan stands where it lies until it is taken off the list.
+        // and a listed link stands where it lies until it is taken off the list.
         unsafe {
             if (*link).linked {
                 let mut at: *mut Option<NonNull<Self>> = head;
@@ -504,69 +563,35 @@ impl CancellableFan {
             }
         }
     }
-
-    /// Attach the engine that ends this fan's get, which it knows the get by `key`. `false` when
-    /// the fan has already been cancelled: the engine then ends what it issued itself and issues
-    /// nothing further. A fan's get is issued by one engine, so a second attachment keeps the
-    /// first.
-    pub fn attach(&self, canceller: Canceller, key: FanKey) -> bool {
-        self.state.with(|state| {
-            if state.cancelled {
-                return false;
-            }
-            if state.attached.is_none() {
-                state.attached = Some((canceller, key));
-            }
-            true
-        })
-    }
-
-    /// The key the engine attached this fan with, while it stands attached and uncancelled: what
-    /// an engine that names its fans itself reads to tag a later leg of the same get.
-    pub fn attached_key(&self) -> Option<FanKey> {
-        self.state.with(|state| state.attached.map(|(_, key)| key))
-    }
-
-    /// Whether the fan has been cancelled.
-    pub fn is_cancelled(&self) -> bool {
-        self.state.with(|state| state.cancelled)
-    }
-
-    /// Cancel the fan: every leg issued so far is ended, and none further is issued.
-    pub fn cancel(&self) {
-        if let Some(cancelling) = self.mark_cancelled() {
-            cancelling.run();
-        }
-    }
-
-    /// Mark the fan cancelled and take what ends its legs, to run with no lock held; `None`
-    /// when it was cancelled already.
-    fn mark_cancelled(&self) -> Option<Cancelling> {
-        self.state.with(|state| {
-            if state.cancelled {
-                return None;
-            }
-            state.cancelled = true;
-            Some(Cancelling {
-                attached: state.attached.take(),
-            })
-        })
-    }
 }
 
-impl Drop for CancellableFan {
+impl Drop for TokenLink {
     fn drop(&mut self) {
-        // Not cancelled: its engine is told it is over.
-        if let Some((canceller, key)) = self.state.with(|state| state.attached.take()) {
-            canceller.tell(FanEnd::Over(key));
-        }
+        // Read, not taken: a cancel that lists the link may be reading it under the token's lock.
+        let target = self.target();
         let Some(token) = self.token.get_mut().take() else {
+            // Its engine forgets whatever it kept for the get.
+            if let Some(target) = target {
+                tell(target, FanEnd::Over);
+            }
             return;
         };
-        {
+        // A link dropped while its cancel is told is told over by that cancel, after the cancel.
+        let told_by_the_cancel = {
             let mut inner = token.get().lock();
             self.unlink(&mut inner.head);
-            // The count `register` took for this fan.
+            self.hand_over(&mut inner)
+        };
+        if !told_by_the_cancel {
+            if let Some(target) = target {
+                tell(target, FanEnd::Over);
+            }
+        }
+        // The count `register` took for this link, given back once its engine was told it is
+        // over (or will be by a cancel that holds the group open meanwhile), so a waiting cancel
+        // returns after that.
+        {
+            let mut inner = token.get().lock();
             inner.active = inner.active.saturating_sub(1);
             if inner.active == 0 {
                 token.get().idle.notify_all();
@@ -577,36 +602,28 @@ impl Drop for CancellableFan {
     }
 }
 
-/// A fan in a box of its own registered on `token`, counted for a caller that shares the fan
-/// among the legs it issues. `Ok(None)` when the token has already started cancelling: the caller
-/// then fails the get without issuing it. [`NoPlace`] when the heap has no room for the fan.
-pub fn register_fan(
-    token: &Strong<CancellationToken>,
-) -> Result<Option<Strong<CancellableFan>>, NoPlace> {
-    let fan = Strong::new_at(Lent::try_boxed()?, CancellableFan::new());
-    // SAFETY: the fan lies in its box, which does not move until its last count drops it, and no
-    // engine has it yet.
-    Ok(unsafe { fan.register(TokenRef::shared(token.clone())) }.then_some(fan))
-}
-
-/// The fan of a get asked under `token` ([`crate::SessionEngine::get`]), in a box of its own and
-/// registered on it, for an engine that keeps the get's legs on the heap and no row of the get to
-/// keep the fan in: `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the
-/// token started cancelling already, and [`crate::Refusal::NoRoom`] when the heap has no room for
-/// the fan. The engine holds the fan until after the get's callback is let go of, so a cancel
-/// waiting on it returns after the callback's drop.
-pub fn fan_on(token: Option<TokenRef>) -> Result<Option<Strong<CancellableFan>>, crate::Refusal> {
+/// The link of a get asked under `token` ([`crate::SessionEngine::get`]), in a box of its own and
+/// registered on it naming `canceller` under a serial of its own ([`FanKey::serial`]), for an
+/// engine that keeps the get's legs on the heap and no row of the get to keep the link in:
+/// `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the token started
+/// cancelling already, and [`crate::Refusal::NoRoom`] when the heap has no room for the link. The
+/// engine holds the link until after the get's callback is let go of, so a cancel waiting on it
+/// returns after the callback's drop.
+pub fn fan_on(
+    token: Option<TokenRef>,
+    canceller: Canceller,
+) -> Result<Option<Strong<TokenLink>>, crate::Refusal> {
     let Some(token) = token else {
         return Ok(None);
     };
-    let fan = Strong::new_at(
+    let link = Strong::new_at(
         Lent::try_boxed().map_err(|NoPlace| crate::Refusal::NoRoom)?,
-        CancellableFan::new(),
+        TokenLink::new(),
     );
-    // SAFETY: the fan lies in its box, which does not move until its last count drops it, and no
+    // SAFETY: the link lies in its box, which does not move until its last count drops it, and no
     // engine has it yet.
-    if unsafe { fan.register(token) } {
-        Ok(Some(fan))
+    if unsafe { link.register(token, canceller, FanKey::serial()) } {
+        Ok(Some(link))
     } else {
         Err(crate::Refusal::Cancelled)
     }
@@ -720,7 +737,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    /// An engine that writes down what it was asked to do, by fan.
+    /// An engine that writes down what it was asked to do, by link.
     #[derive(Default)]
     struct Seen(Mutex<Vec<(FanKey, &'static str)>>);
 
@@ -748,19 +765,23 @@ mod tests {
         Canceller::Static(engine)
     }
 
-    /// A registered fan is cancelled through the engine attached to it, by its key, and the
-    /// token's `cancel` does not return until the fan is dropped; a cancelled token refuses the
-    /// next registration. Turned red by a cancel that returns before the fan's drop, or that
-    /// does not reach the fan's engine.
+    /// A link in a box of its own, registered on `token` naming `engine`.
+    fn registered(token: &Strong<CancellationToken>, engine: &'static Seen) -> Strong<TokenLink> {
+        fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine))
+            .expect("a fresh token registers")
+            .expect("a token's get has a link")
+    }
+
+    /// A registered link's get is cancelled through the engine it names, by its key, and the
+    /// token's `cancel` does not return until the link is dropped; a cancelled token refuses the
+    /// next registration. Turned red by a cancel that returns before the link's drop, or that
+    /// does not reach the link's engine.
     #[test]
-    fn a_registered_fan_is_cancelled_through_its_engine_and_waited_for() {
+    fn a_registered_link_is_cancelled_through_its_engine_and_waited_for() {
         let token = CancellationToken::new().expect("a token place is free");
         let engine = engine();
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
-        let key = FanKey::serial();
-        assert!(fan.attach(canceller_of(engine), key));
+        let link = registered(&token, engine);
+        let key = link.key().expect("named as it registered");
         assert_eq!(token.active(), 1);
         let order = Mutex::new(Vec::new());
         std::thread::scope(|s| {
@@ -772,49 +793,56 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             std::thread::sleep(Duration::from_millis(50));
-            order.lock().unwrap().push("fan dropped");
-            drop(fan);
+            order.lock().unwrap().push("link dropped");
+            drop(link);
         });
         assert_eq!(
             *order.lock().unwrap(),
-            vec!["fan dropped", "cancel returned"]
+            vec!["link dropped", "cancel returned"]
         );
-        assert_eq!(engine.taken(), vec![(key, "cancel")]);
+        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
         assert!(token.is_cancelled());
         assert_eq!(token.active(), 0);
-        assert!(
-            register_fan(&token).expect("the test's heap").is_none(),
-            "cancel has started"
-        );
+        assert!(matches!(
+            fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
+            Err(crate::Refusal::Cancelled)
+        ));
     }
 
-    /// A fan taken off its token's list where it lies is reached by no later cancel of the token,
-    /// so it may move, and the token still counts it until its drop; a fan of the same token left
-    /// on the list is cancelled. The CONTROL is that fan. Turned red by a `leave_token` that
-    /// leaves the fan listed (the cancel marks it), or that gives back its count (the token falls
-    /// idle before the moved fan's drop).
+    /// A link taken off its token's list where it lies is reached by no later cancel of the token,
+    /// so it may move, and the token still counts it until its drop; a link of the same token left
+    /// on the list is cancelled. The CONTROL is that link. Turned red by a `leave_token` that
+    /// leaves the link listed (the cancel tells its engine), or that gives back its count (the
+    /// token falls idle before the moved link's drop).
     #[test]
-    fn a_fan_taken_off_its_token_is_not_reached_and_is_still_counted() {
+    fn a_link_taken_off_its_token_is_not_reached_and_is_still_counted() {
         let token = CancellationToken::new().expect("a token place is free");
-        let left = Box::new(CancellableFan::new());
-        let listed = Box::new(CancellableFan::new());
-        // SAFETY: each fan lies in its box and moves only once taken off the list.
+        let engine = engine();
+        let left = Box::new(TokenLink::new());
+        let listed = Box::new(TokenLink::new());
+        let (left_key, listed_key) = (FanKey::serial(), FanKey::serial());
+        // SAFETY: each link lies in its box and moves only once taken off the list.
         unsafe {
-            assert!(left.register(TokenRef::shared(token.clone())));
-            assert!(listed.register(TokenRef::shared(token.clone())));
+            assert!(left.register(
+                TokenRef::shared(token.clone()),
+                canceller_of(engine),
+                left_key
+            ));
+            assert!(listed.register(
+                TokenRef::shared(token.clone()),
+                canceller_of(engine),
+                listed_key
+            ));
         }
         assert_eq!(token.active(), 2);
         left.leave_token();
         left.leave_token();
-        let moved: CancellableFan = *left;
+        let moved: TokenLink = *left;
         token.cancel_without_waiting();
-        assert!(
-            !moved.is_cancelled(),
-            "the cancel reached no fan off its list"
-        );
-        assert!(
-            listed.is_cancelled(),
-            "CONTROL: the listed fan is cancelled"
+        assert_eq!(
+            engine.taken(),
+            vec![(listed_key, "cancel")],
+            "CONTROL: the listed link's engine is told, the moved one's is not"
         );
         assert_eq!(token.active(), 2, "both are counted until their drop");
         drop(listed);
@@ -823,45 +851,74 @@ mod tests {
         assert_eq!(
             token.active(),
             0,
-            "the moved fan's drop gives its count back"
+            "the moved link's drop gives its count back"
         );
     }
 
-    /// A get of no token is given no fan; one asked under a token gets a fan registered on it,
-    /// counted by the token until the fan's drop; one whose token was cancelled already is
-    /// refused as cancelled. Turned red by a fan made for a get of no token, a fan left
+    /// A cancel that lands after the link's get was retired, the link off the list and not yet
+    /// dropped, tells its engine nothing, and its wait still ends once the link is dropped: the
+    /// retirement is the get's end, and the drop the count's. Turned red by a cancel that ends the
+    /// retired get again (the engine is told a cancel), or that waits past the drop (the scope
+    /// never ends).
+    #[test]
+    fn a_cancel_after_its_get_retired_tells_nothing_and_waits_for_the_drop() {
+        let token = CancellationToken::new().expect("a token place is free");
+        let engine = engine();
+        let link = registered(&token, engine);
+        let key = link.key().expect("named as it registered");
+        // The get's row retired: the link left the list, the token still counts it.
+        link.leave_token();
+        let (done, returned) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                token.cancel();
+                let _ = done.send(());
+            });
+            assert!(
+                returned.recv_timeout(Duration::from_millis(100)).is_err(),
+                "CONTROL: the cancel waits for the link's drop"
+            );
+            drop(link);
+            assert!(
+                returned.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "the drop ends the wait"
+            );
+        });
+        assert_eq!(engine.taken(), vec![(key, "over")], "no cancel was told");
+        assert_eq!(token.active(), 0);
+    }
+
+    /// A get of no token is given no link; one asked under a token gets a link registered on it,
+    /// counted by the token until the link's drop; one whose token was cancelled already is
+    /// refused as cancelled. Turned red by a link made for a get of no token, a link left
     /// unregistered, or a cancelled token read as want of room.
     #[test]
-    fn a_gets_token_gives_it_a_registered_fan_or_refuses_it_cancelled() {
-        assert!(matches!(fan_on(None), Ok(None)));
+    fn a_gets_token_gives_it_a_registered_link_or_refuses_it_cancelled() {
+        let engine = engine();
+        assert!(matches!(fan_on(None, canceller_of(engine)), Ok(None)));
         let token = CancellationToken::new().expect("a token place is free");
-        let fan = fan_on(Some(TokenRef::shared(token.clone())))
-            .expect("a fresh token registers")
-            .expect("a token's get has a fan");
-        assert_eq!(token.active(), 1, "the fan is registered");
-        drop(fan);
+        let link = registered(&token, engine);
+        assert_eq!(token.active(), 1, "the link is registered");
+        drop(link);
         assert_eq!(token.active(), 0);
         token.cancel();
         assert!(matches!(
-            fan_on(Some(TokenRef::shared(token.clone()))),
+            fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
             Err(crate::Refusal::Cancelled)
         ));
         assert_eq!(token.active(), 0, "a refused get registered nothing");
     }
 
-    /// A cancel that does not wait cancels every registered fan through its engine and returns
-    /// with a fan still standing; the fan's drop later closes the token's group as it would have
-    /// under a waiting cancel. Turned red by a cancel without waiting that waits for the fans
-    /// (the cancel returns only after the fan's drop here) or that leaves a fan uncancelled.
+    /// A cancel that does not wait cancels every registered link's get through its engine and
+    /// returns with a link still standing; the link's drop later closes the token's group as it
+    /// would have under a waiting cancel. Turned red by a cancel without waiting that waits for the
+    /// links (the cancel returns only after the link's drop here) or that leaves a get uncancelled.
     #[test]
-    fn a_cancel_without_waiting_returns_before_its_fans_are_dropped() {
+    fn a_cancel_without_waiting_returns_before_its_links_are_dropped() {
         let token = CancellationToken::new().expect("a token place is free");
         let engine = engine();
-        let fan = register_fan(&token)
-            .expect("the test's heap")
-            .expect("a fresh token registers");
-        let key = FanKey::serial();
-        assert!(fan.attach(canceller_of(engine), key));
+        let link = registered(&token, engine);
+        let key = link.key().expect("named as it registered");
         let (done, returned) = std::sync::mpsc::channel();
         std::thread::scope(|s| {
             s.spawn(|| {
@@ -870,56 +927,30 @@ mod tests {
             });
             let returned_first = returned.recv_timeout(Duration::from_secs(10)).is_ok();
             // Dropped either way, so a cancel that waits is let go of and the scope ends.
-            drop(fan);
-            assert!(returned_first, "the cancel returned with the fan standing");
+            drop(link);
+            assert!(returned_first, "the cancel returned with the link standing");
         });
-        assert_eq!(engine.taken(), vec![(key, "cancel")]);
+        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
         assert!(token.is_cancelled());
-        assert_eq!(token.active(), 0, "the fan's drop closed the group");
-        assert!(
-            register_fan(&token).expect("the test's heap").is_none(),
-            "cancel has started"
-        );
+        assert_eq!(token.active(), 0, "the link's drop closed the group");
     }
 
-    /// A fan cancelled before its engine attached refuses the attachment, and a fan dropped
-    /// uncancelled tells its engine it is over. Turned red by an attachment a cancelled fan
-    /// accepts, which would issue legs nothing cancels.
-    #[test]
-    fn a_cancelled_fan_refuses_its_engine_and_an_uncancelled_one_says_it_is_over() {
-        let engine = engine();
-        let canceller = canceller_of(engine);
-        let fan = CancellableFan::new();
-        fan.cancel();
-        assert!(fan.is_cancelled());
-        assert!(!fan.attach(canceller, FanKey::serial()));
-        drop(fan);
-        assert!(engine.taken().is_empty(), "no engine was attached");
-
-        let fan = CancellableFan::new();
-        let key = FanKey::serial();
-        assert!(fan.attach(canceller, key));
-        drop(fan);
-        assert_eq!(engine.taken(), vec![(key, "over")]);
-    }
-
-    /// Fans lying in places of their own, on a token lying in its owner's: one dropped from the
+    /// Links lying in places of their own, on a token lying in its owner's: one dropped from the
     /// middle of the list is unlinked, and the cancel reaches exactly the others. Turned red by
-    /// an unlink that leaves the dropped fan on the list.
+    /// an unlink that leaves the dropped link on the list.
     #[test]
-    fn a_fan_dropped_from_the_middle_is_off_its_tokens_list() {
+    fn a_link_dropped_from_the_middle_is_off_its_tokens_list() {
         let token = CancellationToken::new().expect("a token place is free");
         let engine = engine();
         let canceller = canceller_of(engine);
-        let mut fans: Vec<Box<CancellableFan>> = (0..3).map(|_| Box::default()).collect();
-        let keys: Vec<FanKey> = fans.iter().map(|_| FanKey::serial()).collect();
-        for (fan, key) in fans.iter().zip(&keys) {
-            // SAFETY: each fan is its box's and is not moved; the token is dropped after them.
-            assert!(unsafe { fan.register(TokenRef::placed(&token)) });
-            assert!(fan.attach(canceller, *key));
+        let mut links: Vec<Box<TokenLink>> = (0..3).map(|_| Box::default()).collect();
+        let keys: Vec<FanKey> = links.iter().map(|_| FanKey::serial()).collect();
+        for (link, key) in links.iter().zip(&keys) {
+            // SAFETY: each link is its box's and is not moved; the token is dropped after them.
+            assert!(unsafe { link.register(TokenRef::placed(&token), canceller, *key) });
         }
         assert_eq!(token.active(), 3);
-        drop(fans.remove(1));
+        drop(links.remove(1));
         assert_eq!(token.active(), 2);
         assert_eq!(engine.taken(), vec![(keys[1], "over")]);
         std::thread::scope(|s| {
@@ -927,57 +958,124 @@ mod tests {
             while engine.taken().len() < 3 {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            drop(fans);
+            drop(links);
         });
         assert_eq!(
             engine.taken(),
-            vec![(keys[1], "over"), (keys[2], "cancel"), (keys[0], "cancel")]
+            vec![
+                (keys[1], "over"),
+                (keys[2], "cancel"),
+                (keys[0], "cancel"),
+                (keys[0], "over"),
+                (keys[2], "over")
+            ]
         );
         assert_eq!(token.active(), 0);
     }
 
-    /// A fan cancelled twice, by its owner and by its token, asks its engine to end its legs once,
-    /// by its key. Turned red by a second cancel that reaches the engine again.
+    /// A token cancelled twice tells each link's engine once, and a link named by its engine as
+    /// it registered hands that engine back the row it named: the key is the engine's, not the
+    /// link's. The CONTROL is the row word read back off the key. Turned red by a second cancel
+    /// that reaches the engine again, or by a link that names itself (its address or a serial of
+    /// its own) in place of the engine's key.
     #[test]
-    fn a_fan_cancelled_twice_asks_its_engine_once() {
-        let engine = engine();
-        let fan = CancellableFan::new();
-        let key = FanKey::serial();
-        assert!(fan.attach(canceller_of(engine), key));
-        fan.cancel();
-        fan.cancel();
-        assert_eq!(engine.taken(), vec![(key, "cancel")]);
-        drop(fan);
-        assert_eq!(
-            engine.taken(),
-            vec![(key, "cancel")],
-            "a cancelled fan is not over again at its drop"
-        );
-    }
-
-    /// A fan is known by the key its engine attached it with, and by nothing of its own: a cancel
-    /// hands the engine the row it named, and a fan cancelled before any engine attached tells
-    /// nobody. The CONTROL is the row word read back off the key. Turned red by a fan that names
-    /// itself (its address or a serial of its own) in place of the engine's key.
-    #[test]
-    fn a_fan_hands_its_engine_back_the_row_it_was_attached_with() {
+    fn a_token_cancelled_twice_tells_its_links_engine_the_row_once() {
         let key = FanKey::of_row(0x0002_0005);
         assert_eq!(key.row(), 0x0002_0005, "CONTROL: the key holds its row");
+        let token = CancellationToken::new().expect("a token place is free");
         let engine = engine();
-        let fan = CancellableFan::new();
-        assert!(fan.attach(canceller_of(engine), key));
-        assert!(
-            fan.attach(canceller_of(engine), FanKey::of_row(9)),
-            "a second attachment keeps the first"
-        );
-        fan.cancel();
+        let link = Box::new(TokenLink::new());
+        // SAFETY: the link lies in its box and is dropped before the token.
+        assert!(unsafe {
+            link.register(TokenRef::shared(token.clone()), canceller_of(engine), key)
+        });
+        token.cancel_without_waiting();
+        token.cancel_without_waiting();
         assert_eq!(engine.taken(), vec![(key, "cancel")]);
-
-        let unattached = CancellableFan::new();
-        unattached.cancel();
-        drop(unattached);
-        assert_eq!(engine.taken(), vec![(key, "cancel")], "no engine was told");
+        drop(link);
+        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
     }
+
+    /// A link on no token, naming an engine of its own, is cancelled by its owner through that
+    /// engine and tells it over at its drop; a link that names no engine tells nobody. Turned red
+    /// by an owner's cancel that does not reach the engine, or a drop that does not forget.
+    #[test]
+    fn a_link_of_no_token_is_cancelled_by_its_owner_through_its_engine() {
+        let engine = engine();
+        let key = FanKey::serial();
+        let link = TokenLink::to(canceller_of(engine), key);
+        link.cancel();
+        drop(link);
+        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
+        let unnamed = TokenLink::new();
+        unnamed.cancel();
+        drop(unnamed);
+        assert_eq!(engine.taken().len(), 2, "no engine was told");
+    }
+
+    /// An engine whose end of a cancelled get lets the get's link go within the telling, as a
+    /// session's engine does as it retires the get's row, before it writes the cancel down: where
+    /// it lay, or, when `moves`, after taking it off its token and moving it, as the tables move a
+    /// retired row out of its slot.
+    #[derive(Default)]
+    struct DropsInTell {
+        seen: Seen,
+        link: Mutex<Option<Box<TokenLink>>>,
+        moves: bool,
+    }
+
+    impl FanCanceller for DropsInTell {
+        fn cancel_fan(&self, key: FanKey) {
+            if let Some(link) = self.link.lock().unwrap().take() {
+                if self.moves {
+                    link.leave_token();
+                    let moved: TokenLink = *link;
+                    drop(moved);
+                } else {
+                    drop(link);
+                }
+            }
+            self.seen.cancel_fan(key);
+        }
+        fn fan_over(&self, key: FanKey) {
+            self.seen.fan_over(key);
+        }
+    }
+
+    /// A link its engine lets go of while it is told the cancel, where it lay or moved first, is
+    /// told over by the cancel after the cancel, once, and the cancel waits for that: an engine is
+    /// never told a cancel after the over that let it forget the get. Turned red by a drop that
+    /// tells the over itself (the engine writes it down before the cancel, or twice), or a cancel
+    /// that never tells it (no over at all).
+    #[test]
+    fn a_link_dropped_while_its_cancel_is_told_is_told_over_after_the_cancel() {
+        for moves in [false, true] {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine: &'static DropsInTell = Box::leak(Box::new(DropsInTell {
+                moves,
+                ..DropsInTell::default()
+            }));
+            let key = FanKey::serial();
+            let link = Box::new(TokenLink::new());
+            // SAFETY: the link lies in its box until the engine moves it off its token.
+            assert!(unsafe {
+                link.register(
+                    TokenRef::shared(token.clone()),
+                    Canceller::Static(engine),
+                    key,
+                )
+            });
+            *engine.link.lock().unwrap() = Some(link);
+            token.cancel();
+            assert_eq!(
+                engine.seen.taken(),
+                vec![(key, "cancel"), (key, "over")],
+                "moved: {moves}"
+            );
+            assert_eq!(token.active(), 0);
+        }
+    }
+
     /// What the engine-end canceller was told, with the engine it named.
     static TOLD: Mutex<Vec<(EngineAt, FanEnd)>> = Mutex::new(Vec::new());
 
@@ -985,26 +1083,22 @@ mod tests {
         TOLD.lock().unwrap().push((at, end));
     }
 
-    /// A fan attached to an engine named in its crate's table hands that crate the name and the
-    /// end: a cancel as a cancel of the fan's key, a drop uncancelled as the fan being over.
-    /// Turned red by an engine end told of the wrong engine, or the two ends swapped.
+    /// A link naming an engine in its crate's table hands that crate the name and the end: a
+    /// cancel as a cancel of the link's key, a drop as the link being over. Turned red by an
+    /// engine end told of the wrong engine, or the two ends swapped.
     #[test]
-    fn an_engine_named_in_its_crates_table_is_told_the_fans_end_through_its_crate() {
+    fn an_engine_named_in_its_crates_table_is_told_the_links_end_through_its_crate() {
         let at = EngineAt {
             row: 3,
             generation: 8,
         };
-        let cancelled = CancellableFan::new();
         let key = FanKey::of_row(0x0003_0007);
-        assert!(cancelled.attach(Canceller::Engine { at, ends: told }, key));
-        cancelled.cancel();
-        let dropped = CancellableFan::new();
-        let over = FanKey::serial();
-        assert!(dropped.attach(Canceller::Engine { at, ends: told }, over));
-        drop(dropped);
+        let link = TokenLink::to(Canceller::Engine { at, ends: told }, key);
+        link.cancel();
+        drop(link);
         assert_eq!(
             *TOLD.lock().unwrap(),
-            vec![(at, FanEnd::Cancel(key)), (at, FanEnd::Over(over))]
+            vec![(at, FanEnd::Cancel(key)), (at, FanEnd::Over(key))]
         );
     }
 

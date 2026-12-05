@@ -328,7 +328,7 @@ const NO_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
 /// R2417 — the Patch entry, `[0x27][VLE(level)]`, is byte-identical to pico's
 /// `_z_uint8_encode(_Z_MSG_EXT_ID_JOIN_PATCH)` + `_z_zint64_encode(_patch)` and to
 /// zenoh's `zextz64!(0x7, false)` Z64 body. It is the TX half of the negotiation
-/// `decode_join_patch` reads back: the level says "my fragment chains carry
+/// `join_patch` reads back: the level says "my fragment chains carry
 /// `0x2 First` / `0x3 Drop`", which is why [`encode_join_into`] presents it on the
 /// feature that makes those markers reach the wire rather than on the one that
 /// reads them.
@@ -358,9 +358,21 @@ fn join_chain<'e>(
     (chain, entries)
 }
 
-/// R2417 — the announcer's protocol PATCH level from a JOIN's extension chain,
-/// or [`crate::extpatch::NO_PATCH`] when the beacon carries none (no `Z` header
-/// flag, an unparseable chain, or a chain with no `0x7` entry).
+/// R2417 — the announcer's protocol PATCH level from the beacon `bytes`, read as the
+/// receive reads it ([`join_patch`] of the view [`crate::join_decode::read_join`]
+/// makes), or [`crate::extpatch::NO_PATCH`] when it does not read: the tests' reader
+/// of a datagram they hold whole.
+#[cfg(all(test, feature = "reassembly"))]
+pub fn decode_join_patch(bytes: &[u8]) -> u8 {
+    crate::join_decode::read_join(bytes)
+        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
+}
+
+/// R2417 — the announcer's protocol PATCH level from a JOIN read already
+/// ([`crate::join_decode::read_join`]), or [`crate::extpatch::NO_PATCH`] when the
+/// beacon carries none (no `Z` header flag, an unparseable chain, or a chain with no
+/// `0x7` entry). The receive arm reads the beacon once and takes its body, its QoS
+/// SNs and its patch level off that one view.
 ///
 /// ## Why this walks the whole chain rather than peeking one ext
 ///
@@ -379,15 +391,6 @@ fn join_chain<'e>(
 /// announces its last entry's, as upstream's decoder reads it
 /// (`commons/zenoh-codec/src/transport/join.rs` @ `ext_patch = p;`). The Init and
 /// Join halves of one wire fact are read by one rule each way.
-#[cfg(feature = "reassembly")]
-pub fn decode_join_patch(bytes: &[u8]) -> u8 {
-    crate::join_decode::read_join(bytes)
-        .map_or(crate::extpatch::NO_PATCH, |(join, _)| join_patch(&join))
-}
-
-/// [`decode_join_patch`] of a JOIN read already ([`crate::join_decode::read_join`]): the receive
-/// arm reads the beacon once and takes its body, its QoS SNs and its patch level off that one
-/// view.
 #[cfg(feature = "reassembly")]
 pub fn join_patch(join: &wz_codecs::transport_join::TransportJoinView<'_>) -> u8 {
     crate::extpatch::peer_patch_in(crate::ext_view::walked(join.extensions.as_option()))

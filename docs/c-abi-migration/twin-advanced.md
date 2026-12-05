@@ -215,6 +215,12 @@ the engine where the cooperative engine's place lender holds one.
 
 ### 5.1 AS8 read against the code
 
+Read before U6-5. Since U6-5 a get's registration is the port's `TokenLink`
+(`crates/wz-capi-port/src/cancellation.rs` @ `pub struct TokenLink {`): the cooperative engine keeps
+it in the get's row and names itself and that row as it registers it, so `attach_after_issue` and
+`tag_of` are gone, and the tokio engine boxes the same link (`fan_on`). The reading below is of the
+code before that.
+
 - The fan's registration needs no slot index: `CancellableFan::register` links the fan into its
   token's list by its address, and the key the engine tags legs with is the address and a serial
   (`crates/wz-capi-port/src/cancellation.rs` @ `pub unsafe fn register(&self, token: TokenRef)`).
@@ -266,7 +272,7 @@ with `EngineSubscriber::declare`). `LentCore::with_get_rows` hands a lent declar
 
 **The row's return.** The row goes back when both the get's end (its callback's drop) and its
 issue's return have come, whichever is last (`RecoveryGet::one_done`). The engine may drop the
-callback inside `get_on_wire`, while the `&CancellableFan` it was handed is still an argument of
+callback inside `get_on_wire`, while the `&TokenLink` it was handed is still an argument of
 the call; giving the row back there would free (boxed) or hand to the next get (lent) the memory
 under that reference. The slots had the same window; the handshake closes it.
 

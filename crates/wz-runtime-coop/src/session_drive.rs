@@ -1901,6 +1901,15 @@ pub trait PendingDial<
     /// The link, once its connection is made; the refusal, once the other end or the stack has
     /// refused it; `None` while it is still being made, and after it has answered.
     fn poll(&mut self) -> Option<Result<OpenedLink<P, N>, LinkOpenError>>;
+
+    /// Whether the dial's answer is handed in between the session's steps, on the thread that
+    /// steps it (a program's transport bound to its drive thread): the step after the answer is
+    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
+    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
+    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
+    fn answered_between_steps(&self) -> bool {
+        false
+    }
 }
 
 /// A dial whose link was made by the time it was begun: what a stack whose dials do not wait
@@ -2092,7 +2101,7 @@ pub struct PumpFields<
 /// deadline, keepalive deadline — is written ONCE and both drivers share
 /// it: the synchronous `run_session` loop, and `session_task`, the
 /// `!Send` future that runs the session as a task ON the cooperative
-/// executor via [`CoopLocalSet::spawn_local`].
+/// executor via `CoopLocalSet::spawn_local`.
 ///
 /// Generic over the link `L` it OWNS: the synchronous loop may hand it a
 /// borrow-backed link, while a spawned task must be `'static` and therefore
@@ -2168,7 +2177,7 @@ impl<
     /// Takes its collaborators BY VALUE. Every one of them is a cheap
     /// shared handle (`CoopRuntime` is `Arc`-backed; the action bundle is
     /// `Rc`; `CoopTime` is a clock handle), so owning them costs a refcount
-    /// and buys the `'static` that [`CoopLocalSet::spawn_local`] requires.
+    /// and buys the `'static` that `CoopLocalSet::spawn_local` requires.
     ///
     /// R2965 (open-debt item 847) — never inlined, for the caller's STACK. The
     /// engine is built here as a local and MOVED into the pump; inlined, both
@@ -2827,7 +2836,7 @@ enum Opened {
 }
 
 /// The MCU session AS A TASK — the `!Send` future that
-/// [`CoopLocalSet::spawn_local`] hosts.
+/// `CoopLocalSet::spawn_local` hosts.
 ///
 /// R2364. This is the MCU answer to what `TokioRuntime::spawn` gives the AP
 /// profile: the MCU action bundle is `Rc`-backed and `!Send` on purpose (that

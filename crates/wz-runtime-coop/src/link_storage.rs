@@ -31,7 +31,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 /// outbound buffer, or its place, when it opens and gives it back when it is dropped, so a link
 /// the tables have none left for is not opened, and the stack answers that it is exhausted; it
 /// takes a receive buffer of the pool only while that buffer holds something of its own
-/// ([`RxRegion::pooled`]). The session's links take what its arena holds and no link allocates a buffer.
+/// (`RxRegion::pooled`). The session's links take what its arena holds and no link allocates a buffer.
 ///
 /// A handle, as the tables are: copies name the same buffers. The tables' memory is the session's
 /// arena, which is given back once every link of the session is gone.
@@ -311,7 +311,7 @@ impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
 /// only one that accepts links does (`session-unicast-accept`), bounds them by a count of its
 /// slots (`Self::bounded`): each link then holds one slot of its own and sends from it only while
 /// it holds one of the count, as a link of a lent pool sends from a slot of the pool
-/// ([`PoolClaim`]), so the bound is the session's whichever memory its links take.
+/// (`PoolClaim`), so the bound is the session's whichever memory its links take.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug)]
 pub struct HeapBuffers<F: CellFlag = Cell<bool>> {

@@ -16,7 +16,7 @@
 //! returns only once no call of it runs, as zenoh and zenoh-pico end a get's delivery when its
 //! asker undeclares it.
 
-use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::cancellation::TokenLink;
 use wz_capi_port::{GetOutcome, ReplyCallback};
 use wz_session_core::reply_sink::ReplyRef;
 
@@ -27,8 +27,8 @@ use crate::form::Latch;
 
 /// What a get's callback is shown beside what it is handed, and the one end of the get its calls
 /// read: whether a reply keeps its timestamp (`entity-timestamp-opt-in`, read once as the get is
-/// asked), whether it was cancelled, and the fan of a get its caller asked under a token, which
-/// names the get's row as it is attached. The tables' row says whether the get stands or how its
+/// asked), whether it was cancelled, and the link of a get its caller asked under a token, which
+/// names the get's row as it is registered. The tables' row says whether the get stands or how its
 /// answer or its deadline ended it (`GetEnd`); a cancellation retires the row at once, so what a
 /// call made after it reads is kept here, where the call finds it.
 pub(crate) struct GetShown {
@@ -46,7 +46,7 @@ pub(crate) struct GetShown {
     /// (`wz_capi_port::SessionEngine::get`), registered once the row lies where it stays, before the
     /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
     /// after the callback's drop. None for a get of no token.
-    fan: Option<CancellableFan>,
+    link: Option<TokenLink>,
 }
 
 impl GetShown {
@@ -57,22 +57,22 @@ impl GetShown {
             cancelled: AtomicBool::new(false),
             #[cfg(feature = "advanced")]
             _hold: None,
-            fan: None,
+            link: None,
         }
     }
 
-    /// The get shown so, with a fan for its token when `cancellable`, which the get's issue
+    /// The get shown so, with a link for its token when `cancellable`, which the get's issue
     /// registers once the row lies where it stays (`CoopEngine::hold_leg`).
-    pub(crate) fn fanned(self, cancellable: bool) -> Self {
+    pub(crate) fn linked(self, cancellable: bool) -> Self {
         Self {
-            fan: cancellable.then(CancellableFan::new),
+            link: cancellable.then(TokenLink::new),
             ..self
         }
     }
 
-    /// The get's fan, where its row lies.
-    pub(crate) fn fan(&self) -> Option<&CancellableFan> {
-        self.fan.as_ref()
+    /// The get's link, where its row lies.
+    pub(crate) fn link(&self) -> Option<&TokenLink> {
+        self.link.as_ref()
     }
 
     /// The get shown so, holding the place of the column that owns it while its row stands.
@@ -86,12 +86,12 @@ impl GetShown {
 }
 
 impl super::RowShown for GetShown {
-    /// The fan leaves its token's list as the row is retired, where it lies: the tables move the
-    /// retired row out of its slot to let it go, and a token reaches a listed fan where it lies.
-    /// The token still counts the fan until the row is let go of, after its callback.
+    /// The link leaves its token's list as the row is retired, where it lies: the tables move the
+    /// retired row out of its slot to let it go, and a token reaches a listed link where it lies.
+    /// The token still counts the link until the row is let go of, after its callback.
     fn retired(&self) {
-        if let Some(fan) = &self.fan {
-            fan.leave_token();
+        if let Some(link) = &self.link {
+            link.leave_token();
         }
     }
 }

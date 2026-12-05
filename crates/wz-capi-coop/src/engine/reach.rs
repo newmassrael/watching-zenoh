@@ -542,8 +542,9 @@ fn clear_row(row: Option<&'static Row>, named: u32) {
 
 #[cfg(feature = "query")]
 impl<E: FanCanceller> ReachEngine<E> {
-    /// What ends the legs of a get's fan this engine issued, reached through its row: nothing of
-    /// the engine is kept standing, and a fan that ends past the session's close reaches nothing.
+    /// What ends a get this engine issued, named by the get's token link, reached through the
+    /// engine's row: nothing of the engine is kept standing, and a link that ends past the
+    /// session's close reaches nothing.
     pub(crate) fn canceller(self) -> Canceller {
         Canceller::Engine {
             at: self.at,
@@ -1142,7 +1143,7 @@ mod tests {
         new.clear();
     }
 
-    /// An engine that ends the legs of the fans it issued.
+    /// An engine that ends the gets its links name.
     #[cfg(feature = "query")]
     #[derive(Default)]
     struct Cancels {
@@ -1161,15 +1162,15 @@ mod tests {
         }
     }
 
-    /// A fan whose engine was attached by its row is cancelled through the engine while the
-    /// engine is open, the count taken for the cancel given back after it, and a fan dropped
+    /// A link naming its engine by the engine's row is cancelled through the engine while the
+    /// engine is open, the count taken for the cancel given back after it, and a link dropped
     /// uncancelled is told over the same way; once the engine closed, the cancel reaches nothing.
     /// Turned red by an engine canceller that ends no leg, tells the wrong end, keeps the count it
     /// took, or reaches an engine past its close.
     #[cfg(feature = "query")]
     #[test]
-    fn a_fan_attached_by_its_engines_row_is_cancelled_only_while_the_engine_is_open() {
-        use wz_capi_port::cancellation::{CancellableFan, FanKey};
+    fn a_link_naming_its_engines_row_is_cancelled_only_while_the_engine_is_open() {
+        use wz_capi_port::cancellation::{FanKey, TokenLink};
         static TABLE: EngineRows<0, true> = EngineRows::new();
         let Ok(engine) = Shared::try_boxed(Cancels::default()) else {
             panic!("the heap has room for the engine");
@@ -1177,8 +1178,7 @@ mod tests {
         let claim = TABLE.claim().expect("a row of the heap");
         // SAFETY: the engine is cleared out of its row before it goes, below.
         let reach = unsafe { claim.fill(Shared::as_ptr(&engine)) };
-        let open = CancellableFan::new();
-        assert!(open.attach(reach.canceller(), FanKey::of_row(1)));
+        let open = TokenLink::to(reach.canceller(), FanKey::of_row(1));
         open.cancel();
         assert_eq!(
             engine.cancelled.load(Ordering::SeqCst),
@@ -1190,16 +1190,14 @@ mod tests {
             1,
             "the cancel's count was given back"
         );
-        let dropped = CancellableFan::new();
-        assert!(dropped.attach(reach.canceller(), FanKey::of_row(2)));
+        let dropped = TokenLink::to(reach.canceller(), FanKey::of_row(2));
         drop(dropped);
         assert_eq!(
             engine.over.load(Ordering::SeqCst),
             1,
-            "the dropped fan is over"
+            "the dropped link is over"
         );
-        let closed = CancellableFan::new();
-        assert!(closed.attach(reach.canceller(), FanKey::of_row(3)));
+        let closed = TokenLink::to(reach.canceller(), FanKey::of_row(3));
         reach.clear();
         closed.cancel();
         assert_eq!(

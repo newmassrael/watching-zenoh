@@ -350,8 +350,8 @@ fn keeping(
 }
 
 /// A get a kept query holds open past a step that ended its session, cancelled by its token then,
-/// is let go of at the cancel: its callback, which holds its fan, is dropped, and the token holds
-/// no fan.
+/// is let go of at the cancel: its row, which holds its token link, is dropped, and the token
+/// counts no link.
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
@@ -385,7 +385,7 @@ fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
             leg.lock().unwrap().ended,
             "the cancel let go of the get's callback"
         );
-        assert_eq!(token.active(), 0, "and of the fan it held");
+        assert_eq!(token.active(), 0, "and of the link it held");
         engine.release_query(held);
         SessionDrive::close(&*engine);
     });
