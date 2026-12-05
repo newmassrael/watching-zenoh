@@ -300,7 +300,7 @@ here is an estimate from the line table, not a reading.
 | SP2 | one writer per leg in `write_plan`'s one loop (try or wait) | `write_leg_now`, `write_leg_waiting`, `write_pass`, `any_at_turn` | -400 to -800 | sp-1206 |
 | SP3 | a Final refused during the walk marked in place and put back by one pass | the side list of `MAX_PENDING_FINALS` and its overflow branch | -300 to -500 | sp-1206 |
 | H3 | a get's end handed out by the get row in one body (U6-4) | `hand_ended_gets`'s closure, `fan_ended`, `retire_gets_by` (of 7,735 B) | -3,000 to -4,500 | the same lane, after SP |
-| H5 | the matching listener one more kind in A1's one declare and undeclare | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
+| H5 | the matching listener one more kind in A1's one declare and undeclare (`h5-matching-listener-row.md`) | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
 | H6 | `remove_row` and `walk_column` in A1's list | (of 2,601 B) | about -1,000 | the same lane |
 | H7 | `z_open`, the engine's drop and its zid in A5 and A7 | (of 3,972 B) | -1,500 to -2,500 | U1 |
 | R1 | `wz_session_core::face` and `face_table` one store (`d8-rust-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
