@@ -297,7 +297,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `hook_graded_surface_gate` |  |  | yes |  | yes |  | not |
 | `hook_script_reference_gate` |  |  |  |  |  | git | not |
 | `host_lock_gate` | yes |  | via cargo_workspaces, doc_feature_sets | JSON (via) |  | .rs text, cargo | not |
-| `hosted_cancelled_kind` |  |  |  | JSON |  |  | not |
+| `hosted_cancelled_kind` |  |  |  |  |  |  | not |
 | `hosted_pending_kind` |  |  |  | JSON |  |  | not |
 | `inline_copies_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via build_normalization, pico_windows_package, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `install_zenoh_c_inputs_selftest` |  |  |  |  |  | git | not |

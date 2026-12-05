@@ -34,7 +34,6 @@ scripts/lib/git_tree.py	pending	process	census 2026-11-28: reached before the ga
 scripts/lib/guarded_count_gate.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/home_path_range_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/hook_script_reference_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/hosted_cancelled_kind.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate

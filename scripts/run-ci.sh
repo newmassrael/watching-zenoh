@@ -3436,10 +3436,10 @@ layer_c0_test_discipline() {
     # `status` that DISAGREES with their jobs — so an implementation that
     # reaches for the word fails here instead of passing quietly.
     _runci_leg hosted_pending_kind.selftest -- python3 scripts/lib/hosted_pending_kind.py --selftest
-    # Open-debt item 944: a run that ended `cancelled` is read by its jobs.
+    # Open-debt item 944: a job that ended `cancelled` is read by what it did.
     # Started and past its `timeout-minutes` is red; never started is a
     # replacement. Offline for the same reason as the line above: the fixtures
-    # are three real runs, and the network stays with `soft_job_gate.py --hosted`.
+    # are jobs of two real runs, and the network stays with `soft_job_gate.py --hosted`.
     _runci_leg hosted_cancelled_kind.selftest -- python3 scripts/lib/hosted_cancelled_kind.py --selftest
     # The stalled-run watch (`.github/workflows/stalled-run-watch.yml`) cancels a run that stands
     # queued with no job past its patience; what it calls a stall is the classifier's NOJOBS
