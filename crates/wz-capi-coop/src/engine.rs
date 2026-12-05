@@ -12579,10 +12579,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the one undeclaration of every entity reaches it as one call, so a listener's
     // retirement adds no body to the arms of the other kinds.
     #[inline(never)]
-    fn retract_listener(&self, word: u64) -> wz_capi_port::Retraction {
+    fn retract_listener(&self, word: u32) -> wz_capi_port::Retraction {
         // The word is the handle's own 32 bits, as its declaration wrote them, so it is read back
         // as they are, with no range to check.
-        let listener = NonZeroU32::new(word as u32).and_then(Handle::from_bits);
+        let listener = NonZeroU32::new(word).and_then(Handle::from_bits);
         let found = listener.is_some_and(|listener| self.undeclare_listener(listener));
         wz_capi_port::Retraction::found(found, || SessionEngine::is_closed(self))
     }
@@ -17256,7 +17256,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A matching listener is a row of its own table, retired as its filter's callback and
         // named by its handle's word; it is no declaration, so no table of declarations names it.
         if let Some(word) = row.as_matching() {
-            return self.retract_listener(word);
+            // The word is the handle's 32 bits (`Handle::to_word`), so only those are handed on and
+            // the tag above them is never cleared.
+            return self.retract_listener(word as u32);
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.
