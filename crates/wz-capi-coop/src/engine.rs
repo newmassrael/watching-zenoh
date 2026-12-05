@@ -105,8 +105,14 @@ use wz_session_core::session_tables::{
     RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
+#[cfg(any(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "transport-compression"
+))]
+use wz_session_core::transport_mode::SessionOffer;
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
-use wz_session_core::transport_mode::{SessionOffer, TransportMode, UnsupportedCapability};
+use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
@@ -664,6 +670,14 @@ pub struct CoopConfig<E = Vec<String>> {
     /// with neither `transport-qos` nor `transport-lowlatency`, whose [`SessionTransport`] has no
     /// value.
     pub transport_mode: Option<SessionTransport>,
+    /// The compression every link of the session offers in its handshake, `None` for none
+    /// (zenoh's `transport/unicast/compression/enabled`, off by default): a link whose peer
+    /// offered it too writes each batch behind a header of one byte, its payload lz4-compressed
+    /// where that is shorter, and inflates each batch it reads. A build that sends only from the
+    /// slots its links lend (`tx-lend-only`) refuses it at the open
+    /// (`OpenError::CompressionLendOnly`). Always `None` in a build without
+    /// `transport-compression`, whose [`SessionCompression`] has no value.
+    pub compression: Option<SessionCompression>,
 }
 
 impl CoopConfig {
@@ -698,6 +712,7 @@ impl CoopConfig {
             namespace,
             gossip,
             transport_mode,
+            compression,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -728,6 +743,7 @@ impl CoopConfig {
             namespace,
             gossip,
             transport_mode,
+            compression,
         };
         (config, endpoints, listen)
     }
@@ -893,6 +909,22 @@ pub type SessionTransport = wz_session_core::transport_mode::TransportMode;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionTransport {}
 
+/// What [`CoopConfig::compression`] holds: the codec the session's links offer to compress their
+/// batches with (`transport-compression`).
+#[cfg(feature = "transport-compression")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCompression {
+    /// The LZ4 block, zenoh's one codec of a batch (`io/zenoh-transport/src/common/batch.rs`).
+    Lz4,
+}
+
+/// What [`CoopConfig::compression`] holds in a build without `transport-compression`: the
+/// session's links offer none, so the type has no value and the field is `None`, as
+/// [`SessionTransport`] is without a transport mode, and takes no room.
+#[cfg(not(feature = "transport-compression"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCompression {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -957,6 +989,23 @@ fn admit_transport_mode(mode: Option<SessionTransport>) -> Result<(), OpenError>
         Some(TransportMode::LowLatency) => {
             unsupported("TransportMode::LowLatency", "transport-lowlatency")
         }
+    }
+}
+
+/// What every link of a session opened from `config` offers in its handshake: the transport mode
+/// and the compression the open admitted, the rest the universal transport's.
+#[cfg(any(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "transport-compression"
+))]
+fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
+    SessionOffer {
+        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        mode: config.transport_mode.unwrap_or_default(),
+        #[cfg(feature = "transport-compression")]
+        compression: config.compression.is_some(),
+        ..SessionOffer::universal()
     }
 }
 
@@ -1073,6 +1122,12 @@ pub enum OpenError {
     /// engine does not carry, named with the feature that would carry it.
     #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
     TransportMode(UnsupportedCapability),
+    /// The config asks for compression ([`CoopConfig::compression`]) of a build that sends only
+    /// from the slots its links lend (`tx-lend-only`): a compressed batch is a copy built on the
+    /// heap, which that build does not take, so every frame of a link that compresses would be
+    /// refused.
+    #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
+    CompressionLendOnly,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -10069,9 +10124,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
-        // What every link offers in its handshake, the transport mode the open admitted.
-        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
-        let offer = SessionOffer::universal().with_mode(config.transport_mode.unwrap_or_default());
+        #[cfg(all(feature = "transport-compression", feature = "tx-lend-only"))]
+        if config.compression.is_some() {
+            return Err(OpenError::CompressionLendOnly);
+        }
+        #[cfg(any(
+            feature = "transport-qos",
+            feature = "transport-lowlatency",
+            feature = "transport-compression"
+        ))]
+        let offer = session_offer(&config);
         #[cfg(feature = "link-settings")]
         link_settings
             .admit_under(config.sn_resolution)
@@ -10473,7 +10535,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).key_forms).write(key_forms);
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*transport).link_settings).write(link_settings);
-            #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+            #[cfg(any(
+                feature = "transport-qos",
+                feature = "transport-lowlatency",
+                feature = "transport-compression"
+            ))]
             addr_of_mut!((*transport).offer).write(offer);
             // The Router lies beside the one link the read steps itself, apart from the session's
             // state (`direct`).
@@ -10591,7 +10657,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     link_settings: _,
                                 #[cfg(any(
                                     feature = "transport-qos",
-                                    feature = "transport-lowlatency"
+                                    feature = "transport-lowlatency",
+                                    feature = "transport-compression"
                                 ))]
                                     offer: _,
                                 router: _,

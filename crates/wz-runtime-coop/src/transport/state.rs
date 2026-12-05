@@ -32,7 +32,11 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
-#[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+#[cfg(any(
+    feature = "transport-qos",
+    feature = "transport-lowlatency",
+    feature = "transport-compression"
+))]
 use wz_session_core::transport_mode::SessionOffer;
 
 #[cfg(feature = "group")]
@@ -340,8 +344,12 @@ pub struct TransportState<T: TransportFaces> {
     pub link_settings: LinkStatements,
     /// The capabilities every link the session dials or takes offers in its handshake, staged on
     /// the link's actions before it sends or reads anything (`transport-qos`,
-    /// `transport-lowlatency`).
-    #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+    /// `transport-lowlatency`, `transport-compression`).
+    #[cfg(any(
+        feature = "transport-qos",
+        feature = "transport-lowlatency",
+        feature = "transport-compression"
+    ))]
     pub offer: SessionOffer,
     /// The one reassembly Router of the session, which its links share: its chains are keyed by
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
@@ -1049,12 +1057,16 @@ impl<T: TransportFaces> TransportState<T> {
         }
         // What the link offers, on its fresh actions before its handshake sends or reads anything:
         // the peer's offer is merged in as its Init is read.
-        #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
+        #[cfg(any(
+            feature = "transport-qos",
+            feature = "transport-lowlatency",
+            feature = "transport-compression"
+        ))]
         {
             let staged = actions.apply_offer(&self.offer);
             debug_assert!(
                 staged.is_ok(),
-                "the open admits only a transport its build carries: {staged:?}"
+                "the open admits only an offer its build carries: {staged:?}"
             );
         }
         // One reference on the link, which its gates hold (`SharedPump::share`), read as the type

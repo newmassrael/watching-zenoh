@@ -1526,6 +1526,7 @@ fn client_config() -> CoopConfig {
         namespace: None,
         gossip: None,
         transport_mode: None,
+        compression: None,
     }
 }
 
@@ -5473,6 +5474,9 @@ mod face_table;
 mod faces;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
+// The compression a session's links offer, and the build that refuses it.
+#[cfg(feature = "transport-compression")]
+mod compression;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
