@@ -470,6 +470,32 @@ fn a_quic_connections_tls_makes_the_halves_its_trust_holds() {
     assert!(matches!(QuicTls::chain(stopped), Err(RustlsError::NoClock)));
 }
 
+/// A QUIC stack whose dial and listener are each given a trust of their own takes the client half
+/// of the dial's and the server half of the listener's, and a half its role's trust cannot make
+/// is not made from the other's. Turned red by halves taken from the wrong trust.
+#[test]
+fn a_quic_stacks_tls_takes_each_half_from_its_roles_trust() {
+    let ca = Authority::new();
+    let end = ca.server();
+    let trust = |identity, roots| RustlsTrust {
+        identity,
+        roots,
+        mutual: false,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    };
+    let dial = trust(None, Some(ca.roots()));
+    let listen = trust(Some(end.identity()), None);
+    let both = QuicTls::of_roles(dial, listen).expect("made");
+    assert!(both.client().is_some() && both.server().is_some());
+    let swapped = QuicTls::of_roles(
+        trust(Some(end.identity()), None),
+        trust(None, Some(ca.roots())),
+    )
+    .expect("made");
+    assert!(swapped.client().is_none() && swapped.server().is_none());
+}
+
 /// The notice one end seals ends the other's reads; the stream below ending mid-handshake ends the
 /// handshake, and leaves no room. Turned red by a close that seals nothing (`Session::close`), a
 /// read that waits after the peer closed (`Session::open`), or a handshake that waits on a stream

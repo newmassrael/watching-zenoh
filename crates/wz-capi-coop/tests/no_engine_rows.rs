@@ -87,6 +87,7 @@ fn config() -> CoopConfig {
         namespace: None,
         gossip: None,
         transport_mode: None,
+        compression: None,
     }
 }
 

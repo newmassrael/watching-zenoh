@@ -557,6 +557,15 @@ impl QuicTls {
         Ok(Self { client, server })
     }
 
+    /// The TLS of a stack whose dial and listener are given trusts of their own, as a session's
+    /// config gives each role its own pair (`connect_*` and `listen_*`): the client config of
+    /// `dial` and the server config of `listen`, each refused as [`Self::chain`] refuses it.
+    pub fn of_roles(dial: RustlsTrust, listen: RustlsTrust) -> Result<Self, RustlsError> {
+        let (client, _) = configs(dial, &[&rustls::version::TLS13])?;
+        let (_, server) = configs(listen, &[&rustls::version::TLS13])?;
+        Ok(Self { client, server })
+    }
+
     /// The config a dial's handshake is made from; `None` when the trust named no roots.
     pub fn client(&self) -> Option<&ClientConfig> {
         self.client.as_ref()

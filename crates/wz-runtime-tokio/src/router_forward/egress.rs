@@ -108,12 +108,14 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
+use super::Locks;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
 use crate::accept_loop::FaceId;
 use crate::counter::{Counter, Gauge};
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
-use crate::sync::{PlainGuard, PlainMutex};
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::router_locks::RouterLocks;
+use wz_session_core::plane_lock::LockFamily;
 
 /// The gated faces, each with what it is gated on. Keyed by the node's own face numbers, hashed by
 /// their own bits.
@@ -121,16 +123,16 @@ type GatedMap = HashMap<FaceId, HashSet<GateOn>, AssignedKeyHasher>;
 
 /// The gated faces ([`Credit::gated`]), and how many there are, readable without the lock: the
 /// drive of every face asks after each frame whether its face is gated, and almost always none is.
-struct GatedFaces {
-    faces: PlainMutex<GatedMap>,
+struct GatedFaces<L: RouterLocks = Locks> {
+    faces: L::Lock<GatedMap>,
     /// `faces.len()`, stored each time the map is let go ([`GatedGuard`]).
     count: AtomicUsize,
 }
 
-impl Default for GatedFaces {
+impl<L: RouterLocks> Default for GatedFaces<L> {
     fn default() -> Self {
         Self {
-            faces: PlainMutex::new(HashMap::with_hasher(<AssignedKeyHasher as NewHasherFor<
+            faces: L::mutex(HashMap::with_hasher(<AssignedKeyHasher as NewHasherFor<
                 FaceId,
             >>::for_new_map())),
             count: AtomicUsize::new(0),
@@ -138,11 +140,11 @@ impl Default for GatedFaces {
     }
 }
 
-impl GatedFaces {
+impl<L: RouterLocks> GatedFaces<L> {
     /// The map, held until the result is dropped.
-    fn guard(&self) -> GatedGuard<'_> {
+    fn guard(&self) -> GatedGuard<'_, L> {
         GatedGuard {
-            faces: self.faces.guard(),
+            faces: L::guard(&self.faces),
             count: &self.count,
         }
     }
@@ -156,12 +158,12 @@ impl GatedFaces {
 }
 
 /// [`GatedFaces`] held: the map, and its count stored again when it is let go.
-struct GatedGuard<'a> {
-    faces: PlainGuard<'a, GatedMap>,
+struct GatedGuard<'a, L: RouterLocks> {
+    faces: L::Guard<'a, GatedMap>,
     count: &'a AtomicUsize,
 }
 
-impl std::ops::Deref for GatedGuard<'_> {
+impl<L: RouterLocks> std::ops::Deref for GatedGuard<'_, L> {
     type Target = GatedMap;
 
     fn deref(&self) -> &GatedMap {
@@ -169,13 +171,13 @@ impl std::ops::Deref for GatedGuard<'_> {
     }
 }
 
-impl std::ops::DerefMut for GatedGuard<'_> {
+impl<L: RouterLocks> std::ops::DerefMut for GatedGuard<'_, L> {
     fn deref_mut(&mut self) -> &mut GatedMap {
         &mut self.faces
     }
 }
 
-impl Drop for GatedGuard<'_> {
+impl<L: RouterLocks> Drop for GatedGuard<'_, L> {
     fn drop(&mut self) {
         self.count.store(self.faces.len(), Ordering::Release);
     }
@@ -344,25 +346,33 @@ impl Lane {
 /// chain being sent to it there, whatever room its link has now: a message that went past its
 /// predecessors would put one source's messages out of order. The lane is read without its lock
 /// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
-fn behind_held<F: FaceIo>(face: SendFace<'_, F>, lane: Lane) -> bool {
+fn behind_held<F: FaceIo, L: RouterLocks>(face: SendFace<'_, F, L>, lane: Lane) -> bool {
     !face.runtime.held.lane(lane).holds_nothing()
         || face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst)
 }
 
 /// One lane of a destination: its queue, and how many messages the queue holds, readable without
 /// the lock.
-#[derive(Default)]
-struct LaneQueue {
-    queue: PlainMutex<EgressQueue>,
+struct LaneQueue<L: RouterLocks = Locks> {
+    queue: L::Lock<EgressQueue>,
     /// The queue's length, stored each time the queue is let go ([`LaneGuard`]).
     len: AtomicUsize,
 }
 
-impl LaneQueue {
+impl<L: RouterLocks> Default for LaneQueue<L> {
+    fn default() -> Self {
+        Self {
+            queue: L::mutex(EgressQueue::default()),
+            len: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl<L: RouterLocks> LaneQueue<L> {
     /// The queue, held until the result is dropped.
-    fn guard(&self) -> LaneGuard<'_> {
+    fn guard(&self) -> LaneGuard<'_, L> {
         LaneGuard {
-            queue: self.queue.guard(),
+            queue: L::guard(&self.queue),
             len: &self.len,
         }
     }
@@ -377,12 +387,12 @@ impl LaneQueue {
 }
 
 /// [`LaneQueue`] held: the queue, and its length stored again when it is let go.
-struct LaneGuard<'a> {
-    queue: PlainGuard<'a, EgressQueue>,
+struct LaneGuard<'a, L: RouterLocks> {
+    queue: L::Guard<'a, EgressQueue>,
     len: &'a AtomicUsize,
 }
 
-impl std::ops::Deref for LaneGuard<'_> {
+impl<L: RouterLocks> std::ops::Deref for LaneGuard<'_, L> {
     type Target = EgressQueue;
 
     fn deref(&self) -> &EgressQueue {
@@ -390,27 +400,35 @@ impl std::ops::Deref for LaneGuard<'_> {
     }
 }
 
-impl std::ops::DerefMut for LaneGuard<'_> {
+impl<L: RouterLocks> std::ops::DerefMut for LaneGuard<'_, L> {
     fn deref_mut(&mut self) -> &mut EgressQueue {
         &mut self.queue
     }
 }
 
-impl Drop for LaneGuard<'_> {
+impl<L: RouterLocks> Drop for LaneGuard<'_, L> {
     fn drop(&mut self) {
         self.len.store(self.queue.len(), Ordering::Release);
     }
 }
 
 /// What a destination face holds, a queue for each [`Lane`].
-#[derive(Default)]
-pub(super) struct Queues {
-    data: LaneQueue,
-    control: LaneQueue,
+pub(super) struct Queues<L: RouterLocks = Locks> {
+    data: LaneQueue<L>,
+    control: LaneQueue<L>,
 }
 
-impl Queues {
-    fn lane(&self, lane: Lane) -> &LaneQueue {
+impl<L: RouterLocks> Default for Queues<L> {
+    fn default() -> Self {
+        Self {
+            data: LaneQueue::default(),
+            control: LaneQueue::default(),
+        }
+    }
+}
+
+impl<L: RouterLocks> Queues<L> {
+    fn lane(&self, lane: Lane) -> &LaneQueue<L> {
         match lane {
             Lane::Data => &self.data,
             Lane::Control => &self.control,
@@ -435,13 +453,13 @@ impl Queues {
 /// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
 /// reading a moment old costs one message.
-pub(super) struct Credit {
+pub(super) struct Credit<L: RouterLocks = Locks> {
     /// For each gated face, what it is gated on: the destinations it fed that are at their
     /// budget, and the pool when the router is at its.
-    gated: GatedFaces,
+    gated: GatedFaces<L>,
     /// The faces that hold at least one message, so that a pass over them does not visit the
     /// faces that hold none (a router holds thousands).
-    holding: PlainMutex<HashSet<FaceId>>,
+    holding: L::Lock<HashSet<FaceId>>,
     /// Messages held now, over every destination.
     held: Gauge,
     /// What they cost together, in bytes: the pool the router's budget is spent from.
@@ -468,15 +486,16 @@ pub(super) struct Credit {
     /// its queue go and the gate it asserts ([`OnTables::hold_and_recheck`]): a single thread
     /// cannot otherwise put a drain there.
     #[cfg(test)]
-    between_hold_and_gate: BetweenHoldAndGate,
+    between_hold_and_gate: BetweenHoldAndGate<L>,
 }
 
 /// What [`Credit::between_hold_and_gate`] holds: the router it is handed is the one that holds
 /// the credit, as `Any` because the credit names no face type.
 #[cfg(test)]
-type BetweenHoldAndGate = PlainMutex<Option<Box<dyn FnOnce(&dyn std::any::Any) + Send>>>;
+type BetweenHoldAndGate<L> =
+    <L as LockFamily>::Lock<Option<Box<dyn FnOnce(&dyn std::any::Any) + Send>>>;
 
-impl Default for Credit {
+impl<L: RouterLocks> Default for Credit<L> {
     fn default() -> Self {
         let loop_wake = Arc::new(tokio::sync::Notify::new());
         let room_waker: Arc<dyn Fn() + Send + Sync> = {
@@ -485,7 +504,7 @@ impl Default for Credit {
         };
         Self {
             gated: GatedFaces::default(),
-            holding: PlainMutex::default(),
+            holding: L::mutex(HashSet::new()),
             held: Gauge::new(),
             held_bytes: Gauge::new(),
             budget: EgressBudget::default(),
@@ -495,7 +514,7 @@ impl Default for Credit {
             loop_wake,
             room_waker,
             #[cfg(test)]
-            between_hold_and_gate: PlainMutex::default(),
+            between_hold_and_gate: L::mutex(None),
         }
     }
 }
@@ -527,7 +546,7 @@ impl Drop for Routing {
     }
 }
 
-impl Credit {
+impl<L: RouterLocks> Credit<L> {
     /// The frame of face `id` is being routed, on this thread, until the guard drops.
     pub(super) fn routing_from(&self, id: FaceId) -> Routing {
         let previous = ROUTING.with(|routing| routing.replace(Some((self.identity(), id))));
@@ -957,7 +976,7 @@ impl<F: FaceIo> FaceRouter<F> {
                     .watch_link_room(Some(Arc::clone(&self.credit.room_waker)));
                 self.credit.loop_wake.notify_one();
             }
-            self.credit.holding.guard().insert(dest);
+            Locks::with(&self.credit.holding, |holding| holding.insert(dest));
             (queue.bytes(), pool_bytes)
         };
         // A control message gates no face. What it holds back is topology, which every face
@@ -975,7 +994,7 @@ impl<F: FaceIo> FaceRouter<F> {
         };
         #[cfg(test)]
         {
-            let between = self.credit.between_hold_and_gate.guard().take();
+            let between = Locks::with(&self.credit.between_hold_and_gate, Option::take);
             if let Some(between) = between {
                 between(self);
             }
@@ -1024,12 +1043,14 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if self.credit.held.get() == 0 {
             return;
         }
-        let holding: Vec<FaceId> = self.credit.holding.guard().iter().copied().collect();
+        let holding: Vec<FaceId> = Locks::with(&self.credit.holding, |holding| {
+            holding.iter().copied().collect()
+        });
         let faces = &self.tables.faces;
         let mut took = false;
         for id in holding {
             let Some(state) = faces.get(&id) else {
-                self.credit.holding.guard().remove(&id);
+                Locks::with(&self.credit.holding, |holding| holding.remove(&id));
                 continue;
             };
             // Both lanes, data first (see [`Credit`]), and both taken until the face is let go of
@@ -1046,7 +1067,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                     id.0,
                     peer_label(state.peer_zid)
                 );
-                self.credit.holding.guard().remove(&id);
+                Locks::with(&self.credit.holding, |holding| holding.remove(&id));
                 // Nothing held, so nothing to be told: the writer stops paying for the call.
                 state.runtime.actions.watch_link_room(None);
             }
@@ -1133,7 +1154,9 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return;
         }
         let now = (self.clock)();
-        let holding: Vec<FaceId> = self.credit.holding.guard().iter().copied().collect();
+        let holding: Vec<FaceId> = Locks::with(&self.credit.holding, |holding| {
+            holding.iter().copied().collect()
+        });
         let faces = &self.tables.faces;
         let mut closed_any = false;
         for id in holding {
@@ -1167,7 +1190,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             self.credit.held_bytes.sub(bytes);
             self.credit.abandoned.add(dropped);
             self.credit.closed.bump();
-            self.credit.holding.guard().remove(&id);
+            Locks::with(&self.credit.holding, |holding| holding.remove(&id));
             state.runtime.actions.watch_link_room(None);
             let _ = state.runtime.actions.settle_blocking_expiry();
             closed_any = true;
@@ -1273,12 +1296,15 @@ impl<F: FaceIo> FaceRouter<F> {
     /// is let go and before its gate is asserted (see [`Credit::between_hold_and_gate`]).
     #[cfg(test)]
     pub(super) fn between_hold_and_gate(&self, between: Box<dyn FnOnce(&FaceRouter<F>) + Send>) {
-        *self.credit.between_hold_and_gate.guard() =
-            Some(Box::new(move |fwd: &dyn std::any::Any| {
+        let between: Box<dyn FnOnce(&dyn std::any::Any) + Send> =
+            Box::new(move |fwd: &dyn std::any::Any| {
                 if let Some(fwd) = fwd.downcast_ref::<FaceRouter<F>>() {
                     between(fwd);
                 }
-            }));
+            });
+        Locks::with(&self.credit.between_hold_and_gate, |slot| {
+            *slot = Some(between);
+        });
     }
 
     /// The signal a link's room raises on the loop ([`FaceForwarder::wake_signal`]).
@@ -1305,7 +1331,7 @@ impl<F: FaceIo> FaceRouter<F> {
             self.credit.held_bytes.sub(bytes);
             self.credit.abandoned.add(dropped);
         }
-        self.credit.holding.guard().remove(&id);
+        Locks::with(&self.credit.holding, |holding| holding.remove(&id));
         self.credit.gated.guard().remove(&id);
     }
 
@@ -1394,7 +1420,7 @@ mod lane_queue_tests {
     /// past what its destination holds.
     #[test]
     fn the_count_of_a_lanes_messages_follows_its_queue_each_time_it_is_let_go() {
-        let lane = LaneQueue::default();
+        let lane = LaneQueue::<Locks>::default();
         assert!(lane.holds_nothing(), "nothing held");
         lane.guard().push_back(held_put(10));
         assert!(!lane.holds_nothing(), "one held");
@@ -1421,7 +1447,7 @@ mod gated_faces_tests {
     /// every way the gates are written: an entry, a removal and a retain.
     #[test]
     fn the_count_of_gated_faces_follows_the_map_each_time_it_is_let_go() {
-        let gated = GatedFaces::default();
+        let gated = GatedFaces::<Locks>::default();
         assert!(gated.none(), "no face gated");
         gated
             .guard()
