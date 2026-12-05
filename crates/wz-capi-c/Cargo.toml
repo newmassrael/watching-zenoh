@@ -54,6 +54,15 @@ repository.workspace = true
 readme.workspace = true
 description = "zenoh-c-compatible C ABI (cdylib) over the wz AP session — a binary drop-in for zenoh-c programs (§5.27 api-compat-c slice 1)."
 
+# A build has one engine (`src/lib.rs`), so the documentation and clippy lanes read the crate in
+# two sets. The cooperative one gives up `engine-tokio`, and with it every capability that turns
+# it on; its tests open sessions on the tokio engine (`z_open`), so it builds its library alone.
+[package.metadata.wz-docs]
+feature-sets = [
+    { name = "tokio", except = ["os-host"], keeps = ["engine-tokio"] },
+    { name = "host", except = ["engine-tokio"], keeps = ["os-host"], clippy-targets = ["--lib"] },
+]
+
 [lib]
 name = "wz_capi_c"
 path = "src/lib.rs"
@@ -85,6 +94,8 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # pico ABI forwards its links under names of its own. Each is on by default exactly when it is
 # in zenoh-c's own default set.
 default = [
+    # The engine the default library runs its sessions on (`engine-tokio`, below).
+    "engine-tokio",
     "link-udp",
     "timestamping",
     "peer",
@@ -127,21 +138,33 @@ default = [
     "interest-answer",
     "interest-future",
 ]
+# The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
+# C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
+# threads and runtime (`wz-capi-core` over `wz-runtime-tokio`), every capability's engine until it
+# runs on the cooperative one too, so each capability below turns it on and a build that names
+# none of them names it itself (the base of the zenoh-c ABI, `deploy/wz-config.toml`).
+engine-tokio = ["dep:wz-capi-core", "dep:wz-runtime-tokio"]
+# `os-host`: the cooperative engine (`wz-capi-coop`) the program's own calls step, on the host's
+# `std`. It holds the doors that reach the engine through the port (`wz-capi-port`'s
+# `SessionEngine`) and none that still name the tokio engine, so a capability that turns
+# `engine-tokio` on is refused beside it by name (`src/lib.rs`), and so is a build that names both.
+os-host = ["dep:wz-capi-coop"]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
-peer = ["scout", "wz-capi-core/peer"]
+peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one.
-link-udp = ["wz-capi-core/link-udp"]
+link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
 # The node's clock, which a role that stamps its messages holds (a zenoh router does by default,
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
 # the config key that asks for one is refused where upstream's would be honoured.
-timestamping = ["wz-capi-core/timestamping"]
+timestamping = ["engine-tokio", "wz-capi-core/timestamping"]
 # `z_scout`, the hello family, and a client finding its router by scouting.
-scout = ["link-udp", "wz-capi-core/scout"]
+scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
 # interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
 # it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
 scout-wildcard-ask = [
+    "engine-tokio",
     "wz-capi-core/scout-wildcard-ask",
     "wz-session-core/carries-scout-wildcard-ask",
 ]
@@ -149,6 +172,7 @@ scout-wildcard-ask = [
 # zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
 # turn each on, and the zenoh-c original's own values are on (`deploy/wz-config.toml`).
 local-subscriber = [
+    "engine-tokio",
     "wz-capi-core/local-subscriber",
     "wz-session-core/carries-local-subscriber",
 ]
@@ -158,10 +182,12 @@ local-subscriber = [
 # session core's feature of the same name, which this crate turns on itself, since the core crate
 # carries only the capability's name.
 lease-expiry-close = [
+    "engine-tokio",
     "wz-capi-core/lease-expiry-close",
     "wz-session-core/lease-expiry-close",
 ]
 local-queryable = [
+    "engine-tokio",
     "wz-capi-core/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
@@ -171,24 +197,26 @@ local-queryable = [
 # `interest-answer` and `interest-future` policies turn each on, and the zenoh-c original's own
 # values are on (`deploy/wz-config.toml`).
 interest-answer = [
+    "engine-tokio",
     "peer",
     "interest-future",
     "wz-capi-core/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
 interest-future = [
+    "engine-tokio",
     "peer",
     "wz-capi-core/interest-future",
     "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
-query = ["wz-capi-core/query"]
+query = ["engine-tokio", "wz-capi-core/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
-queryable = ["wz-capi-core/queryable"]
+queryable = ["engine-tokio", "wz-capi-core/queryable"]
 # The liveliness token and subscriber.
-liveliness = ["wz-capi-core/liveliness"]
+liveliness = ["engine-tokio", "wz-capi-core/liveliness"]
 # The snapshot get of the liveliness plane; it is a query.
-liveliness-get = ["liveliness", "query", "wz-capi-core/liveliness-get"]
+liveliness-get = ["engine-tokio", "liveliness", "query", "wz-capi-core/liveliness-get"]
 # The advanced publisher and subscriber, with the plane they replay through.
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite
@@ -197,6 +225,7 @@ liveliness-get = ["liveliness", "query", "wz-capi-core/liveliness-get"]
 # requesting end, which the core is built with and which exports nothing: `query` itself is the
 # C `z_get` and the querier, and `advanced` does not select them.
 advanced = [
+    "engine-tokio",
     "liveliness",
     "queryable",
     "timestamping",
@@ -222,55 +251,56 @@ advanced = [
 # `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
 # hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
 advanced-periodic-at-declare = [
+    "engine-tokio",
     "wz-capi-core/advanced-periodic-at-declare",
     "wz-ext-pubsub?/periodic-jobs-at-declare",
 ]
 # The group membership of zenoh-ext.
-group = ["wz-capi-core/group"]
+group = ["engine-tokio", "wz-capi-core/group"]
 # A session told of a node by one it holds a link to dials it.
-gossip = ["peer", "wz-capi-core/gossip"]
+gossip = ["engine-tokio", "peer", "wz-capi-core/gossip"]
 # Open-debt item 913 — a UDP multicast group in `listen/endpoints`, joined as one transport to
 # every member of the group, as zenoh's runtime joins one (its listener of a multicast locator).
-multicast-transport = ["link-udp", "peer", "wz-capi-core/multicast-transport"]
+multicast-transport = ["engine-tokio", "link-udp", "peer", "wz-capi-core/multicast-transport"]
 # A session that forwards between the faces it holds (`wz-capi-core`'s `router-node`), where
 # the registry of faces joins none: a config that keeps its south apart (`gateway/south` names
 # subregions) opens as one, since only a node places a remote by a subregion. Not in a default
 # build, which is zenoh-c's own; without it that config is refused by the key. The handle of a
 # session holds either, and an operation the node does not carry yet answers `Z_EUNAVAILABLE`.
-router-node = ["peer", "multicast-transport", "query", "queryable", "liveliness", "liveliness-get", "wz-capi-core/router-node"]
+router-node = ["engine-tokio", "peer", "multicast-transport", "query", "queryable", "liveliness", "liveliness-get", "wz-capi-core/router-node"]
 # The `tls/` link, dial and accept. A session reads the certificate material of
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
 # path) when it opens, and a path it cannot read fails the open; a `tls/` dial verifies the name
 # it dials against the peer's certificate, as upstream does when `verify_name_on_connect` is
 # left unstated.
-transport_tls = ["wz-runtime-tokio/transport-link-tls", "wz-capi-core/transport_tls"]
+transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi-core/transport_tls"]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
 # zid a node's commander list names. OFF by default: the certificate writer it links cost the
 # default library 147,929 B (hosted C1cs) for a door a client calls once; a consumer that makes
 # its identity turns it on.
-identity-make = ["transport_tls", "wz-capi-core/identity-make"]
+identity-make = ["engine-tokio", "transport_tls", "wz-capi-core/identity-make"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about
 # 19 KB (hosted C1cs); a client that asks a node's verbs turns it on.
-lifecycle-doors = ["wz-capi-core/lifecycle-doors"]
+lifecycle-doors = ["engine-tokio", "wz-capi-core/lifecycle-doors"]
 # `wz_capi_c_segment_sender_*` (`src/segment_sender.rs`): one message of the application's own cut
 # into the pieces a declared segment profile describes, put on a publisher or handed to a callback.
 # OFF by default: zenoh-c has no such doors, and they link the piece writer of `wz-app-frame`; a
 # participant that sends to a deployment which splits its large messages turns it on. The writer
 # is the application frame's, not the capture crate's, so the feature links no analysis plane.
-segment-sender = ["dep:wz-app-frame", "wz-capi-core/segment-sender"]
+segment-sender = ["engine-tokio", "dep:wz-app-frame", "wz-capi-core/segment-sender"]
 # `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
 # (`src/offload.rs`): a subscriber whose callback runs on the application runtime behind a bounded
 # delivery lane that every face feeds. OFF by default: zenoh-c has no such door, and a callback
 # runs where the sample arrives in a build made as zenoh-c is.
-rx-callback-offload = ["wz-capi-core/rx-callback-offload"]
+rx-callback-offload = ["engine-tokio", "wz-capi-core/rx-callback-offload"]
 # The key ids every node of a deployment shares, stated in the config's `zext/key-ids`
 # (`zc_config_insert_json5`, `zc_config_from_str`): the dictionary and the key-wire form of one
 # endpoint apart from the session's, which the registry of faces holds for each link. OFF by
 # default: zenoh-c has no such member, and a stock peer cannot read a key named by an id it never
 # saw declared. A build without it refuses the member at the open by name.
-shared-key-ids = ["wz-capi-core/shared-key-ids"]
+shared-key-ids = ["engine-tokio", "wz-capi-core/shared-key-ids"]
 # The `wz_capi_c_*_ext` doors and the three statement structs they take (`src/switch_doors.rs`):
 # the links an entity may use, a publish's retry and all-or-none form, and the node a query is
 # addressed to, stated beside the arguments of `z_put`, `z_delete`, `z_declare_publisher`, `z_get`,
@@ -282,34 +312,34 @@ shared-key-ids = ["wz-capi-core/shared-key-ids"]
 # `targeted-query`, each off unless the build states it) and refuse a stated value while its policy
 # is off, so the feature adds the doors and no behaviour. It names the query, queryable and
 # liveliness capabilities, whose doors it extends.
-switch-doors = ["query", "queryable", "liveliness", "wz-capi-core/switch-doors"]
+switch-doors = ["engine-tokio", "query", "queryable", "liveliness", "wz-capi-core/switch-doors"]
 # The `quic/` link, over the same certificate material as `tls/`.
-transport_quic = ["wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
+transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
-transport_quic_datagram = ["transport_quic", "wz-capi-core/transport_quic_datagram"]
+transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
 # The `ws/` link, dial and accept.
-transport_ws = ["wz-capi-core/transport_ws"]
+transport_ws = ["engine-tokio", "wz-capi-core/transport_ws"]
 # The `unixsock-stream/` link, dial and accept, on a Unix target.
-transport_unixsock-stream = ["wz-capi-core/transport_unixsock-stream"]
+transport_unixsock-stream = ["engine-tokio", "wz-capi-core/transport_unixsock-stream"]
 # The multilink establishment extension. A session holds one link per peer, which is what
 # upstream does at its default `transport/unicast/max_links` of 1.
-transport_multilink = ["wz-capi-core/transport_multilink"]
+transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
 # The public-key handshake: a config stating the RSA identity of `transport/auth/pubkey`
 # presents it to the peers the node dials and asks it of the peers the node accepts. As
 # upstream's, the set of peer keys a node built from its config admits is empty, so such a node
 # reaches the peers it dials and admits no peer that dials it. A build without the feature
 # refuses a config that states any of the four keys.
-auth_pubkey = ["wz-runtime-tokio/access-extauth-pubkey", "wz-capi-core/auth_pubkey"]
+auth_pubkey = ["engine-tokio", "wz-runtime-tokio/access-extauth-pubkey", "wz-capi-core/auth_pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
-transport_serial = ["wz-capi-core/transport-link-serial"]
-transport_unixpipe = ["wz-capi-core/transport-link-unixpipe"]
-transport_vsock = ["wz-capi-core/transport-link-vsock"]
+transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]
+transport_unixpipe = ["engine-tokio", "wz-capi-core/transport-link-unixpipe"]
+transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
 # space, which this ABI does not serve.
-stats = ["wz-capi-core/transport-stats"]
+stats = ["engine-tokio", "wz-capi-core/transport-stats"]
 # zenoh-c's own build flags change its ABI, so wz's must be able to follow.
 # `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_SHARED_MEMORY` are INDEPENDENT axes,
 # so "zenoh-c" names one of FOUR builds; the id for each is the argument
@@ -392,6 +422,7 @@ zenoh-c-no-unstable-api = []
 # when it is built, so `z_transport_is_shm` read `false` for every session whatever it had
 # negotiated; and the model's SHM publish (`publish_shm_all`) exists only when it is.
 zenoh-c-shared-memory = [
+    "engine-tokio",
     "wz-runtime-tokio/session-extshm",
     "wz-capi-core/session-extshm",
     "dep:zenoh-shm",
@@ -401,13 +432,13 @@ zenoh-c-shared-memory = [
 # doors with no upstream counterpart). On by default so the library exports what it did; a build
 # that only queries leaves it out, and with it the frame writer of `wz-capture` (212 KB of that
 # build's 1.9 MB of symbols).
-e2e-sender = ["dep:wz-capture", "wz-capi-core/e2e-sender"]
+e2e-sender = ["engine-tokio", "dep:wz-capture", "wz-capi-core/e2e-sender"]
 # A configuration judged, emitted and costed without opening it (`src/config_verdict.rs`,
 # `src/config_verdict_rows.rs` and `wz_capi_c_config_device_requires`), wz-own doors with no
 # upstream counterpart. On by default so the library exports what it did; a build that names its
 # features, a client above all, leaves them out, and with them the emitter, the validators and the
 # requirement table they alone reach. `z_open` reads its config through the plan without them.
-config-verdict = ["wz-capi-core/config-verdict"]
+config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
 # The four instruments of the observation plane, and the `wz_capi_c_*` doors that drive them.
 # wz's own, which zenoh-c has not, so each is off as the reference build is: a build without one
 # links none of its doors. What each does is `wz-capi-port`'s `observation`, which the pico ABI's
@@ -415,26 +446,26 @@ config-verdict = ["wz-capi-core/config-verdict"]
 # `z_timestamp_new` then reads (`clock-source`), writes and reads the node's event log
 # (`event-ring`), supervises checkpoints (`supervision`) and asks for a snapshot of the node's
 # resources (`resource-snapshot`).
-clock-source = ["timestamping", "wz-capi-core/clock-source", "wz-capi-port/clock-source"]
-event-ring = ["wz-capi-core/event-ring", "wz-capi-port/event-ring"]
-supervision = ["wz-capi-core/supervision", "wz-capi-port/supervision"]
-resource-snapshot = ["wz-capi-core/resource-snapshot", "wz-capi-port/resource-snapshot"]
+clock-source = ["engine-tokio", "timestamping", "wz-capi-core/clock-source", "wz-capi-port/clock-source"]
+event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-capi-port/event-ring"]
+supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-capi-port/supervision"]
+resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-capi-port/resource-snapshot"]
 # A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
 # `wz-node-time`'s, as the pico ABI's is, and the session's clock over it is the model's.
-time-base = ["wz-capi-core/time-base"]
+time-base = ["engine-tokio", "wz-capi-core/time-base"]
 # The batch compression session extension. Off, a session neither offers nor accepts it, as a
 # zenoh-c built without `transport_compression` does.
-transport_compression = ["wz-capi-core/transport_compression"]
+transport_compression = ["engine-tokio", "wz-capi-core/transport_compression"]
 # The user/password handshake method and the credential check of a listener that names a
 # dictionary file. Off, neither is built, as in a zenoh-c built without `auth_usrpwd`.
-auth_usrpwd = ["wz-capi-core/auth_usrpwd"]
+auth_usrpwd = ["engine-tokio", "wz-capi-core/auth_usrpwd"]
 # The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`),
 # compiled and enforced on every face. Off, a config that states one fails the open. The runtime's
 # `access-acl` is named here as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`)
 # names the access control's compile and engine types itself.
-interceptors = ["wz-capi-core/interceptors", "wz-runtime-tokio/access-acl"]
+interceptors = ["engine-tokio", "wz-capi-core/interceptors", "wz-runtime-tokio/access-acl"]
 
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (beside `WZ_CAPI_C_ABI_REVISION` in `abi.rs`).
@@ -448,7 +479,7 @@ wz-abi-stamp = { path = "../wz-abi-stamp" }
 # `access-extauth-usrpwd` and `interceptors`: the credentials and the traffic policy (`access_control`,
 # `low_pass_filter`, `downsampling`) a zenoh-c node's config states are enforced, not accepted and
 # dropped.
-wz-capi-core = { path = "../wz-capi-core", default-features = false, features = ["rx-busy-poll", "transport-qos", "open-plan"] }
+wz-capi-core = { path = "../wz-capi-core", optional = true, default-features = false, features = ["rx-busy-poll", "transport-qos", "open-plan"] }
 # The lifecycle verbs' wire (`lifecycle_wire`: the key a verb is asked by, the answer read back), for
 # the doors of `src/lifecycle.rs`. Already in the graph through `wz-capi-core`; named here because
 # those doors are this crate's own and use it directly. The statements of a publish its doors make
@@ -462,12 +493,14 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `shared-sinks`: a matching listener's C closure is shared by every face's watch.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # The node's clock, its wall clock and a program's time base, which the doors name from where they
-# live rather than through the tokio engine's re-exports. Already in the graph through
-# `wz-runtime-tokio`, which takes it at its defaults; named here with none, so it adds no feature.
-wz-node-time = { path = "../wz-node-time", default-features = false }
+# live rather than through the tokio engine's re-exports. At its defaults (`std`'s wall clock), as
+# `wz-runtime-tokio` takes it, so the tokio engine's build gains no feature by it.
+wz-node-time = { path = "../wz-node-time" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
+# The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
+wz-capi-coop = { path = "../wz-capi-coop", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
 # `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
@@ -505,7 +538,7 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # forwards it through the core. Named here, it turned on the acceptor half of the session machine
 # (`session-unicast-accept`: the InitAck cookie, the OpenAck, the receive of every message kind)
 # and the Request codec in a client build that opens no listener and answers no query.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, features = [
+wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-features = false, features = [
     "transport-fragmentation",
     # R2172 (open-debt item 548) — `zenoh_config`, which is where
     # `HONOURED_CONFIG_KEYS` lives. Named UNCONDITIONALLY on purpose: the door

@@ -276,7 +276,7 @@ pub extern "C" fn zc_try_init_log_from_env() {
 /// Stop zenoh's internal runtime (zenoh-c `zc_stop_z_runtime`).
 ///
 /// Stops the process-wide pool of tokio runtimes the sessions' links run on
-/// ([`wz_runtime_tokio::runtime_pool::WzRuntime::stop_all`]): their threads end and what they
+/// (`wz_runtime_tokio::runtime_pool::WzRuntime::stop_all`): their threads end and what they
 /// held is freed, which is what upstream's `ZRuntimePoolGuard` does and why upstream's own leak
 /// programs (`z_leak_pub_sub_test`, `z_leak_queryable_get_test`) call it last and then hold a
 /// memory checker to zero errors. This was a no-op once, on the belief that wz has no such
@@ -287,8 +287,13 @@ pub extern "C" fn zc_try_init_log_from_env() {
 ///
 /// It lives in this module because it is the other process-lifecycle entry
 /// point a `zc_*` program calls, next to log init.
+///
+/// The cooperative engine has no such pool: a session's read task is its own and ends with the
+/// session's close, which upstream's contract has the program make before this call, so there is
+/// nothing left to stop.
 #[no_mangle]
 pub extern "C" fn zc_stop_z_runtime() {
+    #[cfg(feature = "engine-tokio")]
     guard_val((), wz_runtime_tokio::runtime_pool::WzRuntime::stop_all);
 }
 

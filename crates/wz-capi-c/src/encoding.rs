@@ -35,6 +35,10 @@
 //! `take_moved_encoding` — all read it, so a constant is still never freed
 //! and a caller's string is still never leaked.
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use std::borrow::Cow;
 use std::ffi::{c_char, c_void};
 
@@ -278,7 +282,7 @@ pub(crate) unsafe fn encoding_label<'a>(this_: *const z_loaned_encoding_t) -> Op
 /// gravestone.
 ///
 /// R311y545 — the bridge between this crate's labels and
-/// [`PublishOptions::with_encoding`](wz_runtime_tokio::session::PublishOptions).
+/// `PublishOptions::with_encoding`.
 /// The lookup runs per call rather than being baked into the statics because
 /// [`EncodingHint`] owns an `Option<String>` schema, which no `const` can
 /// build; the table walk is 53 prefix compares against a label the caller

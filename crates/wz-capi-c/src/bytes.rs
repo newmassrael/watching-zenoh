@@ -10,6 +10,10 @@
 //! can verify. Copying is the safe direction — a caller who honours the static
 //! contract loses only an allocation.
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use std::ffi::{c_char, c_int, c_void, CStr};
 
 use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle};
@@ -657,6 +661,7 @@ pub(crate) unsafe fn take_query_value(
 /// and a chunk is handed on to the local leg, whose subscriber's callback runs inside this
 /// call and must find the buffer's one holder in the sample and not a second beside the put's
 /// own.
+#[cfg(feature = "engine-tokio")]
 pub(crate) fn publish_outbound(
     shared: &wz_capi_core::faces::SharedSession,
     keyexpr: &str,
@@ -1696,7 +1701,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
 /// Take the whole [`BytesState`] out of a MOVED bytes, leaving a gravestone.
 ///
 /// The slice-aware sibling of [`take_payload`], which discards the boundaries
-/// because its callers ([`z_put`](crate::put)) want one contiguous run.
+/// because its callers (`z_put`) want one contiguous run.
 ///
 /// # Safety
 /// `moved` must be null or a valid moved bytes.

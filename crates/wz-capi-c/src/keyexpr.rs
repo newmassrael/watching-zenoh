@@ -21,6 +21,10 @@
 //! view sees the change. A call that KEEPS the keyexpr (a declaration, a
 //! subscription) copies it itself, as it did before.
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use std::ffi::{c_char, CStr};
 
 use crate::abi::{
@@ -38,7 +42,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 /// `z_declare_keyexpr` bound.
 pub(crate) struct KeyexprState {
     pub(crate) keyexpr: String,
-    /// The wire alias id a [`z_declare_keyexpr`] bound to this keyexpr, or
+    /// The wire alias id a `z_declare_keyexpr` bound to this keyexpr, or
     /// `None` for an undeclared view.
     ///
     /// The publish path consults it to choose between an aliased Push — the
@@ -64,7 +68,7 @@ impl KeyexprState {
 /// same two things: the state, and a `z_loaned_keyexpr_t` VALUE whose address
 /// they can return. Writing that pair into three declaration-state structs
 /// would be three copies of the bind discipline
-/// ([`crate::sample::SampleMarshal::bind`]'s: never bind before the final
+/// (`crate::sample::SampleMarshal::bind`'s: never bind before the final
 /// address), which is the shape that gets one of them wrong.
 ///
 /// Held by value inside a BOXED declaration state, so the address it hands out
@@ -831,7 +835,7 @@ pub unsafe extern "C" fn z_keyexpr_loan(
 /// Free an owned keyexpr (zenoh-c `z_keyexpr_drop`).
 ///
 /// Frees the state and gravestones the caller's slot. This does NOT retract a
-/// declaration — [`z_undeclare_keyexpr`] is the session-aware path and is what a
+/// declaration — `z_undeclare_keyexpr` is the session-aware path and is what a
 /// program that declared must call, exactly as upstream splits them.
 ///
 /// # Safety
@@ -988,7 +992,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr_unchecked(
     unsafe { *this_ = z_view_keyexpr_t::alias(text) };
 }
 
-/// The wire alias a [`z_declare_keyexpr`] bound to this keyexpr, or `None` for
+/// The wire alias a `z_declare_keyexpr` bound to this keyexpr, or `None` for
 /// an undeclared view.
 ///
 /// # Safety
@@ -1023,6 +1027,7 @@ pub(crate) unsafe fn keyexpr_mapping(
 /// # Safety
 /// `session` must be a valid loaned session; `declared_key_expr` must be valid
 /// and writable; `key_expr` must be null or a valid loaned keyexpr.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn z_declare_keyexpr(
     session: *const crate::abi::z_loaned_session_t,
@@ -1085,6 +1090,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be null or a
 /// valid, writable moved keyexpr.
+#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn z_undeclare_keyexpr(
     session: *const crate::abi::z_loaned_session_t,

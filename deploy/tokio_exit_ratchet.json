@@ -182,6 +182,7 @@
         "config-verdict",
         "default",
         "e2e-sender",
+        "engine-tokio",
         "event-ring",
         "gossip",
         "group",

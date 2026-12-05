@@ -44,7 +44,7 @@
 //!
 //! Everything below the ABI — the face registry, the declaration SSOT replayed
 //! per face, the drive thread and its race-free close — is
-//! [`wz_capi_core`], the same code the zenoh-pico ABI runs on. Two
+//! `wz_capi_core`, the same code the zenoh-pico ABI runs on. Two
 //! ABIs, one model; see that crate's docs for why duplicating it was the worse
 //! option.
 
@@ -57,6 +57,84 @@
 // fire on macro-generated identifiers — so this is not a relaxation of what was
 // being enforced.
 #![allow(non_camel_case_types)]
+
+// A session runs on an engine (docs/design/tokio-engine-exit.md, T3), so a build that names
+// neither has no `z_open` to give; it is refused here, by name, rather than by the unresolved
+// crates of the engine the doors would have reached.
+#[cfg(not(any(feature = "engine-tokio", feature = "os-host")))]
+compile_error!(
+    "wz-capi-c: a build needs an engine to run its sessions: `engine-tokio` for the session on \
+     its own threads and runtime, `os-host` for the one the program's calls step on its host"
+);
+// A library has one engine (docs/c-abi-engine-and-memory.md, E1 and E3).
+#[cfg(all(feature = "engine-tokio", feature = "os-host"))]
+compile_error!(
+    "wz-capi-c: a build has one engine, and this one names both `engine-tokio` and `os-host`: \
+     a capability that only the tokio engine runs turns `engine-tokio` on, and is named below"
+);
+// A capability only the tokio engine runs turns it on, and is named on its own, so the program is
+// told which feature to drop rather than which engine it pulled in. A capability leaves this list
+// in the commit that moves its doors onto the port.
+macro_rules! tokio_only {
+    ($($feature:tt),* $(,)?) => {$(
+        #[cfg(all(feature = $feature, feature = "os-host"))]
+        compile_error!(concat!(
+            "wz-capi-c: `", $feature, "` runs only on the tokio engine, and this build names the \
+             cooperative one (`os-host`): drop it from the cooperative library, or build the \
+             tokio engine's without `os-host`"
+        ));
+    )*};
+}
+tokio_only!(
+    "peer",
+    "link-udp",
+    "timestamping",
+    "scout",
+    "scout-wildcard-ask",
+    "local-subscriber",
+    "lease-expiry-close",
+    "local-queryable",
+    "interest-answer",
+    "interest-future",
+    "query",
+    "queryable",
+    "liveliness",
+    "liveliness-get",
+    "advanced",
+    "advanced-periodic-at-declare",
+    "group",
+    "gossip",
+    "multicast-transport",
+    "router-node",
+    "transport_tls",
+    "identity-make",
+    "lifecycle-doors",
+    "segment-sender",
+    "rx-callback-offload",
+    "shared-key-ids",
+    "switch-doors",
+    "transport_quic",
+    "transport_quic_datagram",
+    "transport_ws",
+    "transport_unixsock-stream",
+    "transport_multilink",
+    "auth_pubkey",
+    "transport_serial",
+    "transport_unixpipe",
+    "transport_vsock",
+    "stats",
+    "zenoh-c-shared-memory",
+    "e2e-sender",
+    "config-verdict",
+    "clock-source",
+    "event-ring",
+    "supervision",
+    "resource-snapshot",
+    "time-base",
+    "transport_compression",
+    "auth_usrpwd",
+    "interceptors"
+);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
@@ -92,6 +170,7 @@ pub mod bytes;
 // is UNSTABLE-gated upstream and is gated the same way here.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub mod cancellation;
+#[cfg(feature = "engine-tokio")]
 pub mod config;
 // R2300 (open-debt item 631) — EMITTING a stock-zenoh config and JUDGING one.
 // A wz-own surface rather than a drop-in one, so it carries no
@@ -125,6 +204,7 @@ pub mod event_log;
 // `z_entity_global_id_t`, which the advanced plane and the plain entities (publisher, subscriber,
 // queryable, querier, source info) all report: unstable upstream, and not the advanced plane's.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[cfg(feature = "engine-tokio")]
 pub mod entity;
 // The SENDING side of an end-to-end protected message: an owned sender that
 // keeps the message's counter and writes it into every frame it builds. A wz-own
@@ -138,6 +218,7 @@ pub mod e2e_sender;
 // `nounstable` and `nounstable-shm` oracles define ZERO of these ninety-two
 // symbols, so exporting them unconditionally would put wz above its reference.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[cfg(feature = "engine-tokio")]
 pub mod events;
 mod ffi;
 #[cfg(feature = "query")]
@@ -150,6 +231,7 @@ mod loan_at;
 // `ze_` door this crate exports sits behind.
 #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
 pub mod group;
+#[cfg(feature = "engine-tokio")]
 pub mod handlers;
 pub mod keyexpr;
 // A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back. A
@@ -174,14 +256,19 @@ pub mod offload;
 #[cfg(feature = "identity-make")]
 pub mod identity;
 // What one message may weigh, asked before it is sent. A wz-own door like
-// `config_verdict`, so ungated for the same reason: upstream reports no limit.
+// `config_verdict`, so under no capability for the same reason: upstream reports no limit. It
+// reads the session's limits through the tokio engine.
+#[cfg(feature = "engine-tokio")]
 pub mod limits;
 #[cfg(feature = "liveliness")]
 pub mod liveliness;
 pub mod log;
+#[cfg(feature = "engine-tokio")]
 pub mod matching;
 pub mod platform;
+#[cfg(feature = "engine-tokio")]
 pub mod publisher;
+#[cfg(feature = "engine-tokio")]
 pub mod put;
 #[cfg(feature = "query")]
 pub mod querier;
@@ -196,10 +283,12 @@ pub mod supervision;
 #[cfg(feature = "queryable")]
 pub(crate) mod reply_keyexpr;
 pub mod result;
+#[cfg(feature = "engine-tokio")]
 pub mod sample;
 #[cfg(feature = "scout")]
 pub mod scout;
 pub mod serde;
+#[cfg(feature = "engine-tokio")]
 pub mod session;
 // The SHM provider / buffer plane is
 // `#if (defined(Z_FEATURE_SHARED_MEMORY) && defined(Z_FEATURE_UNSTABLE_API))`
@@ -231,13 +320,16 @@ pub mod slice;
 // OR of every arm that uses it — read forwards: every user here is gated, so
 // the module is.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[cfg(feature = "engine-tokio")]
 pub mod source_info;
 // What a call states beyond the zenoh-c options (links, retry, all-or-none, a target node), as the
-// carriers the bodies shared by the `z_*` functions and the `switch_doors` doors take. Ungated: the
-// `z_*` functions pass the carrier that states nothing.
+// carriers the bodies shared by the `z_*` functions and the `switch_doors` doors take. Under no capability:
+// the `z_*` functions pass the carrier that states nothing.
+#[cfg(feature = "engine-tokio")]
 pub(crate) mod statement;
 pub mod string;
 pub mod string_array;
+#[cfg(feature = "engine-tokio")]
 pub mod sub;
 // The wz-only statements the zenoh-c option structs have no field for, as `wz_capi_c_*_ext` doors:
 // the links an entity may use, a publish's retry and all-or-none form, a query's target node. A
@@ -254,6 +346,7 @@ pub mod task;
 // default.
 #[cfg(feature = "time-base")]
 pub mod time_base;
+#[cfg(feature = "engine-tokio")]
 pub mod timestamp;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
@@ -269,4 +362,5 @@ pub mod timestamp;
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 pub mod zenoh_ext;
+#[cfg(feature = "engine-tokio")]
 pub mod zid;

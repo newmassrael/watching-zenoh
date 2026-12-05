@@ -98,7 +98,7 @@ pub const Z_EBUSY_MUTEX: ZResult = -16;
 ///
 /// A message is refused when its encoded body (the key, the extensions, the
 /// payload and their headers) is more than
-/// [`wz_capi_c_session_max_message_bytes`](crate::limits::wz_capi_c_session_max_message_bytes)
+/// `wz_capi_c_session_max_message_bytes`
 /// says, and a refused message uses no sequence number, so the session carries on
 /// with the next value exactly as if it had not been asked. The same code names
 /// a key the codec cannot carry. The number is outside zenoh-c's `Z_E*` range

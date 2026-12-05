@@ -7,6 +7,10 @@
 //! Its own module, not part of [`crate::scout`], because the array is not scouting's alone: the
 //! link event plane returns one, and a build without `z_scout` keeps the type it returns.
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use crate::abi::{
     z_loaned_string_array_t, z_loaned_string_t, z_moved_string_array_t, z_owned_string_array_t,
     z_owned_string_t, Handle,

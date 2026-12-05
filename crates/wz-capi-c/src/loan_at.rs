@@ -21,6 +21,10 @@
 //! says which of the two it was: equal means the state itself (a callback's argument,
 //! borrowed), different means an owned slot (a mutable loan, which a take may empty).
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use std::ffi::c_void;
 
 /// The address of the state a loaned pointer names, or zero for an empty owned slot or a null

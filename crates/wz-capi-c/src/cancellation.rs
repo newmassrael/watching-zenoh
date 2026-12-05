@@ -24,7 +24,7 @@
 //!
 //! `zenoh_opaque.h` gives `z_owned_cancellation_token_t` as `ALIGN(8) uint8_t
 //! _0[24]`, so the owned form is a pointer plus 16 bytes of reserve, exactly
-//! the shape [`z_owned_matching_listener_t`](crate::matching) uses for the same
+//! the shape `z_owned_matching_listener_t` uses for the same
 //! 24/8 contract. The static assertions below are the check; the header is the
 //! source.
 //!

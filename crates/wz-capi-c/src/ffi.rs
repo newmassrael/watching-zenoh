@@ -13,6 +13,10 @@
 //! put a value in a C program's error handling that upstream's vocabulary does
 //! not contain.
 
+// What the doors still on the tokio engine alone use is idle in the cooperative build until
+// their family moves onto the port (docs/design/tokio-engine-exit.md, T3).
+#![cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use crate::result::{ZResult, Z_EINVAL};

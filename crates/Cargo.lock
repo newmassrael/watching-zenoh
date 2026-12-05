@@ -3929,6 +3929,7 @@ dependencies = [
  "wz-abi-stamp",
  "wz-app-frame",
  "wz-auth",
+ "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
  "wz-capture",
