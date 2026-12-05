@@ -26,8 +26,8 @@ use crate::LivelinessSink;
 #[cfg(feature = "queryable")]
 use crate::QueryableSink;
 use crate::{
-    Declared, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, Refusal, SessionEngine,
-    SubscriberSink, WireKey,
+    Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, PortCallbacks,
+    Refusal, SessionEngine, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -92,14 +92,17 @@ pub struct HeldDeclaration {
 /// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
 /// an order keeps an arm for the kinds it does not serve, which another crate of the same build may
 /// have turned on.
+///
+/// Its callbacks are of the callback set `A` of the engine the order is handed to
+/// ([`SessionEngine::Callbacks`]): the port's own unless the engine names another.
 #[non_exhaustive]
-pub enum EntityOrder {
+pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
     /// A subscriber.
     Subscriber {
         /// Whose publications it receives.
         allowed_origin: Locality,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: SubscriberSink,
+        sink: A::Sample,
     },
     /// A queryable.
     #[cfg(feature = "queryable")]
@@ -131,9 +134,9 @@ pub enum EntityOrder {
 // The witness that a build with neither capability states a subscriber alone: the binding below is
 // irrefutable only while that holds, so such a build that could state another kind fails here.
 #[cfg(not(any(feature = "queryable", feature = "liveliness")))]
-impl EntityOrder {
+impl<A: EngineCallbacks> EntityOrder<A> {
     /// The subscriber the order states: whose publications it receives, and its callback.
-    pub fn into_subscriber(self) -> (Locality, SubscriberSink) {
+    pub fn into_subscriber(self) -> (Locality, A::Sample) {
         let Self::Subscriber {
             allowed_origin,
             sink,
@@ -142,7 +145,7 @@ impl EntityOrder {
     }
 }
 
-impl EntityOrder {
+impl<A: EngineCallbacks> EntityOrder<A> {
     /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
     /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
     /// query's selector.
@@ -184,8 +187,9 @@ fn admitted(
     }
 }
 
-/// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]).
-pub struct DeclareRequest<'a> {
+/// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]),
+/// its callback of the engine's callback set `A`.
+pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     /// The entity's key, read where the caller keeps it for the call.
     pub keyexpr: &'a str,
     /// How much of the key the entity's own declaration covers.
@@ -205,7 +209,7 @@ pub struct DeclareRequest<'a> {
     pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
-    pub order: EntityOrder,
+    pub order: EntityOrder<A>,
 }
 
 /// Why [`SessionEngine::declare_entity`] declared nothing, by the step that refused: an ABI
@@ -446,7 +450,7 @@ impl<'k> OwnDeclaration<'k> {
 /// [`SessionEngine::declare_entity_on_wire`].
 pub(crate) fn declare<E: SessionEngine + ?Sized>(
     engine: &E,
-    request: DeclareRequest<'_>,
+    request: DeclareRequest<'_, E::Callbacks>,
 ) -> Result<Declared<EntityRow>, DeclareRefusal> {
     let DeclareRequest {
         keyexpr,
@@ -679,7 +683,7 @@ mod tests {
         }
         // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
         let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
-        let order = EntityOrder::Subscriber {
+        let order: EntityOrder = EntityOrder::Subscriber {
             allowed_origin: Locality::Remote,
             sink,
         };

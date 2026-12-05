@@ -316,7 +316,7 @@ impl RouterState {
     /// `Arc<RouterState>` into an `Arc<dyn SessionEngine>` in an ABI crate would instantiate the
     /// vtable's drop glue there a second time.
     #[inline(never)]
-    pub fn as_engine(self: &Arc<Self>) -> Arc<dyn SessionEngine> {
+    pub fn as_engine(self: &Arc<Self>) -> Arc<wz_capi_port::PortEngine> {
         self.clone()
     }
 }
@@ -421,6 +421,8 @@ impl wz_capi_port::EngineDeliveries for RouterState {
 }
 
 impl SessionEngine for RouterState {
+    type Callbacks = wz_capi_port::PortCallbacks;
+
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
     }

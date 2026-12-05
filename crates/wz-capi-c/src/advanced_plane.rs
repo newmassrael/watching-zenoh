@@ -37,7 +37,7 @@ use wz_session_core::session_zid::SessionZid;
 /// One zenoh-c session, as its advanced publishers declare and send on it.
 pub(crate) struct CPlane {
     shared: Arc<SharedSession>,
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
 }
 
 impl CPlane {
@@ -228,7 +228,7 @@ impl CPlane {
 
 /// A cache queryable the engine holds, retracted when this is dropped.
 pub(crate) struct CacheQueryable {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     id: EntityRow,
 }
 
@@ -240,7 +240,7 @@ impl Drop for CacheQueryable {
 
 /// A liveliness token the engine holds, retracted when this is dropped.
 pub(crate) struct Token {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     id: EntityRow,
 }
 
@@ -254,7 +254,7 @@ impl Drop for Token {
 /// its life and retracted when this is dropped; `None` for one that writes to its own session
 /// alone and asks nobody.
 pub(crate) struct PublisherInterest {
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     id: Option<FilterId>,
 }
 

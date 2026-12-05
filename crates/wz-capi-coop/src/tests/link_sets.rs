@@ -47,7 +47,7 @@ pub(super) fn sets_policy() -> wz_session_core::policy::SessionPolicy {
 /// router records its declaration and its retraction under.
 #[cfg(feature = "link-sets")]
 fn subscriber_on(
-    engine: &dyn SessionEngine,
+    engine: &wz_capi_port::PortEngine,
     key: &str,
     links: LinkRestriction,
 ) -> (wz_capi_port::EntityRow, u64) {
@@ -719,7 +719,7 @@ mod world {
     type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
 
     /// A subscriber on `key` of `session`, limited to `links`, and what it has heard.
-    fn hearing_on(session: &dyn SessionEngine, key: &str, links: LinkRestriction) -> Heard {
+    fn hearing_on(session: &wz_capi_port::PortEngine, key: &str, links: LinkRestriction) -> Heard {
         let heard = Heard::default();
         let into = heard.clone();
         session
@@ -770,7 +770,7 @@ mod world {
     }
 
     /// `peer` puts `payload` on `key` limited to `links`, remote only.
-    fn put_on(peer: &dyn SessionEngine, key: &str, payload: &[u8], links: LinkRestriction) {
+    fn put_on(peer: &wz_capi_port::PortEngine, key: &str, payload: &[u8], links: LinkRestriction) {
         peer.publish_on_wire_all(
             key,
             &WireKey::literal(),

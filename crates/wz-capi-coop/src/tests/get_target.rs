@@ -38,7 +38,7 @@ fn answering(session: &HandedSession, key: &'static str) {
 
 /// A get of `opts` on `demo/t/*` asked of `session`, run until it ends: how many legs it issued
 /// and the keys of the replies it was handed, sorted.
-fn ask(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> (usize, Vec<String>) {
+fn ask(sim: &Sim, session: &wz_capi_port::PortEngine, opts: &QueryOptions) -> (usize, Vec<String>) {
     struct End(Arc<Mutex<bool>>);
     impl Drop for End {
         fn drop(&mut self) {

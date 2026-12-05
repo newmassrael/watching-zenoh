@@ -438,6 +438,10 @@ pub mod registry_error;
 // R311gh).
 pub mod sink;
 
+// The callbacks an ABI hands its session, typed by the ABI: what a row of the session's tables
+// holds of the program.
+pub mod callbacks;
+
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;

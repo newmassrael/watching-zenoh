@@ -210,6 +210,11 @@ pub enum GetOf<'a, 'o> {
 pub trait SessionEngine:
     KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
 {
+    /// The callbacks an ABI hands this engine, typed by the ABI the engine is built for: the
+    /// port's own ([`crate::PortCallbacks`]) for an engine every ABI shares, and an ABI's own for
+    /// an engine one ABI instantiates, whose rows then call the ABI's callback as a function item.
+    type Callbacks: crate::EngineCallbacks;
+
     /// Whether the session has been closed. Every operation after that answers as a closed
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
@@ -505,7 +510,7 @@ pub trait SessionEngine:
     #[inline(never)]
     fn declare_entity(
         &self,
-        request: DeclareRequest<'_>,
+        request: DeclareRequest<'_, Self::Callbacks>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         crate::declare_request::declare(self, request)
     }
@@ -567,7 +572,7 @@ pub trait SessionEngine:
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: EntityOrder<Self::Callbacks>,
     ) -> Result<Declared<EntityRow>, Refusal>;
 
     /// Retract the entity `row` names, of whichever kind, which the engine reads off its own
@@ -1120,7 +1125,7 @@ pub trait SessionEngine:
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: EntityOrder<Self::Callbacks>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)

@@ -1757,7 +1757,7 @@ impl Engine {
             // the cancellation token and the notifier of the request are kept the same way.
             Engine::Router(router) => {
                 RouterEngine::refuse_links(request.links)?;
-                let node: &dyn wz_capi_port::SessionEngine = &*router.node;
+                let node: &wz_capi_port::PortEngine = &*router.node;
                 tokio_engine::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
@@ -2053,7 +2053,7 @@ mod tokio_engine {
         },
     };
     use wz_capi_port::{
-        EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, SessionEngine,
+        EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback,
         SharedLivelinessFn, SubscriberSink,
     };
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
@@ -3086,7 +3086,7 @@ mod tokio_engine {
     /// be answered after the callback has returned, from any thread; the query is over, and its
     /// final goes out, when the last copy of it is dropped.
     pub(super) fn queryable_sink(
-        engine: std::sync::Weak<dyn SessionEngine>,
+        engine: std::sync::Weak<wz_capi_port::PortEngine>,
         callback: Callback<Query>,
         notifier: Option<SyncGroupNotifier>,
         zid: ZenohId,
@@ -3097,7 +3097,7 @@ mod tokio_engine {
         >,
     ) -> QueryableSink {
         struct Delivery {
-            engine: std::sync::Weak<dyn SessionEngine>,
+            engine: std::sync::Weak<wz_capi_port::PortEngine>,
             ordered: Arc<Ordered<Query>>,
             zid: ZenohId,
             eid: Id,
@@ -3154,7 +3154,7 @@ mod tokio_engine {
     /// the keep is released when the last copy of the query is dropped, which is when its final
     /// goes out. The engine is held weakly, since it holds the queryable whose sink made this.
     struct KeptQuery {
-        engine: std::sync::Weak<dyn SessionEngine>,
+        engine: std::sync::Weak<wz_capi_port::PortEngine>,
         row: QueryRow,
         /// The query's key, which the engine reads each reply under: an engine that keeps a query
         /// by row keeps no key of it.
@@ -3356,7 +3356,7 @@ mod tokio_engine {
     /// reaches and one to the queryables of the session) hands its replies to: the engine drops it
     /// once the query is over, and that is what ends the channel of a handler. A query that no leg
     /// was issued for, or that the engine refused, ends at once.
-    pub(super) fn ask(engine: &dyn SessionEngine, request: QueryRequest<'_>) -> ZResult<()> {
+    pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) -> ZResult<()> {
         let Asked {
             key,
             wire,

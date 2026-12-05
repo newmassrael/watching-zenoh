@@ -16676,6 +16676,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineDeliveries
 // one type per build, so each is one body the doors call, counted as the engine's, and not a
 // copy inside each door.
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for CoopEngine<L, C> {
+    type Callbacks = wz_capi_port::PortCallbacks;
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }

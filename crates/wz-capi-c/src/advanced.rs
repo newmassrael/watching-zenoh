@@ -93,7 +93,7 @@ use crate::zid::{z_id_t, Z_ID_SIZE};
 
 use wz_capi_core::faces::{SharedSession, WireKey};
 use wz_capi_core::listeners::ListenerSet;
-use wz_capi_port::{EntityOrder, LivelinessSink, Refusal, SessionEngine};
+use wz_capi_port::{EntityOrder, LivelinessSink, Refusal};
 use wz_ext_pubsub::advanced_subscriber::{Delivery, EngineSubscriber, HostError};
 
 /// `true` when this build targets a zenoh-c compiled WITH
@@ -1294,7 +1294,7 @@ struct AdvSubState {
     /// The engine the subscriber is declared on, the registry's or a node's, for what the
     /// subscriber's own host does not reach: the detection of publishers declares a liveliness
     /// subscriber beside it.
-    engine: Arc<dyn SessionEngine>,
+    engine: Arc<wz_capi_port::PortEngine>,
     /// The identity of the session, which the liveliness subscriber the detection of publishers
     /// declares reports as its own ([`crate::sub::z_subscriber_id`]).
     zid: [u8; 16],

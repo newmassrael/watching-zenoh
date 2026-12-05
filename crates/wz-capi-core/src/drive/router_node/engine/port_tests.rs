@@ -51,7 +51,7 @@ const WAIT: Duration = Duration::from_secs(15);
 /// `engine` by the row it is handed, as a host's handler answers in its call; a call's row is
 /// answered, so a refusal of it reds the test that declared the queryable.
 fn answering(
-    engine: &Arc<dyn SessionEngine>,
+    engine: &Arc<wz_capi_port::PortEngine>,
     answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> QueryableSink {
     let engine = Arc::downgrade(engine);
@@ -167,7 +167,7 @@ impl Client {
         )
     }
 
-    fn as_engine(&self) -> Arc<dyn SessionEngine> {
+    fn as_engine(&self) -> Arc<wz_capi_port::PortEngine> {
         self.0.shared.as_engine()
     }
 
@@ -272,7 +272,7 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
 
     // The peer asks, over the link: the reply is the router's.
     let replies = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let ask = |engine: &Arc<dyn SessionEngine>, key: &str| {
+    let ask = |engine: &Arc<wz_capi_port::PortEngine>, key: &str| {
         let replies = Arc::clone(&replies);
         engine
             .get(
@@ -565,7 +565,7 @@ fn a_token_and_a_liveliness_subscription_through_the_port_tell_each_other() {
     let (engine, other) = (router.as_engine(), peer.as_engine());
 
     type Seen = Arc<Mutex<Vec<(LivelinessSampleKind, String)>>>;
-    let watch = |engine: &Arc<dyn SessionEngine>, history: bool| -> (Seen, EntityRow) {
+    let watch = |engine: &Arc<wz_capi_port::PortEngine>, history: bool| -> (Seen, EntityRow) {
         let seen: Seen = Arc::default();
         let sink = Arc::clone(&seen);
         let id = engine
@@ -1440,7 +1440,7 @@ impl Drop for LegEnd {
 /// Ask `key` once through `asker`'s port, its replies consolidated as `consolidation` says: how
 /// many legs were issued, and what they are handed.
 fn ask_counting_legs(
-    asker: &Arc<dyn SessionEngine>,
+    asker: &Arc<wz_capi_port::PortEngine>,
     key: &str,
     consolidation: ConsolidationMode,
 ) -> (usize, Arc<Legs>) {
@@ -1484,8 +1484,8 @@ fn ask_counting_legs(
 /// `Latest` it is held until the query ends, as zenoh's session holds each key's newest reply
 /// (`zenoh/src/api/session.rs` @ `ConsolidationMode::Auto | ConsolidationMode::Latest => {`).
 fn a_kept_query_answers_and_ends_through_the_port(
-    keeper: &Arc<dyn SessionEngine>,
-    asker: &Arc<dyn SessionEngine>,
+    keeper: &Arc<wz_capi_port::PortEngine>,
+    asker: &Arc<wz_capi_port::PortEngine>,
     key: &str,
     holds: impl Fn() -> usize,
     consolidation: ConsolidationMode,
@@ -1620,8 +1620,8 @@ fn a_kept_query_answers_and_ends_through_the_port(
 /// returns once the get's callback was let go of, the engine holding the get's fan until after it;
 /// a get asked under a token already cancelled is refused `Cancelled` and let go of in the call.
 fn a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
-    keeper: &Arc<dyn SessionEngine>,
-    asker: &Arc<dyn SessionEngine>,
+    keeper: &Arc<wz_capi_port::PortEngine>,
+    asker: &Arc<wz_capi_port::PortEngine>,
     key: &str,
 ) {
     use wz_capi_port::cancellation::{CancellationToken, TokenRef};
@@ -1907,7 +1907,7 @@ mod shared_memory {
     /// memory rather than as bytes.
     type Got = Arc<Mutex<Vec<(Vec<u8>, bool)>>>;
 
-    fn subscribe(engine: &Arc<dyn SessionEngine>) -> (Got, EntityRow) {
+    fn subscribe(engine: &Arc<wz_capi_port::PortEngine>) -> (Got, EntityRow) {
         let got: Got = Arc::default();
         let sink = Arc::clone(&got);
         let id = engine.declare_entity_on_wire(
@@ -2004,7 +2004,7 @@ mod shared_memory {
 
     /// What a queryable was asked with: each query's value, and whether it was handed as a chunk
     /// of shared memory rather than as bytes.
-    fn answer(engine: &Arc<dyn SessionEngine>) -> (Got, EntityRow) {
+    fn answer(engine: &Arc<wz_capi_port::PortEngine>) -> (Got, EntityRow) {
         let got: Got = Arc::default();
         let sink = Arc::clone(&got);
         let id = engine
@@ -2328,7 +2328,7 @@ mod shared_memory {
 
     /// Ask `ASKED` through `engine`'s port, keeping in `got` each Put reply's payload and
     /// whether it was handed as a chunk of shared memory rather than as bytes.
-    fn ask_keeping_replies(engine: &Arc<dyn SessionEngine>, got: &Got) {
+    fn ask_keeping_replies(engine: &Arc<wz_capi_port::PortEngine>, got: &Got) {
         let sink = Arc::clone(got);
         engine
             .get(

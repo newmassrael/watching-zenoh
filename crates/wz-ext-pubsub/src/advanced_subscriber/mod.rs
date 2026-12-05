@@ -32,7 +32,7 @@ pub mod state;
 #[cfg(feature = "engine-host")]
 pub use host::{
     CallScope, Callbacks, Declarer, EngineSubscriber, EntityRole, HostError, LentCore, Literal,
-    MissEvent, SubscriberCore,
+    MissEvent, OrderOf, SubscriberCore, SubscriberHost,
 };
 
 #[cfg(feature = "advanced-history")]

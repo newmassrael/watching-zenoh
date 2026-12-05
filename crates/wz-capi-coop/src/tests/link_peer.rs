@@ -30,7 +30,7 @@ fn node(byte: u8) -> Option<SessionZid> {
 type Seen = Arc<Mutex<Vec<Option<SessionZid>>>>;
 
 /// A subscriber of `session` on `demo/t/**` that keeps the link peer of each sample.
-fn subscribing(session: &dyn SessionEngine) -> Seen {
+fn subscribing(session: &wz_capi_port::PortEngine) -> Seen {
     let seen = Seen::default();
     let into = seen.clone();
     session
@@ -75,7 +75,11 @@ fn answering(session: &HandedSession) -> Seen {
 
 /// A get of `opts` on `demo/t/*` asked of `session`, run until it ends: the link peer of each
 /// reply it was handed.
-fn asking(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> Vec<Option<SessionZid>> {
+fn asking(
+    sim: &Sim,
+    session: &wz_capi_port::PortEngine,
+    opts: &QueryOptions,
+) -> Vec<Option<SessionZid>> {
     struct End(Arc<Mutex<bool>>);
     impl Drop for End {
         fn drop(&mut self) {
