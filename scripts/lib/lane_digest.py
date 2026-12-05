@@ -44,9 +44,10 @@
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
                                        line, and how many of how many on stderr (`plan_for_paths`)
-    python3 scripts/lib/lane_digest.py --plan-for-diff A..B [--rev R]
+    python3 scripts/lib/lane_digest.py --plan-for-diff A..B [--rev R] [--explain ID]
                                        the same for the change from A to B applied to R
-                                       (`plan_for_diff`)
+                                       (`plan_for_diff`); with --explain, why that unit
+                                       moves there or not
     python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
                                                     no presubmit lane is opaque
     python3 scripts/lib/lane_digest.py --selftest
@@ -1781,11 +1782,13 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     if key in _ANALYSIS:
         return _ANALYSIS[key]
     found: Analysis | None = None
-    for source in (lambda: _LATEST.get((lane, canon, part), (None, None)), lambda: _stored(lane, canon, part)):
-        then, earlier = source()
-        if earlier is not None and _carried(ctx.tree.root, then, commit, earlier):
-            found = earlier
-            break
+    latest = _LATEST.get((lane, canon, part))
+    if latest is not None and _carried(ctx.tree.root, latest[0], commit, latest[1]):
+        found = latest[1]
+    else:
+        # An analysis stored at this very commit first, then the others in order.
+        stored = sorted(_stored(lane, canon, part), key=lambda e: e[0] != commit)
+        found = next((a for then, a in stored if _carried(ctx.tree.root, then, commit, a)), None)
     if found is None:
         found = _analyse(ctx, lane, part)
         _store(lane, canon, part, commit, found)
@@ -1889,29 +1892,46 @@ def _store_file(lane: str, canon: bytes, part: str | None) -> Path | None:
     return STORE / _reader_version()[:16] / f"{name}.json"
 
 
-def _stored(lane: str, canon: bytes, part: str | None) -> tuple[str | None, Analysis | None]:
-    """The stored analysis of (lane, entry, part) and its commit; (None, None) when there is none
-    or it does not read as one."""
+#: How many analyses of one (lane, entry, part) the store keeps, the latest first: a plan reads a
+#: base and a changed tree, and the next plan reads both again.
+_STORE_DEPTH = 4
+#: The store's files read in this process, by path: [(commit, analysis)], the latest first.
+_STORED: dict[Path, list[tuple[str, Analysis]]] = {}
+
+
+def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analysis]]:
+    """The stored analyses of (lane, entry, part) with their commits, the latest first; none when
+    the store has none or its file does not read as one."""
     path = _store_file(lane, canon, part)
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8")) if path is not None else None
-        if not isinstance(doc, dict) or doc.get("lane") != lane or doc.get("part") != part:
-            return None, None
-        a = doc["analysis"]
-        return doc["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]), dict(a["links"]),
-                                       list(a["lock"]), list(a["opaque"]), dict(a["views"]),
-                                       frozenset(a["reads"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        return None, None
+    if path is None:
+        return []
+    if path not in _STORED:
+        out: list[tuple[str, Analysis]] = []
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
+                for e in doc["entries"]:
+                    a = e["analysis"]
+                    out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
+                                                      dict(a["links"]), list(a["lock"]), list(a["opaque"]),
+                                                      dict(a["views"]), frozenset(a["reads"]))))
+        except (OSError, ValueError, KeyError, TypeError):
+            out = []
+        _STORED[path] = out
+    return _STORED[path]
 
 
 def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) -> None:
     path = _store_file(lane, canon, part)
     if path is None:
         return
-    doc = {"lane": lane, "part": part, "commit": commit,
-           "analysis": {"runci": a.runci, "scripts": a.scripts, "files": sorted(a.files), "links": a.links,
-                        "lock": a.lock, "opaque": a.opaque, "views": a.views, "reads": sorted(a.reads)}}
+    kept = [(commit, a)] + [(c, e) for c, e in _stored(lane, canon, part) if c != commit]
+    _STORED[path] = kept = kept[:_STORE_DEPTH]
+    doc = {"lane": lane, "part": part,
+           "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
+                                                  "links": e.links, "lock": e.lock, "opaque": e.opaque,
+                                                  "views": e.views, "reads": sorted(e.reads)}}
+                       for c, e in kept]}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
@@ -2417,6 +2437,8 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
     does not have."""
     out: list[str] = []
     for u in units:
+        if _unmoved(root, base, head, u["id"]):
+            continue
         try:
             before = digest(root, base, u["id"], env_reader=env_reader, decls_from=head)
         except DigestError:
@@ -2425,6 +2447,27 @@ def _moved(root: Path, base: str, head: str, units: list[dict], env_reader: EnvR
         if before != digest(root, head, u["id"], env_reader=env_reader):
             out.append(u["id"])
     return out
+
+
+#: What a record reads of the tree beyond its analysis and the context (`_env`).
+_ENV_PATHS = frozenset({TOOLCHAIN, BX_TOML, UPSTREAM, ORACLE_PIN})
+
+
+def _unmoved(root: Path, base: str, head: str, lane_id: str) -> bool:
+    """Whether the unit's digest is the same at both commits without making either record: one
+    analysis stands at both (`_carried`) and no file it lists, and nothing the record's env
+    reads, differs. False when that cannot be told so, and the records decide."""
+    d = delta(root, base, head)
+    if d is None or d.wide:
+        return False
+    lane, part = _split_id(lane_id)
+    try:
+        before = analyse(context(root, base, decls_from=head), lane, part)
+        after = analyse(context(root, head), lane, part)
+    except DigestError:
+        return False
+    return (before is after and not after.opaque and d.paths.isdisjoint(after.files)
+            and d.paths.isdisjoint(_ENV_PATHS))
 
 
 def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = None, *,
@@ -2468,7 +2511,15 @@ def plan_for_diff(root: Path, rev: str, start: str, end: str, *, env_reader: Env
     to it, as `git apply` applies it: what that change would move landed on `rev`. DigestError
     when the change is empty or does not apply there. (the unit ids it selects, the number of
     units of the changed tree)."""
-    base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
+    base, changed = diff_commit(root, rev, start, end)
+    units = lanes(root, changed, tables=tables)
+    return _moved(root, base, changed, units, env_reader), len(units)
+
+
+def diff_commit(root: Path, rev: str, start: str, end: str) -> tuple[str, str]:
+    """(the commit `rev` names, a commit no ref names of its tree with the change from `start` to
+    `end` applied); DigestError when the change is empty or does not apply there."""
+    base = _commit_of(root, rev)
     patch = git(root, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
                 start, end)
     if not patch:
@@ -2480,9 +2531,7 @@ def plan_for_diff(root: Path, rev: str, start: str, end: str, *, env_reader: Env
         except GitError as err:
             raise DigestError(f"the change from {start} to {end} does not apply to {rev}: {err}") from err
 
-    changed = _changed_commit(root, base, change)
-    units = lanes(root, changed, tables=tables)
-    return _moved(root, base, changed, units, env_reader), len(units)
+    return base, _changed_commit(root, base, change)
 
 
 def _changed_commit(root: Path, base: str, change: Callable[[Callable[..., str]], None]) -> str:
@@ -2490,9 +2539,12 @@ def _changed_commit(root: Path, base: str, change: Callable[[Callable[..., str]]
     handed a git runner over an index of its own, so neither the checkout's index nor a branch
     moves."""
     with tempfile.TemporaryDirectory(prefix="wz-plan-for-paths-") as tmp:
+        # A fixed name and time: the same change on the same commit is the same commit, so an
+        # analysis stored by one run is found by the next (`_carried`).
         env = dict(clean_env(), GIT_INDEX_FILE=str(Path(tmp) / "index"),
                    GIT_AUTHOR_NAME="lane_digest", GIT_AUTHOR_EMAIL="lane_digest@invalid",
-                   GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid")
+                   GIT_COMMITTER_NAME="lane_digest", GIT_COMMITTER_EMAIL="lane_digest@invalid",
+                   GIT_AUTHOR_DATE="@0 +0000", GIT_COMMITTER_DATE="@0 +0000")
 
         def run(*args: str, data: bytes | None = None) -> str:
             done = subprocess.run(["git", "-C", str(root), *args], input=data, capture_output=True, env=env,
@@ -3289,11 +3341,20 @@ def selftest() -> int:
             made = analyse(context(fx3.root, quiet), "C")
             _ANALYSIS.clear()
             _LATEST.clear()
+            _STORED.clear()
             back = analyse(context(fx3.root, read), "C")
             # Red if the store loses a field, or its analysis is not carried to the next tree.
             expect("a stored analysis is read back as made and carried to a tree it did not read",
                    back == made and back is not made, (back, made))
             STORE = None
+        # Red if a unit is called unmoved where its analysis stands at both trees but a file it
+        # lists changed, or moved where nothing it lists or reads changed.
+        expect("a unit whose analysis and listed files stand is unmoved without its records",
+               _unmoved(fx3.root, revs3[-1], quiet, "G") and not _unmoved(fx3.root, quiet, read, "G")
+               and digest(fx3.root, revs3[-1], "G", env_reader=reader) == digest(fx3.root, quiet, "G", env_reader=reader))
+        # Red if the commit a plan writes holds its time, so the next plan finds no stored analysis.
+        expect("the same change on the same commit is the same commit",
+               diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]) == diff_commit(fx3.root, revs3[0], revs3[0], revs3[1]))
     # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
     # lane or a presubmit lane whose inputs are declared.
     tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
@@ -3354,7 +3415,7 @@ def main() -> int:
     ap.add_argument("--base")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--from", dest="source", metavar="REV")
-    group = ap.add_mutually_exclusive_group(required=True)
+    group = ap.add_mutually_exclusive_group()
     group.add_argument("--selftest", action="store_true")
     group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
@@ -3363,14 +3424,22 @@ def main() -> int:
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
     group.add_argument("--plan-for-paths", nargs="+", metavar="PATH")
-    group.add_argument("--plan-for-diff", metavar="A..B")
+    ap.add_argument("--plan-for-diff", metavar="A..B",
+                    help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
+    if args.plan_for_diff and not args.explain and any(
+            (args.selftest, args.check, args.lanes, args.digest, args.record, args.select, args.plan_for_paths)):
+        ap.error("--plan-for-diff goes alone or with --explain")
     if args.selftest:
         return selftest()
     if args.check:
         return check(args.root)
-    if (args.explain or args.select) and not args.base:
-        ap.error("--explain and --select compare two trees: give --base")
+    if not any((args.selftest, args.check, args.lanes, args.digest, args.record, args.explain, args.select,
+                args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --check, --lanes, --digest, --record, --explain, --select, "
+                 "--plan-for-paths or --plan-for-diff")
+    if (args.explain and not args.plan_for_diff or args.select) and not args.base:
+        ap.error("--explain and --select compare two trees: give --base (or --plan-for-diff with --explain)")
     if args.source and not args.plan_for_paths:
         ap.error("--from says what --plan-for-paths changes its paths to")
     try:
@@ -3381,6 +3450,12 @@ def main() -> int:
             print(digest(args.root, args.rev, args.digest))
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
+        elif args.explain and args.plan_for_diff:
+            start, sep, end = args.plan_for_diff.partition("..")
+            if not sep or not start or not end:
+                ap.error("--plan-for-diff takes a range A..B")
+            base, changed = diff_commit(args.root, args.rev, start, end)
+            print(explain(args.root, base, changed, args.explain))
         elif args.explain:
             print(explain(args.root, args.base, args.head, args.explain))
         elif args.plan_for_paths:
