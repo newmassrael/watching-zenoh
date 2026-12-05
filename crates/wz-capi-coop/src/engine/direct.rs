@@ -8214,40 +8214,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.plane.take_unsent_note() {
             return;
         }
-        // Each Final its link refused is kept leaving until the walk is over, so the walk takes
-        // every other one once and none twice.
-        let mut refused: wz_session_core::bounded::BoundedVec<
-            wz_session_core::query_plane::UnsentFinal,
-            { wz_session_core::caps::MAX_PENDING_FINALS },
-            wz_session_core::bounded::Static,
-        > = wz_session_core::bounded::BoundedVec::new_static();
         while let Some(unsent) = self.plane.with_holds(|holds| holds.take_unsent()) {
-            match self.send_unsent_final(&unsent) {
-                Some(false) => {
-                    if let Err(full) = refused.push(unsent) {
-                        // Past what the walk keeps: told unsent at once, for the next walk.
-                        let unsent = full.0;
-                        self.plane
-                            .with_holds(|holds| holds.unsent_left(&unsent, false));
-                        break;
-                    }
-                }
-                Some(true) => self
-                    .plane
-                    .with_holds(|holds| holds.unsent_left(&unsent, true)),
-                None => {
-                    self.plane.note_stale();
-                    self.plane
-                        .with_holds(|holds| holds.unsent_left(&unsent, true));
-                }
-            }
-        }
-        if !refused.is_empty() {
-            self.plane.with_holds(|holds| {
-                for unsent in refused.iter() {
-                    holds.unsent_left(unsent, false);
-                }
+            let left = self.send_unsent_final(&unsent).unwrap_or_else(|| {
+                self.plane.note_stale();
+                true
             });
+            self.plane
+                .with_holds(|holds| holds.unsent_left(&unsent, left));
+        }
+        if self.plane.with_holds(|holds| holds.unsent_walked()) {
             self.plane.note_unsent();
         }
     }
