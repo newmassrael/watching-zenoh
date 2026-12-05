@@ -79,6 +79,7 @@ interceptors = [
     "interceptor-rules",
     "dep:wz-routing-graph",
     "dep:wz-codecs",
+    "wz-codecs/alloc",
     "dep:hashbrown",
     "hashbrown/default-hasher",
 ]
@@ -126,7 +127,8 @@ access-qos-overwrite = [
 codec-response-final = ["wz-session-core?/codec-response-final"]
 
 [dependencies]
-# The node roles and the sets of them a policy names (`gossip`).
+# The node roles and the sets of them a policy names (`gossip`), and the wire expression a
+# declaration names (`interceptors`).
 wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
 # Why a topology list was not sent (`gossip`).
 log = { version = "0.4", optional = true }
