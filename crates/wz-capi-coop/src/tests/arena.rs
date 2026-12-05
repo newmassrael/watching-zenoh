@@ -2884,8 +2884,6 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_direct_faces(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    plan.lay_group_replies(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
     plan.settled()
@@ -2897,15 +2895,15 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     assert_eq!(parts.len(), crate::arena::ARENA_ROWS, "a part named twice");
 }
 
-/// The replies each group's session queues while another holder has its row's send place are laid
-/// out exactly as the plan counts them: for each of the config's groups the plan counts
-/// (`crate::arena::group_rows`), as many heads and as many bodies of the groups' batch as the
-/// session's `MAX_MULTICAST_REPLIES`. Turned red by a plan that lays them out for one group
-/// whatever the groups it counts, sizes a body other than the groups'
-/// batch, or counts other than the session's limit (`ArenaPlan::lay_group_replies`).
+/// A group's session queues no reply while another holder has its row's send place: a reply the
+/// socket refuses is answered again by the walk that comes after (an Interest's answer owed in the
+/// row's cells, a Final in its query's row), so the arena lays out the rows of the groups and no
+/// span of replies beside them, however many groups the config names. The CONTROL is the rows of
+/// the groups, laid out for the groups the plan counts. Turned red by a plan that lays a span of
+/// queued replies for the groups again.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
-fn the_groups_reply_slots_are_laid_out_as_the_plan_counts_them() {
+fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let join = |port: u16| GroupJoin {
@@ -2924,32 +2922,29 @@ fn the_groups_reply_slots_are_laid_out_as_the_plan_counts_them() {
         is_shm: false,
         declarations: GroupDeclarations::Entities,
     };
-    let limits = SessionLimits::defaults();
     let mut plan = ArenaPlan::of(
         &CoopConfig {
             groups: vec![join(7447), join(7448)],
             ..client_config()
         },
-        &limits,
+        &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
-    plan.lay_group_replies(64);
-    let (count, bytes) = plan.group_replies();
-    assert!(count > 0, "the session queues some replies");
-    assert_eq!(
-        Some(count),
-        limits.max_multicast_replies_held().get().most(),
-        "each group queues as many replies as the session's limit"
-    );
-    let row = |part: &str| {
-        plan.rows()
-            .find(|row| row.part() == part)
-            .and_then(|row| row.bytes())
-    };
+    plan.lay_group_rows(64);
+    let parts: Vec<&str> = plan.rows().map(|row| row.part()).collect();
     // The groups the plan counts of the two named: one where the session's transport is one.
     let groups = crate::arena::group_rows(2);
-    assert_eq!(row("group reply heads"), Some(groups * count * 64));
-    assert_eq!(row("group reply bodies"), Some(groups * count * bytes));
+    assert_eq!(
+        plan.rows()
+            .find(|row| row.part() == "group rows")
+            .and_then(|row| row.bytes()),
+        Some(groups * 64),
+        "CONTROL: the groups' rows are laid out"
+    );
+    assert!(
+        !parts.iter().any(|part| part.contains("repl")),
+        "no span of queued replies: {parts:?}"
+    );
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved

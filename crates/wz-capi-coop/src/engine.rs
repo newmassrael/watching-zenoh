@@ -1193,11 +1193,6 @@ struct LentBeside {
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
     #[cfg(any(feature = "listen", feature = "group"))]
     face_rows: usize,
-    /// How many replies each group's session queues while another holder has its row's send
-    /// place, and the bytes of each (`ArenaPlan::group_replies`), which the open's table of groups
-    /// is made with.
-    #[cfg(feature = "group")]
-    group_replies: (usize, usize),
     /// The links the plan holds buffers for: the rows of the session's link admission, and the gates
     /// of its gate table where the tables take their memory on use.
     #[cfg(feature = "link-admission")]
@@ -1800,8 +1795,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             router,
             #[cfg(any(feature = "listen", feature = "group"))]
             face_rows: plan.peers().sets(),
-            #[cfg(feature = "group")]
-            group_replies: plan.group_replies(),
             #[cfg(feature = "link-admission")]
             link_rows: plan.links(),
             room_places,
@@ -2274,6 +2267,10 @@ pub(crate) struct Takes {
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_step_waits: core::sync::atomic::AtomicUsize,
+    /// The Finals a walk took out of their queries' rows to send again, each under its face's
+    /// send place, which the walk waits for (`direct`).
+    #[cfg(wz_finals_kept)]
+    pub(crate) unsent_final_sends: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -2336,10 +2333,6 @@ pub(crate) struct Takes {
     /// taken again for the record's own hand: every kind but a Push (`direct`).
     #[cfg(all(feature = "group", feature = "threads"))]
     pub(crate) group_records_let_go: core::sync::atomic::AtomicUsize,
-    /// The ends of a group's frames made with the lock the step is made under let go of: those
-    /// that owe a drain (`direct`).
-    #[cfg(all(feature = "group", feature = "threads"))]
-    pub(crate) group_frame_ends_let_go: core::sync::atomic::AtomicUsize,
     /// The tries of a face's read slot a read made (`direct`): before its wait, and to turn the
     /// face, or once for both where the read holds the slot across its wait.
     pub(crate) read_slot_takes: core::sync::atomic::AtomicUsize,
@@ -7161,11 +7154,6 @@ pub(crate) struct OpenHolds<'h> {
     /// allocator at its open.
     #[cfg(all(feature = "group", not(wz_on_use)))]
     pub(crate) group_row: usize,
-    /// The head of one reply a group's session queues while another holder has its row's send
-    /// place (`group`, where the read steps each group's session itself), a row of the table of
-    /// them where the arena holds it.
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    pub(crate) group_reply: usize,
     /// The place of one face of the session's table of faces, the face's row, its told column and
     /// the engine's record of it, a row of the table where the arena lends it
     /// (`ArenaPlan::lay_face_rows`): a session of its dial role's face alone keeps its one place in
@@ -7243,8 +7231,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_direct_faces(holds.direct_face);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
-    #[cfg(all(feature = "group", not(wz_on_use)))]
-    plan.lay_group_replies(holds.group_reply);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(holds.face_row);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
@@ -8198,9 +8184,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the face at the place a Final left in its row goes to is up on the session its
-    /// query came on ([`Self::answer_wire`], read off the generation's key the row keeps).
+    /// query came on ([`Self::answer_wire`], read off the generation's key the row keeps), or is
+    /// the group the query came in on, under the same join of it.
     #[cfg(wz_finals_kept)]
     fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        #[cfg(feature = "group")]
+        if let Some(group) = group_at(&self.session.faces, &self.engine.groups, unsent.place()) {
+            return group.answers_unsent(unsent);
+        }
         let Some(place) = self.session.faces.place(unsent.place()) else {
             return false;
         };
@@ -9725,8 +9716,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             direct_face: Self::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: Self::GROUP_ROW_BYTES,
-            #[cfg(all(feature = "group", not(wz_on_use)))]
-            group_reply: Self::GROUP_REPLY_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
         }
@@ -10001,11 +9990,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The rows of the groups the config states, as many as the open makes a place for (one, the
         // session's transport, unless `multicast-beside-unicast` holds groups beside its links),
         // each made where it lies and kept there for the session's life: the arena's, or, where the
-        // tables take their memory on use, the allocator's, taken now; with them the replies each
-        // group's session queues while another holder has its row's send place, where the read
-        // steps it.
-        #[cfg(feature = "group")]
-        let reply_shape = held.beside().group_replies;
+        // tables take their memory on use, the allocator's, taken now.
         #[cfg(all(feature = "group", not(wz_on_use)))]
         let group_rows = {
             #[cfg(feature = "reassembly-router")]
@@ -10015,7 +10000,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::lent_in(
                 arena.arena_mut(),
                 crate::arena::group_rows(config.groups.len()),
-                reply_shape,
                 #[cfg(not(feature = "reassembly-router"))]
                 chains,
             )
@@ -10024,7 +10008,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
             crate::arena::group_rows(config.groups.len()),
-            reply_shape,
             #[cfg(not(feature = "reassembly-router"))]
             held.chains(),
         )?;
@@ -10143,8 +10126,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             router,
             #[cfg(any(feature = "listen", feature = "group"))]
                 face_rows: _,
-            #[cfg(feature = "group")]
-                group_replies: _,
             #[cfg(feature = "link-admission")]
                 link_rows: _,
             room_places,
@@ -15617,11 +15598,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let reply = replay::Answer {
             link: reply,
-            group: |sink: &dyn wz_session_core::response_sink::ResponseSink| {
-                if !raised.get() {
-                    raised.set(sink.hold_replies());
-                }
-                sink.send_reply_parts(parts);
+            group: |push: &dyn group::GroupPush| {
+                push.answer(&mut |sink| {
+                    if !raised.get() {
+                        raised.set(sink.hold_replies());
+                    }
+                    sink.send_reply_parts(parts);
+                });
             },
         };
         let sent = self.planned_with(Some(&reply), |core, legs| -> Result<(), ReplyError> {
@@ -15745,16 +15728,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             true
         };
-        // A query that came in on a group is ended through the group's answer sink, under the
-        // group's row's send place (`Legs::own_group`).
+        // A query that came in on a group is ended through the group's send part, under the
+        // group's row's send place (`Legs::own_group`): its Final, where the build keeps one in its
+        // row, offered once and left there for the next walk where the socket has no room, as a
+        // link's is.
         #[cfg(feature = "group")]
         let end = replay::Answer {
             link: end,
-            group: |sink: &dyn wz_session_core::response_sink::ResponseSink| {
+            group: |push: &dyn group::GroupPush| {
                 if let Some(qos) = due_now.get() {
-                    sink.send_response_final(rid, qos);
+                    #[cfg(wz_finals_kept)]
+                    if took.get().is_none() {
+                        took.set(Some(push.final_taken(rid, qos)));
+                    }
+                    #[cfg(not(wz_finals_kept))]
+                    push.answer(&mut |sink| sink.send_response_final(rid, qos));
                 }
-                sink.release_replies(replies);
+                push.answer(&mut |sink| sink.release_replies(replies));
             },
         };
         let answered = self.planned_with(Some(&end), |core, legs| {
