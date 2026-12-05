@@ -63,7 +63,7 @@
 
 use alloc::sync::Arc;
 
-use wz_capi_port::{QueryRow, SessionEngine};
+use wz_capi_port::QueryRow;
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
@@ -370,7 +370,7 @@ fn with_written<R>(
 }
 
 /// The rows of a session's established faces, read one at a time where the session keeps them
-/// (`SessionEngine::face_link_at`), with no copy of them all.
+/// (`wz_capi_port::SessionApi::face_link_at`), with no copy of them all.
 trait FaceRows {
     /// The row at cursor `at`; `None` past the last.
     fn row_at(&self, at: usize) -> Option<FaceLinkRow>;
@@ -381,7 +381,7 @@ struct EngineRows<'a>(&'a crate::session::Engine);
 
 impl FaceRows for EngineRows<'_> {
     fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
-        SessionEngine::face_link_at(self.0, at).map(|(row, _)| row)
+        wz_capi_port::SessionApi::face_link_at(self.0, at).map(|(row, _)| row)
     }
 }
 

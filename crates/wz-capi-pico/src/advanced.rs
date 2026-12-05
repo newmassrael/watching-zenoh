@@ -81,7 +81,7 @@ use crate::write_filter::PicoSession;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
 #[cfg(not(feature = "engine-tokio"))]
-use wz_capi_port::SessionEngine as _;
+use wz_capi_port::SessionApi as _;
 
 // ---------------------------------------------------------------------------
 // the miss closure + ze_miss_t
@@ -1347,7 +1347,7 @@ unsafe fn end_kept(kept: *mut AdvSubKept) {
 unsafe fn listener_rows<'a>(state: *const AdvSubState) -> Option<&'a ExtListenerRows> {
     // SAFETY: the caller's.
     let engine = unsafe { place_engine(state) };
-    wz_capi_port::SessionEngine::ext_listeners(EngineHold::as_ref(engine))
+    wz_capi_port::SessionApi::ext_listeners(EngineHold::as_ref(engine))
 }
 
 /// The word the listener rows name the advanced subscriber whose state is `state` by: its

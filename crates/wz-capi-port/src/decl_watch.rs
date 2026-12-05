@@ -3,7 +3,7 @@
 
 //! The sink a declaration watch is told through, as the port's ABIs hand it to an engine. What a
 //! watch is told is the session core's (`wz_session_core::decl_watch`). Whether an engine watches
-//! at all is the engine's ([`crate::SessionEngine::declare_decl_watch`]); one that does not
+//! at all is the engine's ([`crate::SessionApi::declare_decl_watch`]); one that does not
 //! refuses as every declaration of the port does ([`crate::Refusal`]).
 
 use alloc::sync::Arc;

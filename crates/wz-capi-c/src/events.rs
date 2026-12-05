@@ -36,9 +36,9 @@
 //! ## Where the values come from
 //!
 //! Every field is READ off an established face, through the port's
-//! [`SessionEngine::face_snapshots`], which each engine answers from the faces it
+//! [`wz_capi_port::SessionApi::face_snapshots`], which each engine answers from the faces it
 //! keeps, and every listener is the port's watch of them
-//! ([`SessionEngine::watch_faces`]). Nothing here is invented:
+//! ([`wz_capi_port::SessionApi::watch_faces`]). Nothing here is invented:
 //!
 //! - `src` / `dst` come from `SessionLinkActions::link_endpoints_all`, the
 //!   feature-free form of the walk the adminspace renderer already used — one
@@ -74,7 +74,7 @@
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use wz_capi_port::{Refusal, SessionEngine};
+use wz_capi_port::Refusal;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot};
 
 use crate::abi::{
@@ -613,7 +613,7 @@ struct ListenerState {
 
 impl Drop for ListenerState {
     fn drop(&mut self) {
-        SessionEngine::unwatch_faces(&*self.engine, self.watcher);
+        wz_capi_port::SessionApi::unwatch_faces(&*self.engine, self.watcher);
     }
 }
 
@@ -2100,7 +2100,7 @@ unsafe fn declare_link_listener(
     // `for link in self.runtime().get_links(transport.as_ref()) {`): a link that comes up between
     // the two is reported, where reading first lost it. What the watch is told meanwhile is held
     // and reported after the history, in order, so a link's going never precedes its report.
-    let watcher = SessionEngine::watch_faces(
+    let watcher = wz_capi_port::SessionApi::watch_faces(
         &*engine,
         FaceEventSink::of_arc(Arc::new(
             move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
@@ -2112,7 +2112,7 @@ unsafe fn declare_link_listener(
     )
     .map_err(watch_refused)?;
     if history {
-        for snapshot in SessionEngine::face_snapshots(&*engine) {
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             if passes(filter, &snapshot) {
                 deliver_link_event(&closure, FaceEventKind::Up, &snapshot);
             }
@@ -2212,7 +2212,7 @@ unsafe fn declare_transport_listener(
     // `for transport in self.runtime().get_transports() {`): a transport that comes up between the
     // two is reported, where reading first lost it, and one that went there was reported up and
     // never down. What the watch is told meanwhile is held and reported after the history.
-    let watcher = SessionEngine::watch_faces(
+    let watcher = wz_capi_port::SessionApi::watch_faces(
         &*engine,
         FaceEventSink::of_arc(Arc::new(
             move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
@@ -2226,7 +2226,7 @@ unsafe fn declare_transport_listener(
     )
     .map_err(watch_refused)?;
     if history {
-        for snapshot in SessionEngine::face_snapshots(&*engine) {
+        for snapshot in wz_capi_port::SessionApi::face_snapshots(&*engine) {
             deliver_transport_event(&closure, FaceEventKind::Up, &snapshot);
         }
         closure.finish_history(deliver_transport_event);
@@ -2545,7 +2545,7 @@ pub unsafe extern "C" fn z_info_links(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in SessionEngine::face_snapshots(handle.engine_ref()) {
+                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
                         if !passes(filter, &snapshot) {
                             continue;
                         }
@@ -2589,7 +2589,7 @@ pub unsafe extern "C" fn z_info_transports(
         let rc = match unsafe { session_handle(session) } {
             Some(handle) => {
                 if let Some(call) = held.call {
-                    for snapshot in SessionEngine::face_snapshots(handle.engine_ref()) {
+                    for snapshot in wz_capi_port::SessionApi::face_snapshots(handle.engine_ref()) {
                         let mut owned = z_owned_transport_t::from_snapshot(&snapshot);
                         // SAFETY: a live owned transport this frame built.
                         unsafe {

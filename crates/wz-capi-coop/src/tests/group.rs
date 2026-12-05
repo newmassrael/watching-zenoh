@@ -12,9 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{
-    BatchStep, FilterPlane, PeerLists, SessionDrive, SessionEngine, SubscriberSink, WireKey,
-};
+use wz_capi_port::{BatchStep, FilterPlane, PeerLists, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
@@ -161,6 +159,7 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
 
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
+    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -348,14 +347,15 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 
     let mut rows = 0;
     let allocations = super::redial_heap::counted(|| {
-        while let Some(row) = SessionEngine::face_link_at(&*first, rows) {
+        while let Some(row) = wz_capi_port::SessionApi::face_link_at(&*first, rows) {
             core::hint::black_box(&row);
             rows += 1;
         }
     });
     assert_eq!(rows, 1, "the other member, one link");
     assert_eq!(allocations, 0, "the walk allocates nothing");
-    let (row, texts) = SessionEngine::face_link_at(&*first, 0).expect("the member's row");
+    let (row, texts) =
+        wz_capi_port::SessionApi::face_link_at(&*first, 0).expect("the member's row");
     assert_eq!(row.group_endpoint(&texts), Some(endpoint.as_str()));
     assert!(row.is_multicast);
     SessionDrive::close(&*second);
@@ -622,8 +622,7 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
     until_members_know_each_other(&first, &second);
     #[cfg(feature = "connectivity")]
     {
-        use wz_capi_port::SessionEngine;
-        let reported: Vec<Option<String>> = SessionEngine::face_snapshots(&*second)
+        let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
             .iter()
             .flat_map(|face| face.links.iter())
             .map(|link| link.group.as_ref().map(|group| group.endpoint.clone()))
@@ -939,6 +938,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
+    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1000,6 +1000,7 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
+    use wz_capi_port::SessionApi;
     type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -2100,7 +2101,7 @@ mod watched {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use wz_capi_port::{PeerLists, SessionDrive, SessionEngine};
+    use wz_capi_port::{PeerLists, SessionApi, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
@@ -2134,7 +2135,7 @@ mod watched {
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         let rows = || {
             (0..)
-                .map_while(|at| SessionEngine::face_link_at(&*first, at))
+                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
                 .map(|(row, texts)| {
                     let endpoint = row.group_endpoint(&texts).map(str::to_owned);
                     (row.zid[0], endpoint, row.kind, row.is_shm)
@@ -2300,7 +2301,7 @@ mod watched {
     /// and what a watcher is told. The member that came first is read first, though its zid sorts
     /// after the other's. Turned red by a reader that walks the members by any order but their
     /// rows' (`Core::face_link_at`, `Core::announced_face_link_at`, `Core::standing_faces`,
-    /// `SessionEngine::next_group_member`).
+    /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
     fn every_reader_reads_the_members_in_the_order_they_came() {
         let network = Arc::new(Network::default());
@@ -2321,12 +2322,12 @@ mod watched {
             "the walk of the members by key"
         );
         let standing: Vec<u8> = (0..)
-            .map_while(|at| SessionEngine::face_link_at(&*first, at))
+            .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
             .collect();
         assert_eq!(standing, [3, 2], "the rows that stand");
         let announced: Vec<u8> = (0..)
-            .map_while(|at| SessionEngine::announced_face_link_at(&*first, at))
+            .map_while(|at| wz_capi_port::SessionApi::announced_face_link_at(&*first, at))
             .map(|(row, _)| row.zid[0])
             .collect();
         assert_eq!(announced, [3, 2], "the rows as told");
@@ -2502,7 +2503,7 @@ mod mapped {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
 
     use super::{
         eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
@@ -3430,6 +3431,7 @@ mod cut {
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
+        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
@@ -3508,6 +3510,7 @@ mod cut {
     /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
+        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -4229,7 +4232,7 @@ mod woken {
 mod in_place {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionDrive, SessionEngine, WireKey};
+    use wz_capi_port::{FilterPlane, SessionApi, SessionDrive, WireKey};
     use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -5614,7 +5617,7 @@ mod member_interest {
     use std::sync::Arc;
 
     use wz_capi_port::group::GroupDeclarations;
-    use wz_capi_port::{SessionDrive, SessionEngine};
+    use wz_capi_port::SessionDrive;
     use wz_codecs::declare::DeclareVariantIn;
     use wz_session_core::frame_encode::{encode_frame_with_interest, encode_frame_with_push};
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};

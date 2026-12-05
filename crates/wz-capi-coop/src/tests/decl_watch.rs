@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction, SessionEngine};
+use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction, SessionApi};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
