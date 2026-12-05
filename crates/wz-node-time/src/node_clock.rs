@@ -1518,10 +1518,24 @@ impl<'c> NodeHlcRef<'c> {
         self,
         received: RoutedPush<'_, '_>,
     ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
+        self.treat_received(received.is_put(), received.timestamp())
+    }
+
+    /// The verdict on a message this node received, a Put when `is_put`, which carries `carried`:
+    /// `treat_timestamp`'s rule over the message's parts, for a receiver
+    /// that hands the message on as it lies and writes no Push. `None` to drop it, else the
+    /// timestamp it is handed with, `None` inside to hand it as it came: always so where this node
+    /// does not stamp, and for a delete.
+    #[cfg(feature = "codec-push")]
+    pub fn treat_received(
+        self,
+        is_put: bool,
+        carried: Option<wz_session_core::sample::TimestampHint>,
+    ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
         if !self.is_stamping() {
             return Some(None);
         }
-        self.verdict_on(received.is_put(), received.timestamp())
+        self.verdict_on(is_put, carried)
     }
 
     /// The forward-path stamp over a borrowed Push for the publication of this node's own

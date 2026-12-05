@@ -1303,10 +1303,11 @@ mod tests {
 
     /// A session whose config enables timestamping for its role stamps its own puts off its node
     /// clock, with its own id, and `z_timestamp_new` reads the same clock: the time it gives is
-    /// after the one the put carried. A session whose role the config does not enable stamps
-    /// nothing of its own (the CONTROL, zenoh's default map, a client's). Turned red by an open that drops the
-    /// document's roles, a put that leaves its time to no one, or a `z_timestamp_new` that reads
-    /// the system time beside the clock.
+    /// after the one the put carried. It stamps a bare put it receives too, with its own id; the
+    /// CONTROL is the client, whose role zenoh's default map does not enable, and whose put
+    /// therefore reaches the peer bare. Turned red by an open that drops the document's roles, a put
+    /// that leaves its time to no one, a received put handed on bare, or a `z_timestamp_new` that
+    /// reads the system time beside the clock.
     #[cfg(feature = "timestamping")]
     #[test]
     fn a_stamping_role_stamps_its_puts_and_its_new_timestamps_off_one_clock() {
@@ -1391,21 +1392,22 @@ mod tests {
                 minted._time
             );
 
-            // A node that stamps may stamp what it receives unstamped, as upstream's router does, so
-            // the CONTROL reads only whose time the client's put carried: none of the client's.
+            // The client's role stamps nothing, so its put leaves bare, and the peer, whose role
+            // stamps, stamps it as it receives it, as zenoh's node treats a Put it routes.
             let mut peer_sub = subscribe_stamps(&peer, ke, at_peer);
             assert!(
                 until_heard(at_peer, &client),
                 "the client's put reached the peer"
             );
-            let client_zid = crate::zid::z_info_zid(z_session_loan(&client)).id;
-            assert!(
-                at_peer
-                    .last
-                    .lock()
-                    .unwrap()
-                    .is_none_or(|stamp| stamp._id != client_zid),
-                "CONTROL: a client's role is not enabled"
+            assert_eq!(
+                at_peer.unstamped.load(SeqCst),
+                0,
+                "the peer stamps what it receives"
+            );
+            let received = at_peer.last.lock().unwrap().expect("a stamped sample");
+            assert_eq!(
+                received._id, peer_zid,
+                "CONTROL: stamped with the receiver's id, the client's role stamping nothing"
             );
 
             for subscriber in [&mut client_sub, &mut peer_sub] {

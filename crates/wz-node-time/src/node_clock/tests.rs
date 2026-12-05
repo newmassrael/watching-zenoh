@@ -1077,6 +1077,54 @@ mod forward_stamp {
         assert_eq!(far, push);
     }
 
+    /// A message handed on as it lies takes `treat_timestamp`'s rule over its parts: a bare Put is
+    /// stamped with this node's id, a delete is handed as it came, and a Put past the drift bound is
+    /// dropped under the drop knob. The CONTROL is a role that does not stamp, which hands the bare
+    /// Put as it came. Turned red by a `treat_received` that stamps where the role does not, or
+    /// stamps a delete.
+    #[cfg(feature = "time-hlc")]
+    #[test]
+    fn a_received_message_takes_the_rule_of_a_relayed_one() {
+        let node_zid = [0xA3];
+        let node = |whatami| {
+            NodeHlc::for_node_by(
+                &node_zid,
+                whatami,
+                TimestampingEnabled::default(),
+                &SessionPolicy::defaults(),
+                &RuntimeLimits::BUILD,
+            )
+        };
+        let router = node(WhatAmI::Router);
+        let stamp = router
+            .view()
+            .treat_received(true, None)
+            .expect("a bare Put is handed on")
+            .expect("and stamped");
+        assert_eq!(stamp.zid_prefix(), &node_zid[..], "with this node's id");
+        assert!(
+            matches!(router.view().treat_received(false, None), Some(None)),
+            "a delete is handed as it came"
+        );
+        assert!(
+            matches!(
+                node(WhatAmI::Peer).view().treat_received(true, None),
+                Some(None)
+            ),
+            "CONTROL: a role that does not stamp"
+        );
+        let future = crate::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
+        let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
+        assert!(
+            node(WhatAmI::Router)
+                .with_drop_future_timestamp(true)
+                .view()
+                .treat_received(true, Some(far))
+                .is_none(),
+            "a Put past the drift bound is dropped under the knob"
+        );
+    }
+
     #[cfg(feature = "time-hlc")]
     #[test]
     fn an_untimestamped_put_gets_one_and_the_header_bit_agrees() {

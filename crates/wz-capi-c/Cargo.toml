@@ -174,7 +174,11 @@ link-udp = ["engine-tokio", "wz-capi-core/link-udp"]
 # a peer or client when its `timestamping` config enables it). Off, a node holds no clock and
 # the config key that asks for one is refused where upstream's would be honoured. Both engines
 # hold the clock, so it selects neither.
-timestamping = ["wz-capi-core?/timestamping", "wz-capi-coop?/timestamping"]
+timestamping = [
+    "wz-capi-core?/timestamping",
+    "wz-capi-coop?/timestamping",
+    "wz-capi-coop?/stamp-received",
+]
 # `z_scout`, the hello family, and a client finding its router by scouting.
 scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
