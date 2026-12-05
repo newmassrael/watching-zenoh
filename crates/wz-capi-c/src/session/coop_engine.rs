@@ -144,6 +144,10 @@ pub(crate) struct SessionHandle {
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration: the QoS `qos/publication` gives each key.
     defaults: SessionDefaults,
+    /// The policies the session runs under, as its open resolved them, which the engine was
+    /// opened with and holds fixed: what a door admits a statement a policy governs by.
+    #[cfg(feature = "switch-doors")]
+    policy: wz_session_core::policy::SessionPolicy,
 }
 
 impl SessionHandle {
@@ -167,6 +171,13 @@ impl SessionHandle {
     /// through, with no count taken.
     pub(crate) fn engine_ref(&self) -> &Engine {
         self.drive.engine_ref()
+    }
+
+    /// The policies the session runs under, as its open resolved them: what a door admits a
+    /// statement a policy governs by, as the tokio engine's session answers it.
+    #[cfg(feature = "switch-doors")]
+    pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
+        &self.policy
     }
 
     /// The identity the session announces, as the 16 bytes of `z_id_t`.
@@ -348,6 +359,8 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     let key_ids = wz_capi_coop::OpenKeyIds::new(defaults.key_ids.clone());
     #[cfg(not(feature = "shared-key-ids"))]
     let key_ids = wz_capi_coop::OpenKeyIds::none();
+    #[cfg(feature = "switch-doors")]
+    let opened_policy = policy;
     let engine = CoopEngine::open_with_key_ids(
         host::links(),
         clock,
@@ -361,7 +374,12 @@ fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
-    Ok(SessionHandle { drive, defaults })
+    Ok(SessionHandle {
+        drive,
+        defaults,
+        #[cfg(feature = "switch-doors")]
+        policy: opened_policy,
+    })
 }
 
 #[cfg(test)]
@@ -2596,6 +2614,175 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The switch doors' statements on this engine, on sessions whose document turns their
+    /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
+    /// limited to a slot the client has no link at reaches nobody; a put stating a retry is sent;
+    /// the all-or-none form, which this engine does not carry yet, is refused by name
+    /// (`Z_EUNAVAILABLE`) and sends nothing; a get addressed to the peer is answered by it and one
+    /// addressed to a node no face reaches ends with no reply. Turned red by an engine that drops
+    /// a stated set, a retry or a target, or that sends an all-or-none publish it cannot carry.
+    #[cfg(feature = "switch-doors")]
+    #[test]
+    fn the_switch_doors_statements_are_carried_where_their_policies_are_on() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_reply_t, z_moved_queryable_t, z_moved_session_t,
+            z_owned_closure_reply_t, z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::switch_doors::{
+            wz_capi_c_get_ext, wz_capi_c_publish_ext_default, wz_capi_c_publish_ext_t,
+            wz_capi_c_put_ext, wz_capi_c_query_ext_default, wz_capi_c_query_ext_t,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        static ANSWERS: usize = 5;
+        let policies = r#"{ policies: { "entity-link-restriction": "on",
+            "publisher-admission-retry": "on", "multi-route-atomic-tx": "on",
+            "targeted-query": "on" } }"#;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("zext", policies.to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+                ("zext", policies.to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/switch").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            let put_stating = |ext: &wz_capi_c_publish_ext_t| {
+                let mut payload = payload_of(3);
+                wz_capi_c_put_ext(
+                    z_session_loan(&client),
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                    ext,
+                )
+            };
+            let mut stated: wz_capi_c_publish_ext_t = std::mem::zeroed();
+            wz_capi_c_publish_ext_default(&mut stated);
+
+            let dialled = wz_capi_c_publish_ext_t {
+                link_mask: 0b1,
+                ..stated
+            };
+            assert!(
+                send_until_heard(heard, || put_stating(&dialled)),
+                "a put limited to the dialled link reached the peer"
+            );
+            let settle = || std::thread::sleep(std::time::Duration::from_millis(200));
+            let no_link = wz_capi_c_publish_ext_t {
+                link_mask: 0b10,
+                ..stated
+            };
+            let atomic = wz_capi_c_publish_ext_t {
+                all_or_none: 1,
+                ..stated
+            };
+            settle();
+            let before = heard.samples.load(SeqCst);
+            for _ in 0..3 {
+                assert_eq!(put_stating(&no_link), Z_OK);
+                assert_eq!(
+                    put_stating(&atomic),
+                    crate::result::Z_EUNAVAILABLE,
+                    "the all-or-none form is refused by name"
+                );
+            }
+            settle();
+            assert_eq!(
+                heard.samples.load(SeqCst),
+                before,
+                "neither a put on no link nor a refused all-or-none one was heard"
+            );
+            let retried = wz_capi_c_publish_ext_t {
+                attempts: 2,
+                delay_ms: 10,
+                ..stated
+            };
+            assert_eq!(put_stating(&retried), Z_OK);
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(
+                heard.samples.load(SeqCst),
+                before + 1,
+                "the retried put was heard"
+            );
+
+            let mut queryable = answer_on(&peer, ke, &ANSWERS);
+            let ask = |target: crate::zid::z_id_t, answered: &Answered| {
+                let mut ext: wz_capi_c_query_ext_t = std::mem::zeroed();
+                wz_capi_c_query_ext_default(&mut ext);
+                ext.has_target = 1;
+                ext.target = target;
+                let mut closure = reply_closure(answered);
+                let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+                crate::get::z_get_options_default(&mut options);
+                options.timeout_ms = GET_TIMEOUT_MS;
+                wz_capi_c_get_ext(
+                    z_session_loan(&client),
+                    ke,
+                    std::ptr::null(),
+                    (&mut closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    &mut options,
+                    &ext,
+                )
+            };
+            let to_peer: &'static Answered = Box::leak(Box::default());
+            let peer_id = crate::zid::z_info_zid(z_session_loan(&peer));
+            assert!(
+                ask_until_answered(to_peer, || ask(peer_id, to_peer)),
+                "a get addressed to the peer is answered by it"
+            );
+            assert_eq!(to_peer.bytes.load(SeqCst), ANSWERS);
+            let elsewhere: &'static Answered = Box::leak(Box::default());
+            let nobody = crate::zid::z_id_t { id: [7u8; 16] };
+            assert_eq!(ask(nobody, elsewhere), Z_OK);
+            while elsewhere.ended.load(SeqCst) == 0 && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(elsewhere.ended.load(SeqCst), 1, "the get ended");
+            assert_eq!(
+                elsewhere.replies.load(SeqCst),
+                0,
+                "a get addressed to a node no face reaches has no reply"
+            );
+
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<crate::abi::z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
 

@@ -347,7 +347,20 @@ shared-key-ids = [
 # `targeted-query`, each off unless the build states it) and refuse a stated value while its policy
 # is off, so the feature adds the doors and no behaviour. It names the query, queryable and
 # liveliness capabilities, whose doors it extends.
-switch-doors = ["engine-tokio", "query", "queryable", "liveliness", "wz-capi-core/switch-doors"]
+# The cooperative engine carries out a stated set of links (`link-sets`), a retry
+# (`admission-retry`), a target node of a publish (`publish-target`) and of a get
+# (`get-to-peer`); the all-or-none form it refuses by name until it carries it.
+switch-doors = [
+    "query",
+    "queryable",
+    "liveliness",
+    "wz-session-core/publish-statements",
+    "wz-capi-core?/switch-doors",
+    "wz-capi-coop?/link-sets",
+    "wz-capi-coop?/admission-retry",
+    "wz-capi-coop?/publish-target",
+    "wz-capi-coop?/get-to-peer",
+]
 # The `quic/` link, over the same certificate material as `tls/`.
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
