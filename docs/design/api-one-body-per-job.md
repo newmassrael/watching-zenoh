@@ -248,7 +248,7 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | -8,000 to -12,000 | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | **unowned** (system job) |
+| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | **unowned** (system job) |
 | C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | **unowned** |
 | C3 | the counting rule: zenoh-pico's lock is `pthread_mutex_lock` in the C library, outside the image, as its allocator was before `size-boundary-and-job-ratchets.md` 2 | none | 0 B; moves 2,000 to 4,000 B of the system job's ceiling if the owner counts it as he counted the allocator | owner | owner's ruling |
 
@@ -268,7 +268,7 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | -6,000 to -9,000 | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
+| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | **unowned** |
 
 ### 3.6 S-F, S-G and the edge jobs
@@ -278,7 +278,7 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 | F1 | codec | one chain walk over one visitor type (`walk_chain_with` 2 instances, 1,025 B, reading O) | -1,000 to -3,000 | SCE (size-closure-ledger 2) |
 | F2 | codec | codec-scale S1 to S3, W3 to W6 | to 32,000 to 45,000 for the area (closure.md 3) | codec-scale, SCE |
 | F3 | codec | read where 12-05's +8,000 came from (the jump between `mlis-1204` and `int-batch-1204` coincides with the SCE pin `47a3e50b32b`) before F2 is priced again | 0 | this note's bisection (5.3) |
-| G1 | text, collections | `core::fmt` out of the twin: a panic without its message, text written by the core's writers | -3,000 to -5,000 (reading O: `core::fmt` 1,345, `fmt::num` 1,012, `str` 1,803, `memchr` 554, `unicode::printable` 395, `escape` 336) | **unowned** |
+| G1 | text, collections | `core::fmt` out of the twin: a panic without its message, text written by the core's writers | -6,000 to -8,000 (the panic handler's message read kept every panic's `fmt::Arguments`, `f64fee8057`; reading O: `core::fmt` 1,345, `fmt::num` 1,012, `str` 1,803, `memchr` 554, `unicode::printable` 395, `escape` 336) | **unowned** |
 | L | links, text | U3 -10,200 to -13,500 (`u3-closed-link-set.md` 8.4); edge-parity-2 LK1 to LK3 to 5,258 to 6,658 | U3, edge-parity-2 |
 | V | doors | U2 (-28,300 to -38,400 whole, D1, G1 and W1 in part landed); edge-parity-2 DR1 to DR4, DK1, DS1 to 20,374 to 25,415 | U2, edge-parity-2 |
 | W | advanced | edge-parity-2 AV1 to AV3 to 21,519 to 28,737 | edge-parity-2 |
@@ -286,32 +286,65 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 | H | heap | the no-heap cells counted (the owner's ruling of 2026-12-02, 5): `heap-native.md` N steps | heap-native |
 | U | unicast | `base-transport.md` 3; TR6 with D4 | base-transport |
 
-### 3.7 What the steps leave, by job (estimate)
+### 3.7 S-H: the session bodies no earlier step named (assigned 2026-12-06)
 
-The "after" column takes each step at its range; B2 is withdrawn and B3 moves about 0 B in this
-build (T4).
+A reading of the twin's line table (t1al-1205's debug image, 617,212 B against the ledger's 617,380)
+split the session job's 191,911 B into 29,321 B in A6's modules, 97,943 B that a step of this note
+or of the U1, U6, E1 and D3 notes names, and 64,647 B that no step names. These steps take the
+last share, with the two forms of one store that section 5.3's reading left (R1, R2). Every range
+here is an estimate from the line table, not a reading.
+
+| step | change | deletes | est. B | lane |
+|---|---|---|---:|---|
+| SP1 | the send plan keeps a class mask per entry (own, declaration, Final): `tells_own` a bit test, `entries_from` mask arithmetic | the scans of the plan's entries per leg | -600 to -900 | the plan's lane (sp-1206) |
+| SP2 | one writer per leg in `write_plan`'s one loop (try or wait) | `write_leg_now`, `write_leg_waiting`, `write_pass`, `any_at_turn` | -400 to -800 | sp-1206 |
+| SP3 | a Final refused during the walk marked in place and put back by one pass | the side list of `MAX_PENDING_FINALS` and its overflow branch | -300 to -500 | sp-1206 |
+| H3 | a get's end handed out by the get row in one body (U6-4) | `hand_ended_gets`'s closure, `fan_ended`, `retire_gets_by` (of 7,735 B) | -3,000 to -4,500 | the same lane, after SP |
+| H5 | the matching listener one more kind in A1's one declare and undeclare | `undeclare_listener`, `publish_verdicts`, `unwatch` (of 4,462 B) | -2,000 to -2,700 | the same lane |
+| H6 | `remove_row` and `walk_column` in A1's list | (of 2,601 B) | about -1,000 | the same lane |
+| H7 | `z_open`, the engine's drop and its zid in A5 and A7 | (of 3,972 B) | -1,500 to -2,500 | U1 |
+| R1 | `wz_session_core::face` and `face_table` one store (`d8-rust-residue.md` D8.3) | `face`'s own place walk (6,503 B beside 3,714 B at position 145) | -1,500 to -3,500 | the plan's lane, after H6 |
+| K1x | the three holders of a declared key one table with an id column; one resolve body | `resolve_parts`' two copies, `read_declare`'s and `admit_key`'s own walks (of 8,146 B) | -3,500 to -5,000 | K1 |
+| E2x | one read turn: the session's own work (expiring gets, matching, dialling, accepting, tickers) due rows of the tasks job; the pump of each mode gone | `session_turn`, `pump`, `group_read`, `serve_session`, `walk` (of 17,077 B) | -6,000 to -10,000 | E2 (with E1) |
+
+Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
+releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`
+6.5); its -8,000 to -12,000 was the in-line copies of reading A, which a later landing already made
+calls. E1: `faces.rs` owns 7,773 B by line, and deleting `LinkSupervisor` moves about 0; R2 (the pump's
+face rows beside the face table's place, 15,607 B at O) is what E1 can still take, judged by E2's
+design.
+
+SCE's part of the codec job is asked separately (the table walk out of line, `walk_chain_with` one
+instance, which is F1, and the split of the generated bytes into tables and code); section 3.8 keeps
+the codec row at F2's area range, of which those are steps.
+
+### 3.8 What the steps leave, by job (estimate)
+
+The "after" column takes each step at its range, with section 3.7's steps and readings; B2 is
+withdrawn and B3 moves about 0 B in this build (T4).
 
 | job | O | after | ceiling | left |
 |---|---:|---:|---:|---:|
-| session | 198,294 | 79,000 to 107,000 (S-A) | 55,865 | +23,000 to +51,000 |
+| session | 198,294 | 47,600 to 87,200 (S-A, S-H: SP1 to SP3, H3 to H7, R1, K1x, E2x) | 55,865 | -8,300 to +31,300 |
 | multicast | 47,562 | 9,200 to 22,900 (S-D) | 10,601 | -1,400 to +12,300 |
-| tasks | 25,828 | 11,800 to 16,800 (S-E) | 10,531 | +1,300 to +6,300 |
-| system | 22,541 | 8,000 to 13,000 (C1, C2: the lock's in-line lines are `wz_host_sync`'s, so the system job's) | 4,399 (more with C3) | +3,600 to +8,600 |
-| links, text | 44,137 | 13,000 to 21,000 (U3, LK1 to LK3, G1) | 16,753 | -3,800 to +4,300 |
+| tasks | 25,828 | 14,800 to 22,800 (E1 as R2, E2) | 10,531 | +4,300 to +12,300 |
+| system | 22,541 | 17,300 to 21,000 (C1 as read, C2) | 4,399 (more with C3) | +12,900 to +16,600 |
+| links, text | 44,137 | 10,000 to 18,000 (U3, LK1 to LK3, G1) | 16,753 | -6,800 to +1,200 |
 | codec | 61,596 | 32,000 to 45,000 (F1, F2) | 36,890 | -4,900 to +8,100 |
 | doors, advanced, scouting | 118,564 | 53,000 to 66,000 (edge-parity-2's targets, read before the admin space, plus its 8,400 B) | 72,068 | -19,000 to -6,000 |
 | collections, unicast, heap, keyexpr, connectivity, machines, other | 98,858 | 97,000 to 98,100 (B1: the slot map's and the lent sequences' owners are the collections job's) | 94,933 | +2,100 to +3,200 |
-| **total** | **617,380** | **303,000 to 390,100** | **302,040** | **+1,000 to +88,000** |
+| **total** | **617,380** | **280,900 to 381,000** | **302,040** | **-21,100 to +79,000** |
 
-The sum is 1.00x to 1.29x zenoh-pico. Even the favourable end, every step at its favourable end, is
-1,000 B above zenoh-pico: the plan as priced does not reach 1.0x. The table core no longer holds the
-margin the first version of this note gave it: the type-argument reading of 2026-12-06 shows the
-copies are inlining, not instances (B3 about 0), and an out-of-line slot-map body costs what its call
-does (B2 withdrawn). The bytes still missing have to come from the session job's unlisted bodies
-(A6) and the steps not yet priced.
+The sum is 0.93x to 1.26x zenoh-pico. The favourable end is 21,100 B under zenoh-pico; the plan of
+the previous version stopped 1,000 B above it. What moved it is section 3.7: S-H's steps take
+19,800 to 31,400 B from the session job, G1's reading 3,000 B more from the text job, and the
+readings of C1 and E1 give 12,300 to 14,000 B of the earlier plan back. 1.0x needs about 79 % of the span between the two ends, measured from the
+unfavourable end: on its own, no one step decides it, and the session job's steps (S-A with S-H)
+carry 39,600 B of the span.
 
-At the unfavourable end, the session job carries most of what is left. Within it, the share that no
-priced step names is A6's neighbourhood: the engine's remaining bodies that no step lists.
+At the unfavourable end, what is left lies in the session job (+31,300), the system job (+16,600:
+the lock's takes are calls, so what remains is its in-line atomics and the counting rule C3), the
+tasks and the multicast jobs (+12,300 each).
 The ranges are this note's and the cited notes' estimates; none is a reading.
 
 ## 4. Overlap with the U and T steps
@@ -432,7 +465,8 @@ What the design takes from it:
 
 ## 6. What this note does not claim
 
-- That the twin reaches 1.0x: section 3.7's ranges are estimates, and their favourable end is above it.
+- That the twin reaches 1.0x: section 3.8's ranges are estimates, from line tables and the cited
+  notes, and only their favourable end is under it.
 - That the cited notes' ranges hold: `l3-parity.md`'s were read at 167,726 B of session job, before
   the +30,568 B since.
 - Any reading of `.text`, `.rodata`, `.data` or `.bss` separately, or of the stripped file's
