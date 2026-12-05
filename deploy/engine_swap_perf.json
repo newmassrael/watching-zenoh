@@ -1,0 +1,201 @@
+{
+  "about": "The performance rule of an engine swap (docs/design/tokio-engine-exit.md, A5 and section 6, decision 5): the cells each swap is read on, on both engines, before its builds' default moves to the cooperative engine. Held by scripts/lib/engine_swap_perf_gate.py.",
+  "schema": "wz-engine-swap-perf/1",
+  "swaps": {
+    "zenoh-c-client-peer": {
+      "step": "T6",
+      "router": false,
+      "builds": [
+        {
+          "case": "capic-client"
+        },
+        {
+          "case": "capic-client-small"
+        },
+        {
+          "case": "capic-scout"
+        },
+        {
+          "case": "capic-peer"
+        },
+        {
+          "case": "capic-default-lean"
+        }
+      ],
+      "cells": {
+        "sub-mt-4-publishers-8B-no-callback-work": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/parallel-faces-design.md section 5: z_sub_mt, 4 publishers, 8 B, no callback work",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "sub-mt-4-publishers-8B-1us-callback-work": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/parallel-faces-design.md section 5: z_sub_mt, 4 publishers, 8 B, 1 microsecond of callback work",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "sub-mt-1-publisher-8B": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/parallel-faces-design.md section 5: one connection",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "ping-pong-8B-median": {
+          "unit": "us",
+          "better": "lower",
+          "source": "docs/parallel-faces-design.md section 5: z_ping against z_pong, median of 3000 samples, both on the engine read",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        }
+      }
+    },
+    "router": {
+      "step": "T5, or T8 if a cell loses",
+      "router": true,
+      "builds": [
+        {
+          "case": "capic-router-node"
+        },
+        {
+          "case": "capic-default"
+        },
+        {
+          "package": "zenoh"
+        }
+      ],
+      "cells": {
+        "fan-out-16-subscribers-throughput": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 16 subscribers",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "fan-out-16-subscribers-cpu-per-message": {
+          "unit": "ns",
+          "better": "lower",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 16 subscribers, CPU per message",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "fan-out-1-subscriber-throughput": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 1 subscriber",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "router-8B-throughput": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: router, 8 B",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "multi-hop-throughput": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: multi-hop",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "core-scaling-1-core": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 1 core",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "core-scaling-2-cores": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 2 cores",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "core-scaling-4-cores": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 4 cores",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "core-scaling-8-cores": {
+          "unit": "messages/s",
+          "better": "higher",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 8 cores",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "heap-peak": {
+          "unit": "KiB",
+          "better": "lower",
+          "source": "docs/router-fanout-cost.md:16-24, the D13 cells: heap peak",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        }
+      }
+    },
+    "rust-api": {
+      "step": "T7",
+      "router": false,
+      "builds": [
+        {
+          "package": "zenoh"
+        }
+      ],
+      "cells": {
+        "fan-in-delivered-fraction": {
+          "unit": "share",
+          "better": "higher",
+          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: delivered fraction",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "fan-in-one-way-latency": {
+          "unit": "ms",
+          "better": "lower",
+          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: one-way latency",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "fan-in-put-time": {
+          "unit": "ms",
+          "better": "lower",
+          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the time a put took",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        },
+        "fan-in-subscriber-peak-rss": {
+          "unit": "KiB",
+          "better": "lower",
+          "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the subscriber's peak RSS",
+          "tokio": null,
+          "coop": null,
+          "run": null
+        }
+      }
+    }
+  }
+}
