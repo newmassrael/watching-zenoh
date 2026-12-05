@@ -1098,6 +1098,74 @@ def _environ_reads(nodes: list[ast.AST], parents: dict[int, ast.AST], consts: di
     return out
 
 
+#: Where `python_refs` and `py_options` keep what they read of a text, one file per text and
+#: question, under the reader's version: what they read is the text's syntax alone, so a text read
+#: at one commit reads alike at every other, and a plan whose analyses the store cannot carry (a
+#: manifest moved) parses only the texts no plan read before. None keeps them in this process
+#: only. In the clone's plan store (`plan_store.py`).
+TEXTS_STORE: Path | None = plan_store.store("lane-digest/texts")
+
+
+def _words_key(words: frozenset[str] | None) -> str:
+    # No set and the empty set ask two questions.
+    return "-" if words is None else "=" + ",".join(sorted(words))
+
+
+def _text_file(kind: str, text: str, *words: frozenset[str] | None) -> Path | None:
+    if TEXTS_STORE is None:
+        return None
+    blob = hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+    name = hashlib.sha256("\0".join((kind, blob, *map(_words_key, words))).encode()).hexdigest()
+    return TEXTS_STORE / _reader_version()[:16] / name[:2] / f"{name}.json"
+
+
+def _kept_text(path: Path | None, make, dump, load):
+    """What `make` reads of a text, read back from `path` (`_text_file`) when a plan kept it
+    there, else made and kept; a file that does not read back as one is made again."""
+    if path is not None:
+        try:
+            got = load(json.loads(path.read_text(encoding="utf-8"))["result"])
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+            COUNTS["unreadable"] += 1
+        else:
+            COUNTS["texts read"] += 1
+            return got
+    value = make()
+    COUNTS["texts made"] += 1
+    if path is not None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"result": dump(value)}, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            # Kept to save work; a run that cannot keep it parses the text itself next time.
+            COUNTS["unwritten"] += 1
+    return value
+
+
+def _refs_doc(refs: PyRefs | None) -> dict | None:
+    if refs is None:
+        return None
+    return {"imports": refs.imports, "found": [[p, r] for p, r in refs.found],
+            "cargo": [[sub, None if words is None else list(words)] for sub, words in refs.cargo],
+            "runs_lane": refs.runs_lane,
+            "uses": {mod: None if names is None else sorted(names) for mod, names in refs.uses.items()},
+            "environ": list(refs.environ)}
+
+
+def _refs_of(doc: dict | None) -> PyRefs | None:
+    if doc is None:
+        return None
+    return PyRefs([str(m) for m in doc["imports"]], [(str(p), bool(r)) for p, r in doc["found"]],
+                  [(str(sub), None if words is None else tuple(map(str, words))) for sub, words in doc["cargo"]],
+                  bool(doc["runs_lane"]),
+                  {str(mod): None if names is None else frozenset(map(str, names)) for mod, names in doc["uses"].items()},
+                  tuple(map(str, doc["environ"])))
+
+
 @functools.lru_cache(maxsize=None)
 def python_refs(text: str, given: frozenset[str] | None = None,
                 used: frozenset[str] | None = None) -> PyRefs | None:
@@ -1107,7 +1175,12 @@ def python_refs(text: str, given: frozenset[str] | None = None,
     options reaches (`_py_reached`), or the whole text when that cannot be read off it. With
     `used`, the text is a module imported and not run, and its importers use these of its
     top-level names: only the code importing it reaches (`_lib_reached`), or the whole text when
-    that cannot be read off it (`given` is then not read)."""
+    that cannot be read off it (`given` is then not read). Kept by the text (`TEXTS_STORE`)."""
+    return _kept_text(_text_file("refs", text, given, used), lambda: _read_python_refs(text, given, used),
+                      _refs_doc, _refs_of)
+
+
+def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[str] | None) -> PyRefs | None:
     parsed = _py_text(text)
     if parsed is None:
         return None
@@ -1228,18 +1301,24 @@ def py_options(text: str) -> PyOptions | None:
     """The options of a script that parses its own command line once, with argparse; None when it
     has no `store_true` option a call site alone decides, or when something else could set one or
     call a function by a name no code spells (`_UNREAD_MODES`, an argument list given to
-    `parse_args`, an action of its own)."""
+    `parse_args`, an action of its own). Kept by the text (`TEXTS_STORE`)."""
     if any(word in text for word in _UNREAD_MODES):
         return None
-    try:
-        module = ast.parse(text)
-    except (SyntaxError, ValueError):
+    return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
+                      lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued)},
+                      lambda d: None if d is None else PyOptions({str(k): str(v) for k, v in d["flags"].items()},
+                                                                 frozenset(map(str, d["valued"]))))
+
+
+def _read_py_options(text: str) -> PyOptions | None:
+    parsed = _py_text(text)
+    if parsed is None:
         return None
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    consts = _module_constants(module)
-    for node in ast.walk(module):
+    consts = parsed.consts
+    for node in parsed.nodes:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
         if node.func.attr in _PARSES and (node.args or node.keywords):
@@ -1982,7 +2061,8 @@ _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
 #: records. `report` says it.
 COUNTS: dict[str, int] = dict.fromkeys(("made", "stored", "carried", "written", "unwritten", "unreadable",
                                          "listed", "told moved", "told unmoved", "digests made", "digests read", "scanned", "records",
-                                         "records remembered", "explanations read", "program keys read"),
+                                         "records remembered", "explanations read", "program keys read",
+                                         "texts made", "texts read"),
                        0)
 
 
@@ -2480,6 +2560,7 @@ def report() -> str:
             f"{COUNTS['digests read']} read back; records {COUNTS['records']} in {SPENT['recording']:.1f} s, "
             f"{COUNTS['records remembered']} remembered; explanations {COUNTS['explanations read']} read back; "
             f"program keys {COUNTS['program keys read']} read back; "
+            f"python texts {COUNTS['texts made']} read, {COUNTS['texts read']} read back; "
             f"store {where}"
             + (f"\nlane_digest: made by this process {MADE_BY.get(0, 0)}, by "
                f"{len(MADE_BY) - (0 in MADE_BY)} worker(s) in {len(POOLS)} pool(s) of "
@@ -3879,11 +3960,11 @@ FIXTURE: dict[str, str] = {
 
 def selftest() -> int:
     global STORE, PARTS_STORE, READER_STORE, CONTEXT_STORE, DIGEST_STORE, PROGRAMS_STORE, EXPLAIN_STORE
-    global PROGRAM_KEYS_STORE
+    global PROGRAM_KEYS_STORE, TEXTS_STORE
     # The selftest's trees are its own; it keeps no analysis of them beyond the process but where
     # a case says so.
     STORE = PARTS_STORE = READER_STORE = CONTEXT_STORE = DIGEST_STORE = PROGRAMS_STORE = EXPLAIN_STORE = None
-    PROGRAM_KEYS_STORE = None
+    PROGRAM_KEYS_STORE = TEXTS_STORE = None
     lane_graph.SPACES_STORE = lane_graph.SCAN_STORE = None
     lane_graph.SCAN_STORE = None
     cases = 0
@@ -4706,6 +4787,41 @@ def selftest() -> int:
              'parser.add_argument("--b", action="store_true")\nargs, rest = parser.parse_known_args()\n'
              'if args.a:\n    print("docs/x.md")\nelif args.b:\n    print("docs/y.md")\nelse:\n    print("docs/z.md")\n')
     spawning = moded.replace('print("docs/x.md")', 'subprocess.run(["python3", "m.py", "--b"])')
+
+    with tempfile.TemporaryDirectory(prefix="wz-lane-digest-texts-") as kept_texts:
+        TEXTS_STORE = Path(kept_texts)
+        asked = [(moded, None, None), (moded, frozenset({"a"}), None), (moded, None, frozenset()),
+                 (spawning, frozenset({"b"}), None), ("def (", None, None)]
+
+        def read_texts() -> list:
+            python_refs.cache_clear()
+            py_options.cache_clear()
+            return [python_refs(*q) for q in asked] + [py_options(moded)]
+
+        made = read_texts()
+        before = COUNTS["texts made"]
+        back = read_texts()
+        files = [_text_file("refs", *q) for q in asked]
+        # Red if a field is lost on the way through the store, a text kept is parsed again, or two
+        # questions of one text (no option set and the empty one among them) share a file.
+        expect("what a text reads is read back from the store as made, one file per question",
+               back == made and COUNTS["texts made"] == before and made[-2] is None
+               and len(set(files)) == len(files) and all(f is not None and f.is_file() for f in files),
+               (back, made, files))
+        doc = json.loads(files[0].read_text(encoding="utf-8"))
+        files[0].write_text(json.dumps({"result": {**doc["result"], "imports": ["kept"]}}), encoding="utf-8")
+        doctored = read_texts()[0]
+        files[0].write_text("{", encoding="utf-8")
+        unreadable = COUNTS["unreadable"]
+        again = read_texts()[0]
+        # Red if a kept file is not what a plan reads (it parses the text anyway), or one that
+        # does not read back is taken rather than read again.
+        expect("a kept reading is what a plan reads, and a file that does not read back is read again",
+               doctored is not None and doctored.imports == ["kept"] and again == made[0]
+               and COUNTS["unreadable"] == unreadable + 1, (doctored, again))
+        TEXTS_STORE = None
+        python_refs.cache_clear()
+        py_options.cache_clear()
 
     def moded_reads(text: str, given: frozenset[str]) -> list[str]:
         refs = python_refs(text, given)
