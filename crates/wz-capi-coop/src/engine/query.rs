@@ -383,6 +383,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// `write` into a responder built from `answer`, whose key is `key`: every reply it makes
     /// written where the answer's record says ([`Replying`]).
+    // Out of line: a reply in its query's turn and one by a kept query each inlined the build.
+    #[inline(never)]
     fn write_answer<R>(
         &self,
         answer: &answering::Answer,
