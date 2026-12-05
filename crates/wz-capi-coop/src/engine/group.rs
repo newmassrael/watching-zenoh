@@ -587,12 +587,21 @@ pub(super) type ReplyShape = (usize, usize);
 /// The endpoints of the session's groups, as written, by the config's row of each: what a member's
 /// row is reported by (`wz_session_core::face::RowTexts::endpoint`), read off the plan each
 /// group's joins are opened from, the session's one copy of the text. A trait so the faces' texts
-/// name the table of groups with no type of its stack.
+/// name the table of groups with no type of its stack. Read where the faces' texts are
+/// (`connectivity`) and by the test of where the text is kept.
+#[cfg(any(
+    feature = "connectivity",
+    all(test, feature = "std", feature = "app-transport", feature = "threads")
+))]
 pub(super) trait GroupEndpoints {
     /// The endpoint of the config's group `row`, as written; empty where none is read.
     fn endpoint(&self, row: usize) -> &str;
 }
 
+#[cfg(any(
+    feature = "connectivity",
+    all(test, feature = "std", feature = "app-transport", feature = "threads")
+))]
 impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> GroupEndpoints
     for GroupTable<K, C, G>
 {

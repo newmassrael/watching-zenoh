@@ -11565,7 +11565,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// The text of the endpoint of each group the config lists, as the session's config holds it
     /// and as the plan in the group's row holds it: what a test of where the session keeps a
     /// group's one copy of its text reads.
-    #[cfg(all(test, feature = "std", feature = "group"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads"
+    ))]
     pub(crate) fn group_endpoint_copies(&self) -> (Vec<String>, Vec<String>) {
         let core = self.core.lock();
         let engine = &core.0.engine;
