@@ -422,6 +422,13 @@ impl MbedPolicy {
             rings: DEFAULT_RINGS,
         }
     }
+
+    /// The chain-verified policy of `trust`, its streams' rings taken from the heap until a dial
+    /// made with it is given a table ([`TlsDial::with_rings`]); a build without a heap refuses
+    /// every stream until then.
+    pub const fn chain(trust: ChainTrust) -> Self {
+        Self::of(Policy::Chain(trust))
+    }
 }
 
 impl ChannelPolicy for MbedPolicy {
@@ -461,10 +468,7 @@ impl<D> TlsDial<D> {
 
     /// The chain-verified channel over the streams `inner` connects.
     pub const fn chain(inner: D, trust: ChainTrust) -> Self {
-        Self(tls::TlsDial::new(
-            inner,
-            MbedPolicy::of(Policy::Chain(trust)),
-        ))
+        Self(tls::TlsDial::new(inner, MbedPolicy::chain(trust)))
     }
 }
 

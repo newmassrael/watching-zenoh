@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The `tls/` link's channel on a host by `wz-tls-mbedtls` (step T4 of L6 in
+//! `docs/capi-pico-on-coop-engine.md`).
+//!
+//! What the channel was built for is an image: the library starts once on a static arena, an
+//! identity and the roots are made once and lent for the program, and the time a chain's dates
+//! are held to is the caller's. A host program that opens sessions over its life has none of
+//! those fixed, so this module is where they are settled:
+//!
+//! - The library is started on the first use, on memory the program placed for it
+//!   ([`place_arena`]) or else on a block of the heap ([`HOST_ARENA`]).
+//! - An identity or a set of roots is made once for each distinct PEM and lent for the program
+//!   (the channel borrows `'static`), so a program that opens the same session a thousand times
+//!   makes one of each.
+//! - The time of each dial and of each accept is stated to the roots first
+//!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
+//!   next handshake and not accepted for as long as the program lives.
+
+use core::num::NonZeroUsize;
+use core::ptr::NonNull;
+
+use alloc::boxed::Box;
+use alloc::ffi::CString;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use wz_platform::os::Mutex;
+use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
+use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy};
+
+use super::{HostChannel, HostTlsError};
+
+/// The bytes the library's allocations come from on a host. The memory is zeroed and so reserved
+/// and not touched until the library uses it; a session's use is measured by
+/// [`channel::arena_peak`]. The size is a host program's room for sessions, not an image's
+/// budget.
+///
+/// Measured against a count of sessions (a listener holding sessions from an OpenSSL client, with
+/// an RSA-2048 certificate): a held session takes about 20 KB of the arena, and the arena took
+/// 198 of them (4,040,772 B at the last) before it refused the next handshake. What bounds a
+/// program first is the library's store of keys, four to a session, which the host build sizes to
+/// this arena (`WZ_TLS_HOST` in `wz-tls-mbedtls`'s `wz_tls_crypto_config.h`); at the library's
+/// default of 32 the same listener held 7. A handshake the arena or the store has no room for is
+/// dropped and the peer sees a close, so a program that expects more than about 190 sessions at
+/// once is the reason to raise this.
+pub const HOST_ARENA: usize = 4 << 20;
+
+/// A value the library made and the program keeps, lent for the program's life.
+///
+/// SAFETY of the marker traits: the library's state is process-wide and it keeps no lock of its
+/// own; this module is only built with `wz-tls-mbedtls/host-lock`, which puts one mutex around
+/// every call into it, so reaching a value from two threads is two calls that never overlap.
+struct Kept<T>(T);
+
+unsafe impl<T> Send for Kept<T> {}
+unsafe impl<T> Sync for Kept<T> {}
+
+/// Why memory for the library's arena was not taken or not given back
+/// ([`place_arena`], [`release_arena`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArenaRefused {
+    /// The library has started: on memory it keeps for the process (Mbed TLS's allocator is
+    /// process-wide and the identities and roots made from it are lent for the program), or for
+    /// a place, on memory a place can no longer change.
+    Started,
+}
+
+/// The program's memory placed for the arena: the bytes at `base`, `len` of them.
+struct Placed {
+    base: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the memory is the program's to hand over (`place_arena`'s contract) and is reached
+// only under the arena's lock, by the one start that hands it to the library.
+unsafe impl Send for Placed {}
+
+/// Where the library starts, and whether it has.
+enum ArenaState {
+    /// Nothing placed: the first start takes [`HOST_ARENA`] bytes of the heap.
+    Heap,
+    /// The program's memory, the program's again until the library starts on it.
+    Placed(Placed),
+    /// Started (or refused to start), once for the process: `keeps_placed` when the library took
+    /// the program's placed memory, which it then holds for the process.
+    Started {
+        result: Result<(), TlsError>,
+        keeps_placed: bool,
+    },
+}
+
+/// The arena the library starts on, settled once for the process: memory the program placed
+/// before the first start, or the heap's block.
+struct Arena {
+    state: Mutex<ArenaState>,
+}
+
+impl Arena {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(ArenaState::Heap),
+        }
+    }
+
+    fn place(&self, placed: Placed) -> Result<(), ArenaRefused> {
+        let mut state = self.state.lock();
+        if matches!(*state, ArenaState::Started { .. }) {
+            return Err(ArenaRefused::Started);
+        }
+        *state = ArenaState::Placed(placed);
+        Ok(())
+    }
+
+    fn release(&self) -> Result<(), ArenaRefused> {
+        let mut state = self.state.lock();
+        match *state {
+            ArenaState::Started {
+                keeps_placed: true, ..
+            } => Err(ArenaRefused::Started),
+            ArenaState::Started { .. } => Ok(()),
+            _ => {
+                *state = ArenaState::Heap;
+                Ok(())
+            }
+        }
+    }
+
+    /// Start the library through `start` on the placed memory, or on the heap's block with none
+    /// placed, once; later calls answer the first start's result. A library the program started
+    /// itself (`State`) is used as it is, and leaves placed memory the program's.
+    fn started(
+        &self,
+        start: impl FnOnce(&'static mut [u8]) -> Result<(), TlsError>,
+    ) -> Result<(), TlsError> {
+        let mut state = self.state.lock();
+        if let ArenaState::Started { result, .. } = *state {
+            return result;
+        }
+        let placed = matches!(*state, ArenaState::Placed(_));
+        let arena: &'static mut [u8] = match &*state {
+            // SAFETY: `place_arena`'s caller handed the `len` writable bytes at `base` over until
+            // a release, which can no longer come once the state below is `Started` on them.
+            ArenaState::Placed(at) => unsafe {
+                core::slice::from_raw_parts_mut(at.base.as_ptr(), at.len)
+            },
+            _ => vec![0u8; HOST_ARENA].leak(),
+        };
+        let (result, keeps_placed) = match start(arena) {
+            Err(TlsError::State) => (Ok(()), false),
+            other => (other, placed),
+        };
+        *state = ArenaState::Started {
+            result,
+            keeps_placed,
+        };
+        result
+    }
+}
+
+static ARENA: Arena = Arena::new();
+
+/// Hand the library the `len` bytes at `base` for its arena: the first start of the process
+/// takes them in place of [`HOST_ARENA`] bytes of the heap, and holds them for the process. A
+/// second place before then replaces the first, whose memory is the program's again.
+/// [`ArenaRefused::Started`] once the library has started; nothing is taken then.
+///
+/// # Safety
+/// The `len` bytes at `base` are writable, and the program neither reads nor writes them, nor
+/// frees them, until [`release_arena`] or another place gives them back; once the library has
+/// started on them, never again.
+pub unsafe fn place_arena(base: NonNull<u8>, len: NonZeroUsize) -> Result<(), ArenaRefused> {
+    ARENA.place(Placed {
+        base,
+        len: len.get(),
+    })
+}
+
+/// Give placed memory back while the library has not started on it, so that the first start
+/// takes the heap's block: `Ok` also with nothing placed, or when the library started without
+/// it. [`ArenaRefused::Started`] when the library started on the placed memory, which it keeps.
+pub fn release_arena() -> Result<(), ArenaRefused> {
+    ARENA.release()
+}
+
+fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
+    CString::new(pem).map_err(|_| HostTlsError::Config("a PEM holds a NUL byte"))
+}
+
+/// The wall clock in seconds since the Unix epoch, which every certificate of a chain is held
+/// to; `None` for a clock set before the epoch, for which no date is a verdict. The host's own
+/// call (`wz_host_sync::wall_clock`: `CLOCK_REALTIME`, or Windows' precise system time), so the
+/// library reads the date without `std`, as it takes its locks and threads.
+fn unix_now() -> Option<i64> {
+    let (secs, _) = wz_host_sync::wall_clock()?;
+    i64::try_from(secs).ok()
+}
+
+/// The channel of Mbed TLS: its library started on its arena, its identities and roots made once
+/// for each distinct PEM, and the time of each dial and accept stated to the roots.
+pub struct MbedTls;
+
+impl HostChannel for MbedTls {
+    type Error = TlsError;
+    type Identity = Identity;
+    type Roots = Trust;
+    type Policy = MbedPolicy;
+
+    fn start() -> Result<(), TlsError> {
+        ARENA.started(channel::start)
+    }
+
+    /// The identity made from `chain` and `key`, made once for each distinct pair.
+    fn identity(chain: &[u8], key: &[u8]) -> Result<&'static Identity, HostTlsError<TlsError>> {
+        type Entry = (Vec<u8>, Vec<u8>, &'static Kept<Identity>);
+        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let mut made = MADE.lock();
+        if let Some((_, _, kept)) = made.iter().find(|(c, k, _)| c == chain && k == key) {
+            return Ok(&kept.0);
+        }
+        let id = Identity::from_pem(&c_string(chain)?, &c_string(key)?)?;
+        let kept: &'static Kept<Identity> = Box::leak(Box::new(Kept(id)));
+        made.push((chain.to_vec(), key.to_vec(), kept));
+        Ok(&kept.0)
+    }
+
+    /// The roots made from `roots` (PEM), made once for each distinct bundle.
+    fn roots(roots: &[u8]) -> Result<&'static Trust, HostTlsError<TlsError>> {
+        type Entry = (Vec<u8>, &'static Kept<Trust>);
+        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let mut made = MADE.lock();
+        if let Some((_, kept)) = made.iter().find(|(r, _)| r == roots) {
+            return Ok(&kept.0);
+        }
+        let made_now = Trust::roots(&c_string(roots)?, unix_now())?;
+        let kept: &'static Kept<Trust> = Box::leak(Box::new(Kept(made_now)));
+        made.push((roots.to_vec(), kept));
+        Ok(&kept.0)
+    }
+
+    fn chain(
+        identity: Option<&'static Identity>,
+        roots: Option<&'static Trust>,
+        mutual: bool,
+        verify_name: bool,
+    ) -> MbedPolicy {
+        MbedPolicy::chain(ChainTrust {
+            identity,
+            roots,
+            mutual,
+            verify_name,
+        })
+    }
+
+    /// The roots are told the time of each dial and accept, so a chain that lapsed while the
+    /// program ran is refused at its next handshake.
+    fn state_the_time(roots: &'static Trust) {
+        roots.set_now(unix_now());
+    }
+
+    /// An arena or a key store with no room is `TLS_DROP_NO_ROOM`: both reach the channel as
+    /// `OutOfMemory` (measured, `wz-tls-mbedtls/tests/arena_exhaustion.rs` and
+    /// `tests/key_store_exhaustion.rs`; for the store the channel asks it, because Mbed TLS
+    /// reports a full store as its generic handshake failure).
+    #[cfg(feature = "event-ring")]
+    fn drop_reason(error: TlsError) -> (u64, u32) {
+        use wz_capi_port::observation::events::{TLS_DROP_NO_ROOM, TLS_DROP_OTHER};
+
+        match error {
+            TlsError::OutOfMemory => (TLS_DROP_NO_ROOM, 0),
+            TlsError::Code(code) => (TLS_DROP_OTHER, code as u32),
+            _ => (TLS_DROP_OTHER, 0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::cell::Cell;
+
+    use super::*;
+
+    /// Memory a test places, leaked so that a start on it may keep it.
+    fn placed(len: usize) -> Placed {
+        let bytes: &'static mut [u8] = vec![0u8; len].leak();
+        Placed {
+            base: NonNull::from(bytes).cast::<u8>(),
+            len,
+        }
+    }
+
+    /// A start that records the arena it was handed and answers `answer`.
+    fn recording(
+        seen: &Cell<Option<(usize, usize)>>,
+        answer: Result<(), TlsError>,
+    ) -> impl FnOnce(&'static mut [u8]) -> Result<(), TlsError> + '_ {
+        move |arena| {
+            seen.set(Some((arena.as_ptr() as usize, arena.len())));
+            answer
+        }
+    }
+
+    /// The library starts on the memory placed last, which it keeps: a place and a release after
+    /// the start are refused. Turned red by a start that takes the heap's block over placed memory.
+    #[test]
+    fn the_library_starts_on_the_memory_placed_last_and_keeps_it() {
+        let arena = Arena::new();
+        let first = placed(64);
+        let second = placed(128);
+        let second_at = second.base.as_ptr() as usize;
+        assert_eq!(arena.place(first), Ok(()));
+        assert_eq!(
+            arena.place(second),
+            Ok(()),
+            "a second place replaces the first"
+        );
+        let seen = Cell::new(None);
+        assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
+        assert_eq!(seen.get(), Some((second_at, 128)));
+        assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+        assert_eq!(arena.release(), Err(ArenaRefused::Started));
+        let again = Cell::new(None);
+        assert_eq!(arena.started(recording(&again, Ok(()))), Ok(()));
+        assert_eq!(again.get(), None, "the library starts once");
+    }
+
+    /// Memory given back before the start is not what the library starts on: the heap's block
+    /// is. A release with nothing placed is answered as given back. Turned red by a release that
+    /// leaves the placed memory in place.
+    #[test]
+    fn memory_released_before_the_start_is_the_programs_again() {
+        let arena = Arena::new();
+        assert_eq!(arena.release(), Ok(()), "nothing placed");
+        let memory = placed(64);
+        let memory_at = memory.base.as_ptr() as usize;
+        assert_eq!(arena.place(memory), Ok(()));
+        assert_eq!(arena.release(), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(arena.started(recording(&seen, Ok(()))), Ok(()));
+        let (at, len) = seen.get().expect("started");
+        assert_ne!(at, memory_at);
+        assert_eq!(len, HOST_ARENA);
+        assert_eq!(
+            arena.release(),
+            Ok(()),
+            "the library keeps no memory of the program's"
+        );
+        assert_eq!(arena.place(placed(32)), Err(ArenaRefused::Started));
+    }
+
+    /// A library the program started itself leaves placed memory the program's, and a start
+    /// that failed on placed memory keeps it, as the allocator was handed it. Turned red by a
+    /// refusal that is not remembered.
+    #[test]
+    fn a_start_refused_is_answered_again_and_keeps_what_it_took() {
+        let by_program = Arena::new();
+        assert_eq!(by_program.place(placed(64)), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(
+            by_program.started(recording(&seen, Err(TlsError::State))),
+            Ok(())
+        );
+        assert_eq!(by_program.release(), Ok(()));
+
+        let failed = Arena::new();
+        assert_eq!(failed.place(placed(64)), Ok(()));
+        let seen = Cell::new(None);
+        assert_eq!(
+            failed.started(recording(&seen, Err(TlsError::OutOfMemory))),
+            Err(TlsError::OutOfMemory)
+        );
+        assert_eq!(failed.release(), Err(ArenaRefused::Started));
+        let again = Cell::new(None);
+        assert_eq!(
+            failed.started(recording(&again, Ok(()))),
+            Err(TlsError::OutOfMemory)
+        );
+        assert_eq!(again.get(), None);
+    }
+}
