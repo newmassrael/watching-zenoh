@@ -31,6 +31,12 @@
 #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
 use std::sync::Arc;
 
+#[cfg(feature = "access-extauth-pubkey")]
+use wz_auth::pubkey::rsa::pkcs1::DecodeRsaPrivateKey;
+#[cfg(feature = "access-extauth-pubkey")]
+use wz_auth::pubkey::rsa::RsaPrivateKey;
+#[cfg(feature = "access-extauth-pubkey")]
+use wz_auth::pubkey::{PubKeyLookup, PubKeyMethod};
 #[cfg(feature = "access-extauth-usrpwd")]
 use wz_auth::usrpwd::UsrPwdMethod;
 use wz_open_plan::auth_statement::AuthStatement;
@@ -38,16 +44,8 @@ use wz_open_plan::auth_statement::AuthStatement;
 use wz_open_plan::secret_text::SecretText;
 #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
 use wz_runtime_tokio::accept_loop::{AuthRole, SessionAuth};
-#[cfg(feature = "access-extauth-pubkey")]
-use wz_runtime_tokio::extauth_pubkey::PubKeyMethod;
-#[cfg(feature = "access-extauth-pubkey")]
-use wz_runtime_tokio::extauth_pubkey_store::PubKeyLookup;
 #[cfg(feature = "access-extauth-usrpwd")]
 use wz_runtime_tokio::extauth_usrpwd_store::UsrPwdStore;
-#[cfg(feature = "access-extauth-pubkey")]
-use wz_runtime_tokio::rsa::pkcs1::DecodeRsaPrivateKey;
-#[cfg(feature = "access-extauth-pubkey")]
-use wz_runtime_tokio::rsa::RsaPrivateKey;
 #[cfg(any(feature = "access-extauth-usrpwd", feature = "access-extauth-pubkey"))]
 use wz_session_core::auth_dispatch::{AuthDispatch, AuthMethod};
 
@@ -229,10 +227,10 @@ mod tests {
 #[cfg(all(test, feature = "access-extauth-pubkey"))]
 mod pubkey_tests {
     use super::*;
+    use wz_auth::pubkey::generate_keypair;
+    use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+    use wz_auth::pubkey::rsa::RsaPublicKey;
     use wz_open_plan::pubkey_pem::PubKeyPemConfig;
-    use wz_runtime_tokio::extauth_pubkey::generate_keypair;
-    use wz_runtime_tokio::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
-    use wz_runtime_tokio::rsa::RsaPublicKey;
 
     /// The statement of a fresh identity stated as inline PEM text, on top of `auth`.
     fn with_identity(auth: Option<AuthStatement>) -> AuthStatement {

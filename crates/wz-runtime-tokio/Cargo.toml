@@ -1832,16 +1832,16 @@ session-extauth = ["wz-session-core/session-extauth"]
 # compiles; forwarding only to wz-session-core left those configured out.
 # The method itself is the `wz-auth` crate's, above the core.
 access-extauth-usrpwd = ["session-extauth", "dep:wz-auth", "wz-open-plan/access-extauth-usrpwd"]
-# R4b pubkey — the §5.16 RSA challenge-response auth method (PubKeyMethod). Unlike
-# usrpwd (which lives in the no_std session kernel), pubkey lives HERE because
-# `rsa` needs std; it gates the local `extauth_pubkey` module + pulls `rsa` /
-# `rand`. Implies session-extauth (the dispatch kernel + the AuthMethod trait +
+# R4b pubkey — the §5.16 RSA challenge-response auth method (PubKeyMethod). The method
+# is the `wz-auth` crate's, behind its `pubkey` feature because `rsa` needs std; this
+# gates the local `extauth_pubkey_identity` loader that decodes the identity a node's
+# document names. Implies session-extauth (the dispatch kernel + the AuthMethod trait +
 # the vle::read_zbuf SSOT it consumes from wz-session-core).
-access-extauth-pubkey = ["wz-open-plan/access-extauth-pubkey", "session-extauth", "dep:rsa", "dep:rand"]
+access-extauth-pubkey = ["wz-open-plan/access-extauth-pubkey", "session-extauth", "dep:wz-auth", "wz-auth/pubkey"]
 # transport-multilink — the §5.1 multi-link aggregation feature (the 0x4
 # Z_EXT_MULTILINK establishment ext). Forwards the no_std `extmultilink` 0x4
-# dispatch in wz-session-core AND pulls `access-extauth-pubkey` (dep:rsa +
-# dep:rand + the concrete `PubKeyMethod`), the ephemeral-RSA crypto this crate
+# dispatch in wz-session-core AND pulls `access-extauth-pubkey` (the concrete
+# `PubKeyMethod`, `wz-auth`'s), the ephemeral-RSA crypto this crate
 # injects into the (rsa-free) session-core dispatch. The `multilink` glue module
 # (process-wide ephemeral RSA-512 keypair + the open/accept dispatch
 # constructors) is gated here.
@@ -2199,8 +2199,8 @@ wz-router-core = { path = "../wz-router-core" }
 # NetworkMessage live here in the runtime crate and consume this engine, the
 # same access_control.rs/authorization.rs split zenoh keeps.
 wz-access-control = { path = "../wz-access-control", optional = true }
-# The §5.16 usrpwd auth method (`UsrPwdMethod`), the server layer's half of authentication.
-# Optional — pulled only by `access-extauth-usrpwd`.
+# The §5.16 auth methods (`UsrPwdMethod`, `PubKeyMethod`), the server layer's half of
+# authentication. Optional — pulled by `access-extauth-usrpwd` and `access-extauth-pubkey`.
 wz-auth = { path = "../wz-auth", optional = true }
 # The §5.11 / §5.24 storage plane, the server layer's: the backend seam, the service gate, the
 # volume, the manager and the features of their names. Optional — pulled by `storage-backend`
@@ -2316,18 +2316,8 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 # tier registry (intrinsics §2.5). Keeping the dep AP-only preserves
 # the no_std contract on the MCU build.
 getrandom = "0.2"
-# R4b — RSA for the §5.16 pubkey auth method (PubKeyMethod, the wz mirror of
-# zenoh pubkey.rs). zenoh uses the RustCrypto `rsa` crate (Cargo.toml `rsa =
-# "0.9"`) with PKCS#1 v1.5 encryption + `decrypt_blinded` (the Marvin
-# RUSTSEC-2023-0071 mitigation; accepted per the RSA-dep decision -- AP-only,
-# usrpwd-grade encrypted-transport threat model). `rsa` REQUIRES std, so this
-# method is AP-only (wz-runtime-tokio) and CANNOT live in the no_std session
-# kernel where usrpwd does -- the AuthMethod trait stays in the kernel, the impl
-# lives where its crypto dep mandates (the clean trait/impl split). Optional:
-# pulled only by `access-extauth-pubkey`. `rand` supplies the `OsRng` CryptoRng
-# the RSA padding/blinding + the challenge draw need (rand_core 0.6, matching
-# rsa 0.9).
-rsa = { version = "0.9", optional = true }
+# `rand` for the link kinds that draw a random value (the WebSocket client's key, the unix
+# pipe's name suffix). Optional: pulled by `transport-link-ws` and `transport-link-unixpipe`.
 rand = { version = "0.8", optional = true }
 # R311di-pre-a — no_std-compatible HashMap. `hashbrown` is the upstream
 # implementation of std::collections::HashMap (std re-exports it via

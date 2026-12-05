@@ -244,10 +244,10 @@ fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
 /// A fresh RSA identity as the two inline PEM texts a config carries, public first, and the
 /// private key itself for a test that builds a method from it.
 #[cfg(feature = "auth_pubkey")]
-fn pubkey_identity() -> (String, String, wz_runtime_tokio::rsa::RsaPrivateKey) {
-    use wz_runtime_tokio::extauth_pubkey::generate_keypair;
-    use wz_runtime_tokio::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
-    use wz_runtime_tokio::rsa::RsaPublicKey;
+fn pubkey_identity() -> (String, String, wz_auth::pubkey::rsa::RsaPrivateKey) {
+    use wz_auth::pubkey::generate_keypair;
+    use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+    use wz_auth::pubkey::rsa::RsaPublicKey;
 
     let key = generate_keypair(512).expect("a 512-bit test key");
     let public = RsaPublicKey::from(&key)
@@ -280,8 +280,8 @@ fn pubkey_entries(public: &str, private: &str) -> [(&'static str, String); 2] {
 /// came to. Its own set of responder keys is disabled, so the only refusal it can meet is the
 /// listener's.
 #[cfg(feature = "auth_pubkey")]
-fn dial_with_key(port: u16, key: wz_runtime_tokio::rsa::RsaPrivateKey) -> Result<(), OpenError> {
-    use wz_runtime_tokio::extauth_pubkey::PubKeyMethod;
+fn dial_with_key(port: u16, key: wz_auth::pubkey::rsa::RsaPrivateKey) -> Result<(), OpenError> {
+    use wz_auth::pubkey::PubKeyMethod;
 
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     runtime.block_on(async {
@@ -364,8 +364,8 @@ fn a_listener_with_a_pubkey_identity_admits_no_peer_as_upstreams_does() {
 #[cfg(feature = "auth_pubkey")]
 #[test]
 fn a_client_presents_the_pubkey_identity_its_own_config_states() {
-    use wz_runtime_tokio::extauth_pubkey::{generate_keypair, PubKeyMethod};
-    use wz_runtime_tokio::rsa::RsaPublicKey;
+    use wz_auth::pubkey::rsa::RsaPublicKey;
+    use wz_auth::pubkey::{generate_keypair, PubKeyMethod};
     use wz_runtime_tokio::session_open::{accept_and_open_session_with_auth, DialedLink};
 
     let (public, private, client_key) = pubkey_identity();
