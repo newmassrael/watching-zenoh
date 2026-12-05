@@ -22,7 +22,9 @@ use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
-use wz_session_core::bounded::{laid_out_bytes, write_laid_out, LaidLines, RegionLines, ZeroEmpty};
+use wz_session_core::bounded::{
+    laid_out_bytes, write_laid_out, LaidLine, LaidLines, RegionLines, ZeroEmpty,
+};
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
@@ -81,8 +83,13 @@ unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
 
 impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
-    /// each column's span a constant ([`Self::open`]).
-    const APP_LAID: LaidLines<APP_LINE_ROOM> = LaidLines::of(app_lines::<Abi>().seq_lines());
+    /// each column's span a constant, in the room its lines have.
+    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> =
+        &LaidLines::of(app_lines::<Abi>().seq_lines());
+
+    /// The writes of the open over the application's half, one for each line of its description
+    /// ([`Self::open`]): a `'static` slice of the build's, so the open copies no room of them.
+    const APP_LAID: &'static [LaidLine] = Self::APP_LAID_ROOM.as_slice();
 
     /// Lend the application's half of the zeroed registry region at `at` its rows, `rows`, by the
     /// writes its description folds to ([`Self::APP_LAID`]), and hand its tables the region's key
@@ -103,11 +110,7 @@ impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
         // bytes the fold takes, zero, aligned, apart from the half and reached by nothing but its
         // sets, the half's place made of the region's pointer and of no reference.
         unsafe {
-            write_laid_out(
-                NonNull::new_unchecked(half),
-                Self::APP_LAID.as_slice(),
-                rows,
-            );
+            write_laid_out(NonNull::new_unchecked(half), Self::APP_LAID, rows);
         }
         // SAFETY: the caller's contract: the half's tables are empty, lent their rows, and are
         // referenced alone, their rows lying apart from them.

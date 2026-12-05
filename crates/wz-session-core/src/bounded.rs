@@ -2820,8 +2820,9 @@ impl<const L: usize> LaidLines<L> {
         laid
     }
 
-    /// The writes, one for each line.
-    pub fn as_slice(&self) -> &[LaidLine] {
+    /// The writes, one for each line: in a `const` of a `'static` room, a `'static` slice, so an
+    /// open reads its writes where the build put them.
+    pub const fn as_slice(&self) -> &[LaidLine] {
         match self.lines.split_at_checked(self.len) {
             Some((lines, _)) => lines,
             None => &self.lines,
