@@ -38,7 +38,7 @@
 use std::borrow::Cow;
 use std::ffi::{c_char, c_void};
 
-use wz_runtime_tokio::sample::EncodingHint;
+use wz_session_core::sample::EncodingHint;
 
 use crate::abi::{z_loaned_encoding_t, z_moved_encoding_t, z_owned_encoding_t, Handle};
 use crate::ffi::{guard_val, guarded};

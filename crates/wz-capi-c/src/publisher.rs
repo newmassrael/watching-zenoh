@@ -37,9 +37,9 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use wz_capi_core::faces::SharedSession;
-use wz_runtime_tokio::locality::Locality;
-use wz_runtime_tokio::qos::{CongestionControl, Priority};
 use wz_runtime_tokio::session::PublishOptions;
+use wz_session_core::locality::Locality;
+use wz_session_core::qos::{CongestionControl, Priority};
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_publisher_t, z_loaned_session_t, z_moved_bytes_t,
@@ -247,10 +247,10 @@ pub(crate) fn congestion_from_c(c: z_congestion_control_t) -> CongestionControl 
 /// In wz that marker is the frame's reliable flag, which
 /// `PublishOptions::reliability` already drives.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-pub(crate) fn reliability_from_c(r: z_reliability_t) -> wz_runtime_tokio::Reliability {
+pub(crate) fn reliability_from_c(r: z_reliability_t) -> wz_session_core::reliability::Reliability {
     match r {
-        Z_RELIABILITY_BEST_EFFORT => wz_runtime_tokio::Reliability::BestEffort,
-        _ => wz_runtime_tokio::Reliability::Reliable,
+        Z_RELIABILITY_BEST_EFFORT => wz_session_core::reliability::Reliability::BestEffort,
+        _ => wz_session_core::reliability::Reliability::Reliable,
     }
 }
 
@@ -506,14 +506,14 @@ pub(crate) unsafe fn resolve_publisher_options(
 /// reachable once the publisher handle is known live.
 #[derive(Default)]
 struct PutOverrides {
-    encoding: Option<wz_runtime_tokio::sample::EncodingHint>,
+    encoding: Option<wz_session_core::sample::EncodingHint>,
     attachment: Option<Vec<u8>>,
     /// R311y563 — the per-put source identity. Owned like the attachment, and
     /// for the same reason: upstream types it `z_moved_source_info_t*`.
-    source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
     /// R2947 — the per-put timestamp. READ rather than taken: upstream types
     /// it `const z_timestamp_t*`, a value the caller keeps.
-    timestamp: Option<wz_runtime_tokio::sample::TimestampHint>,
+    timestamp: Option<wz_session_core::sample::TimestampHint>,
 }
 
 impl PutOverrides {
@@ -547,7 +547,7 @@ impl PutOverrides {
         let taken_source_info =
             unsafe { crate::source_info::borrowed_source_info(opts.source_info) };
         #[cfg(feature = "zenoh-c-no-unstable-api")]
-        let taken_source_info: Option<wz_runtime_tokio::sample::SourceInfo> = None;
+        let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
         Self {
             // SAFETY: as above. TAKEN — an encoding may be heap-owned since
             // R311y564 (`z_encoding_from_str`), so a read would leak the
@@ -820,7 +820,7 @@ pub(crate) unsafe fn declare_publisher_stated(
         // The same outbound canonicity gate the session put applies, hoisted to
         // the DECLARATION so a program learns its keyexpr is unusable when it
         // declares rather than on every later put.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&keyexpr).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&keyexpr).is_err() {
             return Z_EINVAL;
         }
         // A build without `router-node` holds the registry alone, and the match has the one arm.
@@ -1125,7 +1125,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         let options = {
             let base = declared
                 .clone()
-                .with_kind(wz_runtime_tokio::sample::SampleKind::Del);
+                .with_kind(wz_session_core::sample::SampleKind::Del);
             // R311y568 — the per-call TIMESTAMP, which is the struct's only
             // field and is now HONOURED rather than accepted-and-ignored. It
             // reaches the same `with_timestamp` seam the session-level
@@ -1466,15 +1466,15 @@ mod congestion_tests {
         let resolved = unsafe { resolve_publisher_options(&mut o) };
         assert_eq!(
             resolved.reliability,
-            wz_runtime_tokio::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         );
         assert_eq!(
             reliability_from_c(Z_RELIABILITY_RELIABLE),
-            wz_runtime_tokio::Reliability::Reliable
+            wz_session_core::reliability::Reliability::Reliable
         );
         assert_eq!(
             reliability_from_c(7),
-            wz_runtime_tokio::Reliability::Reliable
+            wz_session_core::reliability::Reliability::Reliable
         );
     }
 

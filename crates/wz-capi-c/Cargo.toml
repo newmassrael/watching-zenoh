@@ -461,6 +461,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `wz-capi-core`; named here because those doors are this crate's own and use it directly.
 # `shared-sinks`: a matching listener's C closure is shared by every face's watch.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
+# The node's clock, its wall clock and a program's time base, which the doors name from where they
+# live rather than through the tokio engine's re-exports. Already in the graph through
+# `wz-runtime-tokio`, which takes it at its defaults; named here with none, so it adds no feature.
+wz-node-time = { path = "../wz-node-time", default-features = false }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through

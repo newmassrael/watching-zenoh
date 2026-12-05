@@ -185,7 +185,7 @@ pub unsafe extern "C" fn z_querier_get_options_default(this_: *mut z_querier_get
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 unsafe fn querier_get_source_info(
     options: *mut z_querier_get_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     // SAFETY: the caller's contract.
     unsafe { crate::source_info::borrowed_source_info((*options).source_info) }
 }
@@ -198,7 +198,7 @@ unsafe fn querier_get_source_info(
 #[cfg(feature = "zenoh-c-no-unstable-api")]
 unsafe fn querier_get_source_info(
     _options: *mut z_querier_get_options_t,
-) -> Option<wz_runtime_tokio::sample::SourceInfo> {
+) -> Option<wz_session_core::sample::SourceInfo> {
     None
 }
 
@@ -395,7 +395,7 @@ pub(crate) unsafe fn declare_querier_stated(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
 
@@ -813,7 +813,7 @@ pub unsafe extern "C" fn z_querier_declare_background_matching_listener(
                 let id = node.node().watch_matching(
                     node.plane(),
                     node.key(),
-                    wz_runtime_tokio::locality::Locality::Any,
+                    wz_session_core::locality::Locality::Any,
                     Box::new(move |matching| sink(matching)),
                 );
                 node.attach_matching(MatchingHold::node(Arc::clone(node.node()), id));
@@ -915,7 +915,7 @@ mod tests {
     /// ignored, so every non-default value here resolved to `Any`.
     #[test]
     fn a_querier_carries_its_declared_allowed_destination() {
-        use wz_runtime_tokio::locality::Locality;
+        use wz_session_core::locality::Locality;
         for (c_value, expected) in [
             (crate::publisher::ZC_LOCALITY_ANY, Locality::Any),
             (

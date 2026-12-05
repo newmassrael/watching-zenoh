@@ -31,7 +31,7 @@
 //! ## What a token DOES here
 //!
 //! R2949 — it now STOPS the gets it was handed, which it did not before: the
-//! token is `wz_capi_core::cancellation::CancellationToken`, the one model the
+//! token is `wz_capi_port::cancellation::CancellationToken`, the one model the
 //! pico ABI's gets already registered into, and `z_get`, `z_querier_get` and
 //! `z_liveliness_get` hand it to the engine's one get, which registers the get's fan on it
 //! before any leg is asked ([`take_moved_cancellation_token`]). `cancel` runs every registered get's
@@ -54,7 +54,7 @@ use wz_capi_port::lodge::Strong;
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 
 /// The state an owned token's count names, shared by every clone because `clone` must SHARE.
-type TokenState = wz_capi_core::cancellation::CancellationToken;
+type TokenState = wz_capi_port::cancellation::CancellationToken;
 
 /// Owned cancellation token (zenoh-c `z_owned_cancellation_token_t`,
 /// `zenoh_opaque.h`: `ALIGN(8) uint8_t _0[24]`).

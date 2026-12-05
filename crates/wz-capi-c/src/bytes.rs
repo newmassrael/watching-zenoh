@@ -68,7 +68,7 @@ pub(crate) enum Payload {
     /// and not a copy, as upstream's `ZBytes` clone is. Immutable, like every payload once
     /// built; the last holder frees it.
     Counted(std::sync::Arc<Vec<u8>>),
-    Shared(wz_runtime_tokio::RxBytes),
+    Shared(wz_session_core::link::RxBytes),
     /// A buffer the CALLER owns, left where they put it: the payload `z_bytes_from_buf` and
     /// `z_bytes_from_str` build. The caller's deleter runs when the last holder lets go of
     /// it, not when the payload is made, which is what zenoh-c does and what a program that
@@ -1813,7 +1813,7 @@ pub unsafe extern "C" fn z_internal_bytes_writer_null(
 mod received_slices_tests {
     use super::*;
     use std::sync::Arc;
-    use wz_runtime_tokio::{RxBytes, RxStorage};
+    use wz_session_core::link::{RxBytes, RxStorage};
 
     struct Page(Vec<u8>);
 

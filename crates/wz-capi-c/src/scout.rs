@@ -95,10 +95,7 @@ impl ScoutRequest {
 #[cfg(feature = "time-base")]
 fn window_clock(
     cfg: Option<&ConfigState>,
-) -> (
-    TokioTime,
-    Option<wz_capi_core::runtime::time_base::TimeBaseHold>,
-) {
+) -> (TokioTime, Option<wz_node_time::time_base::TimeBaseHold>) {
     let held = cfg.and_then(|cfg| cfg.time_base.clone());
     let clock = match &held {
         Some(time_base) => TokioTime::on_time_base(time_base.time()),

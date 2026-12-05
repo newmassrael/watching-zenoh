@@ -24,8 +24,8 @@
 
 use std::ffi::c_void;
 
-use wz_runtime_tokio::sample::{EncodingHint, QosLevel, SampleKind};
-use wz_runtime_tokio::sink::SampleRef;
+use wz_session_core::sample::{EncodingHint, QosLevel, SampleKind};
+use wz_session_core::sink::SampleRef;
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_encoding_t, z_loaned_keyexpr_t, z_loaned_sample_t, z_sample_kind_t,
@@ -55,7 +55,7 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 /// of them `Option<_>`, and the two this round adds would have made eight — a
 /// shape where transposing two `None`s compiles and silently drops a field. The
 /// tree already reached for this remedy once, on the reply side: y563's
-/// [`ReplyMeta`](wz_runtime_tokio::query_sink::ReplyMeta) exists because the
+/// [`ReplyMeta`](wz_session_core::query_sink::ReplyMeta) exists because the
 /// alternative was one flush arm per field COMBINATION.
 ///
 /// [`Self::from_record`] is the other half of the argument, and the more important
@@ -68,7 +68,7 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 pub(crate) struct SampleMeta {
     attachment: Option<Vec<u8>>,
     timestamp: Option<crate::timestamp::z_timestamp_t>,
-    source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
     /// R311y568 — the value encoding (the inner `MsgPut` E-flag), what
     /// `z_sample_encoding` reports.
     encoding: Option<EncodingHint>,
@@ -84,7 +84,7 @@ pub(crate) struct SampleMeta {
     /// Not part of the QoS ext: `SampleRef::reliability` is an unconditional
     /// field because it is a property of the carrying frame rather than of
     /// the body, which is why it is a separate field here.
-    reliability: Option<wz_runtime_tokio::Reliability>,
+    reliability: Option<wz_session_core::reliability::Reliability>,
 }
 
 impl SampleMeta {
@@ -127,7 +127,7 @@ impl SampleMeta {
     #[cfg(feature = "query")]
     pub(crate) fn with_source_info(
         mut self,
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source_info: Option<wz_session_core::sample::SourceInfo>,
     ) -> Self {
         self.source_info = source_info;
         self
@@ -169,7 +169,7 @@ pub(crate) struct SampleMarshal {
     /// none. Stored as the wz type and VIEWED through `source_info_c` rather
     /// than boxed: `z_sample_source_info` hands out a borrowed pointer whose
     /// lifetime is the marshal's, the same contract `z_sample_timestamp` has.
-    source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
     /// The C view `z_sample_source_info` returns a pointer to. R2239 — a VALUE
     /// since zenoh-c 1.10.0 retired the owned/loaned split; there is nothing to
     /// free either way, and now nothing to loan from either.
@@ -188,7 +188,7 @@ pub(crate) struct SampleMarshal {
     /// absent ext, which is not the same value for all three.
     qos: Option<QosLevel>,
     /// R311y568 — the carrying frame's link-layer reliability.
-    reliability: Option<wz_runtime_tokio::Reliability>,
+    reliability: Option<wz_session_core::reliability::Reliability>,
     /// Whether the fields above are those of a plain Put ([`SampleRef::plain`]): a
     /// Put with no attachment, timestamp, source info or encoding. Only [`Self::reload`] sets
     /// it, from the sample it loaded; a marshal that was built, not reloaded, says no.
@@ -691,7 +691,7 @@ pub unsafe extern "C" fn z_sample_reliability(
     guard_val(crate::publisher::Z_RELIABILITY_RELIABLE, || {
         // SAFETY: the caller's contract, delegated.
         match unsafe { marshal(this_) }.and_then(|m| m.reliability) {
-            Some(wz_runtime_tokio::Reliability::BestEffort) => {
+            Some(wz_session_core::reliability::Reliability::BestEffort) => {
                 crate::publisher::Z_RELIABILITY_BEST_EFFORT
             }
             _ => crate::publisher::Z_RELIABILITY_RELIABLE,
@@ -768,7 +768,7 @@ mod tests {
     use super::*;
     use crate::bytes::z_bytes_to_string;
     use crate::string::{z_string_data, z_string_drop, z_string_len, z_view_string_loan};
-    use wz_runtime_tokio::Reliability;
+    use wz_session_core::reliability::Reliability;
 
     /// A sample that may carry an attachment, as the record a subscriber is handed.
     struct View<'a> {
@@ -896,7 +896,7 @@ mod tests {
         keyexpr: &'a str,
         payload: &'a [u8],
         encoding: Option<EncodingHint>,
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source_info: Option<wz_session_core::sample::SourceInfo>,
     }
 
     impl RichView<'_> {
@@ -936,7 +936,7 @@ mod tests {
     /// the default encoding, which is what an absent E-flag means.
     #[test]
     fn a_kept_marshal_follows_the_encoding_and_the_source_info_of_each_sample() {
-        use wz_runtime_tokio::sample::SourceInfo;
+        use wz_session_core::sample::SourceInfo;
         let text = EncodingHint {
             packed_id: wz_capi_core::encoding_ids::lookup_id("text/plain")
                 .map(|id| (id as u32) << 1)
@@ -1077,7 +1077,7 @@ mod tests {
         delete: bool,
         attachment: Option<&'static [u8]>,
         encoding: Option<EncodingHint>,
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source_info: Option<wz_session_core::sample::SourceInfo>,
     }
 
     impl MixedView {
@@ -1106,7 +1106,7 @@ mod tests {
     /// sample that is not plain follows it, nothing of what that one carried.
     #[test]
     fn a_kept_marshal_follows_plain_puts_and_the_samples_between_them() {
-        use wz_runtime_tokio::sample::SourceInfo;
+        use wz_session_core::sample::SourceInfo;
         let text = EncodingHint {
             packed_id: wz_capi_core::encoding_ids::lookup_id("text/plain")
                 .map(|id| (id as u32) << 1)
@@ -1186,8 +1186,8 @@ mod tests {
     /// that is not plain between two that are.
     #[test]
     fn a_kept_marshal_follows_real_plain_samples_of_a_frame() {
-        use wz_runtime_tokio::sink::PlainSample;
-        let frame = wz_runtime_tokio::RxBytes::from(b"0123456789abcdef".to_vec());
+        use wz_session_core::sink::PlainSample;
+        let frame = wz_session_core::link::RxBytes::from(b"0123456789abcdef".to_vec());
         let q = |raw: u8| Some(QosLevel::from_raw(raw));
         /// One plain sample of the frame: its key, its payload range, its QoS, whether the
         /// key is the one before's, and whether the frame is said to be one run.
@@ -1590,7 +1590,7 @@ pub unsafe extern "C" fn z_sample_drop(this_: *mut crate::abi::z_moved_sample_t)
 #[cfg(test)]
 mod owned_tests {
     use super::*;
-    use wz_runtime_tokio::Reliability;
+    use wz_session_core::reliability::Reliability;
 
     /// A sample the escape test can build without a session.
     fn view() -> SampleRef<'static> {

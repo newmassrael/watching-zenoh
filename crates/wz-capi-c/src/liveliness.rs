@@ -213,7 +213,7 @@ pub(crate) unsafe fn declare_token_on(
         let ke = ke.to_owned();
         // The same outbound canonicity gate the data plane applies, hoisted so the
         // verdict is uniform whether or not a peer is connected yet.
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // One declaration through the port, whichever engine holds the session: the registry
@@ -410,7 +410,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.
@@ -623,7 +623,7 @@ pub(crate) unsafe fn liveliness_get_on(
             return crate::result::Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return crate::result::Z_EINVAL;
         }
         // A NULL options pointer is upstream's "defaults", not an error.

@@ -269,7 +269,7 @@ fn watch_on_node(
     node.watch_matching(
         plane,
         key,
-        wz_runtime_tokio::locality::Locality::Any,
+        wz_session_core::locality::Locality::Any,
         Box::new(move |matching| sink(matching)),
     )
 }
@@ -651,7 +651,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
             crate::advanced::AdvMatchHost::Node(node) => node.matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 &keyexpr,
-                wz_runtime_tokio::locality::Locality::Any,
+                wz_session_core::locality::Locality::Any,
             ),
         };
         // SAFETY: as above.
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
             crate::publisher::PublisherHandle::Node(node) => node.node().matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 node.key(),
-                wz_runtime_tokio::locality::Locality::Any,
+                wz_session_core::locality::Locality::Any,
             ),
         };
         // SAFETY: as above.
@@ -786,7 +786,7 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
             crate::querier::QuerierHandle::Node(node) => node.node().matching_status(
                 node.plane(),
                 node.key(),
-                wz_runtime_tokio::locality::Locality::Any,
+                wz_session_core::locality::Locality::Any,
             ),
         };
         // SAFETY: as above.

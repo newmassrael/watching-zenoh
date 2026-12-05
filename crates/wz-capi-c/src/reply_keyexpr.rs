@@ -8,7 +8,7 @@
 //! is the engine's row of the get, which judges each reply by the same intersection and the same
 //! reading of `_anyke` (`ReplyAcceptance::for_query`).
 
-use wz_runtime_tokio::reply_acceptance;
+use wz_session_core::reply_acceptance;
 
 /// Whether `reply` is covered by the query — zenoh's `reply ⊆ query` contract.
 ///

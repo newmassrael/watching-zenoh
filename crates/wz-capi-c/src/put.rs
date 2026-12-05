@@ -22,9 +22,9 @@
 
 use std::ffi::c_void;
 
-use wz_runtime_tokio::locality::Locality;
-use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::PublishOptions;
+use wz_session_core::locality::Locality;
+use wz_session_core::sample::SampleKind;
 
 use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_encoding_t};
 use crate::bytes::{publish_outbound, take_outbound, take_payload};
@@ -204,7 +204,7 @@ unsafe fn resolve_put_options(
     // SAFETY: the caller's contract for the pointer.
     let taken_source_info = unsafe { crate::source_info::borrowed_source_info(opts.source_info) };
     #[cfg(feature = "zenoh-c-no-unstable-api")]
-    let taken_source_info: Option<wz_runtime_tokio::sample::SourceInfo> = None;
+    let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
     let with_source_info = match taken_source_info {
         Some(info) => with_timestamp.with_source_info(info),
         None => with_timestamp,
@@ -755,7 +755,7 @@ mod tests {
         let (resolved, _) = unsafe { resolve_put_options(&mut o) };
         assert_eq!(
             resolved.reliability,
-            wz_runtime_tokio::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         );
 
         let d = z_delete_options_t {
@@ -770,7 +770,7 @@ mod tests {
         let resolved = unsafe { resolve_delete_options(&d) };
         assert_eq!(
             resolved.reliability,
-            wz_runtime_tokio::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         );
     }
 }

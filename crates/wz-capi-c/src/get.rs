@@ -31,9 +31,9 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
 
-use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
-use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::QueryOptions;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+use wz_session_core::sample::SampleKind;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_reply_callback_t, z_loaned_bytes_t, z_loaned_encoding_t,
@@ -50,7 +50,7 @@ use crate::sample::{sample_kind_of, SampleMarshal};
 use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
-use wz_capi_core::cancellation::CancellationToken;
+use wz_capi_port::cancellation::CancellationToken;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
 use wz_capi_port::{Refusal, ReplyCallback, SessionEngine};
@@ -444,7 +444,7 @@ impl ReplyMarshal {
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
     wire: Option<(u32, Option<&[u8]>)>,
-) -> Option<wz_runtime_tokio::sample::EncodingHint> {
+) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
     Some(wz_capi_core::encoding_ids::hint_from_schema_bytes(
         // The wire id is a `u16` field the codec widened; a value past `u16`
@@ -1230,7 +1230,7 @@ unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::by
     // SAFETY: the caller's contract.
     let taken_source_info = unsafe { crate::source_info::borrowed_source_info(o.source_info) };
     #[cfg(feature = "zenoh-c-no-unstable-api")]
-    let taken_source_info: Option<wz_runtime_tokio::sample::SourceInfo> = None;
+    let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
     if let Some(info) = taken_source_info {
         opts = opts.with_source_info(info);
     }
@@ -1427,7 +1427,7 @@ pub(crate) unsafe fn get_with_selector(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
+        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
         // A build without `router-node` holds the registry alone, and the match has the one arm.
@@ -1677,7 +1677,7 @@ mod tests {
     /// of this table is the load-bearing one.
     #[test]
     fn get_options_carry_the_callers_allowed_destination() {
-        use wz_runtime_tokio::locality::Locality;
+        use wz_session_core::locality::Locality;
         for (c_value, expected) in [
             (crate::publisher::ZC_LOCALITY_ANY, Locality::Any),
             (
@@ -1787,7 +1787,7 @@ mod tests {
     /// layout or link check can see.
     #[test]
     fn a_get_options_qos_trio_reaches_the_query_options_and_the_wire() {
-        use wz_runtime_tokio::qos::{CongestionControl, Priority};
+        use wz_session_core::qos::{CongestionControl, Priority};
 
         let mut opts = z_get_options_t {
             target: crate::get::Z_QUERY_TARGET_BEST_MATCHING,
@@ -1896,7 +1896,7 @@ mod tests {
     struct Answered {
         kind: ReplyKind,
         responder: Option<(&'static [u8], u32)>,
-        source: Option<wz_runtime_tokio::sample::SourceInfo>,
+        source: Option<wz_session_core::sample::SourceInfo>,
     }
 
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
@@ -1937,7 +1937,7 @@ mod tests {
         zid[0] = 0x11;
         zid[1] = 0x22;
         let source = || {
-            Some(wz_runtime_tokio::sample::SourceInfo::new(
+            Some(wz_session_core::sample::SourceInfo::new(
                 &[0x99, 0x88],
                 3,
                 1,

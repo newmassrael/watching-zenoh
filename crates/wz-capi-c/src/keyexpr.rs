@@ -271,7 +271,7 @@ pub unsafe extern "C" fn z_view_keyexpr_from_substr(
 /// Intersection, not inclusion and not equality: `z_storage.c` uses it to decide
 /// which of its stored keys a wildcard query covers, so `demo/**` must intersect
 /// `demo/a` in BOTH argument orders. Routed through the one matching SSOT
-/// ([`wz_runtime_tokio::keyexpr_match`]) that the reply gate uses, rather than
+/// ([`wz_session_core::keyexpr_match`]) that the reply gate uses, rather than
 /// re-derived.
 ///
 /// # Safety
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn z_keyexpr_intersects(
         else {
             return false;
         };
-        wz_runtime_tokio::keyexpr_match::keyexpr_intersects(a, b)
+        wz_session_core::keyexpr_match::keyexpr_intersects(a, b)
     })
 }
 
@@ -327,15 +327,15 @@ unsafe fn substr(s: *const c_char, len: usize) -> Option<&'static str> {
 /// (1) The dialect: zenoh-c and zenoh-pico produce different canonical forms
 /// for a `$*` inside a wild run, so this crate cannot use the default
 /// (pico) one — see
-/// [`KeyexprDialect`](wz_runtime_tokio::keyexpr_canon::KeyexprDialect).
+/// [`KeyexprDialect`](wz_session_core::keyexpr_canon::KeyexprDialect).
 /// (2) The code: upstream answers `-1` for EVERY canon failure — empty chunk,
 /// reserved character, bare star mid-chunk — where wz's typed errors would
 /// naturally have mapped onto distinct ones. A drop-in that returned `-2`
 /// would break a caller comparing against `Z_EINVAL`.
 fn canonize(text: &str) -> Result<String, ZResult> {
-    wz_runtime_tokio::keyexpr_canon::canonize_keyexpr_in(
+    wz_session_core::keyexpr_canon::canonize_keyexpr_in(
         text,
-        wz_runtime_tokio::keyexpr_canon::KeyexprDialect::ZenohC,
+        wz_session_core::keyexpr_canon::KeyexprDialect::ZenohC,
     )
     .map(|canon| canon.as_str().to_owned())
     .map_err(|_| Z_EINVAL)
@@ -486,7 +486,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr_autocanonize(
 
 /// `Ok` iff `text` is a key expression: non-empty and CANONICAL.
 ///
-/// The verdict is `wz_runtime_tokio::keyexpr_canon::validate_keyexpr`, the
+/// The verdict is `wz_session_core::keyexpr_canon::validate_keyexpr`, the
 /// one validator the payload-declaration reader and the dissection library's
 /// pattern door ask as well, so the constructors, [`z_keyexpr_is_canon`] and a
 /// declaration cannot disagree about what a key expression is. It replaced
@@ -500,7 +500,7 @@ pub unsafe extern "C" fn z_keyexpr_from_substr_autocanonize(
 /// a keyexpr can be wrong, and a drop-in comparing against it would break on a
 /// finer code.
 fn require_canonical(text: &str) -> Result<(), ZResult> {
-    wz_runtime_tokio::keyexpr_canon::validate_keyexpr(text).map_err(|_| Z_EINVAL)
+    wz_session_core::keyexpr_canon::validate_keyexpr(text).map_err(|_| Z_EINVAL)
 }
 
 /// Canonize a keyexpr IN PLACE (zenoh-c `z_keyexpr_canonize`).
@@ -644,7 +644,7 @@ pub unsafe extern "C" fn z_keyexpr_includes(
         else {
             return false;
         };
-        wz_runtime_tokio::keyexpr_match::keyexpr_includes(a, b)
+        wz_session_core::keyexpr_match::keyexpr_includes(a, b)
     })
 }
 

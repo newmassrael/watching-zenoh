@@ -34,7 +34,7 @@ use crate::abi::{z_loaned_config_t, z_moved_config_t, z_owned_config_t, Handle};
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EGENERIC, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
 use wz_capi_core::drive::ConfiguredZid;
-use wz_runtime_tokio::json5::Json5Value;
+use wz_session_core::json5::Json5Value;
 use wz_session_core::policy_document::EXT_MEMBER;
 
 /// zenoh-c's `mode` key (`Z_CONFIG_MODE_KEY`, `zenoh_constants.h:23`).
@@ -107,7 +107,7 @@ pub(crate) struct ConfigState {
     /// opened from this config times its deadlines by in place of the system's clock. Not a key
     /// of the document: the program's object, held by reference.
     #[cfg(feature = "time-base")]
-    pub(crate) time_base: Option<wz_capi_core::runtime::time_base::TimeBaseHold>,
+    pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
 }
 
 /// An insert below the [`EXT_MEMBER`] whose path runs through a value that is not an object: a
@@ -679,7 +679,7 @@ enum Layout {
 /// `bracket`, `delimiters_balance`, `unquote`, plus the `StoredValue` /
 /// `Spelling` pair they existed to fill.
 fn parse_json5_value(raw: &str) -> Option<Json5Value> {
-    wz_runtime_tokio::json5::parse(raw).ok()
+    wz_session_core::json5::parse(raw).ok()
 }
 
 /// Install a fresh [`ConfigState`] into `out`, returning its handle slot.
@@ -1029,7 +1029,7 @@ pub unsafe extern "C" fn zc_config_from_env(this_: *mut z_owned_config_t) -> ZRe
 /// # Safety
 /// `this_` must be valid, writable, and currently a gravestone.
 unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
-    let Ok(document) = wz_runtime_tokio::json5::parse(text) else {
+    let Ok(document) = wz_session_core::json5::parse(text) else {
         return Z_EPARSE;
     };
     // The ROOT must be an object. `leaf_paths` yields nothing for a scalar root
@@ -2127,10 +2127,10 @@ mod tests {
     /// the export reads back to the same member.
     mod wz_member {
         use super::*;
-        use wz_runtime_tokio::policy::{SessionPolicy, SubscriberOverload};
-        use wz_runtime_tokio::policy_document::{resolve_document, Origin, Resolved};
         use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+        use wz_session_core::policy::{SessionPolicy, SubscriberOverload};
         use wz_session_core::policy_binding::PolicyValue;
+        use wz_session_core::policy_document::{resolve_document, Origin, Resolved};
 
         /// A value of `subscriber-overload` other than the build default that the build's
         /// domain allows, by its id; the build default itself where the build allows one value.
@@ -2161,7 +2161,7 @@ mod tests {
         /// What the policy-document resolution, which every ABI shares, makes of `text`;
         /// `None` when it refuses it.
         fn resolved_as_document(text: &str) -> Option<Resolved> {
-            let tree = wz_runtime_tokio::json5::parse(text).expect("a JSON5 document");
+            let tree = wz_session_core::json5::parse(text).expect("a JSON5 document");
             resolve_document(SessionPolicy::defaults(), &tree).ok()
         }
 

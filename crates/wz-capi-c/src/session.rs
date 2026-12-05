@@ -21,9 +21,9 @@ use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use wz_capi_core::faces::{FaceEventSink, FaceSnapshot};
 use wz_capi_core::open_plan::{dial_role, AbiChoices, OpenPlan, OpenRefusal, StatedEndpoints};
-use wz_runtime_tokio::policy::{Original, SessionPolicy};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
+use wz_session_core::policy::{Original, SessionPolicy};
 
 use crate::abi::{
     z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t, Handle,
@@ -90,7 +90,7 @@ impl SessionHandle {
 
     /// The node's clock, the one the session stamps its data with: the registry's or the node's,
     /// shared and not copied. It holds no clock where the role does not timestamp.
-    pub(crate) fn node_hlc(&self) -> wz_runtime_tokio::node_clock::NodeHlc {
+    pub(crate) fn node_hlc(&self) -> wz_node_time::node_clock::NodeHlc {
         match self {
             Self::Registry(state) => state.shared.node_hlc().clone(),
             #[cfg(feature = "router-node")]
@@ -1087,8 +1087,8 @@ mod policy_document_tests {
     use crate::config::{
         z_config_default, z_config_loan_mut, zc_config_from_str, zc_config_insert_json5,
     };
-    use wz_runtime_tokio::policy::SubscriberOverload;
     use wz_runtime_tokio_test_support::free_port;
+    use wz_session_core::policy::SubscriberOverload;
     use wz_session_core::policy_binding::PolicyValue;
 
     /// A node clock the open refused (the bound `UHLC_MAX_DELTA_MS` states is one it does not
@@ -1096,7 +1096,7 @@ mod policy_document_tests {
     /// `Z_EINVAL`, where a session that could not be established is `Z_ENETWORK`.
     #[test]
     fn a_refused_node_clock_fails_the_open_as_a_refused_setting() {
-        let refused = wz_runtime_tokio::node_clock::MaxDeltaRefused::NotMilliseconds {
+        let refused = wz_node_time::node_clock::MaxDeltaRefused::NotMilliseconds {
             stated: "soon".to_owned(),
         };
         assert_eq!(open_failure(OpenError::ClockRefused(refused)), Z_EINVAL);
