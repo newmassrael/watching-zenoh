@@ -31,8 +31,23 @@ path = "src/lib.rs"
 # interest table over the topology graph's types, and the pending-query and pending-interest
 # return tables. They are written over `std`'s maps and clock today, so the feature brings `std`.
 routing-peer = ["dep:wz-routing-graph", "dep:wz-session-core", "wz-session-core/codec-declare"]
+# The gossip of a peer (`gossip`): the sans-I/O core that tells a new link the nodes this one
+# knows and names the nodes worth dialling, and the policy `scouting/gossip` resolves to. It
+# needs an allocator and no `std`, so the cooperative engine runs it as the tokio one does.
+gossip = [
+    "dep:wz-routing-graph",
+    "dep:wz-session-core",
+    "dep:wz-codecs",
+    "dep:log",
+    "wz-session-core/alloc",
+    "wz-session-core/codec-linkstate",
+]
 
 [dependencies]
+# The node roles and the sets of them a policy names (`gossip`).
+wz-codecs = { path = "../wz-codecs", default-features = false, optional = true }
+# Why a topology list was not sent (`gossip`).
+log = { version = "0.4", optional = true }
 # The link-state peers' ids and the versioned table the interest table is kept in.
 wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The keyexpr matching, the queryable info and the request ids the tables hold.

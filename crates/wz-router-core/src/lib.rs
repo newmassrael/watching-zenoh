@@ -8,11 +8,20 @@
 //!
 //! Without `routing-peer` the crate is `no_std` and holds the face ids alone ([`face`]). The
 //! tables come with `routing-peer`, which brings `std`: they are written over `std`'s hash maps
-//! and its monotonic clock.
+//! and its monotonic clock. The gossip of a peer comes with `gossip`, which needs an allocator
+//! and no `std`.
 
 #![cfg_attr(not(any(test, feature = "routing-peer")), no_std)]
 
+#[cfg(any(feature = "routing-peer", feature = "gossip"))]
+extern crate alloc;
+
 pub mod face;
+
+// The gossip of a peer: what a new link is told, what a received list changes and passes on, the
+// nodes worth dialling, and the policy a configuration's `scouting/gossip` keys resolve to.
+#[cfg(feature = "gossip")]
+pub mod gossip;
 
 // The router's witnesses and the route memo's: counts that rise and are read from any thread,
 // each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1).
