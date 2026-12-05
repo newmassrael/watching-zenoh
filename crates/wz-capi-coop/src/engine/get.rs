@@ -43,7 +43,7 @@ pub(crate) struct GetShown {
     #[cfg(feature = "advanced")]
     _hold: Option<wz_capi_port::column::ColumnHold>,
     /// The get's registration on the token its caller asked it under
-    /// (`wz_capi_port::SessionEngine::get`), registered once the row lies where it stays, before the
+    /// (`wz_capi_port::SessionApi::get`), registered once the row lies where it stays, before the
     /// get's first leg is asked; let go of after the callback, so a cancel waiting on it returns
     /// after the callback's drop. None for a get of no token.
     link: Option<TokenLink>,

@@ -9,7 +9,7 @@
 //! none the arena lends, so over them these tests would hold nothing. Each test runs in the
 //! simulated world (`tests::sim`) under each seed of its list, the router the world's stand-in.
 
-use wz_capi_port::{SessionEngine, WireKey};
+use wz_capi_port::WireKey;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::transport_tx::{BatchLendCounts, FrameLendCounts};

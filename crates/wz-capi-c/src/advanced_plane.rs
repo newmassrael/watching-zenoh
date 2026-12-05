@@ -24,7 +24,7 @@ use wz_capi_core::faces::SharedSession;
 // The cooperative engine is its own type and answers the port's calls by the trait; the tokio
 // engine is reached as the trait's object, whose calls need no import, but by a node.
 #[cfg(any(feature = "router-node", feature = "os-host"))]
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_capi_port::{
     EngineHolder, EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
 };
@@ -586,7 +586,7 @@ impl NodePublisher {
         // The node's own entity id space, the one its program's declarations take, as upstream's
         // publisher takes its runtime's (`zenoh/src/api/session.rs` @
         // `let id = self.0.runtime.next_id();`); refused once spent, never wrapped.
-        let eid = SessionEngine::next_entity_id(&*plane.node)
+        let eid = SessionApi::next_entity_id(&*plane.node)
             .ok_or(AdvancedPublisherError::EntityIdsExhausted)?;
         let adv_keyexpr = plan.adv_keyexpr(eid);
         let queryable = cache
