@@ -13759,16 +13759,19 @@ layer_c1co_pico_client_dials_a_listener() {
     # (`pico_tokio_args`) and the cooperative engine's (`os-host` with `peer`, and the
     # multi-threaded arm so its read task accepts). Each build replaces the example in the
     # target directory, so each is kept under a name of its own. The node is the one its clients
-    # dial, so the cooperative build names `interest-answer`, which the tokio engine has whatever
-    # is named: a client's publisher sends only once the node has answered its write filter's
-    # Interest, and zenoh-pico's `z_pub` waits on that answer for ever.
+    # dial, so it answers their Interests: a client's publisher sends only once the node has
+    # answered its write filter's Interest, and zenoh-pico's `z_pub` waits on that answer for
+    # ever. The answer is the session's `interest-answer` policy, off in zenoh-pico's own
+    # session (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so
+    # each build states it on (`WZ_POLICY_INTEREST_ANSWER`), the cooperative one with the
+    # `interest-answer` feature that carries it; the tokio engine carries it whatever is named.
     local examples="$WZ_ARTIFACTS/crates/target/debug/examples"
     local tokio_args
     tokio_args="$(pico_tokio_args)" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
+    (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico $tokio_args --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-tokio" || return 1
-    (cd crates && cargo build -p wz-capi-pico --no-default-features \
+    (cd crates && WZ_POLICY_INTEREST_ANSWER=on cargo build -p wz-capi-pico --no-default-features \
         --features os-host,peer,multi-thread,link-udp,query,queryable,liveliness,interest-answer \
         --example hold_a_listener) || return 1
     cp "$examples/hold_a_listener" "$examples/hold_a_listener-coop" || return 1
