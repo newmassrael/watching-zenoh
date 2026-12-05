@@ -1506,7 +1506,10 @@ trait InterestAnswer {
 /// tables in [`ORDER`] ([`Scan`]), each row `to` reaches handed to it in that order, then its
 /// end. The one body of a linked peer's answer and a group member's.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
-fn answer_interest(tables: &super::CoopTables, to: &mut dyn InterestAnswer) {
+fn answer_interest<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    to: &mut dyn InterestAnswer,
+) {
     let mut scan = Scan::new(tables);
     let mut place = 0;
     while let Some(declared) = scan.at(place) {
@@ -3248,7 +3251,7 @@ mod tests {
                         key,
                         Locality::Remote,
                         KeyForm::default(),
-                        super::super::SubscriberRow::new(
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
                             WireKey::literal().into_anchor(),
                             sink,
                             false,
@@ -3302,13 +3305,34 @@ mod tests {
         });
     }
 
+    /// The bytes of the rows a session's tables' description lays out.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_BYTES: usize = wz_session_core::bounded::laid_out_bytes(
+        super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+    );
+
+    /// The writes of a region's open over a `OneTables`, folded from its tables' description.
+    #[cfg(not(wz_on_use))]
+    const ONE_TABLE_LAID: [wz_session_core::bounded::LaidLine; OneTables::LINES.seq_lines().len()] =
+        wz_session_core::bounded::laid_out(OneTables::LINES.seq_lines());
+
     /// A session's tables of the region policy, their rows and their key arena, laid out as a
     /// region of the build's shape lays them out: tables made rowless hold no row to declare in.
     #[cfg(not(wz_on_use))]
-    struct OneTables<Abi: EngineCallbacks> {
-        tables: super::super::CoopTables<Abi>,
-        rows: wz_session_core::session_tables::SessionRows<super::super::CoopRows<Abi>>,
+    struct OneTables {
+        tables: super::super::CoopTables<wz_capi_port::PortCallbacks>,
+        rows: wz_session_core::bounded::LaidRows<ONE_TABLE_BYTES>,
         keys: wz_session_core::key_arena::KeyArena<4096>,
+    }
+
+    #[cfg(not(wz_on_use))]
+    impl OneTables {
+        /// The lines of its tables' description.
+        const LINES: wz_session_core::bounded::RegionLines<
+            { wz_session_core::session_tables::SESSION_TABLE_LINES },
+        > = super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(core::mem::offset_of!(
+            OneTables, tables
+        ));
     }
 
     /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
@@ -3320,11 +3344,11 @@ mod tests {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
 
-        let layout = Layout::new::<OneTables<wz_capi_port::PortCallbacks>>();
+        let layout = Layout::new::<OneTables>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
         assert!(!block.is_null(), "the test allocator answers");
-        let at = block.cast::<OneTables<wz_capi_port::PortCallbacks>>();
+        let at = block.cast::<OneTables>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
         // after `space`, and stays in the block until it is given back below.
@@ -3332,12 +3356,21 @@ mod tests {
             (*addr_of_mut!((*at).keys))
                 .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
         };
+        // SAFETY: the tables of the zeroed block, which hold nothing, lent the rows field of the
+        // block, apart from them, of zero bytes and aligned as a `LaidRows`; the block stays until
+        // the tables are dropped below, and every pointer is the block's, made of no reference.
+        unsafe {
+            wz_session_core::bounded::write_laid_out(
+                NonNull::new_unchecked(block),
+                &ONE_TABLE_LAID,
+                wz_session_core::bounded::LaidRows::first(NonNull::new_unchecked(addr_of_mut!(
+                    (*at).rows
+                ))),
+            );
+        }
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
         let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
-        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
-        // until the tables are dropped below, and the pointer is the block's, made of no reference.
-        unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
         tables.keep_keys_in(wz_session_core::key_arena::LentKeys::from(keys));
         test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is

@@ -188,9 +188,9 @@ pub(crate) struct KeyedSink<S> {
 pub struct DeclObserverPair<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     on_decl: P::VecColumn<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>,
     on_undecl: P::VecColumn<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>,
-    /// Where the two lists' rows lie ([`DeclObserverRows`]), which the pair lends each list for
-    /// each operation ([`Storage::Lend`]): the place of the rows in the session's block on the
-    /// region policy, and nothing where each list keeps its rows itself.
+    /// Where the two lists' rows lie, which the pair lends each list for each operation
+    /// ([`Storage::Lend`]): the handle its description's walk wrote on the region policy, and
+    /// nothing where each list keeps its rows itself.
     rows: P::Lend<DeclObserverRows<D, U>>,
     /// The most observers each list admits (`MAX_DECL_OBSERVERS`): what the creator of the
     /// registry resolved ([`Self::limit_to`]), the build's value until it does. A growable list
@@ -240,9 +240,8 @@ impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, crate::bounded::OnUse> {
     }
 }
 
-/// The rows of a [`DeclObserverPair`] that a region lays out beside it, each list's at the build's
-/// bound: lent to the pair on the region policy ([`DeclObserverPair::lend_rows`]). Of no policy: a
-/// list's row is a sink and its id.
+/// The rows of a [`DeclObserverPair`], each list's at the build's bound, what names, as a type, the
+/// rows its handle lends it ([`Storage::Lend`]). Of no policy: a list's row is a sink and its id.
 pub struct DeclObserverRows<D, U> {
     pub(crate) on_decl: VecRows<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>,
     pub(crate) on_undecl: VecRows<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>,
@@ -251,8 +250,9 @@ pub struct DeclObserverRows<D, U> {
 // SAFETY: both lists' rows are `MaybeUninit`, valid as any bytes, holding no value until placed.
 unsafe impl<D, U> crate::bounded::ZeroEmpty for DeclObserverRows<D, U> {}
 
-/// The lines a description holds for one [`DeclObserverPair`]: its two lists' rows.
-pub const DECL_OBSERVER_LINES: usize = 2;
+/// The lines a description holds for one [`DeclObserverPair`], at most: its handle, where its
+/// policy's sets lend by one, and its two lists' rows.
+pub const DECL_OBSERVER_LINES: usize = 3;
 
 // SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): each list is one
 // of no rows, the place of its rows one of none (`Storage::Lend` is `ZeroEmpty`), the quota a
@@ -263,40 +263,29 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::boun
 {
 }
 
-impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> DeclObserverPair<D, U, P> {
-    /// The description of a pair at `at`: the lines of its two lists' rows, each lent the
-    /// session's `MAX_DECL_OBSERVERS` by a plan (`RowCount::DeclWatchers`). A pair is written as
-    /// [`Default`] makes it before it is lent, and held to the session's limit after
-    /// ([`Self::limit_to`]).
+impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described> DeclObserverPair<D, U, P> {
+    /// The description of a pair at `at`: its handle, where its policy's sets lend by one, and the
+    /// lines of its two lists' rows, each lent the session's `MAX_DECL_OBSERVERS` by a plan
+    /// (`RowCount::DeclWatchers`). A pair is written as [`Default`] makes it before it is lent,
+    /// and held to the session's limit after ([`Self::limit_to`]).
     pub const fn places(at: usize) -> crate::bounded::RegionLines<DECL_OBSERVER_LINES> {
+        type Column<Q, S> = <Q as Storage>::VecColumn<KeyedSink<S>, { caps::MAX_DECL_OBSERVERS }>;
+        let decl = at
+            .wrapping_add(core::mem::offset_of!(Self, on_decl))
+            .wrapping_add(<Column<P, D> as VecColumn<KeyedSink<D>>>::LINE_AT);
+        let undecl = at
+            .wrapping_add(core::mem::offset_of!(Self, on_undecl))
+            .wrapping_add(<Column<P, U> as VecColumn<KeyedSink<U>>>::LINE_AT);
         crate::bounded::RegionLines::EMPTY
+            .set_handle::<P>(at.wrapping_add(core::mem::offset_of!(Self, rows)))
             .seq(
-                crate::bounded::SeqPlace::of_room::<KeyedSink<D>, { caps::MAX_DECL_OBSERVERS }>(
-                    at.wrapping_add(core::mem::offset_of!(Self, on_decl)),
-                )
-                .counted(crate::bounded::RowCount::DeclWatchers),
+                crate::bounded::set_column::<P, KeyedSink<D>>(decl, caps::MAX_DECL_OBSERVERS)
+                    .counted(crate::bounded::RowCount::DeclWatchers),
             )
             .seq(
-                crate::bounded::SeqPlace::of_room::<KeyedSink<U>, { caps::MAX_DECL_OBSERVERS }>(
-                    at.wrapping_add(core::mem::offset_of!(Self, on_undecl)),
-                )
-                .counted(crate::bounded::RowCount::DeclWatchers),
+                crate::bounded::set_column::<P, KeyedSink<U>>(undecl, caps::MAX_DECL_OBSERVERS)
+                    .counted(crate::bounded::RowCount::DeclWatchers),
             )
-    }
-}
-
-impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, crate::bounded::Region> {
-    /// Lend the pair the rows at `rows`, for each of its lists to reach its own through from here
-    /// on: the one handle of the pair ([`Storage::ROWS_LENT_BY_SET`]).
-    ///
-    /// # Safety
-    /// `rows` points at rows of the pair's type, all zero bytes or the rows the pair was lent
-    /// before, which lie apart from the pair and from every value made `&mut` of while the pair
-    /// stands, never move while it stands, and are reached by nothing but the pair; its provenance
-    /// is that of the block the rows lie in, made of no reference to the pair nor to what holds it.
-    pub unsafe fn lend_rows(&mut self, rows: core::ptr::NonNull<DeclObserverRows<D, U>>) {
-        // SAFETY: the caller's contract.
-        self.rows = unsafe { crate::bounded::SetRows::at(rows) };
     }
 }
 
@@ -920,12 +909,11 @@ mod tests {
         }
     }
 
-    /// A pair of the region policy and its rows, as a region lays them out: the pair beside the
-    /// rows it is lent, in one zeroed block reached through its pointer alone.
+    /// A pair of the region policy in a zeroed block reached through its pointer alone, its rows
+    /// laid out apart by its description, as a region lays them out.
     #[repr(C)]
     struct OnePair<D: DeclSink, U: UndeclSink> {
         pair: DeclObserverPair<D, U, crate::bounded::Region>,
-        rows: DeclObserverRows<D, U>,
     }
 
     impl<D: DeclSink, U: UndeclSink> OnePair<D, U> {
@@ -936,17 +924,43 @@ mod tests {
             core::ptr::NonNull::new(block.cast::<Self>()).expect("the test allocator answers")
         }
 
-        /// Lend the pair of the block at `at` its rows, from the block's pointer.
+        /// Lend the pair of the block at `at` its rows by one walk of its description, the rows in
+        /// a block of their own, which outlives the pair (dropped after [`Self::free`]).
         ///
         /// # Safety
         /// `at` is a block of `Self::zeroed` that nothing else reaches.
-        unsafe fn lend(at: core::ptr::NonNull<Self>) {
-            // SAFETY: the caller's contract: the rows lie beside the pair, apart from it, reached
-            // through the block's pointer and by nothing but the pair.
+        unsafe fn lend(at: core::ptr::NonNull<Self>) -> crate::bounded::TestRows {
+            let lines = DeclObserverPair::<D, U, crate::bounded::Region>::places(
+                core::mem::offset_of!(Self, pair),
+            );
+            // SAFETY: the caller's contract: the lines are the pair's, which holds no value.
+            unsafe { crate::bounded::TestRows::lend(at.cast::<u8>(), lines.seq_lines()) }
+        }
+
+        /// The first row of each list of the pair of the block at `at` in `rows`, read from the
+        /// spans its description's walk wrote: its lines are its handle, its declaration
+        /// observers' and its undeclaration observers'.
+        fn rows(
+            at: core::ptr::NonNull<Self>,
+            rows: &crate::bounded::TestRows,
+        ) -> (*const KeyedSink<D>, *const KeyedSink<U>) {
+            let lines = DeclObserverPair::<D, U, crate::bounded::Region>::places(
+                core::mem::offset_of!(Self, pair),
+            );
+            let lines = lines.seq_lines();
+            // SAFETY: the walk wrote each column's span in the block, which nothing writes during
+            // the read.
             unsafe {
-                let rows = core::ptr::addr_of_mut!((*at.as_ptr()).rows);
-                (*core::ptr::addr_of_mut!((*at.as_ptr()).pair))
-                    .lend_rows(core::ptr::NonNull::new_unchecked(rows));
+                (
+                    rows.column(at.cast::<u8>(), &lines[1])
+                        .as_ptr()
+                        .cast_const()
+                        .cast(),
+                    rows.column(at.cast::<u8>(), &lines[2])
+                        .as_ptr()
+                        .cast_const()
+                        .cast(),
+                )
             }
         }
 
@@ -999,7 +1013,7 @@ mod tests {
             "the refused observer is handed back and dropped"
         );
         // SAFETY: as above.
-        unsafe { OnePair::lend(one) };
+        let rows = unsafe { OnePair::lend(one) };
         // SAFETY: as above.
         let pair = unsafe { OnePair::pair(one) };
         pair.limit_to(crate::limits::SessionLimits::BUILD.max_decl_observers_held());
@@ -1016,22 +1030,13 @@ mod tests {
             3,
             "each refused observer dropped, no held one"
         );
-        // Each list's rows hold its observers, read through the block's pointer: the declaration
+        // Each list's rows hold its observers, read through the rows' pointer: the declaration
         // observers took the even ids, the undeclaration ones the odd.
+        let (decls, undecls) = OnePair::rows(one, &rows);
         for at in 0..held {
             // SAFETY: the first `held` rows of each list hold an observer, which nothing changes
             // during the read.
-            let (decl, undecl) = unsafe {
-                let rows = core::ptr::addr_of!((*one.as_ptr()).rows);
-                (
-                    (*core::ptr::addr_of!((*rows).on_decl[at]))
-                        .assume_init_ref()
-                        .id,
-                    (*core::ptr::addr_of!((*rows).on_undecl[at]))
-                        .assume_init_ref()
-                        .id,
-                )
-            };
+            let (decl, undecl) = unsafe { ((*decls.add(at)).id, (*undecls.add(at)).id) };
             assert_eq!((decl, undecl), (2 * at as u64, 2 * at as u64 + 1));
         }
         // SAFETY: as above.
@@ -1040,6 +1045,7 @@ mod tests {
         assert_eq!(dropped.get(), 4, "the observer taken out is dropped");
         // SAFETY: the block is reached by nothing after.
         unsafe { OnePair::free(one) };
+        drop(rows);
         assert_eq!(
             dropped.get(),
             3 + 2 * held,
@@ -1058,18 +1064,16 @@ mod tests {
         let one = OnePair::<CountingDeclSink, CountingUndeclSink>::zeroed();
         // SAFETY: the block is this test's alone; each reference to the pair ends before the
         // next is made, and none to its rows is made.
-        unsafe { OnePair::lend(one) };
+        let rows = unsafe { OnePair::lend(one) };
         // SAFETY: as above.
         let pair = unsafe { OnePair::pair(one) };
         pair.limit_to(crate::limits::SessionLimits::BUILD.max_decl_observers_held());
         let first = pair
             .install_decl(CountingDeclSink::default())
             .expect("within the rows");
-        // SAFETY: the block's place of the first declaration observer's row, its provenance the
-        // block's: no reference to the pair or to its rows is made of it.
-        let row = unsafe {
-            core::ptr::addr_of!((*one.as_ptr()).rows.on_decl).cast::<KeyedSink<CountingDeclSink>>()
-        };
+        // The place of the first declaration observer's row, its provenance the rows' block's: no
+        // reference to the pair or to its rows is made of it.
+        let row = OnePair::rows(one, &rows).0;
         // SAFETY: as above.
         let pair = unsafe { OnePair::pair(one) };
         pair.install_undecl(CountingUndeclSink::default())
@@ -1091,5 +1095,6 @@ mod tests {
         assert_eq!((id, decls, last_id), (first, 1, 7));
         // SAFETY: the block is reached by nothing after.
         unsafe { OnePair::free(one) };
+        drop(rows);
     }
 }

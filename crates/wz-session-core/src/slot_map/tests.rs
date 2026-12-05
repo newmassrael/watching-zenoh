@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-use crate::bounded::{Region, Static, ZeroEmpty};
+use crate::bounded::{Region, SeqPlace, SetHandle, Static, TestRows, ZeroEmpty};
 use core::cell::Cell;
 use core::ptr::NonNull;
 
@@ -11,27 +11,28 @@ enum Test {}
 
 type Map<const N: usize> = SlotMap<Test, u32, N, Static>;
 
-/// A table of the region policy and its rows beside it, as a region of the build's shape lays
-/// them out.
+/// A table of the region policy and the handle its set lends it its rows by, as a region of the
+/// build's shape lays them out; the rows lie apart.
 #[repr(C)]
 struct Placed<T, const N: usize> {
+    rows: SetHandle,
     table: SlotMap<Test, T, N, Region>,
-    rows: SlotRows<T, N>,
 }
 
 // SAFETY: both fields are `ZeroEmpty`.
 unsafe impl<T, const N: usize> ZeroEmpty for Placed<T, N> {}
 
 /// A table of the region policy of `N` rows in a block of zero bytes the fixture holds, lent its
-/// rows for each call through a pointer of the block's provenance, as a session's set lends them:
-/// no reference to the table reaches a row. The rows it made are dropped where they lie, and the
-/// block goes back, when the fixture goes.
+/// rows for each call through the handle of its set, as a session's set lends them: no reference
+/// to the table reaches a row. The rows it made are dropped where they lie, and the block and the
+/// rows go back, when the fixture goes.
 struct RegionMap<T, const N: usize> {
     block: NonNull<Placed<T, N>>,
+    rows: Option<TestRows>,
 }
 
-/// A table of the region policy of `N` rows, empty, its rows beside it in a block of zero bytes.
-fn placed<T, const N: usize>() -> RegionMap<T, N> {
+/// A table of the region policy of `N` rows of zero bytes, its set lent no rows.
+fn unlent<T, const N: usize>() -> RegionMap<T, N> {
     let layout = std::alloc::Layout::new::<Placed<T, N>>();
     // SAFETY: the layout is of a type of some bytes.
     let block = unsafe { std::alloc::alloc_zeroed(layout) };
@@ -39,7 +40,15 @@ fn placed<T, const N: usize>() -> RegionMap<T, N> {
         block: NonNull::new(block)
             .expect("the test allocator answers")
             .cast(),
+        rows: None,
     }
+}
+
+/// A table of the region policy of `N` rows, empty, lent its rows by one walk of its description.
+fn placed<T, const N: usize>() -> RegionMap<T, N> {
+    let mut map = unlent();
+    map.lend_rows();
+    map
 }
 
 impl<T, const N: usize> RegionMap<T, N> {
@@ -56,15 +65,29 @@ impl<T, const N: usize> RegionMap<T, N> {
         unsafe { &mut *core::ptr::addr_of_mut!((*self.block.as_ptr()).table) }
     }
 
-    /// The rows the set lends the table: of the block's provenance, made of no reference.
-    fn lend(&self) -> SetRows<SlotRows<T, N>> {
-        // SAFETY: the rows lie in the block apart from the table, never move while the block
-        // stands, are reached by nothing but the table, and the pointer is the block's.
-        unsafe {
-            SetRows::at(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*self.block.as_ptr()).rows
-            )))
-        }
+    /// The lines of the block's description: its set's handle and the table's two columns.
+    fn lines() -> [SeqPlace; 3] {
+        let [meta, rows] =
+            SlotMap::<Test, T, N, Region>::places(core::mem::offset_of!(Placed<T, N>, table));
+        [
+            SeqPlace::handle(core::mem::offset_of!(Placed<T, N>, rows)),
+            meta,
+            rows,
+        ]
+    }
+
+    /// Lend the table of the block its rows, at the description's bound, by one walk of it.
+    fn lend_rows(&mut self) {
+        assert!(self.rows.is_none(), "lent once");
+        // SAFETY: the block is this fixture's alone, its table holds nothing yet, and the rows go
+        // back after the table's are dropped.
+        self.rows = Some(unsafe { TestRows::lend(self.block.cast::<u8>(), &Self::lines()) });
+    }
+
+    /// The handle the set lends the table its rows by, read through the block's pointer.
+    fn lend(&self) -> SetHandle {
+        // SAFETY: a field of the block, which only the walk writes.
+        unsafe { *core::ptr::addr_of!((*self.block.as_ptr()).rows) }
     }
 
     fn read(&self) -> SlotsRef<'_, Test, T> {
@@ -1203,17 +1226,20 @@ fn an_entry_pinned_then_removed_waits_for_its_release() {
 /// column's rows for the other.
 #[test]
 fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
-    let mut map = placed::<u32, 3>();
+    let mut map = unlent::<u32, 3>();
     assert!(map.is_empty());
+    assert!(map.insert(9).is_err(), "a table lent no rows has no slot");
+    assert_eq!((map.slots(), map.capacity()), (0, 0));
+    map.lend_rows();
     assert!(
         map.table_mut()
-            .lend_for_insert(SetRows::default())
+            .lend_for_insert(SetHandle::default())
             .insert(9)
             .is_err(),
-        "a table lent no rows has no slot"
+        "a table its set lends no handle has no slot"
     );
     assert_eq!(map.slots(), 0);
-    assert_eq!(map.capacity(), 3);
+    assert_eq!(map.capacity(), 3, "its room is its span's");
     let first = map.insert(10).expect("a slot");
     let second = map.insert(11).expect("a slot");
     let third = map.insert(12).expect("a slot");
@@ -1225,6 +1251,27 @@ fn a_region_table_of_zero_bytes_lent_its_rows_holds_n_rows() {
     assert_eq!(map.get(again), Some(&14));
     assert_eq!((map.get(first), map.get(third)), (Some(&10), Some(&12)));
     assert!(map.insert(15).is_err(), "the freed slot was the only one");
+}
+
+/// A table reached before its set's region is opened makes no slot and reads no row, even holding
+/// spans: each insert and read stops at its set's handle, which only the open writes, with the
+/// spans, before any span is made a place (`Span::first`). Turned red by a table that makes a
+/// slot's place from its spans while its handle is none (`SpanCols::columns`).
+#[test]
+fn a_table_reached_before_its_region_opens_stops_at_its_handle() {
+    let mut map = unlent::<u32, 4>();
+    // Spans no open wrote, far past the block: a place made from them is outside it.
+    let far = Span::new(u32::MAX as usize - 1, 4).expect("in 32 bits");
+    map.table_mut().cols.cols = SpanCols {
+        meta: far,
+        rows: far,
+        slots: 0,
+    };
+    assert_eq!(map.lend().get(), None, "no open wrote the handle");
+    assert!(map.insert(9).is_err(), "no slot is made without the handle");
+    assert!(map.vacant().is_none());
+    assert_eq!((map.slots(), map.len()), (0, 0));
+    assert!(map.iter().next().is_none());
 }
 
 /// A table keyed by a peer's ids, of all zero bytes, holds no id and takes one.
@@ -1435,7 +1482,7 @@ fn the_lent_policy_alone_hands_its_columns_to_the_lent_body() {
     // SAFETY: a table of the region policy is `ZeroEmpty`.
     let region: SlotMap<Test, u32, 4, Region> = unsafe { core::mem::zeroed() };
     assert_eq!(
-        region.lend_ref(SetRows::default()).get(elsewhere),
+        region.lend_ref(SetHandle::default()).get(elsewhere),
         None,
         "a table lent no rows finds none"
     );
@@ -1696,4 +1743,41 @@ fn a_lent_row_read_in_place_stands_while_later_lends_change_the_table() {
         "the row never moved"
     );
     assert_eq!(map.get(c), Some(&[7, 8]));
+}
+
+/// A table's columns of the region policy hold their spans, not pointers nor their bound: two
+/// spans and a count of slots, whatever the rows' type and bound. Turned red by columns that keep
+/// a pointer to their rows, or the build's bound, in their bytes.
+#[test]
+fn a_set_column_holds_its_span_not_a_pointer() {
+    assert_eq!(core::mem::size_of::<SpanSlots<u64, 8>>(), 20);
+    assert_eq!(core::mem::size_of::<SpanSlots<[u8; 3], 1000>>(), 20);
+}
+
+/// A table of the region policy takes its room from the spans its description lent it, not from
+/// its type's bound: lent two rows of each column by lines narrowed from its bound of eight, it
+/// takes two values and refuses the third, and its capacity is two. Turned red by a table whose
+/// capacity or slots are read from `N`.
+#[test]
+fn a_column_takes_its_room_from_its_span() {
+    let mut map = unlent::<u32, 8>();
+    let [handle, meta, rows] = RegionMap::<u32, 8>::lines();
+    assert_eq!(
+        (meta.room, rows.room),
+        (8, 8),
+        "the description holds the bound"
+    );
+    let narrowed = [
+        handle,
+        SeqPlace { room: 2, ..meta },
+        SeqPlace { room: 2, ..rows },
+    ];
+    // SAFETY: the block is this fixture's alone, its table holds nothing yet, and the rows go back
+    // after the table's are dropped (the fixture's drop).
+    map.rows = Some(unsafe { TestRows::lend(map.block.cast::<u8>(), &narrowed) });
+    assert_eq!(map.capacity(), 2, "its room is its spans'");
+    assert!(map.insert(1).is_ok());
+    assert!(map.insert(2).is_ok());
+    assert!(map.insert(3).is_err(), "two rows are all it was lent");
+    assert_eq!(map.len(), 2);
 }
