@@ -191,7 +191,6 @@
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
-        "liveliness",
         "liveliness-get",
         "local-queryable",
         "local-subscriber",
@@ -223,7 +222,9 @@
         "transport_ws",
         "zenoh-c-shared-memory"
       ],
-      "forward": []
+      "forward": [
+        "liveliness"
+      ]
     },
     "zenoh": {
       "activate": [

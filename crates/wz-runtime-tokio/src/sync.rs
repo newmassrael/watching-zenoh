@@ -762,7 +762,7 @@ impl<T> core::fmt::Debug for PlainRwLock<T> {
 /// what the router core keeps is locked as this engine locks its own, readers sharing a
 /// [`PlainRwLock`] as they do here. A lock made through it is classed by where its maker was
 /// called, as one made directly is.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum PlainLocks {}
 
 impl LockFamily for PlainLocks {

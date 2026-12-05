@@ -421,8 +421,8 @@ use crate::linkstate_routes::{
     is_tree_forward_target, peer_acl_username, peer_whatami_routing, peer_zid_routing,
     query_candidates, re_advertise_interest_into, resolve_governed_keyexpr, resolve_source_in,
     resolve_source_zid_in, select_best_matching, stamped, synthesize_drained_fan_finals,
-    synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryRoutes, ClientQueryable,
-    ClientRoutes, ClientSubStore, DataRoutes, QueryCandidate, QueryRoutes,
+    synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
+    QueryCandidate,
 };
 use crate::node_clock::ForwardStamp;
 #[cfg(feature = "routing-token-tables")]
@@ -491,7 +491,7 @@ use held_route::{AliasRoutes, HeldFace, HeldFaceContext, LiteralPush, SharedCarr
 
 /// The client leg's routes of a broker hat, each naming its faces as the router holds them while
 /// they are up.
-type HeldClientRoutes<F> = ClientRoutes<HeldFace<F>>;
+type HeldClientRoutes<F, L> = ClientRoutes<HeldFace<F, L>, L>;
 #[cfg(all(test, feature = "transport-multilink"))]
 mod joined_link_tests;
 mod local_publish;
@@ -509,19 +509,18 @@ mod shed_tests;
 mod table_sharing_pair_tests;
 #[cfg(test)]
 mod table_sharing_tests;
+mod tables;
 mod tables_cell;
 use crate::counter::Counter;
-use crate::sync::PlainMutex;
 #[cfg(test)]
 use crate::sync::{PlainCell, PlainRwLock};
-use wz_router_core::router_locks::{LockCell, RouterLocks};
-use wz_session_core::plane_lock::{LockFamily, RwLockFamily};
-/// The engine's locks the forwarder is written over ([`RouterLocks`]): what a part of the
-/// forwarder that is not yet a parameter of its family takes its locks from.
-pub(crate) type Locks = crate::sync::PlainLocks;
+use crate::sync::{PlainLocks, PlainMutex};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
-use tables_cell::{TablesCell, TablesRead, TablesWrite};
+use tables_cell::TablesCell;
+use wz_router_core::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
+use wz_router_core::router_locks::{LockCell, RouterLocks};
+use wz_router_core::tables_hold::{Publish, TablesHold};
 /// The `routing-table-sharing` policy [`RouterForwarder::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;
@@ -670,7 +669,7 @@ fn hold_face_link<F: FaceIo>(node_mode: WhatAmI, actions: &F) {
 /// those gives its version memos of its own before it publishes ([`Self::bring_route_memos`]):
 /// a route is derived data of the version it was computed from (sections 3 (c) and 6.8).
 #[derive(Clone)]
-struct MeshHat {
+struct MeshHat<L: RouterLocks> {
     /// The region's link-state graph.
     net: Arc<LinkstateNetwork>,
     ///A spanning-tree recompute of `net` is pending (the D2c coalescing flag).
@@ -688,14 +687,14 @@ struct MeshHat {
     /// R2908 — the data routes computed over `net` and `subs`, per keyexpr and
     /// source, served until either changes: the pin keeps them per hat on the
     /// `Resource` (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) data_routes: RwLock<DataRoutes>,`).
-    data_routes: Arc<DataRoutes>,
+    data_routes: Arc<DataRoutes<L>>,
     /// The region's queryable interest, the query-plane twin of `subs`: native
     /// sources keyed by zid, VALUE = their declared `QueryableInfo`. The
     /// cross-region self-bubble (a MERGED info in zenoh) is DERIVED at compute.
     qabls: Arc<LinkstatepeerInterest<QueryableInfo>>,
     /// R2910 — the query routes computed over `net` and `qabls`, per keyexpr
     /// and source: the pin's per-hat `query_routes` on the `Resource`.
-    query_routes: Arc<QueryRoutes>,
+    query_routes: Arc<QueryRoutes<L>>,
     /// R2870 (step 3c) — the region's liveliness-TOKEN interest (zenoh's
     /// per-hat `router_tokens` / `linkstatepeer_tokens`), the token twin of
     /// `subs`: a source-zid set with NO value payload, so `V = ()` exactly like
@@ -708,7 +707,7 @@ struct MeshHat {
     keeps_draft_routes: bool,
 }
 
-impl MeshHat {
+impl<L: RouterLocks> MeshHat<L> {
     /// The region's graph, for writing: copied first if another version of the tables shares it.
     /// Both memos are read from it.
     fn net_mut(&mut self) -> &mut LinkstateNetwork {
@@ -886,8 +885,8 @@ type ClientQabls = ClientQablStore;
 /// (`OnTables::dump_interest_qabls`) folds each key it replies with: a complete queryable of
 /// another key that merely intersects it is not a reason to declare this one complete, and a
 /// querier that asks for complete queryables would read it as one.
-fn merged_qabl_info_in<F: FaceIo>(
-    hats: &RegionMap<Hat<F>>,
+fn merged_qabl_info_in<F: FaceIo, L: RouterLocks>(
+    hats: &RegionMap<Hat<F, L>>,
     ke: &str,
     self_zid: &Zid,
     exclude_face: FaceId,
@@ -931,7 +930,11 @@ fn merged_qabl_info_in<F: FaceIo>(
 /// `aggregate` is whether `ke` is the target of an aggregate interest, whose reply stands for
 /// everything the target meets; a reply for a resource is backed only by a subscription declared
 /// on that very key (zenoh unpropagates a resource when nothing is declared on it).
-fn any_sub_matches_in<F: FaceIo>(hats: &RegionMap<Hat<F>>, ke: &str, aggregate: bool) -> bool {
+fn any_sub_matches_in<F: FaceIo, L: RouterLocks>(
+    hats: &RegionMap<Hat<F, L>>,
+    ke: &str,
+    aggregate: bool,
+) -> bool {
     if hats.values().filter_map(Hat::mesh).any(|hat| {
         hat.subs
             .matching_entries(ke, None)
@@ -948,7 +951,11 @@ fn any_sub_matches_in<F: FaceIo>(hats: &RegionMap<Hat<F>>, ke: &str, aggregate: 
 /// The liveliness-token twin of [`any_sub_matches_in`] (see `OnTables::any_token_matches`): the
 /// post-withdrawal "still backed" existence check `undeclare_push_token` consults.
 #[cfg(feature = "routing-token-tables")]
-fn any_token_matches_in<F: FaceIo>(hats: &RegionMap<Hat<F>>, ke: &str, aggregate: bool) -> bool {
+fn any_token_matches_in<F: FaceIo, L: RouterLocks>(
+    hats: &RegionMap<Hat<F, L>>,
+    ke: &str,
+    aggregate: bool,
+) -> bool {
     if hats.values().filter_map(Hat::mesh).any(|hat| {
         hat.tokens
             .matching_entries(ke, None)
@@ -965,7 +972,11 @@ fn any_token_matches_in<F: FaceIo>(hats: &RegionMap<Hat<F>>, ke: &str, aggregate
 /// The queryable twin of [`any_sub_matches_in`]. An EXISTENCE check, NOT
 /// [`merged_qabl_info_in`] (which folds to `QueryableInfo::DEFAULT` on zero matches — a value
 /// read would report "backed" even when no queryable exists and suppress every undeclare).
-fn any_qabl_matches_in<F: FaceIo>(hats: &RegionMap<Hat<F>>, ke: &str, aggregate: bool) -> bool {
+fn any_qabl_matches_in<F: FaceIo, L: RouterLocks>(
+    hats: &RegionMap<Hat<F, L>>,
+    ke: &str,
+    aggregate: bool,
+) -> bool {
     if hats.values().filter_map(Hat::mesh).any(|hat| {
         hat.qabls
             .matching_entries(ke, None)
@@ -1007,7 +1018,7 @@ type ClientTokens = ClientTokenStore;
 /// [`deregister`](FaceForwarder::deregister) MUST purge the departing face from
 /// its region's hat BEFORE its linkless early-return (OBLIGATION 1).
 #[derive(Clone)]
-struct BrokerHat<F: FaceIo> {
+struct BrokerHat<F: FaceIo, L: RouterLocks> {
     /// The per-client-face subscription store (C2), zenoh's per-`Resource`
     /// `session_ctxs` leaf input (a client routes no topology, so its interest
     /// cannot live in a zid-keyed mesh table). It is the SSOT contributor to
@@ -1023,7 +1034,7 @@ struct BrokerHat<F: FaceIo> {
     subs: Arc<ClientSubs>,
     /// R2909 — the client leg of the data route over `subs`, per keyexpr. Each route holds its
     /// faces ([`HeldFace`]), so a delivery finds none of them in the face table.
-    client_routes: Arc<HeldClientRoutes<F>>,
+    client_routes: Arc<HeldClientRoutes<F, L>>,
     /// The per-client-face QUERYABLE store (C5b), the query-plane twin of
     /// `subs`: per hosted keyexpr, the declared [`QueryableInfo`] (`complete` /
     /// `distance`) the query route reads.
@@ -1039,7 +1050,7 @@ struct BrokerHat<F: FaceIo> {
     /// held beside each id, so each of those reads asks the index by key.
     qabls: Arc<ClientQabls>,
     /// R2911 — the client leg of the query route over `qabls`, per keyexpr.
-    client_query_routes: Arc<ClientQueryRoutes>,
+    client_query_routes: Arc<ClientQueryRoutes<L>>,
     /// The per-client-face liveliness-TOKEN store (slice-3), keyed the way
     /// zenoh's `face_hat.remote_tokens: HashMap<TokenId, Arc<Resource>>` is: the
     /// client's DECL ID -> the resolved keyexpr, not a lossy keyexpr set. A
@@ -1059,7 +1070,7 @@ struct BrokerHat<F: FaceIo> {
     keeps_draft_routes: bool,
 }
 
-impl<F: FaceIo> BrokerHat<F> {
+impl<F: FaceIo, L: RouterLocks> BrokerHat<F, L> {
     /// The client legs' memos are indexed: their writer leaves out only the routes a changed key
     /// reaches, and finds those by the index (`docs/router-table-snapshots.md`, section 6.9).
     fn new(keeps_draft_routes: bool, keys: RemoteKeyHasher) -> Self {
@@ -1109,23 +1120,23 @@ impl<F: FaceIo> BrokerHat<F> {
 /// token plane of [`RouterForwarder::names_a_resource`], split out because the
 /// table exists only under `routing-token-tables`.
 #[cfg(feature = "routing-token-tables")]
-fn mesh_tokens_name(hat: &MeshHat, keyexpr: &str) -> bool {
+fn mesh_tokens_name<L: RouterLocks>(hat: &MeshHat<L>, keyexpr: &str) -> bool {
     hat.tokens.source_count(keyexpr) > 0
 }
 
 #[cfg(not(feature = "routing-token-tables"))]
-fn mesh_tokens_name(_hat: &MeshHat, _keyexpr: &str) -> bool {
+fn mesh_tokens_name<L: RouterLocks>(_hat: &MeshHat<L>, _keyexpr: &str) -> bool {
     false
 }
 
 /// R2910 — the broker-hat twin of [`mesh_tokens_name`].
 #[cfg(feature = "routing-token-tables")]
-fn client_tokens_name<F: FaceIo>(hat: &BrokerHat<F>, keyexpr: &str) -> bool {
+fn client_tokens_name<F: FaceIo, L: RouterLocks>(hat: &BrokerHat<F, L>, keyexpr: &str) -> bool {
     hat.tokens.names_key(keyexpr)
 }
 
 #[cfg(not(feature = "routing-token-tables"))]
-fn client_tokens_name<F: FaceIo>(_hat: &BrokerHat<F>, _keyexpr: &str) -> bool {
+fn client_tokens_name<F: FaceIo, L: RouterLocks>(_hat: &BrokerHat<F, L>, _keyexpr: &str) -> bool {
     false
 }
 
@@ -1137,12 +1148,12 @@ fn client_tokens_name<F: FaceIo>(_hat: &BrokerHat<F>, _keyexpr: &str) -> bool {
 ///
 /// A clone shares every table and memo of the hat it copies (see [`MeshHat`]).
 #[derive(Clone)]
-enum Hat<F: FaceIo> {
-    Mesh(MeshHat),
-    Broker(BrokerHat<F>),
+enum Hat<F: FaceIo, L: RouterLocks> {
+    Mesh(MeshHat<L>),
+    Broker(BrokerHat<F, L>),
 }
 
-impl<F: FaceIo> Hat<F> {
+impl<F: FaceIo, L: RouterLocks> Hat<F, L> {
     fn for_region(
         region: Region,
         self_zid: Zid,
@@ -1172,28 +1183,28 @@ impl<F: FaceIo> Hat<F> {
         }
     }
 
-    fn mesh(&self) -> Option<&MeshHat> {
+    fn mesh(&self) -> Option<&MeshHat<L>> {
         match self {
             Hat::Mesh(hat) => Some(hat),
             Hat::Broker(_) => None,
         }
     }
 
-    fn broker(&self) -> Option<&BrokerHat<F>> {
+    fn broker(&self) -> Option<&BrokerHat<F, L>> {
         match self {
             Hat::Broker(hat) => Some(hat),
             Hat::Mesh(_) => None,
         }
     }
 
-    fn mesh_mut(&mut self) -> Option<&mut MeshHat> {
+    fn mesh_mut(&mut self) -> Option<&mut MeshHat<L>> {
         match self {
             Hat::Mesh(hat) => Some(hat),
             Hat::Broker(_) => None,
         }
     }
 
-    fn broker_mut(&mut self) -> Option<&mut BrokerHat<F>> {
+    fn broker_mut(&mut self) -> Option<&mut BrokerHat<F, L>> {
         match self {
             Hat::Broker(hat) => Some(hat),
             Hat::Mesh(_) => None,
@@ -1205,7 +1216,13 @@ impl<F: FaceIo> Hat<F> {
 /// filter reads them: a mesh hat answers from its net's gateway bits (R2878),
 /// and a broker hat has no view, as the pin's broker hat answers `None`
 /// (`zenoh/src/net/routing/hat/broker/mod.rs` @ `fn gateways_of(&self, _tables: &TablesData, _zid: &ZenohIdProto) -> Option<Vec<ZenohIdProto>> {`).
-impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> GatewayView<Zid> for OnTables<'_, T, F> {
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    > GatewayView<Zid> for OnTables<'_, T, F, L, C>
+{
     fn gateways_of(&self, region: Region, zid: &Zid) -> Option<Vec<Zid>> {
         self.tables.hats.get(&region)?.mesh()?.net.gateways_of(zid)
     }
@@ -1456,8 +1473,13 @@ trait DeclPlane {
     type Value: Copy + PartialEq;
     /// The fold of every holder outside `target` for the EXACT `keyexpr`,
     /// `None` when none holds it: the pin's `other_info`.
-    fn fold_outside<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn fold_outside<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) -> Option<Self::Value>;
@@ -1470,8 +1492,13 @@ trait DeclPlane {
     /// the fold read before the mutation is what was advertised, because every earlier change
     /// was advertised by the same rule; that is the default. A plane whose rule has other
     /// inputs keeps what it sent.
-    fn advertised<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        _fwd: &OnTables<'_, T, F>,
+    fn advertised<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        _fwd: &OnTables<'_, T, F, L, C>,
         _target: Region,
         _keyexpr: &str,
         derived: Option<Self::Value>,
@@ -1480,8 +1507,13 @@ trait DeclPlane {
     }
     /// Record that `value` is now what self advertises into `target` for `keyexpr`: `None` is a
     /// retraction. Nothing for a plane that does not keep what it sent.
-    fn remember<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        _fwd: &mut OnTables<'_, T, F>,
+    fn remember<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        _fwd: &mut OnTables<'_, T, F, L, C>,
         _target: Region,
         _keyexpr: &str,
         _value: Option<Self::Value>,
@@ -1493,16 +1525,26 @@ trait DeclPlane {
     /// [`retract_asked`](Self::retract_asked).
     const ASKED_FOR: bool = false;
     /// Advertise `value` for `keyexpr` to the faces of `target` that asked for it.
-    fn push_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        _fwd: &mut OnTables<'_, T, F>,
+    fn push_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        _fwd: &mut OnTables<'_, T, F, L, C>,
         _target: Region,
         _keyexpr: &str,
         _value: Self::Value,
     ) {
     }
     /// Retract `keyexpr` from the faces of `target` that were told it.
-    fn retract_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        _fwd: &mut OnTables<'_, T, F>,
+    fn retract_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        _fwd: &mut OnTables<'_, T, F, L, C>,
         _target: Region,
         _keyexpr: &str,
     ) {
@@ -1519,8 +1561,13 @@ trait DeclPlane {
 /// holder's term alone, which [`OwnedSnapshot`] reads once instead of folding every holder again.
 trait FoldedPlane: DeclPlane {
     /// What `holder` holds of the plane for the exact `keyexpr`, `None` for nothing.
-    fn contribution<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn contribution<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
         keyexpr: &str,
     ) -> Option<Self::Value>;
@@ -1542,8 +1589,13 @@ fn fold_parts<V>(a: Option<V>, b: Option<V>, merge: impl FnOnce(V, V) -> V) -> O
 struct SubPlane;
 
 impl FoldedPlane for SubPlane {
-    fn contribution<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn contribution<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
         keyexpr: &str,
     ) -> Option<()> {
@@ -1554,8 +1606,13 @@ impl FoldedPlane for SubPlane {
 
 impl DeclPlane for SubPlane {
     type Value = ();
-    fn fold_outside<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn fold_outside<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) -> Option<()> {
@@ -1568,16 +1625,26 @@ impl DeclPlane for SubPlane {
         build_undeclare_subscriber_with_keyexpr(keyexpr)
     }
     const ASKED_FOR: bool = true;
-    fn push_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn push_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
         (): (),
     ) {
         fwd.push_subscriber_to_asking(target, keyexpr);
     }
-    fn retract_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn retract_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) {
@@ -1590,8 +1657,13 @@ impl DeclPlane for SubPlane {
 struct QablPlane;
 
 impl FoldedPlane for QablPlane {
-    fn contribution<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn contribution<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
         keyexpr: &str,
     ) -> Option<QueryableInfo> {
@@ -1604,8 +1676,13 @@ impl FoldedPlane for QablPlane {
 
 impl DeclPlane for QablPlane {
     type Value = QueryableInfo;
-    fn fold_outside<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn fold_outside<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) -> Option<QueryableInfo> {
@@ -1618,16 +1695,26 @@ impl DeclPlane for QablPlane {
         build_undeclare_queryable_with_keyexpr(keyexpr)
     }
     const ASKED_FOR: bool = true;
-    fn push_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn push_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
         info: QueryableInfo,
     ) {
         fwd.push_queryable_to_asking(target, keyexpr, info);
     }
-    fn retract_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn retract_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) {
@@ -1642,8 +1729,13 @@ struct TokenPlane;
 #[cfg(feature = "routing-token-tables")]
 impl DeclPlane for TokenPlane {
     type Value = ();
-    fn fold_outside<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn fold_outside<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) -> Option<()> {
@@ -1657,16 +1749,26 @@ impl DeclPlane for TokenPlane {
         build_undeclare_token_with_keyexpr(keyexpr)
     }
     const ASKED_FOR: bool = true;
-    fn push_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn push_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
         (): (),
     ) {
         fwd.push_token_to_asking(target, keyexpr);
     }
-    fn retract_asked<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn retract_asked<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
     ) {
@@ -1676,8 +1778,13 @@ impl DeclPlane for TokenPlane {
     /// Advertised if it was sent (the record) or if the rule says it is held (the fold): a token
     /// a path advertised without a record is still withdrawn, and a token whose rule has since
     /// moved is withdrawn as well.
-    fn advertised<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo>(
-        fwd: &OnTables<'_, T, F>,
+    fn advertised<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
         derived: Option<()>,
@@ -1689,8 +1796,13 @@ impl DeclPlane for TokenPlane {
             .is_some_and(|keys| keys.contains(keyexpr));
         (sent || derived.is_some()).then_some(())
     }
-    fn remember<T: std::ops::DerefMut<Target = Tables<F>>, F: FaceIo>(
-        fwd: &mut OnTables<'_, T, F>,
+    fn remember<
+        T: std::ops::DerefMut<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    >(
+        fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
         keyexpr: &str,
         value: Option<()>,
@@ -1988,10 +2100,10 @@ impl GroupMember {
 /// A clone shares the runtime and copies the routing facts, which is what a version of the
 /// tables that writes this face needs ([`Tables::face_mut`]).
 #[derive(Clone)]
-struct RouterFaceState<F: FaceIo> {
+struct RouterFaceState<F: FaceIo, L: RouterLocks> {
     /// What the face is at run time, shared by every version of the tables that holds it (see
     /// [`FaceRuntime`](face_runtime::FaceRuntime)).
-    runtime: Arc<face_runtime::FaceRuntime<F>>,
+    runtime: Arc<face_runtime::FaceRuntime<F, L>>,
     tier: Region,
     /// R2685 — the peer's routing zid, kept for EVERY face that has one,
     /// independently of whether the face joined a graph.
@@ -2039,12 +2151,12 @@ struct RouterFaceState<F: FaceIo> {
     /// The client legs of the routes of this face's Puts that named one of its aliases with no
     /// suffix, by the alias ([`AliasRoutes`]). Shared by every version of the tables that holds
     /// these aliases, and given anew when they change ([`OnTables::absorb_keyexpr_declaration`]).
-    alias_routes: Arc<AliasRoutes<F>>,
+    alias_routes: Arc<AliasRoutes<F, L>>,
 }
 
-impl<F: FaceIo> RouterFaceState<F> {
+impl<F: FaceIo, L: RouterLocks> RouterFaceState<F, L> {
     /// What a send to this face reads of it (see `face_runtime::SendFace`).
-    fn send_face(&self) -> face_runtime::SendFace<'_, F> {
+    fn send_face(&self) -> face_runtime::SendFace<'_, F, L> {
         face_runtime::SendFace {
             runtime: &self.runtime,
             peer_zid: self.peer_zid,
@@ -2138,9 +2250,9 @@ const MCAST_INGRESS_FACE: FaceId = ReservedFace::McastIngress.id();
 /// declining a source-only face deliberately and declining it by accident.
 /// `route_request`'s old bail even said "the inbound face is gone: nothing to
 /// reply to", conflating the two cases this splits.
-enum InboundFace<'a, F: FaceIo> {
+enum InboundFace<'a, F: FaceIo, L: RouterLocks> {
     /// In the destination table: it can source a message AND be sent to.
-    Held(&'a RouterFaceState<F>),
+    Held(&'a RouterFaceState<F, L>),
     /// It can SOURCE a message and can never be sent to — wz's counterpart of
     /// upstream's `DummyPrimitives` face. It carries no routing identity and no
     /// alias table, so a consumer resolves its keyexprs literal-only.
@@ -2157,7 +2269,10 @@ enum InboundFace<'a, F: FaceIo> {
 ///
 /// A free function over the borrowed map rather than a `&self` method, so it
 /// drops into the existing scoped-borrow blocks without a second borrow.
-fn classify_inbound<F: FaceIo>(faces: &FaceTable<F>, inbound: FaceId) -> InboundFace<'_, F> {
+fn classify_inbound<F: FaceIo, L: RouterLocks>(
+    faces: &FaceTable<F, L>,
+    inbound: FaceId,
+) -> InboundFace<'_, F, L> {
     // Every reserved face sources with no routing identity of its own and no alias table, the
     // node's own face as a group peer does: its keys are literal, and nothing is sent back to it
     // over a link.
@@ -2172,26 +2287,26 @@ fn classify_inbound<F: FaceIo>(faces: &FaceTable<F>, inbound: FaceId) -> Inbound
 
 /// The legs a face keeps for its aliases ([`AliasRoutes`]), and the alias a Put named, by the key
 /// the face's alias table holds it under.
-type AliasOf<'a, F> = (&'a AliasRoutes<F>, u64);
+type AliasOf<'a, F, L> = (&'a AliasRoutes<F, L>, u64);
 
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
 /// it came from with no suffix, the legs that face keeps for the alias, by which the client legs of
 /// the Put's route are found without its text being looked up ([`AliasRoutes`]).
-struct RoutedKey<'a, F: FaceIo> {
+struct RoutedKey<'a, F: FaceIo, L: RouterLocks> {
     text: &'a str,
-    alias: Option<AliasOf<'a, F>>,
+    alias: Option<AliasOf<'a, F, L>>,
 }
 
 // Written out: a derive would ask `F: Copy`, and the face is only borrowed.
-impl<F: FaceIo> Clone for RoutedKey<'_, F> {
+impl<F: FaceIo, L: RouterLocks> Clone for RoutedKey<'_, F, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<F: FaceIo> Copy for RoutedKey<'_, F> {}
+impl<F: FaceIo, L: RouterLocks> Copy for RoutedKey<'_, F, L> {}
 
-impl<'a, F: FaceIo> RoutedKey<'a, F> {
+impl<'a, F: FaceIo, L: RouterLocks> RoutedKey<'a, F, L> {
     /// A key known by its text alone.
     fn of_text(text: &'a str) -> Self {
         Self { text, alias: None }
@@ -2239,7 +2354,7 @@ pub use crate::linkstate_routes::LinkstateNetView;
 #[cfg(feature = "resource-snapshot")]
 #[derive(Clone)]
 pub struct RouterMessagesView<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
 }
 
 #[cfg(feature = "resource-snapshot")]
@@ -2271,7 +2386,7 @@ pub struct RouterSessionsView<F: FaceIo = TokioFace> {
     /// The router's tables: the faces, and the ROUTERS-tier graph (R2637), because a session's
     /// weight is a property of the link and not of the face. One handle rather than moving the
     /// renderer back onto the forwarder: the enumeration stays ONE derivation site.
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
 }
 
 #[cfg(feature = "adminspace-core")]
@@ -2392,7 +2507,7 @@ impl Drop for ReceivingLink {
 #[cfg(feature = "session-close-ingress")]
 // The engine's own face by default, so a host names the directory its router hands it bare.
 pub struct RouterSessionDirectory<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
 }
 
 #[cfg(feature = "session-close-ingress")]
@@ -2453,7 +2568,7 @@ pub struct RouterDeclarationsView<F: FaceIo = TokioFace> {
     /// else to read it from). The `token/**` leg is folded from exactly the same trio as the
     /// other two legs, as upstream's router hat enumerates tokens like every other hat
     /// (`zenoh/src/net/routing/hat/router/token.rs` @ `fn sourced_tokens`).
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
 }
 
 #[cfg(feature = "adminspace-introspection-handlers")]
@@ -2602,7 +2717,7 @@ impl<F: FaceIo> RouterDeclarationsView<F> {
     /// Fold one plane's stored future interests into keyexpr -> `Sources`, the tier of each
     /// being the kind of hat that owns the face it came from.
     fn bucket_interests<V: Copy + PartialEq>(
-        tables: &Tables<F>,
+        tables: &Tables<F, PlainLocks>,
         store: &crate::future_interest::FutureInterestStore<V>,
     ) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         use wz_admin::adminspace::AdminSources;
@@ -2667,7 +2782,7 @@ impl<F: FaceIo> RouterDeclarationsView<F> {
     /// The pin appends, so a key sourced by two south hats names the node twice
     /// there; the buckets here are sets, which is what the body means.
     fn bucket_by_tier<A, B>(
-        tables: &Tables<F>,
+        tables: &Tables<F, PlainLocks>,
         routers: &[(Region, &LinkstatepeerInterest<A>)],
         peers: &[(Region, &LinkstatepeerInterest<B>)],
         clients: &FaceKeyexprs,
@@ -2819,7 +2934,7 @@ pub(crate) struct OwnInterest {
     plane: OwnInterestPlane,
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// A fresh id for an interest this node sends a router or a gateway
     /// ([`interest_ids`](Self#structfield.interest_ids)).
     fn mint_interest_id(&self) -> u64 {
@@ -2829,193 +2944,7 @@ impl<F: FaceIo> FaceRouter<F> {
     }
 }
 
-/// What the router's routing decisions read: the hats, the faces and the stores a declaration
-/// writes (`docs/router-task-per-face.md`, phase 0).
-///
-/// Upstream keeps these behind one lock, `TablesLock { tables: RwLock<Tables>, .. }`
-/// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `pub struct TablesLock`), and its data path reads
-/// them under the read half. They are one struct here for the same reason: ONE lock round them,
-/// and not one round each field.
-///
-/// A clone is a path copy (`docs/router-table-snapshots.md`, section 3): every large component,
-/// each face's routing facts included, is behind an `Arc` that the clone shares, and a writer
-/// reaches one through `Arc::make_mut`, which copies it only while another version holds it. A
-/// version of the tables can then be published while the next is drafted, at the cost of copying
-/// what the draft writes and nothing else. The memos and each face's runtime are shared and never
-/// copied: neither is a version of anything (section 3 (b) and (c)).
-///
-/// What is NOT here, and why: the pending-query table, the group's subscriber set, the interceptor
-/// chains and their caches, and the counters. The data path WRITES those (a query allocates an
-/// entry, a Push fills a cache, every message counts), so under a read lock each needs a lock or an
-/// atomic of its own, which is a later phase's decision and not a grouping's.
-#[derive(Clone)]
-pub(crate) struct Tables<F: FaceIo> {
-    /// R2867 (open-debt item 751, step 3a) — one hat per region, keyed as the
-    /// pin keys its hats
-    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `pub hats: RegionMap<Box<dyn HatTrait + Send + Sync>>,`).
-    /// Built from the regions the pin's router builds, not from a list. The
-    /// MESH regions are `North` (the routers, zenoh's `routers_net`) and
-    /// `South { 0, Peer }` (the peers, the graph this router still runs full
-    /// link-state over), reached through [`mesh_hat`](RouterForwarder::mesh_hat). R2873
-    /// (step 3d) adds the LEAF regions' broker hats to the same map —
-    /// `South { 0, Client }` and `Local` — reached through
-    /// [`broker_hat`](RouterForwarder::broker_hat).
-    hats: RegionMap<Hat<F>>,
-    /// The mode this node runs as, which decides what each region's hat is
-    /// ([`hat_kind`]) and so which regions are leaves, which are peers' and
-    /// which are routers'. It is fixed at construction: the hats are built from
-    /// it. A router, a peer and a client node each pass their own mode, and the
-    /// north hat follows it: the router hat, the peer hat or the client hat
-    /// (`docs/peer-region-hats.md`, sections 3 and 15).
-    node_mode: WhatAmI,
-    /// The keys every table of this router hashes a remote's key under (a keyexpr, an id a remote
-    /// gave), drawn once when the router is built: a remote that could compute the hashes could
-    /// fill one bucket. Held here so that a hat made later hashes as the others do.
-    keys: RemoteKeyHasher,
-    /// How this router's south is partitioned into subregions, and so which
-    /// regions [`hats`](Self#structfield.hats) holds and which one each face lands in
-    /// ([`RouterForwarder::with_south_partition`]). `Auto` is the pin's preset
-    /// and every router's default.
-    partition: SouthPartition,
-    /// Whether the writer keeps what it routes through its own draft: a write that moves what a
-    /// route memo is read from first gives its draft a memo of its own, published with the draft
-    /// (`docs/router-table-snapshots.md`, section 6.9). Every hat is built with it. Off: it waits
-    /// for the measurement of how often a writer routes through its draft, which a test build turns
-    /// it on for (`RouterForwarder::with_draft_route_memos`).
-    keeps_draft_routes: bool,
-    /// Held faces keyed by id, each carrying its send seam, its tier, and (once
-    /// its zid is known) its graph link. One id-keyed map across BOTH tiers
-    /// (the `RouterFaceState.tier` says which net), so the flood can scope to a
-    /// single net by filtering this map.
-    ///
-    /// Each face behind an `Arc` of its own, so that a clone of the tables copies the map's
-    /// entries and not the faces' alias tables; a write to one face goes through
-    /// [`face_mut`](Self::face_mut). Held by id and by tier in a [`FaceTable`], persistent, so a
-    /// fan-out into one tier visits that tier's faces and a write of one face under `snapshot`
-    /// copies the path to it (`router_forward/face_table.rs`).
-    faces: FaceTable<F>,
-    /// `resource-snapshot` — what the receive paths of the faces that have gone had counted when
-    /// they went, retired in the step that removes the face, so the router's reading
-    /// ([`RouterMessagesView::reading`]) never falls when a link does and a reader may take
-    /// windows by subtraction.
-    #[cfg(feature = "resource-snapshot")]
-    receive_ledger: Arc<wz_session_core::resource_snapshot::BuildReceiveLedger>,
-    /// The joined aggregated links of the sessions in [`Self::faces`]: a second or
-    /// later physical link of a peer's session is not a face of its own, so the
-    /// table above holds only the primary. Two readers: a frame that arrives on a
-    /// joined link is routed as its session's primary face's
-    /// ([`FrameRun`]), and a lifecycle close orders EVERY link to a
-    /// peer closed ([`RouterForwarder::lifecycle_directory`]), the joined ones as well as
-    /// the registered one.
-    joined_links: Arc<HashMap<FaceId, JoinedLink<F>>>,
-    /// Queryables HOSTED BY THIS ROUTER (§5.23 `adminspace-router-linkstate`) —
-    /// e.g. the built-in admin queryable on `@/<self-zid>/router/**`. The
-    /// router-idiom `derive-not-store` analogue of the retired peer forwarder's
-    /// `local_queryables`: the store FEEDS the cross-tier
-    /// derive (`derived_cross_tier_qabl_info`
-    /// / [`derived_cross_tier_qabls_into`](RouterForwarder::derived_cross_tier_qabls_into)), so
-    /// a self-hosted queryable advertises into BOTH meshes + re-advertises to
-    /// late-joining tree children UNIFORMLY with `client_qabls` and the multicast
-    /// group-sub aggregate (the proven self-sourced-into-derive precedents). A GET
-    /// whose only match is a self-hosted queryable self-dispatches to its handler
-    /// at the `route_request` empty-route tail (self is
-    /// excluded from the routing targets). Always compiled (like `client_qabls`);
-    /// the `adminspace-router-linkstate` cfg gates only the demo registration + the
-    /// session-core answerer, so an unused registry is a harmless empty no-op.
-    local_queryables: Arc<Vec<HostedQueryable>>,
-    /// R2393 (§5.21 `router-connect-reconcile`) — subscribers HOSTED BY THIS ROUTER,
-    /// the Push-plane twin of [`local_queryables`](Self#structfield.local_queryables).
-    ///
-    /// Until this round the router could be ASKED things (an admin GET reaches
-    /// [`register_local_queryable`](RouterForwarder::register_local_queryable)) and could not be
-    /// TOLD anything: there was no way for a host to receive a Put, which is why the
-    /// runtime connect-list reconcile had exactly one producer, a one-shot CLI timer.
-    /// The retired single-net forwarder carried this from R311y46 (§5.23 Phase 3a); the
-    /// router had only half the pair, and the asymmetry was invisible until something
-    /// needed the other half. (This line first cited R311y146, which IS a real
-    /// round in this file — the FUTURE-mode subscriber-interest store and the
-    /// pub-before-sub close — and not the one that built the peer twin. A wrong
-    /// citation that resolves to something plausible is the kind a reader confirms
-    /// rather than catches.)
-    ///
-    /// A host subscriber is the FOURTH contributor to
-    /// `self_advertises_sub_into`, beside client
-    /// subs, group subs and opposite-mesh natives — so it advertises by the SAME
-    /// derive every other contributor uses rather than through a parallel path, and
-    /// self is still never stored in either mesh's table.
-    local_subscribers: Arc<Vec<HostedSubscriber>>,
-    /// The id the next declaration of the node's own face gets in the `Local` hat's stores, which
-    /// is keyed by declaration id as a client's is. Counts from 1; only the node's own face uses
-    /// it, so it cannot meet the id a client chose.
-    next_hosted_id: u64,
-    /// The token keys this node has advertised into each mesh region, which is what a retraction
-    /// withdraws. The token plane is the one that is filtered by the pin's inter-region filter,
-    /// whose answer moves with things no declaration changes (which neighbours are gateways of a
-    /// region, and the tree that routes a declaration): a node that advertised a token when it
-    /// was the only gateway it knew of, and then learned of a gateway with a larger zid, would
-    /// find "advertised before" false on the withdrawal if it recomputed it, and would leave its
-    /// copy alive in every node it told. Upstream keeps what it propagated (`local_tokens`) and
-    /// withdraws that; this is the same, by region. Only a writer of the tables records what it
-    /// advertised, so the map needs no lock of its own.
-    ///
-    /// It grows by one key per token a client holds, and every token declaration records into it,
-    /// so it is persistent as the client stores are: a write under the snapshot value copies one
-    /// path of it and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
-    #[cfg(feature = "routing-token-tables")]
-    advertised_tokens: PersistentMap<String, PersistentSet<String>>,
-    /// FUTURE-mode subscriber-interest store (R311y146) — which CLIENT faces
-    /// declared a FUTURE (`f()`) subscriber `Interest`, and which
-    /// `DeclareSubscriber`s wz has pushed back to them (zenoh's per-`FaceState`
-    /// `remote_interests` + `face_hat.local_subs`). The CURRENT half of the
-    /// handshake is [`respond_to_interest`](RouterForwarder::respond_to_interest)'s dump; this
-    /// is the FUTURE half: a subscriber learned LATER
-    /// ([`declare_subscriber`](RouterForwarder::declare_subscriber)) is
-    /// proactively pushed via [`push_future_subscription`](RouterForwarder::push_future_subscription)
-    /// so a pub-BEFORE-sub publisher's write-filter deactivates. FaceId-keyed leaf
-    /// state, so [`deregister`](FaceForwarder::deregister) MUST purge it BEFORE its
-    /// linkless early-return (OBLIGATION 1), like `client_subs`. SUBS plane only
-    /// (the QABL future-push is the value-aware [`future_qabls`](Self#structfield.future_qabls)).
-    future_subs: Arc<FutureSubStore>,
-    /// The publishers, queriers and liveliness subscribers of the node's own session,
-    /// `(id, keyexpr, plane)`, as they asked for subscribers, queryables or tokens of their key: a
-    /// PEER node sends each as an interest to the routers it is linked to, and again to one that
-    /// comes up later, as upstream's peer hat repropagates its interests on a new face
-    /// (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn repropagate_interests`). A router has
-    /// no router to ask and keeps the first two for the admin legs alone.
-    own_interests: Arc<Vec<OwnInterest>>,
-    /// The QUERYABLE-plane FUTURE store (R311y150) — the value-aware twin of
-    /// [`future_subs`](Self#structfield.future_subs): a queryable learned LATER
-    /// ([`declare_queryable`](RouterForwarder::declare_queryable)) is proactively
-    /// pushed via [`push_future_queryable`](RouterForwarder::push_future_queryable) so a
-    /// querier-BEFORE-queryable querier's write-filter deactivates, and a
-    /// completeness flip re-pushes the same id. Same OBLIGATION-1 purge as
-    /// `future_subs`.
-    future_qabls: Arc<FutureQablStore>,
-    /// §5.21 routing-token-tables (slice-4) — the liveliness-TOKEN FUTURE store,
-    /// the token twin of [`future_subs`](Self#structfield.future_subs) (both
-    /// `FutureInterestStore<()>` — tokens carry no value). A CLIENT face's FUTURE
-    /// (`f()`) TOKEN interest is stored here so a token learned LATER
-    /// ([`declare_token`](RouterForwarder::declare_token))
-    /// is proactively pushed via [`push_future_token`](RouterForwarder::push_future_token). The
-    /// CURRENT dump ([`dump_interest_tokens`](RouterForwarder::dump_interest_tokens)) is the
-    /// FIRST reader of the token tables — it makes the slice-1/2/3 bubble observable.
-    /// Same OBLIGATION-1 purge as `future_subs`. The withdraw->notify twin of
-    /// `undeclare_push_subs` — [`undeclare_push_token`](RouterForwarder::undeclare_push_token) —
-    /// is WIRED (slice-5) at all 5 token-removal sites (graceful mesh/client withdraw,
-    /// ungraceful detach, id-reuse displacement, client face-down), so a future-push
-    /// reader IS told a token withdrew: the liveliness stale-live residual is CLOSED.
-    #[cfg(feature = "routing-token-tables")]
-    future_tokens: Arc<FutureSubStore>,
-    /// The key of each subscriber, queryable and token a face of a mesh region declared, by the
-    /// id the face numbered it ([`MeshDeclaredIds`]).
-    mesh_ids: Arc<MeshDeclaredIds>,
-    /// Where what the router sends to its own `Local` face goes. The face is no transport: it is
-    /// the session of the program that holds the router, and a message for it is handed to this
-    /// sink, which must not call back into the router with the tables held (the program's
-    /// dispatcher takes it from a queue). `None` until a program attaches one, and a message for
-    /// the face is then dropped, as one for a face that is gone is.
-    local_face_sink: Option<LocalFaceSink>,
-}
+pub(crate) use tables::Tables;
 
 /// What the router tells its own `Local` face, as the face's session reads it: a liveliness token
 /// that came alive on a key (under the id the router knows it by), and one that went, and the
@@ -3137,10 +3066,10 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
-pub struct FaceRouter<F: FaceIo, L: RouterLocks = Locks> {
+pub struct FaceRouter<F: FaceIo, L: RouterLocks = PlainLocks, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
     /// place (see [`Tables`]).
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<C>,
     /// What the destinations hold back, and which faces are not read for it: the router's
     /// credit-based flow control (see [`egress`]).
     ///
@@ -3585,6 +3514,11 @@ thread_local! {
     /// published into its own pattern), with the handler to give each to once it is out (item 751,
     /// step 6). Per thread because the refusal is: only a call from inside the handler is refused,
     /// and that call is on the handler's own thread.
+    ///
+    /// A thread-local's type is fixed, so the handlers it holds cannot be over the router's lock
+    /// family: [`Hosted`] keeps its handler under this engine's own mutex for that reason alone,
+    /// and takes the family once this queue is kept where the family can be named
+    /// (`docs/design/t5-router-on-coop.md`, step R5).
     static HOSTED_ECHO: RefCell<VecDeque<(Arc<Hosted<HostedSubscriberHandler>>, Sample)>> =
         const { RefCell::new(VecDeque::new()) };
 
@@ -3658,7 +3592,7 @@ impl<F: FaceIo> Drop for HeldRouterQuery<F> {
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The node's clock: the one every stamp of the node reads, shared and not copied (a second
     /// clock with the node's identity would break the uniqueness of its stamps). It stamps only
     /// where the node's role does, which is zenoh's own rule: a router by default, a peer or a
@@ -3666,7 +3600,9 @@ impl<F: FaceIo> FaceRouter<F> {
     pub fn node_hlc(&self) -> crate::node_clock::NodeHlc {
         self.node_hlc.clone()
     }
+}
 
+impl<F: FaceIo> FaceRouter<F> {
     /// Keep the query the hosted queryable this thread is inside of was handed, so that it can be
     /// answered after the handler returns. `None` outside such a handler.
     pub fn hold_current_query(self: &Arc<Self>) -> Option<HeldRouterQuery<F>> {
@@ -3867,7 +3803,7 @@ impl HostedSubscriber {
     }
 }
 
-impl<F: FaceIo> Tables<F> {
+impl<F: FaceIo, L: RouterLocks> Tables<F, L> {
     /// The graph of a region, or `None` for a region with
     /// no mesh hat — every leaf region, the clients' included (a client is in no
     /// mesh). The single classifier `register` / `deregister` / `forward` route
@@ -3922,7 +3858,7 @@ impl<F: FaceIo> Tables<F> {
 
     /// The routing facts of face `id`, for writing: copied first if another version of the
     /// tables shares them. The face's runtime stays shared either way.
-    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<F>> {
+    fn face_mut(&mut self, id: FaceId) -> Option<&mut RouterFaceState<F, L>> {
         self.faces.get_mut(&id).map(Arc::make_mut)
     }
 
@@ -3972,13 +3908,13 @@ impl<F: FaceIo> Tables<F> {
     /// region: the callers name [`NORTH_REGION`] / [`PEERS_REGION`], which
     /// `the_mesh_regions_are_the_non_leaf_regions_the_pins_router_builds` pins
     /// as exactly the hats the constructor creates.
-    fn mesh(&self, region: Region) -> &MeshHat {
+    fn mesh(&self, region: Region) -> &MeshHat<L> {
         self.mesh_hat(region)
             .unwrap_or_else(|| unreachable!("{region} is not a mesh region of a router"))
     }
 
     /// [`mesh`](Self::mesh) for writing.
-    fn mesh_mut(&mut self, region: Region) -> &mut MeshHat {
+    fn mesh_mut(&mut self, region: Region) -> &mut MeshHat<L> {
         self.hats
             .get_mut(&region)
             .and_then(Hat::mesh_mut)
@@ -3987,12 +3923,12 @@ impl<F: FaceIo> Tables<F> {
 
     /// R2873 (step 3d) — the hat of `region` when it is a MESH hat, `None` for a
     /// leaf region (a broker hat) or a region this router builds no hat for.
-    fn mesh_hat(&self, region: Region) -> Option<&MeshHat> {
+    fn mesh_hat(&self, region: Region) -> Option<&MeshHat<L>> {
         self.hats.get(&region).and_then(Hat::mesh)
     }
 
     /// Every mesh hat, in the pin's region order.
-    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat> {
+    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat<L>> {
         self.hats.values().filter_map(Hat::mesh)
     }
 
@@ -4004,7 +3940,7 @@ impl<F: FaceIo> Tables<F> {
     /// A client node's north hat fills it too when the node it is attached to is a router
     /// ([`client_hat_fills`](Self::client_hat_fills)).
     #[cfg(feature = "adminspace-introspection-handlers")]
-    fn router_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat)> {
+    fn router_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat<L>)> {
         self.hats
             .iter()
             .filter(|(region, _)| {
@@ -4018,7 +3954,7 @@ impl<F: FaceIo> Tables<F> {
     /// preset, one per subregion on a custom partition. A client node's north hat fills the
     /// `peers` bucket when the node it is attached to is a peer.
     #[cfg(feature = "adminspace-introspection-handlers")]
-    fn peer_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat)> {
+    fn peer_mesh_hats(&self) -> impl Iterator<Item = (Region, &MeshHat<L>)> {
         self.hats
             .iter()
             .filter(|(region, _)| {
@@ -4044,24 +3980,24 @@ impl<F: FaceIo> Tables<F> {
     /// The hat of `region` when it is a leaf region's BROKER hat, `None`
     /// otherwise. A face whose region is a leaf is owned by this hat, and its
     /// declarations are held here.
-    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F>> {
+    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F, L>> {
         self.hats.get(&region).and_then(Hat::broker)
     }
 
     /// Every broker hat, in the pin's region order. A fold over "every client
     /// declaration" is a fold over these.
-    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.broker_regions().map(|(_, hat)| hat)
     }
 
     /// The hats of [`client_regions`](Self::client_regions).
-    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.client_regions().map(|(_, hat)| hat)
     }
 
     /// Every broker hat with the region it serves, for a fan-out that has to
     /// scope its sends to the faces that hat owns.
-    fn broker_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F>)> {
+    fn broker_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F, L>)> {
         self.hats
             .iter()
             .filter_map(|(region, hat)| hat.broker().map(|hat| (region, hat)))
@@ -4073,7 +4009,7 @@ impl<F: FaceIo> Tables<F> {
     /// that asks what the node and its clients declare is a fold over
     /// [`broker_regions`](Self::broker_regions), the node's own face included, as the pin's
     /// is.
-    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F>)> {
+    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F, L>)> {
         self.broker_regions()
             .filter(|(region, _)| *region != Region::Local)
     }
@@ -4085,13 +4021,13 @@ impl<F: FaceIo> Tables<F> {
     /// region the pin's router builds (pinned by
     /// `the_mesh_regions_are_the_non_leaf_regions_the_pins_router_builds`), and
     /// [`face_region`] places no face anywhere else, so it never panics.
-    fn owner_broker(&self, region: Region) -> &BrokerHat<F> {
+    fn owner_broker(&self, region: Region) -> &BrokerHat<F, L> {
         self.broker_hat(region)
             .unwrap_or_else(|| unreachable!("{region} is not a leaf region of a router"))
     }
 
     /// [`owner_broker`](Self::owner_broker) for writing.
-    fn owner_broker_mut(&mut self, region: Region) -> &mut BrokerHat<F> {
+    fn owner_broker_mut(&mut self, region: Region) -> &mut BrokerHat<F, L> {
         self.hats
             .get_mut(&region)
             .and_then(Hat::broker_mut)
@@ -4215,7 +4151,7 @@ impl<F: FaceIo> Tables<F> {
     )
 ))]
 pub(crate) struct TablesNet<F: FaceIo> {
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
     region: Region,
 }
 
@@ -4251,7 +4187,7 @@ impl<F: FaceIo> crate::linkstate_routes::NetHandle for TablesNet<F> {
 /// Every graph is rendered from `tables`, the one read the caller holds, and none is read again
 /// through a handle that would take the lock a second time.
 #[cfg(feature = "adminspace-router-linkstate")]
-fn linkstate_regions_of<F: FaceIo>(tables: &Tables<F>) -> Vec<(String, String)> {
+fn linkstate_regions_of<F: FaceIo, L: RouterLocks>(tables: &Tables<F, L>) -> Vec<(String, String)> {
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
     let label = |zid: &Zid| zid_to_zenoh_hex(zid.as_slice());
     // The pin answers the regions whose hat is a peer's or a router's and no other
@@ -4315,7 +4251,7 @@ fn linkstate_regions_of<F: FaceIo>(tables: &Tables<F>) -> Vec<(String, String)> 
 #[cfg(feature = "adminspace-router-linkstate")]
 #[derive(Clone)]
 pub struct LinkstateRegionsView<F: FaceIo = TokioFace> {
-    tables: Arc<TablesCell<F>>,
+    tables: Arc<TablesCell<F, PlainLocks>>,
 }
 
 #[cfg(feature = "adminspace-router-linkstate")]
@@ -4338,25 +4274,27 @@ impl<F: FaceIo> LinkstateRegionsView<F> {
 /// call no writer: the rule that a method holding the write guard must not take the read guard is
 /// a type error and not a deadlock. The forwarder's other state (counters, the credit stage, the
 /// memos, the interceptor chains) is reached through `Deref`.
-pub(crate) struct OnTables<'a, T, F: FaceIo> {
-    fwd: &'a FaceRouter<F>,
+pub(crate) struct OnTables<'a, T, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    fwd: &'a FaceRouter<F, L, C>,
     tables: T,
 }
 
-impl<T, F: FaceIo> std::ops::Deref for OnTables<'_, T, F> {
-    type Target = FaceRouter<F>;
+impl<T, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
+    for OnTables<'_, T, F, L, C>
+{
+    type Target = FaceRouter<F, L, C>;
 
-    fn deref(&self) -> &FaceRouter<F> {
+    fn deref(&self) -> &FaceRouter<F, L, C> {
         self.fwd
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The forwarder with its tables held for reading, until the result is dropped. Any number of
     /// readers hold them at once; a thread that already holds them for reading may take them
     /// again, and sees the same tables (see [`TablesCell::read`]).
     #[cfg_attr(debug_assertions, track_caller)]
-    fn on_tables(&self) -> OnTables<'_, TablesRead<'_, F>, F> {
+    fn on_tables(&self) -> OnTables<'_, C::Read<'_>, F, L, C> {
         OnTables {
             fwd: self,
             tables: self.tables.read(),
@@ -4371,7 +4309,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// top of [`FrameRun`]: a face's drive calls it with nothing held. Under the
     /// `snapshot` value no reader keeps a writer out, and this is [`Self::on_tables`].
     #[cfg_attr(debug_assertions, track_caller)]
-    fn on_tables_for_a_frame(&self) -> OnTables<'_, TablesRead<'_, F>, F> {
+    fn on_tables_for_a_frame(&self) -> OnTables<'_, C::Read<'_>, F, L, C> {
         OnTables {
             fwd: self,
             tables: self
@@ -4386,7 +4324,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// `snapshot` value "alone" is among the writers only: the readers route by the version
     /// published before, and the write is published when the result is dropped.
     #[cfg_attr(debug_assertions, track_caller)]
-    fn on_tables_mut(&self) -> OnTables<'_, WrittenTables<'_, F>, F> {
+    fn on_tables_mut(&self) -> OnTables<'_, WrittenTables<'_, F, L, C>, F, L, C> {
         let began = Instant::now();
         let guard = self.tables.write();
         let waited = began.elapsed();
@@ -4443,7 +4381,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// calls) must not call it.
     pub fn watch_faces(&self, sink: FaceEventSink) -> u64 {
         let _between = self.tables.between_writes();
-        let mut watches = Locks::guard(&self.face_watchers);
+        let mut watches = L::guard(&self.face_watchers);
         watches.made += 1;
         let id = watches.made;
         watches.sinks.push((id, sink));
@@ -4452,7 +4390,7 @@ impl<F: FaceIo> FaceRouter<F> {
 
     /// End the watch `id`. `false` for one that is gone.
     pub fn unwatch_faces(&self, id: u64) -> bool {
-        let mut watches = Locks::guard(&self.face_watchers);
+        let mut watches = L::guard(&self.face_watchers);
         let before = watches.sinks.len();
         watches.sinks.retain(|(held, _)| *held != id);
         watches.sinks.len() != before
@@ -4463,7 +4401,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// published ([`Self::watch_faces`]). A face whose identity the handshake has not given is no
     /// transport and is not told.
     fn queue_face_event(&self, kind: FaceEventKind, actions: &F) {
-        let Some(watched) = Locks::with(&self.face_watchers, |face_watchers| {
+        let Some(watched) = L::with(&self.face_watchers, |face_watchers| {
             face_watchers.up_to_now()
         }) else {
             return;
@@ -4471,7 +4409,7 @@ impl<F: FaceIo> FaceRouter<F> {
         let Some(face) = actions.face_snapshot() else {
             return;
         };
-        Locks::with(&self.face_events, |events| {
+        L::with(&self.face_events, |events| {
             events.queued.push(QueuedFaceEvent {
                 kind,
                 face,
@@ -4502,7 +4440,7 @@ impl<F: FaceIo> FaceRouter<F> {
         while let Some(events) = telling.queued() {
             for event in &events {
                 // Read for each transition: a watch let go of since is told nothing more.
-                let sinks: Vec<FaceEventSink> = Locks::with(&self.face_watchers, |watches| {
+                let sinks: Vec<FaceEventSink> = L::with(&self.face_watchers, |watches| {
                     watches
                         .sinks
                         .iter()
@@ -4569,17 +4507,17 @@ struct FaceEvents {
 /// The telling of the queued transitions by one thread ([`RouterForwarder::tell_face_events`]),
 /// until it finds the queue empty. A sink that unwinds ends it too, and leaves what is still
 /// queued to the next thread that releases the tables.
-struct FaceTelling<'a, F: FaceIo> {
-    fwd: &'a FaceRouter<F>,
+struct FaceTelling<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    fwd: &'a FaceRouter<F, L, C>,
     /// Ended in the step that found the queue empty.
     ended: bool,
 }
 
-impl<'a, F: FaceIo> FaceTelling<'a, F> {
+impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceTelling<'a, F, L, C> {
     /// The telling, for this thread; `None` while another thread tells, which tells what this one
     /// queued too.
-    fn begin(fwd: &'a FaceRouter<F>) -> Option<Self> {
-        let mut events = Locks::guard(&fwd.face_events);
+    fn begin(fwd: &'a FaceRouter<F, L, C>) -> Option<Self> {
+        let mut events = L::guard(&fwd.face_events);
         if events.telling {
             return None;
         }
@@ -4591,7 +4529,7 @@ impl<'a, F: FaceIo> FaceTelling<'a, F> {
     /// step that finds the queue empty, so a transition queued after that step is told by the
     /// thread that queued it.
     fn queued(&mut self) -> Option<Vec<QueuedFaceEvent>> {
-        let mut events = Locks::guard(&self.fwd.face_events);
+        let mut events = L::guard(&self.fwd.face_events);
         if events.queued.is_empty() {
             events.telling = false;
             self.ended = true;
@@ -4601,10 +4539,10 @@ impl<'a, F: FaceIo> FaceTelling<'a, F> {
     }
 }
 
-impl<F: FaceIo> Drop for FaceTelling<'_, F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for FaceTelling<'_, F, L, C> {
     fn drop(&mut self) {
         if !self.ended {
-            Locks::with(&self.fwd.face_events, |events| events.telling = false);
+            L::with(&self.fwd.face_events, |events| events.telling = false);
             self.fwd
                 .face_events_pending
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -4620,26 +4558,30 @@ impl<F: FaceIo> Drop for FaceTelling<'_, F> {
 /// Its drop is the one place a write ends (`docs/router-table-snapshots.md`, section 4), so it is
 /// where the write is committed: the guard is let go under `rwlock`, and under `snapshot` the
 /// draft is published and then the writers' lock let go ([`TablesWrite::publish`]).
-pub(crate) struct WrittenTables<'a, F: FaceIo> {
-    guard: Option<TablesWrite<'a, F>>,
-    fwd: &'a FaceRouter<F>,
+pub(crate) struct WrittenTables<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    guard: Option<C::Write<'a>>,
+    fwd: &'a FaceRouter<F, L, C>,
 }
 
-impl<F: FaceIo> std::ops::Deref for WrittenTables<'_, F> {
-    type Target = Tables<F>;
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::Deref
+    for WrittenTables<'_, F, L, C>
+{
+    type Target = Tables<F, L>;
 
-    fn deref(&self) -> &Tables<F> {
+    fn deref(&self) -> &Tables<F, L> {
         self.guard.as_ref().expect("held until dropped")
     }
 }
 
-impl<F: FaceIo> std::ops::DerefMut for WrittenTables<'_, F> {
-    fn deref_mut(&mut self) -> &mut Tables<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> std::ops::DerefMut
+    for WrittenTables<'_, F, L, C>
+{
+    fn deref_mut(&mut self) -> &mut Tables<F, L> {
         self.guard.as_mut().expect("held until dropped")
     }
 }
 
-impl<F: FaceIo> Drop for WrittenTables<'_, F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> Drop for WrittenTables<'_, F, L, C> {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering;
         let Some(guard) = self.guard.take() else {
@@ -4669,10 +4611,14 @@ impl<F: FaceIo> Drop for WrittenTables<'_, F> {
 /// same name on [`OnTables`]: what a host, a test or the accept loop calls, and where the lock is
 /// taken. A method that takes no table is delegated all the same, so that the public surface of the
 /// router is one list. The first token names how the tables are taken: `on_tables` for a method that
-/// reads them, `on_tables_mut` for one that writes them.
+/// reads them, `on_tables_mut` for one that writes them. A list led by `tokio` is the tokio
+/// forwarder's alone: what its methods return holds that engine's tables cell.
 macro_rules! router_entry_points {
-    ($guard:ident: $($(#[$attr:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?;)*) => {
-        impl<F: FaceIo> FaceRouter<F> {
+    (tokio $($rest:tt)*) => {
+        router_entry_points!(@emit [impl<F: FaceIo> FaceRouter<F>] $($rest)*);
+    };
+    (@emit [$($head:tt)*] $guard:ident: $($(#[$attr:meta])* fn $name:ident(&self $(, $arg:ident: $ty:ty)* $(,)?) $(-> $ret:ty)?;)*) => {
+        $($head)* {
             $(
                 $(#[$attr])*
                 #[doc = concat!("The router's `", stringify!($name), "`, with its tables taken once.")]
@@ -4681,6 +4627,12 @@ macro_rules! router_entry_points {
                 }
             )*
         }
+    };
+    ($($rest:tt)*) => {
+        router_entry_points!(
+            @emit [impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C>]
+            $($rest)*
+        );
     };
 }
 
@@ -4751,20 +4703,6 @@ router_entry_points! { on_tables:
     fn enable_autoconnect(&self, policy: AutoConnect) -> DialIntentReceiver;
     fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender);
     fn set_query_timeout(&self, timeout: Duration);
-    #[cfg(feature = "adminspace-core")]
-    fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession>;
-    #[cfg(feature = "session-close-ingress")]
-    fn lifecycle_directory(&self) -> RouterSessionDirectory<F>;
-    #[cfg(all(
-        feature = "session-close-ingress",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile"
-    ))]
-    fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators;
-    #[cfg(feature = "adminspace-core")]
-    fn sessions_view(&self) -> RouterSessionsView<F>;
-    #[cfg(feature = "resource-snapshot")]
-    fn messages_view(&self) -> RouterMessagesView<F>;
     fn router_links_info(&self) -> LinksInfo;
     fn routers_net_node_count(&self) -> usize;
     fn linkstatepeers_net_node_count(&self) -> usize;
@@ -4772,7 +4710,7 @@ router_entry_points! { on_tables:
     fn initial_declares_pending(&self) -> usize;
     fn autoconnects_pending(&self) -> usize;
     fn data_seen(&self) -> usize;
-    fn shed_registry(&self) -> Arc<ShedRegistry<F>>;
+    fn shed_registry(&self) -> Arc<ShedRegistry<F, L>>;
     fn data_sent(&self) -> usize;
     #[cfg(feature = "transport-shm")]
     fn shm_unnegotiated_dropped(&self) -> usize;
@@ -4825,30 +4763,48 @@ router_entry_points! { on_tables:
         tx: crate::multicast_pipeline::MulticastTxProducer,
         reads_shm: bool,
     );
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn linkstate_regions_text(&self) -> Vec<(String, String)>;
+    fn pending_len(&self) -> usize;
+    fn pending_timed_out(&self) -> usize;
+}
+
+// The views, and what is read through them, each holding the tokio engine's tables cell.
+router_entry_points! { tokio on_tables:
+    #[cfg(feature = "session-close-ingress")]
+    fn lifecycle_directory(&self) -> RouterSessionDirectory<F>;
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "routing-accept",
+        feature = "router-connect-reconcile"
+    ))]
+    fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators;
+    #[cfg(feature = "adminspace-core")]
+    fn sessions_view(&self) -> RouterSessionsView<F>;
+    #[cfg(feature = "resource-snapshot")]
+    fn messages_view(&self) -> RouterMessagesView<F>;
     #[cfg(feature = "adminspace-introspection-handlers")]
     fn declarations_view(&self) -> RouterDeclarationsView<F>;
-    #[cfg(feature = "adminspace-introspection-handlers")]
-    fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
-    #[cfg(feature = "adminspace-introspection-handlers")]
-    fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn routers_net_view(&self) -> LinkstateNetView;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn peers_net_view(&self) -> LinkstateNetView;
     #[cfg(feature = "adminspace-router-linkstate")]
-    fn linkstate_regions_text(&self) -> Vec<(String, String)>;
-    #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_view(&self) -> LinkstateRegionsView<F>;
-    fn pending_len(&self) -> usize;
-    fn pending_timed_out(&self) -> usize;
+    #[cfg(feature = "adminspace-core")]
+    fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession>;
+    #[cfg(feature = "adminspace-introspection-handlers")]
+    fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
+    #[cfg(feature = "adminspace-introspection-handlers")]
+    fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)>;
 }
 
 /// The entry points of a local publish. They are not in the lists above because a put must not
 /// wait for room with the tables held: the route is made with the tables read, and what the route
 /// found no room for is sent once they are released (`local_publish`, a private module).
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Route a publish with the tables read, then make the sends it owes with them released.
-    fn publishing<R>(&self, publish: impl FnOnce(OnTables<'_, TablesRead<'_, F>, F>) -> R) -> R {
+    fn publishing<R>(&self, publish: impl FnOnce(OnTables<'_, C::Read<'_>, F, L, C>) -> R) -> R {
         let scope = local_publish::Scope::enter();
         // Declared before the tables are taken, so that it ends after they are let go.
         let deliveries = local_publish::DeliveryScope::enter(self);
@@ -4881,7 +4837,7 @@ impl<F: FaceIo> FaceRouter<F> {
                     }
                     let sample = sample.record();
                     if handler.call(|h| h(&sample)).is_none() {
-                        OnTables::<TablesRead<'_, F>, F>::enqueue_self_echo(&handler, &sample);
+                        OnTables::<C::Read<'_>, F, L, C>::enqueue_self_echo(&handler, &sample);
                     }
                 }
                 local_publish::OwedDelivery::Query(job) => self.run_query_job(*job),
@@ -4889,7 +4845,7 @@ impl<F: FaceIo> FaceRouter<F> {
         }
         if inside.is_outermost() {
             drop(inside);
-            OnTables::<TablesRead<'_, F>, F>::drain_self_echo();
+            OnTables::<C::Read<'_>, F, L, C>::drain_self_echo();
         }
     }
 
@@ -5073,7 +5029,7 @@ impl<F: FaceIo> FaceRouter<F> {
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// The SPF-throttle coalescing window, zenoh's `TREES_COMPUTATION_DELAY_MS`
     /// (100 ms): a burst of topology changes collapses to one tree recompute per window.
     pub const DEFAULT_TREES_DELAY: Duration = Duration::from_millis(100);
@@ -5090,7 +5046,7 @@ impl<F: FaceIo> FaceRouter<F> {
     /// set before the node is served.
     #[cfg(feature = "session-extauth")]
     pub fn set_session_auth(&self, auth: crate::accept_loop::SessionAuth) {
-        Locks::write(&self.session_auth, |session_auth| {
+        L::write(&self.session_auth, |session_auth| {
             *session_auth = Some(auth)
         });
     }
@@ -5105,7 +5061,7 @@ impl<F: FaceIo> FaceRouter<F> {
         &self,
         resolver: Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
     ) {
-        Locks::write(&self.host_shm, |host_shm| *host_shm = Some(resolver));
+        L::write(&self.host_shm, |host_shm| *host_shm = Some(resolver));
     }
 
     /// Whether some face of the node negotiated shared memory and reads the default (POSIX)
@@ -5388,7 +5344,7 @@ impl<F: FaceIo> FaceRouter<F> {
             tables.faces.is_empty(),
             "a router's table sharing is chosen before any face registers"
         );
-        self.tables = Arc::new(TablesCell::new(tables, sharing));
+        self.tables = Arc::new(C::new(tables, sharing));
         self
     }
 
@@ -5408,7 +5364,13 @@ impl<F: FaceIo> FaceRouter<F> {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    > OnTables<'_, T, F, L, C>
+{
     /// The region the rules put the remote behind `actions` in and the remote's
     /// bound, or why they cannot: the pin's `compute_region_of` over the remote's
     /// zid, role, region name and the interfaces of its link, and the bound it
@@ -5449,7 +5411,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Said by the host that asked this node to stop and is waiting for its thread: the thread has
     /// not ended `waited` after it was asked. A node that stops takes milliseconds, so a line here
     /// is a node loop that is held by something (a lock, a send), named by the node's zid.
@@ -5535,7 +5497,7 @@ impl<F: FaceIo> FaceRouter<F> {
         Self {
             // Shared as the snapshot's `routing-table-sharing` value says; a test names the other
             // value with [`Self::with_table_sharing`].
-            tables: Arc::new(TablesCell::new(
+            tables: Arc::new(C::new(
                 Tables {
                     hats: regions_of(node_mode, &SouthPartition::Auto)
                         .into_iter()
@@ -5598,19 +5560,19 @@ impl<F: FaceIo> FaceRouter<F> {
             // R2639 — `disabled` seeds the empty matcher, so a router that never
             // enables autoconnect behaves byte-for-byte as before.
             autoconnect: LockCell::new(AutoConnect::disabled(self_zid)),
-            dial_tx: Locks::mutex(None),
-            pending_dials: Locks::mutex(HashSet::new()),
+            dial_tx: L::mutex(None),
+            pending_dials: L::mutex(HashSet::new()),
             #[cfg(feature = "router-multicast-faces")]
-            mcast_groups: Locks::rw_lock(Vec::new()),
+            mcast_groups: L::rw_lock(Vec::new()),
             #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
             mcast_governed: LockCell::new(false),
             #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-            mcast_link: Locks::rw_lock(wz_session_core::link::LinkSubject::UNKNOWN),
+            mcast_link: L::rw_lock(wz_session_core::link::LinkSubject::UNKNOWN),
             #[cfg(feature = "router-multicast-faces")]
-            mcast_group_members: Locks::rw_lock(Vec::new()),
+            mcast_group_members: L::rw_lock(Vec::new()),
             #[cfg(feature = "router-multicast-faces")]
-            group_subs: Locks::rw_lock(HashSet::new()),
-            pending: Locks::mutex(PendingQueries::new()),
+            group_subs: L::rw_lock(HashSet::new()),
+            pending: L::mutex(PendingQueries::new()),
             #[cfg(feature = "routing-interest-pending-gc")]
             broker: brokered_interest::InterestBroker::new(keys),
             interest_ids: std::sync::atomic::AtomicU64::new(0),
@@ -5623,7 +5585,7 @@ impl<F: FaceIo> FaceRouter<F> {
             #[cfg(feature = "transport-shm")]
             shm_relay: crate::shm_relay::ShmRelay::posix(),
             #[cfg(feature = "transport-shm")]
-            host_shm: Locks::rw_lock(None),
+            host_shm: L::rw_lock(None),
             #[cfg(feature = "transport-shm")]
             shm_unnegotiated_dropped: Counter::new(),
             #[cfg(feature = "transport-shm")]
@@ -5643,22 +5605,22 @@ impl<F: FaceIo> FaceRouter<F> {
             future_qabl_pushes: Counter::new(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
-            ingress_interceptors: Locks::rw_lock(InterceptorChain::new()),
+            ingress_interceptors: L::rw_lock(InterceptorChain::new()),
             #[cfg(feature = "session-extauth")]
-            session_auth: Locks::rw_lock(None),
-            egress_interceptors: Locks::rw_lock(InterceptorChain::new()),
+            session_auth: L::rw_lock(None),
+            egress_interceptors: L::rw_lock(InterceptorChain::new()),
             interceptor_version: LockCell::new(0),
             watchers: std::sync::atomic::AtomicUsize::new(0),
-            face_watchers: Locks::mutex(FaceWatches::default()),
-            face_events: Locks::mutex(FaceEvents::default()),
+            face_watchers: L::mutex(FaceWatches::default()),
+            face_events: L::mutex(FaceEvents::default()),
             face_events_pending: std::sync::atomic::AtomicBool::new(false),
             change_told: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "routing-namespace")]
             local_namespace: None,
             #[cfg(feature = "routing-interceptor-hotreload")]
-            ingress_keyexpr_cache: Locks::mutex(hashbrown::HashMap::new()),
+            ingress_keyexpr_cache: L::mutex(hashbrown::HashMap::new()),
             #[cfg(feature = "routing-interceptor-hotreload")]
-            egress_keyexpr_cache: Locks::mutex(hashbrown::HashMap::new()),
+            egress_keyexpr_cache: L::mutex(hashbrown::HashMap::new()),
             #[cfg(feature = "routing-interceptor-hotreload")]
             interceptor_cache_recomputes: Counter::new(),
             #[cfg(feature = "routing-interceptor-hotreload")]
@@ -5686,7 +5648,13 @@ impl<F: FaceIo> FaceRouter<F> {
     }
 }
 
-impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    > OnTables<'_, T, F, L, C>
+{
     /// R2639 — enable gossip autoconnect on this ROUTER: install `policy` and
     /// return the receiving end of the dial-intent channel. From then on, every
     /// node either tier's topology ingest DISCOVERS (a `changes.new` node that
@@ -5713,7 +5681,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// share its ends.
     pub fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender) {
         self.autoconnect.set(policy);
-        Locks::with(&self.dial_tx, |dial_tx| *dial_tx = Some(tx));
+        L::with(&self.dial_tx, |dial_tx| *dial_tx = Some(tx));
     }
 
     /// R2641 — set `scouting/gossip/multihop` on BOTH of this router's graphs
@@ -5842,7 +5810,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !autoconnect.should_autoconnect(*zid, whatami) {
                 continue;
             }
-            if let Some(tx) = Locks::guard(&self.dial_tx).as_ref() {
+            if let Some(tx) = L::guard(&self.dial_tx).as_ref() {
                 // Unbounded, so this never blocks the sync ingest; an Err means
                 // the drive loop is gone (shutdown) and the intent is dropped.
                 if tx
@@ -5853,7 +5821,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                     })
                     .is_ok()
                 {
-                    Locks::with(&self.pending_dials, |pending_dials| {
+                    L::with(&self.pending_dials, |pending_dials| {
                         pending_dials.insert(*zid)
                     });
                 }
@@ -5917,81 +5885,6 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             moved = true;
         }
         moved
-    }
-
-    /// R2636 (open-debt item 748) — the router's admin `sessions[]` transport
-    /// table, for a caller that holds the forwarder itself (tests, and a host
-    /// that renders once rather than per GET).
-    ///
-    /// A one-line delegate to [`RouterSessionsView::admin_sessions`], which is
-    /// where the enumeration and its reasoning live. Deliberately NOT a
-    /// second copy of that doc: this method and the view would then carry two
-    /// descriptions of one behaviour, and the round that changes the behaviour
-    /// would update whichever it happened to open.
-    #[cfg(feature = "adminspace-core")]
-    pub fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession> {
-        self.sessions_view().admin_sessions()
-    }
-
-    /// A handle over the sessions this router holds, for the lifecycle queries to
-    /// close them by (`wz_session_core::lifecycle_query`); see
-    /// [`RouterSessionDirectory`].
-    #[cfg(feature = "session-close-ingress")]
-    pub fn lifecycle_directory(&self) -> RouterSessionDirectory<F> {
-        RouterSessionDirectory {
-            tables: Arc::clone(&self.fwd.tables),
-        }
-    }
-
-    /// The graphs this router learns where nodes can be reached from, for the
-    /// lifecycle open: the routers region's and each peers region's. A node
-    /// advertised in any of them is a node an open can dial.
-    #[cfg(all(
-        feature = "session-close-ingress",
-        feature = "routing-accept",
-        feature = "router-connect-reconcile"
-    ))]
-    pub fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators {
-        let nets = std::iter::once(NORTH_REGION)
-            .chain(
-                self.tables
-                    .hats
-                    .iter()
-                    .filter(|(region, hat)| {
-                        is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
-                    })
-                    .map(|(region, _)| region),
-            )
-            .map(|region| {
-                Arc::new(TablesNet {
-                    tables: Arc::clone(&self.fwd.tables),
-                    region,
-                }) as Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync>
-            })
-            .collect();
-        crate::session_lifecycle_open::NodeLocators::new(nets)
-    }
-
-    /// A read-only handle over the live face set — the admin host's `sessions[]`
-    /// render seam, the transport-table twin of
-    /// [`routers_net_view`](Self::routers_net_view). Held by the GET handler the
-    /// forwarder itself stores, which is why it exists rather than the handler
-    /// borrowing the forwarder.
-    #[cfg(feature = "adminspace-core")]
-    pub fn sessions_view(&self) -> RouterSessionsView<F> {
-        RouterSessionsView {
-            tables: Arc::clone(&self.fwd.tables),
-        }
-    }
-
-    /// `resource-snapshot` — a handle that reads what the receive paths of the router's faces
-    /// have counted ([`RouterMessagesView::reading`]). A handle and not a method, as
-    /// [`sessions_view`](Self::sessions_view) is, so the snapshot service's task can hold it.
-    #[cfg(feature = "resource-snapshot")]
-    pub fn messages_view(&self) -> RouterMessagesView<F> {
-        RouterMessagesView {
-            tables: Arc::clone(&self.fwd.tables),
-        }
     }
 
     /// What this router can report about each of its ROUTER-tier links — zenoh's
@@ -6081,7 +5974,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// How many nodes an autoconnect dial was sent for whose face has not come up
     /// ([`pending_dials`](Self#structfield.pending_dials)).
     pub fn autoconnects_pending(&self) -> usize {
-        Locks::with(&self.pending_dials, |pending_dials| pending_dials.len())
+        L::with(&self.pending_dials, |pending_dials| pending_dials.len())
     }
 
     /// Total data `Push` messages received across all faces — the data-plane
@@ -6097,7 +5990,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
 
     /// The handle the capacity control sheds through: the sessions this router holds, as far as
     /// closing the newest of them goes ([`ShedRegistry`]). Send and Sync, unlike the router.
-    pub fn shed_registry(&self) -> Arc<ShedRegistry<F>> {
+    pub fn shed_registry(&self) -> Arc<ShedRegistry<F, L>> {
         Arc::clone(&self.shed_registry)
     }
 
@@ -6174,7 +6067,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             // refuses it, with nothing to acknowledge either way.
             #[cfg(feature = "router-multicast-faces")]
             Some(ReservedFace::McastIngress) => {
-                let reads_shm = Locks::read(&self.mcast_groups, |mcast_groups| {
+                let reads_shm = L::read(&self.mcast_groups, |mcast_groups| {
                     mcast_groups.iter().any(|group| group.reads_shm)
                 });
                 self.shm_relay.open_message(message, || reads_shm)
@@ -6496,10 +6389,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // config as the chains so the two cannot be changed apart.
         #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
         self.mcast_governed.set(config.govern_multicast);
-        Locks::write(&self.ingress_interceptors, |ingress_interceptors| {
+        L::write(&self.ingress_interceptors, |ingress_interceptors| {
             *ingress_interceptors = config.build_chain_versioned(InterceptorFlow::Ingress, version)
         });
-        Locks::write(&self.egress_interceptors, |egress_interceptors| {
+        L::write(&self.egress_interceptors, |egress_interceptors| {
             *egress_interceptors = config.build_chain_versioned(InterceptorFlow::Egress, version)
         });
         #[cfg(feature = "router-multicast-faces")]
@@ -6517,14 +6410,13 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         let governed = self.mcast_governed.get();
         #[cfg(not(feature = "access-acl-multicast"))]
         let governed = false;
-        let policy_installed = !Locks::read(&self.ingress_interceptors, |ingress_interceptors| {
+        let policy_installed = !L::read(&self.ingress_interceptors, |ingress_interceptors| {
             ingress_interceptors.is_empty()
-        }) || !Locks::read(
-            &self.egress_interceptors,
-            |egress_interceptors| egress_interceptors.is_empty(),
-        );
+        }) || !L::read(&self.egress_interceptors, |egress_interceptors| {
+            egress_interceptors.is_empty()
+        });
         if let Some(notice) = crate::interceptor::group_policy_notice(
-            !Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
+            !L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
             policy_installed,
             governed,
         ) {
@@ -6537,7 +6429,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// ([`multicast_link_subject`](crate::link_interfaces::multicast_link_subject)).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     pub fn set_mcast_group_link(&self, subject: wz_session_core::link::LinkSubject) {
-        Locks::write(&self.mcast_link, |mcast_link| *mcast_link = subject);
+        L::write(&self.mcast_link, |mcast_link| *mcast_link = subject);
     }
 
     /// Whether the §5.16 chain for `flow` admits `msg` on the multicast GROUP. A group that the
@@ -6560,13 +6452,13 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return true;
         }
         let chain = match flow {
-            InterceptorFlow::Ingress => Locks::read_guard(&self.ingress_interceptors),
-            InterceptorFlow::Egress => Locks::read_guard(&self.egress_interceptors),
+            InterceptorFlow::Ingress => L::read_guard(&self.ingress_interceptors),
+            InterceptorFlow::Egress => L::read_guard(&self.egress_interceptors),
         };
         if chain.is_empty() {
             return true;
         }
-        let link = Locks::read_guard(&self.mcast_link);
+        let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
             Some(keyexpr) => {
@@ -6609,7 +6501,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         id: FaceId,
         facts: impl FnOnce() -> JudgedFacts<'m>,
     ) -> InterceptorVerdict {
-        let chain = Locks::read_guard(&self.ingress_interceptors);
+        let chain = L::read_guard(&self.ingress_interceptors);
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
@@ -6628,7 +6520,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // off.
         #[cfg(feature = "routing-interceptor-hotreload")]
         if let Some(keyexpr) = resolve_governed_keyexpr(&facts, &face.keyexpr_table) {
-            let mut cache = Locks::guard(&self.ingress_keyexpr_cache);
+            let mut cache = L::guard(&self.ingress_keyexpr_cache);
             let recomputes = &self.interceptor_cache_recomputes;
             let mut compute = || {
                 recomputes.bump();
@@ -6663,7 +6555,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // underscore in the signature would suggest it is decorative.
         #[cfg(not(feature = "routing-interceptor-hotreload"))]
         let _ = id;
-        let chain = Locks::read_guard(&self.egress_interceptors);
+        let chain = L::read_guard(&self.egress_interceptors);
         if chain.is_empty() {
             return InterceptorVerdict::Admit;
         }
@@ -6676,7 +6568,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // through a held route is keyed without its aliases being read.
         #[cfg(feature = "routing-interceptor-hotreload")]
         if let Some(keyexpr) = ctx.full_keyexpr(&facts) {
-            let mut cache = Locks::guard(&self.egress_keyexpr_cache);
+            let mut cache = L::guard(&self.egress_keyexpr_cache);
             let recomputes = &self.egress_interceptor_cache_recomputes;
             let mut compute = || {
                 recomputes.bump();
@@ -6711,7 +6603,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         reliable: bool,
         band: Priority,
     ) -> Option<(Option<NetworkMessage>, Priority)> {
-        let chain = Locks::read_guard(&self.ingress_interceptors);
+        let chain = L::read_guard(&self.ingress_interceptors);
         if !chain.overwrites_qos() {
             return Some((None, band));
         }
@@ -6749,7 +6641,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         express: bool,
         priority: Priority,
     ) -> Option<(NetworkMessage, bool, Priority)> {
-        let chain = Locks::read_guard(&self.egress_interceptors);
+        let chain = L::read_guard(&self.egress_interceptors);
         if !chain.overwrites_qos() {
             return Some((msg, express, priority));
         }
@@ -6779,7 +6671,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// the query is sent by the last branch to go, or by `route_request` when none is left.
     fn let_go_unsent_branch(&self, id: FaceId, msg: &NetworkMessage) {
         if let NetworkMessage::Request(request) = msg {
-            let _ = Locks::with(&self.pending, |pending| pending.take(id, request.rid));
+            let _ = L::with(&self.pending, |pending| pending.take(id, request.rid));
         }
     }
 
@@ -6851,7 +6743,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// R2348 — how many (face, keyexpr) entries the router's INGRESS cache holds.
     #[cfg(feature = "routing-interceptor-hotreload")]
     pub fn interceptor_cache_len(&self) -> usize {
-        Locks::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
+        L::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
             ingress_keyexpr_cache.len()
         })
     }
@@ -6861,7 +6753,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// total could not tell one egress table from two ingress ones.
     #[cfg(feature = "routing-interceptor-hotreload")]
     pub fn egress_interceptor_cache_len(&self) -> usize {
-        Locks::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
+        L::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
             egress_keyexpr_cache.len()
         })
     }
@@ -6882,8 +6774,8 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             m.keys().filter(|(face_id, _)| *face_id == id).count()
         };
         (
-            Locks::with(&self.ingress_keyexpr_cache, |cache| count(cache)),
-            Locks::with(&self.egress_keyexpr_cache, |cache| count(cache)),
+            L::with(&self.ingress_keyexpr_cache, |cache| count(cache)),
+            L::with(&self.egress_keyexpr_cache, |cache| count(cache)),
         )
     }
 
@@ -6920,25 +6812,25 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     }
 
     /// The hat of `region` when it is a MESH hat (see [`Tables::mesh_hat`]).
-    fn mesh_hat(&self, region: Region) -> Option<&MeshHat> {
+    fn mesh_hat(&self, region: Region) -> Option<&MeshHat<L>> {
         self.tables.mesh_hat(region)
     }
 
     /// The hat of a mesh region this router always builds (see [`Tables::mesh`]), for a test.
     #[cfg(test)]
-    fn mesh(&self, region: Region) -> &MeshHat {
+    fn mesh(&self, region: Region) -> &MeshHat<L> {
         self.tables.mesh(region)
     }
 
     /// The broker hat that OWNS a face placed in the leaf `region` (see
     /// [`Tables::owner_broker`]), for a test.
     #[cfg(test)]
-    fn owner_broker(&self, region: Region) -> &BrokerHat<F> {
+    fn owner_broker(&self, region: Region) -> &BrokerHat<F, L> {
         self.tables.owner_broker(region)
     }
 
     /// Every mesh hat, in the pin's region order.
-    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat> {
+    fn mesh_hats(&self) -> impl Iterator<Item = &MeshHat<L>> {
         self.tables.mesh_hats()
     }
 
@@ -6951,7 +6843,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// be a second source of it, which the withdrawal (it applies the same rule) never retracts.
     /// A broker hat answers a client with the other clients of its region, and does not come
     /// through here.
-    fn mesh_hats_answering(&self, asker: FaceId) -> impl Iterator<Item = &MeshHat> {
+    fn mesh_hats_answering(&self, asker: FaceId) -> impl Iterator<Item = &MeshHat<L>> {
         let own = self
             .tables
             .faces
@@ -6966,30 +6858,35 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     }
 
     /// The hat of `region` when it is a leaf region's BROKER hat (see [`Tables::broker_hat`]).
-    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F>> {
+    fn broker_hat(&self, region: Region) -> Option<&BrokerHat<F, L>> {
         self.tables.broker_hat(region)
     }
 
     /// Every broker hat, in the pin's region order. A fold over "every client
     /// declaration" is a fold over these.
-    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.tables.broker_hats()
     }
 
     /// The broker hats of the regions that hold client faces (see [`Tables::client_regions`]).
-    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F>)> {
+    fn client_regions(&self) -> impl Iterator<Item = (Region, &BrokerHat<F, L>)> {
         self.tables.client_regions()
     }
 
     /// The hats of [`client_regions`](Self::client_regions).
-    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F>> {
+    fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.tables.client_hats()
     }
 
     /// The client leg of the data route for `keyexpr` in `hat` ([`client_route`]), each face as
     /// these tables hold it: computed from the tables the memo belongs to, so every face of the
     /// store is a face of the table.
-    fn client_leg(&self, hat: &BrokerHat<F>, keyexpr: &str, wire: bool) -> Arc<[HeldFace<F>]> {
+    fn client_leg(
+        &self,
+        hat: &BrokerHat<F, L>,
+        keyexpr: &str,
+        wire: bool,
+    ) -> Arc<[HeldFace<F, L>]> {
         let names = |k: &str| self.names_a_resource(k);
         let faces = &self.tables.faces;
         client_route(
@@ -7015,10 +6912,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn client_leg_for(
         &self,
         region: Region,
-        hat: &BrokerHat<F>,
-        key: RoutedKey<'_, F>,
+        hat: &BrokerHat<F, L>,
+        key: RoutedKey<'_, F, L>,
         wire: bool,
-    ) -> Arc<[HeldFace<F>]> {
+    ) -> Arc<[HeldFace<F, L>]> {
         let memo = &hat.client_routes;
         let Some((legs, id)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
             return self.client_leg(hat, key.text, wire);
@@ -7176,7 +7073,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn fan_out_to_held_faces<'c>(
         &self,
         tier: Region,
-        targets: &[HeldFace<F>],
+        targets: &[HeldFace<F, L>],
         reliable: bool,
         priority: Priority,
         express: bool,
@@ -7236,7 +7133,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn egress_to_face(
         &self,
         id: FaceId,
-        state: &RouterFaceState<F>,
+        state: &RouterFaceState<F, L>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -7266,7 +7163,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// to, and counted ([`held_route_closed_skips`](RouterForwarder::held_route_closed_skips)).
     fn egress_held(
         &self,
-        face: &HeldFace<F>,
+        face: &HeldFace<F, L>,
         carrier: LiteralPush<'_>,
         reliable: bool,
         express: bool,
@@ -7298,7 +7195,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// interceptor to admit or rewrite the message, and no routing to record on it.
     fn egress_held_shared(
         &self,
-        face: &HeldFace<F>,
+        face: &HeldFace<F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
         express: bool,
@@ -7362,7 +7259,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn egress_shared(
         &self,
         id: FaceId,
-        state: &RouterFaceState<F>,
+        state: &RouterFaceState<F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
         express: bool,
@@ -7427,7 +7324,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn sends_shared(&self, relay: &RelayPush<'_>, reliable: bool) -> bool {
         reliable
             && self.held_relay_lane(relay).is_some()
-            && Locks::read(&self.egress_interceptors, |egress_interceptors| {
+            && L::read(&self.egress_interceptors, |egress_interceptors| {
                 egress_interceptors.is_empty()
             })
     }
@@ -7451,7 +7348,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             return false;
         }
         relay.qos().congestion() == wz_session_core::qos::CongestionControl::Drop
-            && Locks::read(&self.egress_interceptors, |egress_interceptors| {
+            && L::read(&self.egress_interceptors, |egress_interceptors| {
                 egress_interceptors.is_empty()
             })
     }
@@ -7468,7 +7365,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     fn egress_through(
         &self,
         id: FaceId,
-        face: face_runtime::SendFace<'_, F>,
+        face: face_runtime::SendFace<'_, F, L>,
         context: &dyn InterceptorContext,
         msg: NetworkMessage,
         reliable: bool,
@@ -7946,7 +7843,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned]>,
         plane: DeclKind,
         decl_id: u64,
-        stored: impl FnOnce(&BrokerHat<F>) -> Option<String>,
+        stored: impl FnOnce(&BrokerHat<F, L>) -> Option<String>,
     ) -> Option<Declared> {
         match self.tables.hats.get(&region)? {
             // A peer of the pin names a retraction by its id and sends the extension with the null
@@ -8035,7 +7932,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         tier: Region,
         reliable: bool,
         sourced: &Sourced,
-        table: impl FnOnce(&mut MeshHat) -> &mut LinkstatepeerInterest<V>,
+        table: impl FnOnce(&mut MeshHat<L>) -> &mut LinkstatepeerInterest<V>,
         value: V,
         build: impl Fn(&str) -> Result<DeclareOwned, CodecError>,
     ) -> bool
@@ -8059,7 +7956,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         tier: Region,
         reliable: bool,
         sourced: &Sourced,
-        table: impl FnOnce(&mut MeshHat) -> &mut LinkstatepeerInterest<V>,
+        table: impl FnOnce(&mut MeshHat<L>) -> &mut LinkstatepeerInterest<V>,
         build: impl Fn(&str) -> Result<DeclareOwned, CodecError>,
     ) -> bool
     where
@@ -9725,7 +9622,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         keyexpr: &str,
         source: GroupEgressSource<'_>,
     ) {
-        if Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()) {
+        if L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()) {
             return;
         }
         let Some(relay) = stamp.for_relay(keyexpr, Rewrite::LITERAL) else {
@@ -9754,7 +9651,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     ) {
         #[cfg(not(feature = "transport-shm"))]
         let _ = reads_shm;
-        Locks::write(&self.mcast_groups, |mcast_groups| {
+        L::write(&self.mcast_groups, |mcast_groups| {
             mcast_groups.push(McastGroup {
                 tx,
                 #[cfg(feature = "transport-shm")]
@@ -9845,7 +9742,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if source.from_mesh && !self.is_primary_group_gateway(source.origin) {
             return false;
         }
-        !Locks::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty())
+        !L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty())
     }
 
     /// Hand `relay` to every attached group. A group is a downstream link with NO shared expr-id
@@ -9856,7 +9753,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// message, is handed the message read back from them.
     #[cfg(feature = "router-multicast-faces")]
     fn send_to_mcast_groups(&self, reliable: bool, priority: Priority, relay: &RelayPush<'_>) {
-        let groups = Locks::read_guard(&self.mcast_groups);
+        let groups = L::read_guard(&self.mcast_groups);
         if groups.is_empty() {
             return;
         }
@@ -9959,7 +9856,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     #[cfg(feature = "router-multicast-faces")]
     fn is_primary_group_gateway(&self, src_zid: Option<&Zid>) -> bool {
         let self_zid = *self.north_net().self_zid();
-        let members = Locks::read_guard(&self.mcast_group_members);
+        let members = L::read_guard(&self.mcast_group_members);
         let gateways: Vec<Zid> = members
             .iter()
             .copied()
@@ -10006,7 +9903,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         inbound: FaceId,
         push: RoutedPush<'k, '_>,
         composed: &'k mut KeyexprBuf,
-    ) -> Option<(Cow<'k, str>, Option<AliasOf<'k, F>>)> {
+    ) -> Option<(Cow<'k, str>, Option<AliasOf<'k, F, L>>)> {
         let faces = &self.tables.faces;
         let key = push.key();
         // R2734 — this is the ONE site that recognised the sentinel before the
@@ -10298,7 +10195,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         inbound_tier: Region,
         egress: Egress,
         stamp: &ForwardStamp<'_, '_>,
-        key: RoutedKey<'_, F>,
+        key: RoutedKey<'_, F, L>,
         defer: bool,
     ) {
         let Egress {
@@ -10639,7 +10536,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
@@ -10701,7 +10598,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                     && self.self_advertises_token_into(*region, new_ke)
             })
             .collect();
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
             new_ke,
@@ -10738,7 +10635,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         T: std::ops::DerefMut,
     {
         let self_zid = *self.north_net().self_zid();
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let origin_tier = tables.faces.get(&origin).map(|s| s.tier);
         let faces = &tables.faces;
         let hats = &tables.hats;
@@ -10776,7 +10673,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let hats = &tables.hats;
         let forgets = Arc::make_mut(&mut tables.future_subs)
             .forgets_for_withdrawn(withdrawn_ke, |rk, aggregate| {
@@ -10818,7 +10715,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     {
         let self_zid = *self.north_net().self_zid();
         let (forgets, re_pushes) = {
-            let tables: &mut Tables<F> = &mut self.tables;
+            let tables: &mut Tables<F, L> = &mut self.tables;
             let hats = &tables.hats;
             let store = Arc::make_mut(&mut tables.future_qabls);
             let forgets = store.forgets_for_withdrawn(withdrawn_ke, |rk, aggregate| {
@@ -11167,7 +11064,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_subs).pushes_for_new_in(
             keyexpr,
@@ -11196,7 +11093,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         T: std::ops::DerefMut,
     {
         let self_zid = *self.north_net().self_zid();
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let hats = &tables.hats;
         let pushes = Arc::make_mut(&mut tables.future_qabls).pushes_for_new_in(
@@ -11232,7 +11129,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_subs).forgets_for_withdrawn_in(
             keyexpr,
@@ -11254,7 +11151,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_qabls).forgets_for_withdrawn_in(
             keyexpr,
@@ -11279,7 +11176,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let pushes = Arc::make_mut(&mut tables.future_tokens).pushes_for_new_in(
             keyexpr,
@@ -11310,7 +11207,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         let faces = &tables.faces;
         let forgets = Arc::make_mut(&mut tables.future_tokens).forgets_for_withdrawn_in(
             keyexpr,
@@ -11389,7 +11286,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// client-|-native derive (byte-identical for non-router / egress-only builds).
     #[cfg(feature = "router-multicast-faces")]
     fn group_subscribes(&self, keyexpr: &str) -> bool {
-        Locks::read(&self.group_subs, |group_subs| group_subs.contains(keyexpr))
+        L::read(&self.group_subs, |group_subs| group_subs.contains(keyexpr))
     }
     #[cfg(not(feature = "router-multicast-faces"))]
     fn group_subscribes(&self, _keyexpr: &str) -> bool {
@@ -11442,7 +11339,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 None => Vec::new(),
             },
             #[cfg(feature = "router-multicast-faces")]
-            Holder::Group => Locks::read(&self.group_subs, |group_subs| {
+            Holder::Group => L::read(&self.group_subs, |group_subs| {
                 group_subs.iter().cloned().collect()
             }),
             #[cfg(not(feature = "router-multicast-faces"))]
@@ -11634,7 +11531,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     where
         T: std::ops::DerefMut,
     {
-        let tables: &mut Tables<F> = &mut self.tables;
+        let tables: &mut Tables<F, L> = &mut self.tables;
         // A face of a south peer-hat region is told the withdrawal of what self advertised into
         // its region ([`retract_token_from_asking`](Self::retract_token_from_asking)), and not
         // from here.
@@ -12573,7 +12470,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     #[cfg(feature = "transport-shm")]
     fn session_reads_chunk(&self, descriptors: &[&[u8]]) -> Option<wz_session_core::link::RxBytes> {
         use wz_session_core::extshm::ShmRelayHolds;
-        let host = Locks::read(&self.host_shm, |host_shm| host_shm.clone())?;
+        let host = L::read(&self.host_shm, |host_shm| host_shm.clone())?;
         // A value of one chunk: the buffer a program reads is one range of one page.
         let [slice] = descriptors else {
             return None;
@@ -12930,97 +12827,11 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         }
     }
 
-    /// R2685 — a read-only [`RouterDeclarationsView`] over the live declaration
-    /// tables: the admin host's `subscriber/**` + `queryable/**` render seam.
-    /// Held by the GET handler the forwarder itself stores, which is why it
-    /// exists rather than the handler borrowing the forwarder — the
-    /// [`sessions_view`](Self::sessions_view) rationale, unchanged.
-    #[cfg(feature = "adminspace-introspection-handlers")]
-    pub fn declarations_view(&self) -> RouterDeclarationsView<F> {
-        RouterDeclarationsView {
-            tables: Arc::clone(&self.fwd.tables),
-        }
-    }
-
-    /// The declared subscribers, for a caller that holds the forwarder itself
-    /// (tests, and a host that renders once rather than per GET).
-    ///
-    /// A one-line delegate to [`RouterDeclarationsView::subscribers`], where the
-    /// bucketing and its reasoning live — deliberately not a second copy of that
-    /// doc, for the reason [`admin_sessions`](Self::admin_sessions) gives.
-    #[cfg(feature = "adminspace-introspection-handlers")]
-    pub fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
-        self.declarations_view().subscribers()
-    }
-
-    /// The declared queryables — the [`admin_subscribers`](Self::admin_subscribers)
-    /// twin, delegating to [`RouterDeclarationsView::queryables`].
-    #[cfg(feature = "adminspace-introspection-handlers")]
-    pub fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
-        self.declarations_view().queryables()
-    }
-
-    /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)
-    /// — the adminspace host's DOT + `route/successor` render seam (§5.23).
-    ///
-    /// R2684 — gated with the view type itself: both are the render half of the
-    /// admin linkstate legs and have no consumer without them.
-    #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn routers_net_view(&self) -> LinkstateNetView {
-        LinkstateNetView::new(Arc::new(TablesNet {
-            tables: Arc::clone(&self.fwd.tables),
-            region: NORTH_REGION,
-        }))
-    }
-
     /// The regions this node answers a `linkstate` query for, each with the text of its graph:
     /// `linkstate_regions_of` over the tables this call holds.
     #[cfg(feature = "adminspace-router-linkstate")]
     pub fn linkstate_regions_text(&self) -> Vec<(String, String)> {
         linkstate_regions_of(&self.tables)
-    }
-
-    /// A read-only handle that renders `linkstate_regions_of` when it is asked: the admin
-    /// host's `linkstate/<region>` render seam, held by the GET handler the forwarder itself
-    /// stores, for the reason [`sessions_view`](Self::sessions_view) gives.
-    #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn linkstate_regions_view(&self) -> LinkstateRegionsView<F> {
-        LinkstateRegionsView {
-            tables: Arc::clone(&self.fwd.tables),
-        }
-    }
-
-    /// A read-only [`LinkstateNetView`] over the PEER-tier graph
-    /// (`linkstatepeers_net`): the graph of the peers' region, the leg
-    /// `linkstate_regions_of` renders under that region's name.
-    #[cfg(feature = "adminspace-router-linkstate")]
-    pub fn peers_net_view(&self) -> LinkstateNetView {
-        // A partition with no subregion has no peers region; its view is an
-        // empty graph holding only this node.
-        let first_peers_region = self
-            .tables
-            .hats
-            .iter()
-            .find(|(region, hat)| {
-                is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
-            })
-            .map(|(region, _)| region);
-        let net: Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync> =
-            match first_peers_region {
-                Some(region) => Arc::new(TablesNet {
-                    tables: Arc::clone(&self.fwd.tables),
-                    region,
-                }),
-                None => {
-                    let self_zid = *self.north_net().self_zid();
-                    Arc::new(PlainRwLock::new(LinkstateNetwork::new_in_region(
-                        self_zid,
-                        self.tables.node_mode,
-                        true,
-                    )))
-                }
-            };
-        LinkstateNetView::new(net)
     }
 
     /// Self-dispatch a routed GET whose only match is a queryable HOSTED BY THIS
@@ -13054,7 +12865,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         keyexpr: &str,
         fan: &Arc<QueryFan>,
         deadline: Instant,
-        calls: &local_publish::DeliveryScope<'_, F>,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> usize {
         let target = read_request_target(request);
         let complete_required = matches!(target, Some(QueryTarget::AllComplete));
@@ -13171,7 +12982,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 whole
             };
             dispatched += 1;
-            let qid = Locks::with(&self.pending, |pending| {
+            let qid = L::with(&self.pending, |pending| {
                 pending.allocate(LOCAL_FACE, fan, self.tick_at(deadline))
             });
             let record = Arc::new(HeldRecord {
@@ -13204,7 +13015,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// to the querier under its own request id. A query that is no longer pending, its
     /// timeout having ended it, is answered with nothing.
     fn reply_held(&self, record: &HeldRecord, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
-        let Some(to) = Locks::with(&self.pending, |pending| {
+        let Some(to) = L::with(&self.pending, |pending| {
             pending.peek(LOCAL_FACE, record.qid)
         }) else {
             return;
@@ -13251,7 +13062,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// holds, in the order they came up (a face whose handshake has not given its identity is no
     /// transport and is left out).
     pub fn face_snapshots(&self) -> Vec<FaceSnapshot> {
-        let mut faces: Vec<(&FaceId, &Arc<RouterFaceState<F>>)> =
+        let mut faces: Vec<(&FaceId, &Arc<RouterFaceState<F, L>>)> =
             self.tables.faces.iter().collect();
         faces.sort_by_key(|(id, _)| **id);
         faces
@@ -13380,7 +13191,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// under the request id `request` carries.
     ///
     /// [`attach_local_face`]: RouterForwarder::attach_local_face
-    fn local_get(&self, request: &RequestOwned, calls: &local_publish::DeliveryScope<'_, F>) {
+    fn local_get(&self, request: &RequestOwned, calls: &local_publish::DeliveryScope<'_, F, L, C>) {
         // The key of the query is the session's, under its namespace if it has one.
         #[cfg(feature = "routing-namespace")]
         if let Some(local) = &self.fwd.local_namespace {
@@ -13406,7 +13217,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         request: &RequestOwned,
         value: wz_session_core::extshm::ShmSendHandle,
         encoding: &wz_session_core::sample::EncodingHint,
-        calls: &local_publish::DeliveryScope<'_, F>,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> Result<(), CodecError> {
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and each face is sent a reference of its own.
@@ -13468,7 +13279,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         reliable: bool,
         request: &RequestOwned,
         group: Option<GroupMember>,
-        calls: &local_publish::DeliveryScope<'_, F>,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         routing_spans::query_routed(self.own_zid, inbound, request.rid);
         // transport-shm -- hold the chunk of every shared-memory slice the query's value carries
@@ -13493,7 +13304,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         reliable: bool,
         request: &RequestOwned,
         group: Option<GroupMember>,
-        calls: &local_publish::DeliveryScope<'_, F>,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         // Resolve the query keyexpr + the inbound face's zid/link in one scoped
         // borrow (released before any send re-borrows `faces`).
@@ -14060,7 +13871,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !zid.is_none_or(|z| self.query_block_admits(block, &z)) {
                 return Ok(None);
             }
-            let qid = Locks::with(&self.pending, |pending| {
+            let qid = L::with(&self.pending, |pending| {
                 pending.allocate(id, fan, self.tick_at(deadline))
             });
             let mut carrier = template.clone();
@@ -14152,7 +13963,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
             if !qualifies {
                 return Ok(None);
             }
-            let qid = Locks::with(&self.pending, |pending| {
+            let qid = L::with(&self.pending, |pending| {
                 pending.allocate(id, fan, self.tick_at(deadline))
             });
             let mut carrier = template.clone();
@@ -14223,7 +14034,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         if set_request_keyexpr_literal(&mut carrier, keyexpr).is_err() {
             return 0;
         }
-        let qid = Locks::with(&self.pending, |pending| {
+        let qid = L::with(&self.pending, |pending| {
             pending.allocate(out_face, fan, self.tick_at(deadline))
         });
         carrier.rid = qid;
@@ -14283,7 +14094,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
                 None => return,
             }
         };
-        let Some(to) = Locks::with(&self.pending, |pending| {
+        let Some(to) = L::with(&self.pending, |pending| {
             pending.peek(inbound, response.request_id)
         }) else {
             return;
@@ -14345,7 +14156,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         response_final: &ResponseFinalOwned,
     ) {
         // TAKE the branch — frees the entry; `last` is the fan's last-out gate.
-        let Some((to, last)) = Locks::with(&self.pending, |pending| {
+        let Some((to, last)) = L::with(&self.pending, |pending| {
             pending.take(inbound, response_final.request_id)
         }) else {
             return;
@@ -14380,7 +14191,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// multi-hop querier. The `expired` borrow is released before the per-entry
     /// send re-borrows the faces table.
     fn reap_timed_out_queries(&self) {
-        let reaped = Locks::with(&self.pending, |pending| {
+        let reaped = L::with(&self.pending, |pending| {
             pending.expired(self.tick_at(self.now()))
         });
         if reaped.is_empty() {
@@ -14410,7 +14221,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     /// Total live pending query branches — the pending-table witness the shutdown
     /// summary (and a test) reads.
     pub fn pending_len(&self) -> usize {
-        Locks::with(&self.pending, |pending| pending.len())
+        L::with(&self.pending, |pending| pending.len())
     }
 
     /// Total pending query BRANCHES reaped by the timeout sweep (a 2-branch fan
@@ -14874,10 +14685,181 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
     }
 }
 
+/// The views a host keeps, and what is read through them: each view holds the engine's own tables
+/// cell, so they are taken from the tokio forwarder only.
+impl<T: std::ops::Deref<Target = Tables<F, PlainLocks>>, F: FaceIo>
+    OnTables<'_, T, F, PlainLocks, TablesCell<F, PlainLocks>>
+{
+    /// A handle over the sessions this router holds, for the lifecycle queries to
+    /// close them by (`wz_session_core::lifecycle_query`); see
+    /// [`RouterSessionDirectory`].
+    #[cfg(feature = "session-close-ingress")]
+    pub fn lifecycle_directory(&self) -> RouterSessionDirectory<F> {
+        RouterSessionDirectory {
+            tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// The graphs this router learns where nodes can be reached from, for the
+    /// lifecycle open: the routers region's and each peers region's. A node
+    /// advertised in any of them is a node an open can dial.
+    #[cfg(all(
+        feature = "session-close-ingress",
+        feature = "routing-accept",
+        feature = "router-connect-reconcile"
+    ))]
+    pub fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators {
+        let nets = std::iter::once(NORTH_REGION)
+            .chain(
+                self.tables
+                    .hats
+                    .iter()
+                    .filter(|(region, hat)| {
+                        is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
+                    })
+                    .map(|(region, _)| region),
+            )
+            .map(|region| {
+                Arc::new(TablesNet {
+                    tables: Arc::clone(&self.fwd.tables),
+                    region,
+                }) as Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync>
+            })
+            .collect();
+        crate::session_lifecycle_open::NodeLocators::new(nets)
+    }
+
+    /// A read-only handle over the live face set — the admin host's `sessions[]`
+    /// render seam, the transport-table twin of
+    /// [`routers_net_view`](Self::routers_net_view). Held by the GET handler the
+    /// forwarder itself stores, which is why it exists rather than the handler
+    /// borrowing the forwarder.
+    #[cfg(feature = "adminspace-core")]
+    pub fn sessions_view(&self) -> RouterSessionsView<F> {
+        RouterSessionsView {
+            tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// `resource-snapshot` — a handle that reads what the receive paths of the router's faces
+    /// have counted ([`RouterMessagesView::reading`]). A handle and not a method, as
+    /// [`sessions_view`](Self::sessions_view) is, so the snapshot service's task can hold it.
+    #[cfg(feature = "resource-snapshot")]
+    pub fn messages_view(&self) -> RouterMessagesView<F> {
+        RouterMessagesView {
+            tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// R2685 — a read-only [`RouterDeclarationsView`] over the live declaration
+    /// tables: the admin host's `subscriber/**` + `queryable/**` render seam.
+    /// Held by the GET handler the forwarder itself stores, which is why it
+    /// exists rather than the handler borrowing the forwarder — the
+    /// [`sessions_view`](Self::sessions_view) rationale, unchanged.
+    #[cfg(feature = "adminspace-introspection-handlers")]
+    pub fn declarations_view(&self) -> RouterDeclarationsView<F> {
+        RouterDeclarationsView {
+            tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)
+    /// — the adminspace host's DOT + `route/successor` render seam (§5.23).
+    ///
+    /// R2684 — gated with the view type itself: both are the render half of the
+    /// admin linkstate legs and have no consumer without them.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn routers_net_view(&self) -> LinkstateNetView {
+        LinkstateNetView::new(Arc::new(TablesNet {
+            tables: Arc::clone(&self.fwd.tables),
+            region: NORTH_REGION,
+        }))
+    }
+
+    /// A read-only handle that renders `linkstate_regions_of` when it is asked: the admin
+    /// host's `linkstate/<region>` render seam, held by the GET handler the forwarder itself
+    /// stores, for the reason [`sessions_view`](Self::sessions_view) gives.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn linkstate_regions_view(&self) -> LinkstateRegionsView<F> {
+        LinkstateRegionsView {
+            tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// A read-only [`LinkstateNetView`] over the PEER-tier graph
+    /// (`linkstatepeers_net`): the graph of the peers' region, the leg
+    /// `linkstate_regions_of` renders under that region's name.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn peers_net_view(&self) -> LinkstateNetView {
+        // A partition with no subregion has no peers region; its view is an
+        // empty graph holding only this node.
+        let first_peers_region = self
+            .tables
+            .hats
+            .iter()
+            .find(|(region, hat)| {
+                is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
+            })
+            .map(|(region, _)| region);
+        let net: Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync> =
+            match first_peers_region {
+                Some(region) => Arc::new(TablesNet {
+                    tables: Arc::clone(&self.fwd.tables),
+                    region,
+                }),
+                None => {
+                    let self_zid = *self.north_net().self_zid();
+                    Arc::new(crate::sync::PlainRwLock::new(
+                        LinkstateNetwork::new_in_region(self_zid, self.tables.node_mode, true),
+                    ))
+                }
+            };
+        LinkstateNetView::new(net)
+    }
+
+    /// R2636 (open-debt item 748) — the router's admin `sessions[]` transport
+    /// table, for a caller that holds the forwarder itself (tests, and a host
+    /// that renders once rather than per GET).
+    ///
+    /// A one-line delegate to [`RouterSessionsView::admin_sessions`], which is
+    /// where the enumeration and its reasoning live. Deliberately NOT a
+    /// second copy of that doc: this method and the view would then carry two
+    /// descriptions of one behaviour, and the round that changes the behaviour
+    /// would update whichever it happened to open.
+    #[cfg(feature = "adminspace-core")]
+    pub fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession> {
+        self.sessions_view().admin_sessions()
+    }
+
+    /// The declared subscribers, for a caller that holds the forwarder itself
+    /// (tests, and a host that renders once rather than per GET).
+    ///
+    /// A one-line delegate to [`RouterDeclarationsView::subscribers`], where the
+    /// bucketing and its reasoning live — deliberately not a second copy of that
+    /// doc, for the reason [`admin_sessions`](Self::admin_sessions) gives.
+    #[cfg(feature = "adminspace-introspection-handlers")]
+    pub fn admin_subscribers(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
+        self.declarations_view().subscribers()
+    }
+
+    /// The declared queryables — the [`admin_subscribers`](Self::admin_subscribers)
+    /// twin, delegating to [`RouterDeclarationsView::queryables`].
+    #[cfg(feature = "adminspace-introspection-handlers")]
+    pub fn admin_queryables(&self) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
+        self.declarations_view().queryables()
+    }
+}
+
 /// What the accept loop calls, as methods of the router with its tables held. The
 /// [`FaceForwarder`] impl below is the lock-taking entry: each call takes the tables once and hands
 /// the held router to the method of the same name here.
-impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
+impl<
+        T: std::ops::Deref<Target = Tables<F, L>>,
+        F: FaceIo,
+        L: RouterLocks,
+        C: TablesHold<Tables<F, L>>,
+    > OnTables<'_, T, F, L, C>
+{
     /// §5.16 INGRESS access control (y113): consult the ingress chain ONCE for a message from
     /// face `id`, ahead of the kind-dispatch — a denied message is dropped (not counted as
     /// received Push/Query, not routed) and witnessed. The empty-chain fast path (no ACL) is
@@ -15145,7 +15127,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         }
         // A node being dialled is connected: it is a face now, and the face is what is waited on.
         if let Some(zid) = peer_zid_routing(actions) {
-            Locks::with(&self.pending_dials, |pending_dials| {
+            L::with(&self.pending_dials, |pending_dials| {
                 pending_dials.remove(&zid)
             });
         }
@@ -15215,7 +15197,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // `finalize_pending_queries` on face teardown, final only — no Err), else
         // its get() waits out its own timeout. A drained fan whose querier IS the
         // departed face has nobody left to notify (skipped).
-        let drained = Locks::with(&self.pending, |pending| pending.remove_face(&id));
+        let drained = L::with(&self.pending, |pending| pending.remove_face(&id));
         synthesize_drained_fan_finals(&drained, id, |face, msg| self.send_one_to_face(face, msg));
         // R311y512 — the INTEREST twin of the drain above (zenoh's `finalize_pending_interests`
         // on face close).
@@ -15228,10 +15210,10 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // maps means two sweeps; nothing but a test keeps the pair in step.
         #[cfg(feature = "routing-interceptor-hotreload")]
         {
-            Locks::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
+            L::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
                 ingress_keyexpr_cache.retain(|(face_id, _), _| *face_id != id)
             });
-            Locks::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
+            L::with(&self.egress_keyexpr_cache, |egress_keyexpr_cache| {
                 egress_keyexpr_cache.retain(|(face_id, _), _| *face_id != id)
             });
         }
@@ -15599,7 +15581,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         reliable: bool,
         request: &RequestOwned,
         from: Option<&MulticastPeerId>,
-        calls: &local_publish::DeliveryScope<'_, F>,
+        calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) {
         // As the Push twin above: the group's chain, by the group's link, before anything counts
         // or routes.
@@ -15638,7 +15620,7 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // The relay carries RAW zid bytes (keeping `wz-routing-graph` off the
         // accept-loop channel + trait); convert to `Zid` here — the router build
         // links the routing graph. A malformed zid (never from a wz JOIN) drops.
-        let mut slot = Locks::write_guard(&self.mcast_group_members);
+        let mut slot = L::write_guard(&self.mcast_group_members);
         slot.clear();
         slot.extend(
             members
@@ -15670,16 +15652,16 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
         // Diff against the current set, snapshot every keyexpr it changes,
         // then COMMIT the new set (move — no clone).
         let changed: Vec<Snapshot<SubPlane>> = {
-            let old = Locks::read_guard(&self.group_subs);
+            let old = L::read_guard(&self.group_subs);
             new.symmetric_difference(&old)
                 .map(|keyexpr| self.snapshot(keyexpr))
                 .collect()
         };
-        Locks::write(&self.group_subs, |group_subs| *group_subs = new);
+        L::write(&self.group_subs, |group_subs| *group_subs = new);
         // S3 reachability witness: high-water of DISTINCT group subs advertised, so a
         // cross-impl test can gate a mesh-side publisher on this router provably
         // holding + advertising the on-group subscriber's interest.
-        let live = Locks::read(&self.group_subs, |group_subs| group_subs.len());
+        let live = L::read(&self.group_subs, |group_subs| group_subs.len());
         self.group_subs_advertised_peak.raise_to(live);
         for snapshot in changed {
             self.repropagate(snapshot);
@@ -15690,18 +15672,18 @@ impl<T: std::ops::Deref<Target = Tables<F>>, F: FaceIo> OnTables<'_, T, F> {
 /// The reading messages of one frame that share one read of the tables
 /// ([`TABLE_READS_PER_GUARD`]). The fields drop in their order, so the tables are let go before
 /// the calls the run owes the node's own session are made.
-struct ReadRun<'a, F: FaceIo> {
-    on: OnTables<'a, TablesRead<'a, F>, F>,
-    deliveries: local_publish::DeliveryScope<'a, F>,
+struct ReadRun<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    on: OnTables<'a, C::Read<'a>, F, L, C>,
+    deliveries: local_publish::DeliveryScope<'a, F, L, C>,
     /// The messages routed under `on` so far.
     held: usize,
 }
 
-impl<'a, F: FaceIo> ReadRun<'a, F> {
+impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> ReadRun<'a, F, L, C> {
     /// A run of the frame of a face: the span its calls are owed in is opened before the tables
     /// are taken ([`RouterForwarder::on_tables_for_a_frame`]), so that it ends after they are let
     /// go.
-    fn begin(fwd: &'a FaceRouter<F>) -> Self {
+    fn begin(fwd: &'a FaceRouter<F, L, C>) -> Self {
         let deliveries = local_publish::DeliveryScope::enter(fwd);
         fwd.frame_table_reads.bump();
         Self {
@@ -15719,22 +15701,22 @@ impl<'a, F: FaceIo> ReadRun<'a, F> {
 /// ([`FrameRun`]), so a record costs the tables what a message of a whole
 /// frame does. The fields drop in their order: a write still held when the frame ends is published
 /// while the frame's marks stand.
-struct FrameRun<'a, F: FaceIo> {
-    fwd: &'a FaceRouter<F>,
+struct FrameRun<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    fwd: &'a FaceRouter<F, L, C>,
     /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
     /// `None` for a face that is not registered, whose messages are dropped.
     face: Option<(FaceId, Region, WhatAmI)>,
     reliable: bool,
     sn: u64,
     priority: Priority,
-    writing: Option<OnTables<'a, WrittenTables<'a, F>, F>>,
+    writing: Option<OnTables<'a, WrittenTables<'a, F, L, C>, F, L, C>>,
     writes_held: usize,
-    reading: Option<ReadRun<'a, F>>,
+    reading: Option<ReadRun<'a, F, L, C>>,
     _routing: egress::Routing,
     _arrival: ReceivingLink,
 }
 
-impl<'a, F: FaceIo> FrameRun<'a, F> {
+impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FrameRun<'a, F, L, C> {
     /// The run of a frame of face `id` on the `reliable` channel at `sn` and `priority`.
     /// Whatever a destination can take now goes first, so that what an earlier frame left held is
     /// ahead of what this one adds; and the destinations this frame fills gate THIS face, which is
@@ -15747,7 +15729,7 @@ impl<'a, F: FaceIo> FrameRun<'a, F> {
     /// links' inbound into the primary's one `keyexpr_table` cannot collide because a faithful peer
     /// mints keyexpr ids per SESSION, not per link.
     fn begin(
-        fwd: &'a FaceRouter<F>,
+        fwd: &'a FaceRouter<F, L, C>,
         id: FaceId,
         reliable: bool,
         sn: u64,
@@ -15994,7 +15976,7 @@ impl<'a, F: FaceIo> FrameRun<'a, F> {
     fn route_record(&mut self, record: &InPlaceRecord<'_, '_>) {
         if let (Some(push), Some(tail)) = (record.push(), record.push_tail()) {
             #[cfg(feature = "access-qos-overwrite")]
-            let rewrites = Locks::read(&self.fwd.ingress_interceptors, |ingress_interceptors| {
+            let rewrites = L::read(&self.fwd.ingress_interceptors, |ingress_interceptors| {
                 ingress_interceptors.overwrites_qos()
             });
             #[cfg(not(feature = "access-qos-overwrite"))]
@@ -16051,18 +16033,23 @@ impl<'a, F: FaceIo> FrameRun<'a, F> {
 /// The hand of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
 /// frame, each record as it is read or a batch handed whole, routed under one run of the frame
 /// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
-struct FaceRead<'a, 'h, F: FaceIo> {
-    fwd: &'a FaceRouter<F>,
+struct FaceRead<'a, 'h, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> {
+    fwd: &'a FaceRouter<F, L, C>,
     id: FaceId,
     host: &'h mut dyn EventSink,
-    run: Option<FrameRun<'a, F>>,
+    run: Option<FrameRun<'a, F, L, C>>,
 }
 
-impl<'a, F: FaceIo> FaceRead<'a, '_, F> {
+impl<'a, F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> FaceRead<'a, '_, F, L, C> {
     /// The run of the frame on the `reliable` channel at `sn` and `priority`: the one under way
     /// when the record is of its frame, else a new one, begun once the last frame's run has ended
     /// and let the tables go.
-    fn run_of(&mut self, reliable: bool, sn: u64, priority: Priority) -> &mut FrameRun<'a, F> {
+    fn run_of(
+        &mut self,
+        reliable: bool,
+        sn: u64,
+        priority: Priority,
+    ) -> &mut FrameRun<'a, F, L, C> {
         if !self
             .run
             .as_ref()
@@ -16076,7 +16063,9 @@ impl<'a, F: FaceIo> FaceRead<'a, '_, F> {
     }
 }
 
-impl<F: FaceIo> EventSink for FaceRead<'_, '_, F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> EventSink
+    for FaceRead<'_, '_, F, L, C>
+{
     fn event(&mut self, event: IterationEvent<'_, '_>) {
         self.run = None;
         self.host.event(event);
@@ -16251,7 +16240,10 @@ impl FaceForwarder for RouterForwarder {
 
     #[cfg(feature = "session-extauth")]
     fn session_auth(&self) -> Option<crate::accept_loop::SessionAuth> {
-        Locks::read(&self.session_auth, |session_auth| session_auth.clone())
+        <PlainLocks as wz_session_core::plane_lock::RwLockFamily>::read(
+            &self.session_auth,
+            |session_auth| session_auth.clone(),
+        )
     }
 
     #[cfg(feature = "router-multicast-faces")]
@@ -16364,8 +16356,8 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
 /// resolves a governed message's keyexpr against that face's link-local alias
 /// table. Serves BOTH flows: the inbound face for ingress, the destination face
 /// for egress (the subject is the peer on the other end of the link either way).
-struct RouterFaceContext<'a, F: FaceIo> {
-    face: &'a RouterFaceState<F>,
+struct RouterFaceContext<'a, F: FaceIo, L: RouterLocks> {
+    face: &'a RouterFaceState<F, L>,
     /// The key the router knows a message is about, for a message that names none: an
     /// undeclaration by id, which upstream sends with the resource it concerns in its routing
     /// context (`RoutingContext::with_expr(.., res.expr())`) and its egress interceptors read it
@@ -16373,7 +16365,7 @@ struct RouterFaceContext<'a, F: FaceIo> {
     known: Option<&'a str>,
 }
 
-impl<F: FaceIo> InterceptorContext for RouterFaceContext<'_, F> {
+impl<F: FaceIo, L: RouterLocks> InterceptorContext for RouterFaceContext<'_, F, L> {
     fn subject(&self) -> Option<Zid> {
         self.face.peer_zid
     }
@@ -16406,7 +16398,9 @@ impl<F: FaceIo> InterceptorContext for RouterFaceContext<'_, F> {
 /// the router — the typed config SSOT drives the live forwarder through this seam.
 /// Delegates to the
 /// inherent [`set_interceptors`](RouterForwarder::set_interceptors).
-impl<F: FaceIo> crate::interceptor::InterceptorSink for FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> crate::interceptor::InterceptorSink
+    for FaceRouter<F, L, C>
+{
     fn set_interceptors(&self, config: crate::interceptor::InterceptorConfig) {
         self.on_tables().set_interceptors(config)
     }
@@ -16437,7 +16431,9 @@ pub trait RouterLinkWeightSink {
 /// The production [`RouterLinkWeightSink`] impl. Delegates to the inherent
 /// [`update_router_link_weights`](RouterForwarder::update_router_link_weights),
 /// the same shape the `InterceptorSink` impl above takes.
-impl<F: FaceIo> RouterLinkWeightSink for FaceRouter<F> {
+impl<F: FaceIo, L: RouterLocks, C: TablesHold<Tables<F, L>>> RouterLinkWeightSink
+    for FaceRouter<F, L, C>
+{
     fn set_router_link_weights(&self, weights: LinkWeights) -> bool {
         self.on_tables_mut().update_router_link_weights(weights)
     }
@@ -16484,9 +16480,9 @@ mod tests {
     #[test]
     fn the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
-        shared::<Tables<TokioFace>>();
-        shared::<PlainRwLock<Tables<TokioFace>>>();
-        shared::<TablesCell<TokioFace>>();
+        shared::<Tables<TokioFace, PlainLocks>>();
+        shared::<PlainRwLock<Tables<TokioFace, PlainLocks>>>();
+        shared::<TablesCell<TokioFace, PlainLocks>>();
         shared::<RouterForwarder>();
         shared::<Hosted<HostedQueryHandler>>();
         shared::<Hosted<HostedSubscriberHandler>>();
@@ -21979,7 +21975,7 @@ mod tests {
     }
 
     /// Face `id` as a route of `fwd`'s current tables holds it.
-    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TokioFace> {
+    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TokioFace, PlainLocks> {
         let on = fwd.on_tables();
         let state = on.tables.faces.get(&id).expect("the face is held");
         HeldFace::of(id, state)
