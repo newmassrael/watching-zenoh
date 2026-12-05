@@ -747,32 +747,32 @@ where
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        match ip.proto {
-            LinkProto::Udp if !U::CARRIED => Err(LinkOpenError::Unsupported),
+        // An uncarried protocol is refused before any claim, and a stream's buffers are claimed at
+        // one site for both stream protocols, not once in each arm.
+        let carried = match ip.proto {
+            LinkProto::Udp => U::CARRIED,
+            LinkProto::Tcp => D::CARRIED,
+            LinkProto::Tls => L::CARRIED,
+        };
+        if !carried {
+            return Err(LinkOpenError::Unsupported);
+        }
+        let (rx, tx) = if matches!(ip.proto, LinkProto::Udp) {
+            self.shape.datagram_buffers::<U>()?
+        } else {
+            self.shape.buffers(STREAM_RX_CAPACITY)?
+        };
+        let stream = match ip.proto {
             LinkProto::Udp => {
-                let (rx, tx) = self.shape.datagram_buffers::<U>()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket =
                     U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
-                self.shape.place.udp::<U, P, X>(socket, Some(ip.at), rx, tx)
+                return self.shape.place.udp::<U, P, X>(socket, Some(ip.at), rx, tx);
             }
-            LinkProto::Tcp if !D::CARRIED => Err(LinkOpenError::Unsupported),
-            LinkProto::Tcp => {
-                let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-                let socket = self.dial.dial_for(ip.at, peer)?;
-                self.shape
-                    .place
-                    .stream::<P, X>(ErasedSocket::stream(socket), rx, tx)
-            }
-            LinkProto::Tls if !L::CARRIED => Err(LinkOpenError::Unsupported),
-            LinkProto::Tls => {
-                let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-                let channel = self.tls.dial_for(ip.at, peer)?;
-                self.shape
-                    .place
-                    .stream::<P, X>(ErasedSocket::stream(channel), rx, tx)
-            }
-        }
+            LinkProto::Tcp => ErasedSocket::stream(self.dial.dial_for(ip.at, peer)?),
+            LinkProto::Tls => ErasedSocket::stream(self.tls.dial_for(ip.at, peer)?),
+        };
+        self.shape.place.stream::<P, X>(stream, rx, tx)
     }
 }
 
