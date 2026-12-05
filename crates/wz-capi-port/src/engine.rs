@@ -47,8 +47,8 @@ use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, QueryRow, Refusal,
-    ReplyCallback, Tick, TickerId, WireKey,
+    HoldRefused, KeyHold, LinksNotHonoured, MatchId, QueryRow, Refusal, ReplyCallback, Tick,
+    TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -758,7 +758,7 @@ pub trait SessionEngine:
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
         count_local: bool,
     ) -> Result<MatchId, Refusal>;
 
@@ -771,7 +771,7 @@ pub trait SessionEngine:
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
         locality: Locality,
     ) -> Result<MatchId, Refusal> {
         let _ = (plane, keyexpr, sink, locality);
@@ -803,7 +803,7 @@ pub trait SessionEngine:
     fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
-        sink: MatchingSink,
+        sink: <Self::Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching,
     ) -> Result<EntityRow, Refusal>;
 
     /// Stop the matching listener `id` declared on a key ([`Self::declare_matching_listener`]).

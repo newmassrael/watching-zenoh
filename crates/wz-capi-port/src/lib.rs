@@ -617,6 +617,7 @@ pub enum PortCallbacks {}
 impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
     type Sample = SubscriberSink;
     type Liveliness = LivelinessSink;
+    type Matching = MatchingSink;
 }
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
@@ -1186,6 +1187,13 @@ impl MatchingSink {
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(matching),
         }
+    }
+}
+
+impl wz_session_core::callbacks::MatchingCallback for MatchingSink {
+    #[inline]
+    fn tell(&self, matching: bool) {
+        self.call(matching);
     }
 }
 

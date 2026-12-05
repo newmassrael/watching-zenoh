@@ -34,6 +34,14 @@ impl LivelinessCallback for core::convert::Infallible {
     }
 }
 
+/// A matching listener's callback as a row of the session holds it: told whether anything its
+/// entity's write filter counts matches, each time that changes, and let go of once, after its
+/// last call. Its calls never overlap, and it is called from any thread and from inside itself.
+pub trait MatchingCallback: Send + Sync {
+    /// Tell the callback whether anything matches now.
+    fn tell(&self, matching: bool);
+}
+
 /// The callbacks one ABI hands its session: the type of each kind a row of the session holds.
 /// A build instantiates its session with one set, so a callback is erased once, at the program's
 /// edge, and nowhere inside the library.
@@ -42,4 +50,6 @@ pub trait AbiCallbacks: 'static {
     type Sample: SampleCallback;
     /// A liveliness subscriber's: [`core::convert::Infallible`] for a set whose build keeps none.
     type Liveliness: LivelinessCallback;
+    /// A matching listener's.
+    type Matching: MatchingCallback;
 }

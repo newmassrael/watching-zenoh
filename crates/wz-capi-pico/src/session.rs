@@ -629,6 +629,9 @@ pub(crate) type Sample = <Callbacks as wz_session_core::callbacks::AbiCallbacks>
 #[cfg(feature = "liveliness")]
 pub(crate) type Liveliness = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
 
+/// A matching listener's callback as a row of the session holds it.
+pub(crate) type Matching = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+
 /// An order of an entity of the session's engine, its callbacks of the session's set.
 pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 

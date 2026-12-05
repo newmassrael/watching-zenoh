@@ -11,7 +11,7 @@
 use core::ffi::c_void;
 
 use wz_capi_port::{CCall, CDrop, LetGo};
-use wz_session_core::callbacks::{AbiCallbacks, SampleCallback};
+use wz_session_core::callbacks::{AbiCallbacks, MatchingCallback, SampleCallback};
 use wz_session_core::sink::SampleRef;
 #[cfg(feature = "liveliness")]
 use {
@@ -29,6 +29,7 @@ impl AbiCallbacks for PicoCallbacks {
     // A build without liveliness keeps no liveliness subscriber's row.
     #[cfg(not(feature = "liveliness"))]
     type Liveliness = core::convert::Infallible;
+    type Matching = PicoMatching;
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of
@@ -144,8 +145,8 @@ pub(crate) struct CParts {
 impl Drop for CParts {
     fn drop(&mut self) {
         // SAFETY: the contract of the constructor that made the parts (`PicoSample::c`,
-        // `PicoLiveliness::c`): the row drops its callback once, after its last call, since a call
-        // borrows the row and the row is dropped only once no borrow is left.
+        // `PicoLiveliness::c`, `PicoMatching::c`): the row drops its callback once, after its last
+        // call, since a call borrows the row and the row is dropped only once no borrow is left.
         unsafe { wz_capi_port::let_go_c(self.context, self.drop, self.then) };
     }
 }
@@ -192,6 +193,52 @@ impl Drop for RawSample {
 unsafe impl Send for PicoSample {}
 // SAFETY: as `Send`.
 unsafe impl Sync for PicoSample {}
+
+/// A matching listener's callback as the engine's row holds it: a C program's closure, the one form
+/// this ABI hands, called through the matching marshal as a function item.
+pub(crate) struct PicoMatching(CParts);
+
+impl PicoMatching {
+    /// A C program's matching closure: `call(status, context)` through the matching marshal for
+    /// each status while `call` is given, `drop(context)` once when the engine lets it go, and
+    /// `then` after that drop.
+    ///
+    /// # Safety
+    /// `call` is a C matching callback erased by its first argument's pointee alone, and may be
+    /// called with `context` from any thread and from inside itself until `drop` is called;
+    /// `drop`, when given, may be called with `context` once, on any thread, after the last call
+    /// has returned, and `then` after it.
+    pub(crate) unsafe fn c(
+        call: Option<CCall>,
+        context: *mut c_void,
+        drop: Option<CDrop>,
+        then: Option<LetGo>,
+    ) -> Self {
+        Self(CParts {
+            call,
+            context,
+            drop,
+            then,
+        })
+    }
+}
+
+impl MatchingCallback for PicoMatching {
+    #[inline]
+    fn tell(&self, matching: bool) {
+        if let Some(call) = self.0.call {
+            // SAFETY: `Self::c`'s contract: the closure's own C function with its own context,
+            // which may be called from here, now.
+            unsafe { crate::matching::marshal_matching(call, self.0.context, matching) }
+        }
+    }
+}
+
+// SAFETY: as `PicoSample`'s: a matching closure is made only by `PicoMatching::c`, whose caller
+// promises what the marker traits ask of it.
+unsafe impl Send for PicoMatching {}
+// SAFETY: as `Send`.
+unsafe impl Sync for PicoMatching {}
 
 /// A liveliness subscriber's callback as the engine's row holds it: a C program's closure, or, with
 /// `advanced`, the late-publisher side subscription the advanced subscriber's host walks through
@@ -285,6 +332,17 @@ mod tests {
             core::mem::size_of::<PicoSample>()
                 < core::mem::size_of::<wz_capi_port::SubscriberSink>(),
             "the pico sample keeps no marshal"
+        );
+    }
+
+    /// A matching listener's C closure is held with no marshal: smaller than the port's matching
+    /// sink. Turned red by a pico form that keeps a marshal.
+    #[test]
+    fn a_c_matching_closures_row_is_smaller_than_the_ports_sink() {
+        assert!(
+            core::mem::size_of::<super::PicoMatching>()
+                < core::mem::size_of::<wz_capi_port::MatchingSink>(),
+            "the pico matching callback keeps no marshal"
         );
     }
 

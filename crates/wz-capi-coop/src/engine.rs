@@ -109,15 +109,16 @@ use wz_session_core::slot_map::Handle;
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
-    FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink,
-    PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine,
-    StepRefused, TransmitHoldRefused, WireKey,
+    FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
+    PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
+    TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
 #[cfg(feature = "threads")]
 use wz_platform::os::{JoinHandle, ThreadId};
+use wz_session_core::callbacks::MatchingCallback;
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
@@ -4534,7 +4535,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // and no arm of it is compiled.
     #[cfg(not(feature = "liveliness"))]
     type LivelinessSubscriber = core::convert::Infallible;
-    type Matching = MatchingCall;
+    type Matching = MatchingCall<Abi::Matching>;
     #[cfg(feature = "query")]
     type Reply = ReplyRow;
     #[cfg(not(feature = "query"))]
@@ -4565,15 +4566,15 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// lock takes the callback out of the row, calls it and puts it back, so no call reads the row and
 /// the row is let go of as soon as it is undeclared, its callback by the thread that called it when
 /// it was out. `None` while it is out for a call.
-pub(crate) struct MatchingCall {
-    sink: Option<MatchingSink>,
+pub(crate) struct MatchingCall<M> {
+    sink: Option<M>,
 }
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
-type MatchingDeclared = Result<Watching<kind::MatchingListener>, Refused<MatchingCall>>;
+type MatchingDeclared<M> = Result<Watching<kind::MatchingListener>, Refused<MatchingCall<M>>>;
 
-impl RowCallback for MatchingCall {
+impl<M> RowCallback for MatchingCall<M> {
     type Call = core::convert::Infallible;
 
     const READS_ROW_IN_PLACE: bool = false;
@@ -12396,7 +12397,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut called = None;
         while let Some((handle, matching, sink)) = self.owed_matching(called) {
             handed = true;
-            sink.call(matching);
+            MatchingCallback::tell(&sink, matching);
             called = Some((handle, sink));
         }
         handed
@@ -12464,8 +12465,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock: the one place a pass lets one go.
     fn owed_matching(
         &self,
-        called: Option<(MatchingListenerHandle, MatchingSink)>,
-    ) -> Option<(MatchingListenerHandle, bool, MatchingSink)> {
+        called: Option<(MatchingListenerHandle, Abi::Matching)>,
+    ) -> Option<(MatchingListenerHandle, bool, Abi::Matching)> {
         let (gone, next) = match self.live() {
             Some(mut core) => {
                 let tables = tables_mut(&mut core.0.session.app);
@@ -16040,7 +16041,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of with neither held.
     fn matching_declared(
         &self,
-        declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared,
+        declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared<Abi::Matching>,
     ) -> Result<MatchingListenerHandle, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
@@ -17455,7 +17456,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: Abi::Matching,
         // The session's own subscribers count under the `local-subscriber` policy and its own
         // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
         // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
@@ -17495,7 +17496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
-        sink: MatchingSink,
+        sink: Abi::Matching,
     ) -> Result<EntityRow, Declined> {
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
