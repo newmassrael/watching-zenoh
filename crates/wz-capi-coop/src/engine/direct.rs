@@ -74,7 +74,8 @@ use wz_runtime_coop::faces::SitePlacing;
 #[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
 use wz_runtime_coop::faces::SiteSend;
 use wz_runtime_coop::faces::{
-    Dial, FaceAt, FaceSite, LinkEnd, ReadFacts, SendParts, WireParts, WriteMark,
+    Dial, FaceSite, FaceWires, LinkEnd, PlacedLink, ReadFacts, SendParts, SiteWire, WireParts,
+    WriteMark,
 };
 use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -1288,9 +1289,15 @@ const _: fn(
 ) -> PhantomData<wz_runtime_coop::sync::Confined<crate::form::UnderFaceLocks>> =
     core::convert::identity;
 
-/// The link the session's record of the face holds while it is up or in its handshake: a handle
-/// on the place of the link's parts, which holds none of them.
-pub(super) type DirectWire<L, C, Abi> = FaceAt<DirectLock, DirectParts<L, C, Abi>, DirectEnd>;
+/// The link of a face while it is up or in its handshake, as the session reads it: a view of the
+/// face's place, which holds the link's parts, over what the session's record keeps of the link
+/// ([`DirectPlaced`]), made for each read ([`RowWires`]).
+pub(super) type DirectWire<'w, L, C, Abi> =
+    SiteWire<'w, DirectLock, DirectParts<L, C, Abi>, DirectEnd>;
+
+/// What the session's record of a face keeps of the link placed in the face's row: the waits the
+/// session owns and what the link counts, and no handle on the row.
+pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectParts<L, C, Abi>>;
 
 /// The place of the one link's send part.
 type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
@@ -2702,7 +2709,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline]
     fn held_of<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        link: &DirectWire<L, C, Abi>,
+        link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         match self.held {
             #[cfg(not(wz_plans))]
@@ -2737,7 +2744,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        link: &DirectWire<L, C, Abi>,
+        link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         self.held_of(link)
     }
@@ -2748,7 +2755,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         Some(self.wire)
     }
@@ -2759,7 +2766,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static>(
         &self,
-        _link: &DirectWire<L, C>,
+        _link: &DirectWire<'_, L, C>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
@@ -2788,7 +2795,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> Option<Option<&'a Wire<C, D>>> {
         None
     }
@@ -2836,7 +2843,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     #[inline(always)]
     pub(super) fn reaches<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
-        _link: &DirectWire<L, C, Abi>,
+        _link: &DirectWire<'_, L, C, Abi>,
     ) -> bool {
         true
     }
@@ -3401,7 +3408,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             session
                 .faces
                 .face(self.at())
-                .is_none_or(|record| record.link.wire().is_none()),
+                .is_none_or(|record| record.link.placed().is_none()),
             "a face's link is dropped only once its record holds no wire"
         );
         self.drop_link(
@@ -3499,7 +3506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share.
         let at = self.at();
         let read = core.session.faces.place(at).and_then(|place| {
-            let wire = place.face.link.wire()?;
+            let wire = self.wire(place.face.link.placed()?);
             Some(
                 place
                     .row
@@ -3559,10 +3566,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return input;
         };
-        core.engine
-            .transport
-            .links
-            .read_dial_node(&core.session.faces, at, id, phase, input, over)
+        core.engine.transport.links.read_dial_node(
+            &core.session.faces,
+            &core.engine.wires,
+            at,
+            id,
+            phase,
+            input,
+            over,
+        )
     }
 
     /// Dial the session's endpoint at `row` for the face, as the life asked: what the dial came to
@@ -3873,6 +3885,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 }
 
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The end a wire of the face's link holds.
+    fn end_handle(&self) -> DirectEnd {
+        DirectEnd {
+            flags: NonNull::from(&self.end),
+        }
+    }
+
+    /// The face's link as the session's record of the face keeps it (`placed`): a view of the
+    /// face's place, its session ended through the face's end.
+    pub(super) fn wire<'w>(
+        &'w self,
+        placed: &'w DirectPlaced<L, C, Abi>,
+    ) -> DirectWire<'w, L, C, Abi> {
+        SiteWire::new(&self.site, self.end_handle(), placed)
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DirectFace<L, C, Abi>
 {
@@ -3988,13 +4018,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         epoch_us.saturating_add(due_ms.saturating_mul(1000))
     }
 
-    /// The end a wire of the face's link holds.
-    fn end_handle(&self) -> DirectEnd {
-        DirectEnd {
-            flags: NonNull::from(&self.end),
-        }
-    }
-
     /// Let go of the link's receive half with the face owned whole, and leave the group whose
     /// session the row holds: the engine's drop. The parts in the face's place stay until the
     /// face's own drop, after the session's end of its links, which closes the link through them
@@ -4041,6 +4064,44 @@ pub(super) type FaceSlots<L, C, Abi> =
 /// sends never wait on another face's; and none moves, so the session's record of a face reaches
 /// its place by a handle.
 pub(super) type DirectRows<L, C, Abi> = PumpRows<FaceSlots<L, C, Abi>>;
+
+/// The faces' rows as the session reads each face's link through them ([`FaceWires`]): one handle
+/// on the engine's table of rows, which lies apart from the session's state, for every face.
+pub(super) struct RowWires<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
+    rows: NonNull<DirectRows<L, C, Abi>>,
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RowWires<L, C, Abi> {
+    /// The rows at `rows`.
+    ///
+    /// # Safety
+    ///
+    /// `rows` is the engine's table of rows, made before the session's state places a link and
+    /// read only through shared borrows while this handle is read: it stays where it lies while
+    /// the state stands, whose links the engine's drop ends before the rows go.
+    pub(super) unsafe fn over(rows: NonNull<DirectRows<L, C, Abi>>) -> Self {
+        Self { rows }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    FaceWires<DirectPlaced<L, C, Abi>> for RowWires<L, C, Abi>
+{
+    type Wire<'w>
+        = DirectWire<'w, L, C, Abi>
+    where
+        Self: 'w;
+
+    fn wire<'w>(
+        &'w self,
+        at: usize,
+        placed: &'w DirectPlaced<L, C, Abi>,
+    ) -> Option<DirectWire<'w, L, C, Abi>> {
+        // SAFETY: the rows stand while the handle is read (`Self::over`).
+        let face = unsafe { self.rows.as_ref() }.get(at)?;
+        Some(face.wire(placed))
+    }
+}
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
 /// is largest: every place of the face table holds one, laid out at the open. Read with
@@ -4461,7 +4522,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         _row: usize,
     ) -> Refusal {
-        let why = self.half.transport.end_handshake(&state.faces, at);
+        let why = self
+            .half
+            .transport
+            .end_handshake(&state.faces, &self.half.wires, at);
         self.half
             .transport
             .links
@@ -6123,7 +6187,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its owner waits on reads its stack by what was found there.
     #[inline(always)]
     fn tell_found(&self, core: &mut Core<L, C, Abi>, wait: &IdleWait) {
-        core.engine.transport.links.seen(&core.session.faces, wait);
+        core.engine
+            .transport
+            .links
+            .seen(&core.session.faces, &core.engine.wires, wait);
     }
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is
@@ -8624,17 +8691,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A pump not stepped yet is due at once: the read that placed it sends its first frame,
         // and the next wait, the open's too, is none.
         self.arm_pump(face, 0);
-        // SAFETY: the site lies in its face, which stays where it lies for the engine's life: in
-        // its row of the faces' table, inline in the engine's fixed place or lent from the
-        // session's arena (`FaceSlots`). The session's state, which holds this handle, reaches the
-        // site only while the engine stands (its drop ends the links before the face goes), and
-        // the handle does nothing in its own drop but let go of the count it keeps.
-        let wire = unsafe { FaceAt::new(&face.site, face.end_handle(), input, room) };
+        // The record keeps what the session owns of the link, and no handle on the face's row: a
+        // read reaches the row by its place (`RowWires`).
+        let placed = DirectPlaced::new(input, room);
         #[cfg(any(feature = "resource-snapshot", feature = "link-facts"))]
-        let wire = wire.counted_by(count);
+        let placed = placed.counted_by(count);
         half.transport
             .links
-            .put_link(&mut session.faces, face.at(), Link::Wire(wire));
+            .put_link(&mut session.faces, face.at(), Link::Placed(placed));
         Ok(())
     }
 
@@ -8666,7 +8730,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine
                 .transport
                 .links
-                .abort_link(&core.session.faces, at);
+                .abort_link(&core.session.faces, &core.engine.wires, at);
         }
         // A paced replay's next turn is a look's, which no other event of the face makes: the
         // life's entry is armed at it, under the hold that turned the replay.
@@ -9500,7 +9564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .transport
             .links
-            .abort_link(&core.session.faces, at);
+            .abort_link(&core.session.faces, &core.engine.wires, at);
         core.engine.ledger.owe();
         drop(live);
         self.wake_face(face);
@@ -10782,7 +10846,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn faces_reached_by_an_operation(&self) -> (usize, usize) {
         self.as_an_operation(|core, tx| {
             core.up_wires_at().fold((0, 0), |(held, tried), (_, wire)| {
-                if tx.held_wire(wire).flatten().is_some() {
+                if tx.held_wire(&wire).flatten().is_some() {
                     (held + 1, tried)
                 } else {
                     (held, tried + 1)

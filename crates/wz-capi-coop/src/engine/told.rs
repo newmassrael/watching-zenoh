@@ -16,6 +16,8 @@
 //! place holds one row.
 
 use super::*;
+#[cfg(feature = "link-facts")]
+use wz_runtime_coop::faces::LinkCounts;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
 
@@ -191,9 +193,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     facts.peer_hat,
                     row.peer.remote_subscribers().initial_declarations_final(),
                 ),
-                // Read through what the face's wire keeps of its session, with no lend of the
+                // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
-                lost_frames: face.link.wire().and_then(FaceSession::lost_frames),
+                lost_frames: face.link.placed().and_then(LinkCounts::lost_frames),
             },
             wz_capi_port::LinkFacts::unstated,
         )
@@ -331,12 +333,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
-        let faces = rows.placed().filter_map(|(_, place)| {
+        let wires = &self.engine.wires;
+        let faces = rows.placed().filter_map(|(at, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
-            let link = match face.link.wire().map(|wire| {
+            let link = match wires.link(at, &face.link).map(|wire| {
                 wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
             }) {
                 Some(Lend::Lent(link)) => link,

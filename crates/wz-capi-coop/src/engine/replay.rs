@@ -59,7 +59,7 @@ use super::LinkActions;
 use super::{DynSink, SinkOf};
 #[cfg(feature = "declaration-refusal-excludes")]
 use wz_runtime_coop::faces::FaceWire;
-use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
+use wz_runtime_coop::faces::{FacePlaces, FaceWires};
 use wz_runtime_coop::ClockSource;
 #[cfg(feature = "group")]
 use wz_session_core::declare_form::GroupDeclaration;
@@ -678,8 +678,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .links
             .face_mut(&mut self.session.faces, at)
         {
-            if let Some(wire) = face.link.wire() {
-                exclude_refusing(&mut face.up.replay, wire);
+            if let Some(wire) = self.engine.wires.link(at, &face.link) {
+                exclude_refusing(&mut face.up.replay, &wire);
             }
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
@@ -698,7 +698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .places_mut(&mut self.session.faces)
             .placed_mut()
             .filter(|(_, held)| {
-                held.row.life.phase() == LinkPhase::Up && held.face.link.wire().is_some()
+                held.row.life.phase() == LinkPhase::Up && held.face.link.placed().is_some()
             })
             .map(|(_, held)| held.face.up.replay.cursor.total())
             .collect();
@@ -778,6 +778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .places_mut(&mut self.session.faces),
+            &self.engine.wires,
             Place::Made(place, declared),
             delta.as_ref(),
             links,
@@ -822,6 +823,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
+        let wires = &self.engine.wires;
         let faces = self
             .engine
             .transport
@@ -832,9 +834,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         return Ok(faces
             .placed()
             .filter(|(at, held)| {
-                held.face.up(held.row).is_some_and(|wire| {
+                wires.up(*at, held.face, held.row).is_some_and(|wire| {
                     emits_now(held.face, held.row, place, links)
-                        && legs.tell(*at, wire, Some(declared), &value, &mut entry) == Some(true)
+                        && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
                 })
             })
             .count());
@@ -844,9 +846,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(faces
                 .placed_mut()
                 .map(|(at, held)| {
-                    let Some(wire) = held
-                        .face
-                        .up(held.row)
+                    let Some(wire) = wires
+                        .up(at, held.face, held.row)
                         .filter(|_| emits_now(held.face, held.row, place, links))
                     else {
                         return false;
@@ -855,7 +856,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tell_face(
                         legs,
                         at,
-                        wire,
+                        &wire,
                         Some(declared),
                         &value,
                         &mut entry,
@@ -937,6 +938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .places_mut(&mut self.session.faces);
         let _ = fan_out(
             faces,
+            &self.engine.wires,
             Place::Gone(place),
             gone.as_ref(),
             links,
@@ -1064,7 +1066,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let done = transfer_rows::<C, L, Abi>(
             tables,
             TransferTo {
-                wire: face.link.wire(),
+                wire: self.wires.link(at, &face.link),
                 at,
                 link,
                 #[cfg(feature = "interest-answer")]
@@ -1875,7 +1877,7 @@ enum Place {
 /// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
 /// ask, what it `asked`.
 struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
-    wire: Option<&'a super::FaceLink<C, L, Abi>>,
+    wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
     link: FaceLink,
     #[cfg(feature = "interest-answer")]
@@ -1949,7 +1951,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
             let took = tell_face(
                 legs,
                 at,
-                wire,
+                &wire,
                 row,
                 delta,
                 &mut None,
@@ -1957,7 +1959,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
             )
             .took();
             #[cfg(not(feature = "interest-answer"))]
-            let took = legs.tell(at, wire, row, delta, &mut None);
+            let took = legs.tell(at, &wire, row, delta, &mut None);
             match took {
                 Some(true) => told = true,
                 taken => {
@@ -1998,6 +2000,7 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
+    wires: &super::direct::RowWires<L, C, Abi>,
     place: Place,
     delta: Option<&Delta<'_>>,
     links: RowLinks,
@@ -2028,7 +2031,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         // The wire and the replay are fields apart: the replay's cursor moves while the wire is
         // held.
         let face = held.face;
-        let Some(wire) = face.link.wire() else {
+        let Some(wire) = wires.link(at, &face.link) else {
             continue;
         };
         let synced = if ReplayPacing::REACHABLE {
@@ -2050,7 +2053,7 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         let took = tell_face(
             legs,
             at,
-            wire,
+            &wire,
             row,
             delta,
             entry,
@@ -2060,12 +2063,12 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         )
         .took();
         #[cfg(not(feature = "interest-answer"))]
-        let took = legs.tell(at, wire, row, delta, entry);
+        let took = legs.tell(at, &wire, row, delta, entry);
         if took == Some(false) {
             refused = true;
             #[cfg(feature = "declaration-refusal-excludes")]
             if !refusal_fails_whole {
-                exclude_refusing(&mut face.up.replay, wire);
+                exclude_refusing(&mut face.up.replay, &wire);
             }
         }
         if let Some(made) = made.filter(|_| ReplayPacing::REACHABLE && took != Some(true)) {
@@ -2122,7 +2125,7 @@ impl Telling {
 fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     legs: &mut Legs<'_, C, L, Abi>,
     at: usize,
-    wire: &super::FaceLink<C, L, Abi>,
+    wire: &super::FaceLink<'_, C, L, Abi>,
     row: Option<DeclaredRow>,
     delta: &Delta<'_>,
     entry: &mut EntryAt,
@@ -2262,7 +2265,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     pub(super) fn own(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L, Abi>,
+        wire: &super::FaceLink<'_, C, L, Abi>,
         entry: &mut EntryAt,
     ) -> Option<bool> {
         #[cfg(wz_plans)]
@@ -2380,7 +2383,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     fn tell(
         &mut self,
         at: usize,
-        wire: &super::FaceLink<C, L, Abi>,
+        wire: &super::FaceLink<'_, C, L, Abi>,
         row: Option<DeclaredRow>,
         delta: &Delta<'_>,
         entry: &mut EntryAt,
