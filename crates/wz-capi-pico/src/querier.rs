@@ -61,8 +61,6 @@ use crate::matching::{
 };
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::field_at;
-// A build of one engine calls the engine through its own type, so the port's trait is in scope.
-use crate::prelude::*;
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};

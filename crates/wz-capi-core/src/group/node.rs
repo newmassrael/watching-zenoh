@@ -7,7 +7,7 @@
 //! aggregate ([`GroupAggregate`]) takes their union, because each of those sessions sees only the
 //! members its own link reaches. A node is one data plane: what it publishes reaches every face
 //! and its own hosted subscribers, and what its faces publish reaches its hosted subscriber. So a
-//! node joins ONE copy, hosted over the port's engine ([`SessionEngine`], which the node is), and
+//! node joins ONE copy, hosted over the port's engine ([`SessionApi`], which the node is), and
 //! the aggregate is the same one with one source in its union.
 //!
 //! The membership rules are [`wz_session_core::group_view`]'s, the ones the runtime's own group

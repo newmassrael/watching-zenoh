@@ -60,10 +60,10 @@ use crate::result::{
 use crate::session::{engine_ref, session_handle, z_loaned_session_t};
 use crate::write_filter::{FilterOn, PicoSession, WriteFilter};
 // The cooperative engine is its own type, so the operations it does not name itself are the
-// trait's methods in scope: a key's loan and the session's zid, read by the advanced publisher and
-// the unstable API alone.
+// trait's methods in scope: a key's loan, read by the advanced publisher, and the session's zid,
+// read by the unstable API.
 #[cfg(any(feature = "advanced", feature = "unstable-api"))]
-use wz_capi_port::SessionEngine as _;
+use wz_capi_port::SessionApi as _;
 use wz_capi_port::{FanoutError, FilterPlane, FilteredPut, FilteredWrite};
 
 /// What a put, a delete or a publisher's put answers its caller for what the engine did with it:
@@ -5763,7 +5763,7 @@ mod tests {
                 words.as_ptr().cast::<usize>().cast_const(),
                 "the loan lies in the filter's row"
             );
-            let own = wz_capi_port::SessionEngine::key_of_loan(shared, words)
+            let own = wz_capi_port::SessionApi::key_of_loan(shared, words)
                 .own
                 .expect("the loan names the declaration's row");
             let wire = crate::keyexpr::wire_key_of(lent, shared);

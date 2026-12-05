@@ -259,7 +259,7 @@ const _: () = assert!(
 /// name it by its address and hold no count of it (the entity's handle holds that). The row is the
 /// one the words lie in, which the engine finds by their address, and what else the loan names,
 /// the declaration the key is lent with, is read where the row holds it
-/// ([`wz_capi_port::SessionEngine::key_of_loan`]), not copied here.
+/// ([`wz_capi_port::SessionApi::key_of_loan`]), not copied here.
 ///
 /// # Safety
 /// `words` are the row's own words, standing while the entity does, written by no one else; the
@@ -316,7 +316,7 @@ unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
     // SAFETY: the loan is the start of its row's words, which stand while it is lent (the
     // caller's).
     let key = unsafe {
-        wz_capi_port::SessionEngine::key_of_loan(crate::session::EngineHold::as_ref(session), words)
+        wz_capi_port::SessionApi::key_of_loan(crate::session::EngineHold::as_ref(session), words)
     };
     Lent {
         kept: None,
@@ -3869,7 +3869,7 @@ mod arena_key_tests {
     /// declaration declared again (another id).
     #[test]
     fn a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key() {
-        use wz_capi_port::SessionEngine as _;
+        use wz_capi_port::SessionApi as _;
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();
@@ -3965,7 +3965,7 @@ mod arena_key_tests {
     /// subscriber stands (the declaration gone at once).
     #[test]
     fn a_subscribers_request_leaves_its_record_the_one_hold_of_its_own_key() {
-        use wz_capi_port::SessionEngine as _;
+        use wz_capi_port::SessionApi as _;
         use wz_session_core::session_tables::KeyexprCount;
 
         let (session, engine) = listening();

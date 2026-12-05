@@ -21,8 +21,8 @@
 //! a declaration is a [`Refusal`], which no id stands for. The multicast groups
 //! an ABI asks a session to join, and what it tells them, are [`group`]'s, read by either engine.
 //!
-//! The operations an engine implements are [`SessionEngine`]: what a zenoh-pico client asks of a
-//! session, which an ABI reaches through `Arc<dyn SessionEngine>` and nothing else; and
+//! The operations an engine implements are [`SessionApi`]: what a zenoh-pico client asks of a
+//! session, which an ABI reaches through `Arc<dyn SessionApi>` and nothing else; and
 //! [`SessionDrive`], the session as a C handle holds it (its close, and how it is driven).
 //!
 //! A queryable's callback is handed the row of the query it answers ([`QueryRow`]), so a query a
@@ -121,7 +121,7 @@ pub use drive::{
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, Retraction, SessionApi, SessionEngine, Tickers, TokenState,
+    RedeclareRefusal, Retraction, SessionApi, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use link_facts::{LinkFacts, LinkRole};
@@ -597,7 +597,7 @@ impl wz_session_core::callbacks::AbiCallbacks for PortCallbacks {
 
 /// An engine held as an object, over the port's callback set: what every ABI that holds its engine
 /// behind a pointer names.
-pub type PortEngine = dyn SessionEngine<Callbacks = PortCallbacks>;
+pub type PortEngine = dyn SessionApi<Callbacks = PortCallbacks>;
 
 /// The entity id a liveliness token is declared under on the wire, of the width [`SubId`] has for
 /// the same reason; what an ABI's object of the token keeps is its row ([`EntityRow`]).
@@ -1617,7 +1617,7 @@ pub struct KeyHold {
 
 impl KeyHold {
     /// The hold on `mapping_id` an engine took in `row` of its tables
-    /// ([`SessionEngine::acquire_keyexpr`]), kept by this from here on.
+    /// ([`crate::SessionApi::acquire_keyexpr`]), kept by this from here on.
     pub fn taken(
         mapping_id: wz_session_core::wire_id::ExprId,
         row: wz_session_core::session_tables::KeyexprHandle,

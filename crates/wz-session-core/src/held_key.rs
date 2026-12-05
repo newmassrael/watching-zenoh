@@ -171,7 +171,7 @@ pub enum KeyAsk<'a> {
 }
 
 /// What an engine whose session keeps a key arena offers the objects of a C ABI for their keys
-/// (the engine port's `SessionEngine::key_arena`): one call, which the engine answers under the
+/// (the engine port's `wz_capi_port::SessionApi::key_arena`): one call, which the engine answers under the
 /// session's lock in one body for every key an object holds.
 pub trait SessionKeys {
     /// Do what `ask` asks: the key held or shared, `None` for a release, or why no key was held.

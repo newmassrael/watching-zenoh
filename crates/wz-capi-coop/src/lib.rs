@@ -10,7 +10,7 @@
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D8). There is no runtime thread and no
 //! async executor of its own: between two calls the session does not move.
 //!
-//! The engine implements the port's [`SessionEngine`](wz_capi_port::SessionEngine) and
+//! The engine implements the port's [`SessionApi`](wz_capi_port::SessionApi) and
 //! [`SessionDrive`](wz_capi_port::SessionDrive), so the ABI over it names neither this crate's
 //! types nor the tokio engine's. What it does on a session is session-core's: the application
 //! layer's observer keeps the subscribers, what the peer declared and the matching watches, and

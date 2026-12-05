@@ -544,7 +544,8 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
                 r"|wz_capi_coop::.*::CoopHolder\b")
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
-HELD_REPLY = r" as wz_capi_port::engine::SessionEngine>::(?:reply|release)_held\b"
+HELD_REPLY = (r" as wz_capi_port::engine::SessionApi>::(?:reply|release)_held\b"
+              r"|wz_capi_coop::engine::CoopEngine(?:<.*>)?>::(?:reply|release)_held\b")
 # The one walk of the faces that tells every face a change of the session's declarations (D4.1,
 # b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
 FAN_OUT = v0_body("wz_capi_coop::engine", "fan_out")
@@ -584,7 +585,7 @@ GROUP_RETRACTION_BEFORE_ROW = v0_body("wz_capi_coop::engine::replay", "retract_f
 GROUP_STAGE_ANSWER = v0_body("wz_capi_coop::engine::group", "answer_asks")
 # The pico door's own wait for the closures an owner answers for (D3-10,
 # docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
-# undeclaration or a close joins the let-goes the engine owes (`SessionEngine::join_let_gos`), and
+# undeclaration or a close joins the let-goes the engine owes (`SessionApi::join_let_gos`), and
 # the door's count only gives the owner's place back, so neither wait is linked.
 DOOR_CLOSURE_WAIT = v0_method("wz_capi_pico::ffi::OpenClosures", "wait_none|wait_at_most")
 
@@ -4317,7 +4318,8 @@ def cmd_selftest() -> int:
         (QUERY_HOLDER, "<wz_capi_port::query::HeldQueryId>::new"),
         (QUERY_HOLDER, "<wz_capi_coop::query::CoopHolder>::keep"),
         (HELD_REPLY, "<wz_capi_coop::engine::CoopEngine<L, C> as "
-                     "wz_capi_port::engine::SessionEngine>::reply_held"),
+                     "wz_capi_port::engine::SessionApi>::reply_held"),
+        (HELD_REPLY, "<wz_capi_coop::engine::CoopEngine<L, C>>::release_held"),
         (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
         (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
         (FAN_OUT, "<wz_capi_coop::engine::Core<L, C, A>>::fan_out"),

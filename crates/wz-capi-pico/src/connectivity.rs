@@ -69,9 +69,9 @@
 //!
 //! A listener declared with `history` is told the peers first, on the calling thread, before
 //! the declare returns, and then each change after them, once. It is registered in the engine's
-//! span in which no change is taken out to be told (`SessionEngine::begin_face_history`), which
+//! span in which no change is taken out to be told (`wz_capi_port::SessionApi::begin_face_history`), which
 //! answers the number of the first change it is owed: its history is the faces as the changes
-//! numbered below it left them (`SessionEngine::announced_face_link_at`), and the hub tells it a
+//! numbered below it left them (`wz_capi_port::SessionApi::announced_face_link_at`), and the hub tells it a
 //! change only when the change's number is at its start or past it. Until the history ends nothing
 //! is handed out, so the faces it reads are one state while it is read with no lock of the engine
 //! held; the faces go on changing meanwhile, and their changes wait in their places. That is the
@@ -96,7 +96,6 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_platform::os::{mutex_in, CalledGuard, Mutex};
 
-use wz_capi_port::SessionEngine;
 use wz_session_core::bounded::PlacedRows;
 use wz_session_core::face::{FaceEventKind, FaceLinkRow, LinkTexts, NumberedRow};
 use wz_session_core::limit_binding::Quota;
@@ -470,7 +469,7 @@ fn pico_transport(zid: [u8; 16], whatami: u8, is_multicast: bool) -> z_loaned_tr
 fn rows(engine: &Engine) -> impl Iterator<Item = (FaceLinkRow, LinkTexts)> + '_ {
     let mut at = 0;
     core::iter::from_fn(move || {
-        let row = SessionEngine::face_link_at(engine, at)?;
+        let row = wz_capi_port::SessionApi::face_link_at(engine, at)?;
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
         Some(row)
@@ -582,7 +581,7 @@ pub(crate) fn facts_of_link(
     link: &z_loaned_link_t,
 ) -> Result<Option<wz_capi_port::LinkFacts>, NoRoom> {
     let mut at = 0;
-    while let Some((row, texts, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+    while let Some((row, texts, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
         // No engine holds a row at `usize::MAX`, so the walk ends there.
         at = at.saturating_add(1);
         if row_is_link(&row, &texts, link)? {
@@ -613,7 +612,7 @@ fn row_is_link(
 #[cfg(feature = "link-facts")]
 pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port::LinkFacts)) {
     let mut at = 0;
-    while let Some((_, _, facts)) = SessionEngine::face_link_facts_at(engine, at) {
+    while let Some((_, _, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
         at = at.saturating_add(1);
         each(facts);
     }
@@ -1217,7 +1216,7 @@ enum Standing {
 /// returned. The listener itself lies in the hub's storage of the row ([`Connectivity::kept`]).
 struct ListenerRow {
     standing: Standing,
-    /// The number the engine started the listener at (`SessionEngine::begin_face_history`): the
+    /// The number the engine started the listener at (`wz_capi_port::SessionApi::begin_face_history`): the
     /// changes numbered below it were taken out before the listener was registered, so its
     /// history holds what they did and it is told none of them.
     since: u64,
@@ -1396,7 +1395,7 @@ pub(crate) struct Connectivity {
 
 impl Connectivity {
     /// A session's hub with no listener, kept by `engine` for its life
-    /// (`SessionEngine::keep_abi_value`), with its locks made where it lies: one holder and no
+    /// (`wz_capi_port::SessionApi::keep_abi_value`), with its locks made where it lies: one holder and no
     /// count, every reach of it borrowing it through an engine it holds, and of each plane as many
     /// listeners as `limits`, the session's, state. `None` when the engine keeps no such value, or
     /// keeps one already.
@@ -1407,7 +1406,7 @@ impl Connectivity {
         // SAFETY: the hub is made whole at the place below before this returns, and `drop_hub`
         // drops it where it lies.
         let place = unsafe {
-            SessionEngine::keep_abi_value(
+            wz_capi_port::SessionApi::keep_abi_value(
                 crate::session::EngineHold::as_ref(engine),
                 core::alloc::Layout::new::<Self>(),
                 drop_hub,
@@ -1454,7 +1453,7 @@ impl Connectivity {
 
     /// The hub `engine` keeps for this ABI ([`Self::keep_in`]), borrowed while it is held.
     pub(crate) fn of(engine: &crate::session::EngineHold) -> Option<&Self> {
-        let at = SessionEngine::abi_value(crate::session::EngineHold::as_ref(engine))?;
+        let at = wz_capi_port::SessionApi::abi_value(crate::session::EngineHold::as_ref(engine))?;
         // SAFETY: the one value this ABI keeps in its sessions' engines is their hub (`keep_in`),
         // which stands while the engine `engine` holds does.
         Some(unsafe { at.cast::<Self>().as_ref() })
@@ -1625,7 +1624,7 @@ impl Connectivity {
     /// then, which runs its `drop(context)`.
     ///
     /// The listener is put in the hub in the engine's span in which no change is taken out
-    /// (`SessionEngine::begin_face_history`), starting at the number the engine answers there:
+    /// (`wz_capi_port::SessionApi::begin_face_history`), starting at the number the engine answers there:
     /// it is told each change numbered at it and past, and its history is the faces as the
     /// changes below it left them, so no change is missed or told twice. Until the history ends
     /// the engine hands nothing out, so the faces read stay one state while each row is told with
@@ -1643,7 +1642,7 @@ impl Connectivity {
         let engine = crate::session::EngineHold::as_ref(engine);
         let mut closure = Some(closure);
         let mut admitted = None;
-        SessionEngine::begin_face_history(engine, &mut |since: u64| {
+        wz_capi_port::SessionApi::begin_face_history(engine, &mut |since: u64| {
             admitted = closure
                 .take()
                 .map(|closure| hub.admit(plane, shape, filter, closure, since));
@@ -1651,7 +1650,9 @@ impl Connectivity {
         if let Some(Ok((_, call))) = admitted.as_ref().filter(|_| history) {
             let listener = call.listener();
             let mut at = 0;
-            while let Some((row, texts)) = SessionEngine::announced_face_link_at(engine, at) {
+            while let Some((row, texts)) =
+                wz_capi_port::SessionApi::announced_face_link_at(engine, at)
+            {
                 // No engine holds a row at `usize::MAX`, so the walk ends there.
                 at = at.saturating_add(1);
                 if listener.hears(&row) {
@@ -1661,7 +1662,7 @@ impl Connectivity {
                 }
             }
         }
-        SessionEngine::end_face_history(engine);
+        wz_capi_port::SessionApi::end_face_history(engine);
         // A closure no row took is let go of here, past the engine's span.
         match admitted {
             Some(Ok((id, _))) => Ok(id),
@@ -3644,7 +3645,7 @@ mod session_row_tests {
 /// program's transport and stepped by the world's turns from the test's thread. A history is the
 /// faces as the changes taken out before the listener's start left them, read as one state, and
 /// each change after it is told once; a history's callback may read the session. A test holds the
-/// hand-out as another listener's history holds it (`SessionEngine::begin_face_history`), which
+/// hand-out as another listener's history holds it (`wz_capi_port::SessionApi::begin_face_history`), which
 /// is how a change stays untold for as long as the test needs. Each verdict is read once an event
 /// proves the change it is about was handed out: a listener of the other plane, declared first and
 /// told every change, is told a change after the listener under test (an arrival is the transport
@@ -3758,7 +3759,7 @@ mod history_tests {
 
     /// How many faces stand on `session`'s engine.
     fn standing(session: &z_owned_session_t) -> usize {
-        SessionEngine::face_snapshots(&*engine_of(session)).len()
+        wz_capi_port::SessionApi::face_snapshots(&*engine_of(session)).len()
     }
 
     fn zid_of(session: &z_owned_session_t) -> [u8; 16] {
@@ -3887,13 +3888,13 @@ mod history_tests {
         let session = world.listening();
         let counting = count_links(&session, counted);
         let engine = engine_of(&session);
-        SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
+        wz_capi_port::SessionApi::begin_face_history(&*engine, &mut |_: u64| {});
         let dialler = world.dialling();
         world.turns_until("the dialler's face to stand", || standing(&session) == 1);
         assert_eq!(counted.came(), 0, "CONTROL: the arrival is held untold");
         let listener =
             transport_listener(session.place(), heard_transport, context_of(heard), true);
-        SessionEngine::end_face_history(&*engine);
+        wz_capi_port::SessionApi::end_face_history(&*engine);
         drop(engine);
         world.turns_until("the arrival to be handed out", || counted.came() == 1);
         assert_eq!(
@@ -3922,12 +3923,12 @@ mod history_tests {
             counted.came() == 1
         });
         let engine = engine_of(&session);
-        SessionEngine::begin_face_history(&*engine, &mut |_: u64| {});
+        wz_capi_port::SessionApi::begin_face_history(&*engine, &mut |_: u64| {});
         assert_eq!(world.close(&mut dialler), Z_OK);
         world.turns_until("the dialler's face to go", || standing(&session) == 0);
         assert_eq!(counted.went(), 0, "CONTROL: the departure is held untold");
         let listener = link_listener(&session, heard_link, context_of(heard), true);
-        SessionEngine::end_face_history(&*engine);
+        wz_capi_port::SessionApi::end_face_history(&*engine);
         drop(engine);
         world.turns_until("the departure to be handed out", || counted.went() == 1);
         assert_eq!(

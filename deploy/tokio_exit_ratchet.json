@@ -65,10 +65,8 @@
         "multicast-transport",
         "peer",
         "router-node",
-        "rx-callback-offload",
         "scout",
         "scout-wildcard-ask",
-        "transport_compression",
         "transport_multilink",
         "transport_quic",
         "transport_quic_datagram",
@@ -96,13 +94,15 @@
         "query",
         "queryable",
         "resource-snapshot",
+        "rx-callback-offload",
         "segment-sender",
         "shared-key-ids",
         "stats",
         "supervision",
         "switch-doors",
         "time-base",
-        "timestamping"
+        "timestamping",
+        "transport_compression"
       ]
     },
     "zenoh": {

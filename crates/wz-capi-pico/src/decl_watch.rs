@@ -467,7 +467,7 @@ pub unsafe extern "C" fn zext_declare_declaration_listener(
             return Z_ERR_SESSION_CLOSED;
         }
         let engine = engine_held(handle);
-        match wz_capi_port::SessionEngine::declare_decl_watch(
+        match wz_capi_port::SessionApi::declare_decl_watch(
             EngineHold::as_ref(engine),
             plane,
             key,

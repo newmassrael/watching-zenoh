@@ -133,7 +133,7 @@ impl EntityPlace {
 }
 
 /// An engine that lends an ABI places for its objects of the session's entities, from memory the
-/// session reserved at its open ([`crate::SessionEngine::place_lender`]).
+/// session reserved at its open ([`crate::SessionApi::place_lender`]).
 pub trait PlaceLender {
     /// A place for one of the session's entities of `kind`, closed or not: `None` when every one
     /// is lent, or when the open laid out none of the kind. A closed session's declaration is
@@ -149,7 +149,7 @@ pub trait PlaceLender {
 /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one span of bytes, zeroed at
 /// the open, lent to one caller at a time under a lock of its own, so a cache's put copies its
 /// sample into the session's memory and takes none of its own
-/// ([`crate::SessionEngine::cache_bytes`]). The engine reads none of what the caches write there.
+/// ([`crate::SessionApi::cache_bytes`]). The engine reads none of what the caches write there.
 pub trait CacheBytes {
     /// Call `with` with the ring's bytes, closed or not: the span is the session's memory and not
     /// its state, and stands until the engine is let go. `with` runs under a lock no other
