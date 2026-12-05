@@ -9,15 +9,13 @@
 
 use std::sync::Arc;
 
+use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction, SessionEngine};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
-use wz_capi_port::DeclPhase;
-use wz_capi_port::{
-    DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchSink, EntityRow, Refusal, Retraction,
-    SessionEngine,
-};
+use wz_session_core::decl_watch::DeclPhase;
+use wz_session_core::decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchKey};
 
 use super::{open, CatchAll, Router};
 

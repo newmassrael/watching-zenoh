@@ -109,7 +109,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-capi-pico/src/config_policy.rs", "resolve", "creator: the process runtime's limits the runtime document's rows state, resolved over the build defaults before any session exists; the document may state no policy"),
     ("crates/wz-capi-pico/src/session.rs", "opening_policy", "creator: the policies a session opens under before its config states any, read once for the base a config's doors compose over and the regions the build lays out when it is compiled; no document reaches a build, so they are the build's"),
     ("crates/wz-capi-pico/src/stream_supervision.rs", "resolve_policy", "creator: a reception supervisor the program makes with no session resolves its snapshot (build defaults until a run-time document is read)"),
-    ("crates/wz-capi-port/src/observation/supervision.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
+    ("crates/wz-node-time/src/observation/supervision.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
     ("crates/wz-mcu-multicast-e2e/src/lib.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
     ("crates/wz-mcu-session-acceptor/src/lib.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),
     ("crates/wz-mesh-client/src/lib.rs", "resolve_policy", "creator: resolves the snapshot (build defaults until a run-time document is read)"),

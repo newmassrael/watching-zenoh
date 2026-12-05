@@ -537,10 +537,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
     ),
     "wz-capi-port": (
         "the port between a wz C ABI and its engine: a workspace-internal rlib with no path a C "
-        "program names. Its four features gate `observation`, the one behaviour of the node's "
-        "clock registry, event log, supervisor and resource sampler that the doors of both C ABIs "
-        "call; each function in it is run by this crate's own tests and again through each ABI's "
-        "doors (`wz-capi-pico`'s `observation_links` and `wz-capi-c`'s door tests). "
+        "program names. "
         "`shared-key-ids` gates `wire_on_link` and `interest_on_link`, a key and an Interest's "
         "key as one link's key-wire form names them, which both engines call for each link, this "
         "crate's `link_form_tests` run and the cooperative engine's `shared_key_ids` tests run; "
@@ -558,10 +555,6 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the Rust API and the advanced subscriber's host make, `key-anchors` names and this "
         "crate's own `tests::an_owned_rest_` run; without it a key has no drop, which "
         "`tests::a_key_holds_no_text_of_its_own_where_no_abi_makes_one` holds. "
-        "`ext-listeners` gates `ext_listeners` and `SessionEngine::ext_listeners`, the "
-        "listener rows a session holds for an extension's listeners, which an engine whose ABI "
-        "hosts the advanced plane holds and this crate's `ext_listeners::tests` run; without it "
-        "the port has no table and no entry for one. "
         "`column-sides` gates `SubscriberSink::Column`, `LivelinessSink::Column` and "
         "`ColumnRoute`, a side subscription whose deliveries are walked through a subscriber's "
         "column by the route its engine's form has, which an engine whose ABI hosts the advanced "
@@ -574,17 +567,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "default `os-host` turns it on",
         frozenset(
             {
-                "clock-source",
                 "column-sides",
-                "event-ring",
-                "ext-listeners",
                 "key-anchors",
                 "os-sys",
                 "owned-key-rests",
-                "resource-snapshot",
                 "shared-key-ids",
                 "shared-sinks",
-                "supervision",
             }
         ),
     ),
@@ -1020,6 +1008,12 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "one ring the node writes events into, stamped with the node clock), and `time-base` "
         "(the time base a program supplies, which the tokio runtime's `program-time` re-exports "
         "and the pico ABI's door makes, and which a session's timers then read and wait on). "
+        "With `clock-source` and `event-ring` they gate `observation`, the one behaviour of the "
+        "doors of both C ABIs over the node's clock registry, event log, supervisor and resource "
+        "sampler, with `supervision` (`observation::supervision`) and `resource-snapshot` "
+        "(`observation::snapshot`), the supervisor and the snapshot being the session core's; "
+        "each function in it is run by this crate's own `observation::` tests and again through "
+        "each ABI's doors (`wz-capi-pico`'s `observation_links` and `wz-capi-c`'s door tests). "
         "`host-sync` is the one the crate's tests do not turn on: its one public item is "
         "`timestamp_source`, the module `std` gates, behind a cfg of either, and what it changes "
         "is the wall clock and the lock beneath it, the host's own calls in place of `std`'s, for "
@@ -1033,6 +1027,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "event-ring",
                 "host-sync",
                 "pubsub-ts-stack",
+                "resource-snapshot",
+                "supervision",
                 "time-base",
                 "time-hlc",
             }

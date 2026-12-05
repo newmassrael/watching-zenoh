@@ -150,7 +150,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         query: &mut PinnedQuery<'_>,
     ) {
         let generation = records.generation();
-        let mut calls = PinnedQueryables::new();
+        let mut calls = PinnedQueryables::<Abi::Queryable>::new();
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
         #[cfg(feature = "link-peer")]
         let link_peer = link_peer_of(&held.0.session.faces, records.face());
@@ -198,7 +198,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// queryable is shown `link_peer`, the node at the far end of that face's link, read with it.
     fn call_queryables(
         &self,
-        calls: &mut PinnedQueryables,
+        calls: &mut PinnedQueryables<Abi::Queryable>,
         mut whole: bool,
         query: &mut PinnedQuery<'_>,
         generation: u64,
@@ -241,7 +241,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: &LiveCore<'_, L, C, Abi>,
         query: &mut PinnedQuery<'_>,
         generation: u64,
-        calls: &mut PinnedQueryables,
+        calls: &mut PinnedQueryables<Abi::Queryable>,
     ) -> bool {
         let rid = query.rid();
         tables(&held.0.session.app).pin_queryables(query, calls, |row| {
@@ -257,8 +257,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// the session let go of, so it takes no heap, its rows written only as calls are put
 /// (`bounded::PinnedCalls`) and lent to the calls' walk: a table of the static policy was written
 /// whole by its empty value and copied whole into the walk, about 180 instructions a query.
-type PinnedQueryables =
-    wz_session_core::bounded::PinnedCalls<QueryableCall, { caps::MAX_QUERYABLES }>;
+type PinnedQueryables<Q> =
+    wz_session_core::bounded::PinnedCalls<QueryableCall<Q>, { caps::MAX_QUERYABLES }>;
 
 /// `query`, read under the session's lock, held past it for as long as `_record`, the record it
 /// was read off, is lent.

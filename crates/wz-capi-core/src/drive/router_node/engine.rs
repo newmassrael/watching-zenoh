@@ -22,13 +22,14 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
+    FilteredWrite, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
     QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
     SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
+use wz_session_core::held_slab::HeldSlab;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -146,7 +147,7 @@ pub(super) struct EngineState {
     /// `queryables` names its queryables.
     tokens: Mutex<HashMap<TokenId, u64>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
-    /// which a stop waits on ([`wz_capi_port::HeldTick`]).
+    /// which a stop waits on ([`wz_session_core::held_tick::HeldTick`]).
     jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
     /// The node's faces as the program's watchers were last told them, and the one teller of their
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).

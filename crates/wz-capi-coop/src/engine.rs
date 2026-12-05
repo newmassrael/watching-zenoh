@@ -109,15 +109,16 @@ use wz_session_core::slot_map::Handle;
 use wz_capi_port::EntityRow;
 use wz_capi_port::{
     BatchStep, CalledFromReadTask, Declared, EngineDeliveries, FanoutError, FilterId, FilterPlane,
-    FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, MatchingSink,
-    PeerIdentity, PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine,
-    StepRefused, TransmitHoldRefused, WireKey,
+    FilteredPut, FilteredWrite, HoldRefused, KeyAnchor, KeyHold, KeyView, MatchId, PeerIdentity,
+    PlaceLender, ReadTaskStartRefused, SessionClosed, SessionDrive, SessionEngine, StepRefused,
+    TransmitHoldRefused, WireKey,
 };
 use wz_capi_port::{EngineCallbacks, PortSample};
 use wz_capi_port::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 use wz_platform::os::{self, Mutex, MutexGuard};
 #[cfg(feature = "threads")]
 use wz_platform::os::{JoinHandle, ThreadId};
+use wz_session_core::callbacks::MatchingCallback;
 // The port's refusal of a declaration, named apart from this crate's refusal of an endpoint.
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
@@ -224,7 +225,6 @@ use wz_session_core::WhatAmI;
 #[cfg(feature = "queryable")]
 use {
     query::{QueryPlane, QueryableRow},
-    wz_capi_port::QueryableSink,
     wz_session_core::query::QueryResponder,
     wz_session_core::query_sink::QueryRef,
     wz_session_core::query_sink::ReplyError,
@@ -348,19 +348,6 @@ type AppStore<Abi> = AppHold<Abi>;
 #[cfg(not(wz_on_use))]
 type AppStore<Abi> = RegionField<AppHold<Abi>>;
 
-/// How the session's state holds the program's watches of what the peers declare: the owner of
-/// the watches placed in its state where the build has them, nothing where it has not.
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-type DeclWatchesOf = Placed<DeclWatches>;
-#[cfg(not(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-)))]
-type DeclWatchesOf = NoDeclWatches;
-
 /// The declaration watches of a build that has none: nothing is held, and a dispatch tells
 /// nothing.
 #[cfg(not(any(
@@ -421,7 +408,7 @@ mod decl_watch;
 ))]
 use {
     decl_watch::DeclWatches,
-    wz_capi_port::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink},
+    wz_session_core::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey},
 };
 
 /// The watchers of the session's faces and the events queued for them, under the port's mutex
@@ -452,7 +439,6 @@ pub(crate) use liveliness::{LivelinessCall, LivelinessRow};
 #[cfg(feature = "liveliness")]
 use {
     registry::HistoryCursor,
-    wz_capi_port::LivelinessSink,
     wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind},
     wz_session_core::session_tables::LivelinessSubscriberHandle,
 };
@@ -469,7 +455,7 @@ pub(crate) use get::{GetCall, GetShown, ReplyRow};
 #[cfg(feature = "query")]
 use {
     wz_capi_port::cancellation::{FanCanceller, FanKey, TokenRef},
-    wz_capi_port::ReplyCallback,
+    wz_capi_port::PortReply,
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
@@ -1632,7 +1618,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     ))]
     let decl_watches = {
         let limits = resolve_limits(config);
-        let rows = DeclWatches::rows(limits).map_err(ArenaRefused::Lend)?;
+        let rows = DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)?;
         // SAFETY: as above, for the watches' field: the watches are held by their owner in the
         // session's state, and reached by the engine and the observers by handles they read only
         // while that state stands (`DeclWatches`).
@@ -2147,7 +2133,7 @@ pub struct CoopEngine<
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    decl_watches: PlacedRef<DeclWatches>,
+    decl_watches: PlacedRef<DeclWatches<Abi::DeclWatch>>,
     zid: SessionZid,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
     /// for a session that asked for none: in the engine's place, so the session's block counts it,
@@ -2200,7 +2186,7 @@ pub struct CoopEngine<
     /// (`SessionEngine::ext_listeners`): the rows of the engine's place alone, as many as the
     /// subscribers hold listeners, so a declaration past them is refused and none allocates.
     #[cfg(feature = "advanced")]
-    ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows,
+    ext_listeners: wz_session_core::ext_listeners::ExtListenerRows,
     /// The takes of the session's locks on a message's paths, which the tests count.
     #[cfg(test)]
     pub(crate) takes: Takes,
@@ -4557,20 +4543,20 @@ pub(crate) struct CoopRows<Abi>(core::marker::PhantomData<fn() -> Abi>);
 impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type Subscriber = SubscriberRow<Abi>;
     #[cfg(feature = "queryable")]
-    type Queryable = QueryableRow;
+    type Queryable = QueryableRow<Abi>;
     // A row of the one table of entities is no queryable's: the kind takes no room and no arm of
     // it is compiled.
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
     #[cfg(feature = "liveliness")]
-    type LivelinessSubscriber = LivelinessRow;
+    type LivelinessSubscriber = LivelinessRow<Abi>;
     // A row of the subscribers' one table is a subscriber's alone: the other kind takes no room
     // and no arm of it is compiled.
     #[cfg(not(feature = "liveliness"))]
     type LivelinessSubscriber = core::convert::Infallible;
-    type Matching = MatchingCall;
+    type Matching = MatchingCall<Abi::Matching>;
     #[cfg(feature = "query")]
-    type Reply = ReplyRow;
+    type Reply = ReplyRow<Abi>;
     #[cfg(not(feature = "query"))]
     type Reply = ();
     // A session that answers no query keeps no table of queryables.
@@ -4599,15 +4585,15 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// lock takes the callback out of the row, calls it and puts it back, so no call reads the row and
 /// the row is let go of as soon as it is undeclared, its callback by the thread that called it when
 /// it was out. `None` while it is out for a call.
-pub(crate) struct MatchingCall {
-    sink: Option<MatchingSink>,
+pub(crate) struct MatchingCall<M> {
+    sink: Option<M>,
 }
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
-type MatchingDeclared = Result<Watching<kind::MatchingListener>, Refused<MatchingCall>>;
+type MatchingDeclared<M> = Result<Watching<kind::MatchingListener>, Refused<MatchingCall<M>>>;
 
-impl RowCallback for MatchingCall {
+impl<M> RowCallback for MatchingCall<M> {
     type Call = core::convert::Infallible;
 
     const READS_ROW_IN_PLACE: bool = false;
@@ -4684,12 +4670,12 @@ fn retraction_of<K: KeyBacking>(
 /// What the program hands a declaration of an entity besides its key: its kind, its key as the
 /// wire names it, and what the kind's row keeps ([`CoopEngine::declare_row`]). An
 /// entity's row keeps what its key keeps alive; a write filter's key stays the program's.
-enum RowOrder<'w, S> {
+enum RowOrder<'w, Abi: EngineCallbacks> {
     /// A subscriber taking what `origin` admits.
     Subscriber {
         wire: WireKey,
         origin: Locality,
-        sink: S,
+        sink: Abi::Sample,
     },
     /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
     /// `history`.
@@ -4699,7 +4685,7 @@ enum RowOrder<'w, S> {
         origin: Locality,
         complete: bool,
         history: bool,
-        sink: QueryableSink,
+        sink: Abi::Queryable,
     },
     /// A liveliness token.
     #[cfg(feature = "liveliness")]
@@ -4709,7 +4695,7 @@ enum RowOrder<'w, S> {
     LivelinessSubscriber {
         wire: WireKey,
         history: bool,
-        sink: LivelinessSink,
+        sink: Abi::Liveliness,
     },
     /// The write filter of a publisher or a querier on `plane`, its Interest named as `ask`
     /// says, or none, the session's own entities counted as `count_local` asks
@@ -4724,7 +4710,7 @@ enum RowOrder<'w, S> {
     },
 }
 
-impl<S> RowOrder<'_, S> {
+impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// The table the row of the entity is kept in.
     fn table(&self) -> DeclaredTable {
         match self {
@@ -4855,18 +4841,21 @@ fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Optio
 fn cancel_next_get<Rec: 'static, Abi: EngineCallbacks>(
     hand: Dispatch<'_, Rec, Abi>,
     cursor: &mut usize,
-    picks: impl Fn(&ReplyRow) -> bool,
+    picks: impl Fn(&ReplyRow<Abi>) -> bool,
     end: wz_capi_port::GetOutcome,
     joins: bool,
-) -> Option<(PendingGetHandle, Removal<ReplyRow>, Option<Joined>)> {
+) -> Option<(PendingGetHandle, Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let joined = core::cell::Cell::new(None);
-    let (handle, retired) =
-        tables_mut(&mut hand.state.app).retire_next_get_of(cursor, picks, |row: &ReplyRow| {
+    let (handle, retired) = tables_mut(&mut hand.state.app).retire_next_get_of(
+        cursor,
+        picks,
+        |row: &ReplyRow<Abi>| {
             if joins {
                 joined.set(join_latch(row.join()));
             }
             row.cancel_as(end);
-        })?;
+        },
+    )?;
     Some((
         handle,
         retired.map(CoopGet::<Abi>::into_callback),
@@ -4882,9 +4871,9 @@ fn cancel_get_in<Rec: 'static, Abi: EngineCallbacks>(
     hand: Dispatch<'_, Rec, Abi>,
     get: PendingGetHandle,
     joins: bool,
-) -> Option<(Removal<ReplyRow>, Option<Joined>)> {
+) -> Option<(Removal<ReplyRow<Abi>>, Option<Joined>)> {
     let mut joined = None;
-    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow| {
+    let retired = tables_mut(&mut hand.state.app).cancel_get(get, |row: &ReplyRow<Abi>| {
         if joins {
             joined = join_latch(row.join());
         }
@@ -5439,7 +5428,18 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
     type Watchers = Placed<FacePlane>;
     #[cfg(not(feature = "connectivity"))]
     type Watchers = ();
-    type DeclWatches = DeclWatchesOf;
+    /// The program's watches of what the peers declare: the owner of the watches placed in the
+    /// session's state where the build has them, nothing where it has not.
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    type DeclWatches = Placed<DeclWatches<Abi::DeclWatch>>;
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    type DeclWatches = NoDeclWatches;
     type Delivery = RoundDelivery<Abi>;
     /// The tables hold each plane's write filters to its own bound: nothing is kept apart.
     type Entities = ();
@@ -6280,12 +6280,12 @@ impl<Abi: EngineCallbacks>
     wz_session_core::declare::liveliness_subscriber::LivelinessDelivered<
         RoundDelivery<Abi>,
         LivelinessSubscriberHandle,
-    > for LivelinessRow
+    > for LivelinessRow<Abi>
 {
     fn tell(
         _cx: &mut RoundDelivery<Abi>,
         _id: LivelinessSubscriberHandle,
-        _row: RowAccess<'_, LivelinessRow>,
+        _row: RowAccess<'_, LivelinessRow<Abi>>,
         _sample: LivelinessSample<'_>,
     ) {
     }
@@ -6293,12 +6293,13 @@ impl<Abi: EngineCallbacks>
 
 #[cfg(feature = "queryable")]
 impl<Abi: EngineCallbacks>
-    wz_session_core::query::QueryDelivered<RoundDelivery<Abi>, QueryableHandle> for QueryableRow
+    wz_session_core::query::QueryDelivered<RoundDelivery<Abi>, QueryableHandle>
+    for QueryableRow<Abi>
 {
     fn ask(
         cx: &mut RoundDelivery<Abi>,
         _id: QueryableHandle,
-        row: RowAccess<'_, QueryableRow>,
+        row: RowAccess<'_, QueryableRow<Abi>>,
         query: &QueryRef<'_>,
         _responder: &mut QueryResponder<'_>,
     ) {
@@ -6658,7 +6659,7 @@ fn leg_deadline_ms(now_us: u64, timeout_ms: u32) -> u64 {
 /// row holds it, and the get's row in the tables, begun at its first leg, whose one callback every
 /// leg hands its replies to.
 #[cfg(feature = "query")]
-struct LegAsk<'a> {
+struct LegAsk<'a, Abi: EngineCallbacks> {
     /// Which kind of get the legs are of, which picks the relation each is held in.
     kind: GetKind,
     keyexpr: &'a str,
@@ -6673,7 +6674,7 @@ struct LegAsk<'a> {
     told: DeadlineTold,
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
     /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
-    callback: Option<ReplyCallback>,
+    callback: Option<Abi::Reply>,
     /// The token the get is asked under, which the link in the get's row is registered on as the
     /// row is begun, in the hold that begins it, before any leg is asked: from there the token's
     /// cancel ends the get through this engine, whenever it comes (`CoopEngine::cancel_get`).
@@ -7001,7 +7002,7 @@ fn refuse_get_in<Abi: EngineCallbacks>(app: &App<Abi>, get: PendingGetHandle) {
 
 /// What came of holding a leg of a get pending (`CoopEngine::hold_leg`).
 #[cfg(feature = "query")]
-enum LegHeld {
+enum LegHeld<Abi: EngineCallbacks> {
     /// Held under `rid`, owed its Finals, a leg of the get `get` names at place `at` of its
     /// column: its request may go out, under that id.
     Held {
@@ -7023,7 +7024,10 @@ enum LegHeld {
     NoRoom,
     /// The tables refused to begin the get, `table_full` when for want of a row: no leg is held,
     /// and the get's row, its callback in it, is handed back to drop with no lock held.
-    Refused { table_full: bool, row: ReplyRow },
+    Refused {
+        table_full: bool,
+        row: ReplyRow<Abi>,
+    },
 }
 
 /// The engine's mutex, held until the guard drops; one poisoned by a panic is recovered, since
@@ -8776,7 +8780,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    fn next_decl_watch_call(&self, told: &mut decl_watch::Told) -> Option<decl_watch::WatchCall> {
+    fn next_decl_watch_call(
+        &self,
+        told: &mut decl_watch::Told,
+    ) -> Option<decl_watch::WatchCall<Abi::DeclWatch>> {
         let watches = &self.session.decl_watches;
         // The faces as the session's face table holds them, each beside its row: the supervisor
         // holds no face of its own.
@@ -10761,7 +10768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_on_use))]
             addr_of_mut!((*at).arena_bytes).write(arena_bytes);
             #[cfg(feature = "advanced")]
-            wz_capi_port::ext_listeners::ExtListenerRows::write_in(
+            wz_session_core::ext_listeners::ExtListenerRows::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).ext_listeners)),
                 false,
                 reentrant_listeners,
@@ -10932,7 +10939,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            core::ptr::from_ref::<DeclWatches>(&self.decl_watches).cast::<u8>(),
+            core::ptr::from_ref::<DeclWatches<Abi::DeclWatch>>(&self.decl_watches).cast::<u8>(),
         ]
         .to_vec()
     }
@@ -12237,7 +12244,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 GetEnd::Answered | GetEnd::Standing => wz_capi_port::GetOutcome::Answered,
             };
             let retired = tables
-                .cancel_get(handle, |row: &ReplyRow| row.end_as(outcome))
+                .cancel_get(handle, |row: &ReplyRow<Abi>| row.end_as(outcome))
                 .map(|removal| removal.map(CoopGet::<Abi>::into_callback));
             // The get left the tables, its timeout's call and its drop still to come with no lock
             // held: owed until both are over, so a cancellation of its owner's gets, or the close,
@@ -12328,7 +12335,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut called = None;
         while let Some((handle, matching, sink)) = self.owed_matching(called) {
             handed = true;
-            sink.call(matching);
+            MatchingCallback::tell(&sink, matching);
             called = Some((handle, sink));
         }
         handed
@@ -12396,8 +12403,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lock: the one place a pass lets one go.
     fn owed_matching(
         &self,
-        called: Option<(MatchingListenerHandle, MatchingSink)>,
-    ) -> Option<(MatchingListenerHandle, bool, MatchingSink)> {
+        called: Option<(MatchingListenerHandle, Abi::Matching)>,
+    ) -> Option<(MatchingListenerHandle, bool, Abi::Matching)> {
         let (gone, next) = match self.live() {
             Some(mut core) => {
                 let tables = tables_mut(&mut core.0.session.app);
@@ -12508,7 +12515,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// on the Final is let go. A queryable undeclared since lets go of the hold all the same. The
     /// caller ends the call.
     #[cfg(feature = "queryable")]
-    fn run_queryable(&self, call: &QueryableCall, query: &QueryRef<'_>, generation: u64) {
+    fn run_queryable(
+        &self,
+        call: &QueryableCall<Abi::Queryable>,
+        query: &QueryRef<'_>,
+        generation: u64,
+    ) {
         // The record of the answer lies in this frame for the call, so every reply the callback
         // makes by its row is built from it and joins one turn.
         let raised = !call.retired() && {
@@ -14146,7 +14158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall, reply: &ReplyRef<'_>) {
+    fn make_get_call(&self, call: GetCall<Abi::Reply>, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -14154,7 +14166,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// End `call`, made of a get's row: a get retired while it ran, whose last call it was, is let
     /// go of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
     #[cfg(feature = "query")]
-    fn end_get_call(&self, call: GetCall) {
+    fn end_get_call(&self, call: GetCall<Abi::Reply>) {
         self.get_call_ended(call.end());
     }
 
@@ -14300,7 +14312,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // rather than copy it into one of its own: what it does not take into a row, and what the
         // tables refuse, is let go of after the lock, as is a token's key, which its row does not
         // keep.
-        mut unmade: Option<RowOrder<'_, Abi::Sample>>,
+        mut unmade: Option<RowOrder<'_, Abi>>,
     ) -> Result<Declared<EntityRow>, Declined> {
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
@@ -14364,7 +14376,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     origin,
                     complete,
                     history,
-                    callback: QueryableRow::new(wire.into_anchor(), sink),
+                    callback: QueryableRow::<Abi>::new(wire.into_anchor(), sink),
                 },
                 // The token's row holds the declaration its key is named by, so the key the ABI
                 // named it by is not kept.
@@ -14379,7 +14391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     history,
                     sink,
                 } => {
-                    let callback = LivelinessRow::new(wire.into_anchor(), sink);
+                    let callback = LivelinessRow::<Abi>::new(wire.into_anchor(), sink);
                     EntityAsk::LivelinessSubscriber { history, callback }
                 }
                 // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
@@ -14870,7 +14882,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         self.get_on(ask, RowLinks::ANY, None, token, callback)
     }
@@ -14886,7 +14898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         // As a declaration: a close that has begun asks nothing more, the callback let go of with
         // the refusal.
@@ -14939,7 +14951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: &WireKey,
         asked_for: GetAsked<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
         issue: &mut GetIssue,
     ) -> Result<usize, Declined> {
         let GetIssue { asker: get, ended } = issue;
@@ -15015,7 +15027,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             told: asked_for.told,
         };
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
-        let mut unbegun: Option<ReplyRow> = None;
+        let mut unbegun: Option<ReplyRow<Abi>> = None;
         let remote = match asked_for.opts {
             Some(opts) => opts.allowed_destination.allows_remote(),
             None => true,
@@ -15462,9 +15474,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         hand: Dispatch<'_, FaceRec<C, L, Abi>, Abi>,
         ledger: &mut Ledger,
-        ask: &mut LegAsk<'_>,
+        ask: &mut LegAsk<'_, Abi>,
         entry: LegEntry,
-    ) -> LegHeld {
+    ) -> LegHeld<Abi> {
         let LegEntry {
             face,
             rid,
@@ -15495,7 +15507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
                 let token = ask.token.take();
-                let row = ReplyRow::for_get(callback, shown.linked(token.is_some()));
+                let row = ReplyRow::<Abi>::for_get(callback, shown.linked(token.is_some()));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
                     PendingGetAsk {
                         kind: ask.kind,
@@ -15930,7 +15942,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the call: a side row's is walked through the column of the row its route names, a callback's
     /// handed to it, neither once the subscriber was undeclared.
     #[cfg(feature = "liveliness")]
-    pub(super) fn tell_token(&self, call: &LivelinessCall, sample: LivelinessSample<'_>) {
+    pub(super) fn tell_token(
+        &self,
+        call: &LivelinessCall<Abi::Liveliness>,
+        sample: LivelinessSample<'_>,
+    ) {
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
             if !call.retired() {
@@ -16013,7 +16029,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of with neither held.
     fn matching_declared(
         &self,
-        declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared,
+        declare: impl FnOnce(&mut Core<L, C, Abi>) -> MatchingDeclared<Abi::Matching>,
     ) -> Result<MatchId, Declined> {
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
@@ -16141,7 +16157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// call it was is let go of here, with no lock held, as a link's query's walk lets it go
     /// (`queries`).
     #[cfg(feature = "local-queryable")]
-    fn end_own_call(&self, call: QueryableCall) {
+    fn end_own_call(&self, call: QueryableCall<Abi::Queryable>) {
         self.entity_call_ended(call.end());
     }
 
@@ -16554,7 +16570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         wire: WireKey,
         history: bool,
         links: LinkRestriction,
-        sink: LivelinessSink,
+        sink: Abi::Liveliness,
     ) -> Result<Declared<EntityRow>, Declined> {
         // Its Interest names no key when it ends: its id alone does.
         let declared = self.declare_row(
@@ -16907,10 +16923,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The snapshots' gathering is a box of its own: the form a program of the heap asks for,
         // which the session's memory lays out no place for.
         let place = wz_capi_port::lodge::Lent::try_boxed().map_err(|_| Declined::NoRoom)?;
-        SessionEngine::watch_face_rows(
-            self,
-            wz_capi_port::face_rows::snapshots_of_rows(sink, place),
-        )
+        SessionEngine::watch_face_rows(self, told::SnapshotsOfRows::sink_in(sink, place))
     }
 
     #[cfg(feature = "connectivity")]
@@ -16949,7 +16962,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         plane: DeclPlane,
         key: DeclWatchKey<'_>,
-        sink: DeclWatchSink,
+        sink: Abi::DeclWatch,
     ) -> Result<EntityRow, Declined> {
         if !decl_watch::hears(plane) {
             return Err(Declined::NotBuilt);
@@ -17093,7 +17106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         let filtered = self.live().and_then(|core| {
             if core.0.engine.policy.write_filter_scope() != WriteFilterScope::Link {
@@ -17113,7 +17126,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
             wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
@@ -17400,7 +17413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "advanced")]
-    fn ext_listeners(&self) -> Option<&wz_capi_port::ext_listeners::ExtListenerRows> {
+    fn ext_listeners(&self) -> Option<&wz_session_core::ext_listeners::ExtListenerRows> {
         Some(&self.ext_listeners)
     }
 
@@ -17408,7 +17421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         plane: FilterPlane,
         keyexpr: &str,
-        sink: MatchingSink,
+        sink: Abi::Matching,
         // The session's own subscribers count under the `local-subscriber` policy and its own
         // queryables under `local-queryable`, and nothing of its own does otherwise: zenoh-pico's default build
         // (`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE` 0) delivers nothing
@@ -17447,7 +17460,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_filter_matching_listener(
         &self,
         filter: FilterId,
-        sink: MatchingSink,
+        sink: Abi::Matching,
     ) -> Result<EntityRow, Declined> {
         let handle = row_of(filter).ok_or(Declined::Closed)?;
         // The listener is a callback of the filter's row, which it reads and goes with, and asks
@@ -17759,7 +17772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         token: Option<TokenRef>,
-        callback: ReplyCallback,
+        callback: Abi::Reply,
     ) -> Result<usize, Declined> {
         CoopEngine::get(self, ask, token, callback)
     }

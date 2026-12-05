@@ -21,9 +21,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // The cooperative engine is its own type, so its periodic jobs are the trait's methods in scope;
 // the tokio engine is a trait object, whose methods need no import.
+#[cfg(feature = "engine-tokio")]
+use wz_capi_port::QueryableSink;
 #[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::Tickers as _;
-use wz_capi_port::{EntityRow, QueryRow, QueryableSink, Tick, TickerId};
+use wz_capi_port::{EntityRow, QueryRow, Tick, TickerId};
 #[cfg(not(feature = "engine-tokio"))]
 use wz_ext_pubsub::advanced_cache::CacheRows;
 #[cfg(feature = "engine-tokio")]
@@ -663,7 +665,7 @@ unsafe fn declare_cache_queryable(
         (*kept).time_grammar = options.time_grammar;
         let _parted =
             crate::object_slot::keep_entity::<AdvPubState, AdvPubKept>(place).into_place();
-        QueryableSink::raw(
+        crate::callbacks::PicoQueryable::raw(
             answer_cache,
             place.cast::<c_void>(),
             Some(let_go_cache_answer),

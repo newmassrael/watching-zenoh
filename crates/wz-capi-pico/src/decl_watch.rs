@@ -26,7 +26,7 @@
 //! * a listener whose events the library had no room to hold is told how many it lost
 //!   (`ZEXT_DECLARATION_LOST`, the count in `id`) ahead of its next event.
 //!
-//! What a listener hears, and what it does not, is the port's ([`wz_capi_port::decl_watch`]): of
+//! What a listener hears, and what it does not, is the port's ([`wz_session_core::decl_watch`]): of
 //! subscribers and queryables, what each peer holds when the listener is declared, told first as
 //! declarations, then the peers' declarations from then on, on every link the session holds and
 //! every link that comes up later; of tokens, what comes after; and no undeclaration for what a
@@ -44,9 +44,8 @@
 
 use core::ffi::{c_char, c_void};
 
-use wz_capi_port::{
-    CCall, DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey, DeclWatchMarshal, DeclWatchSink,
-};
+use wz_capi_port::CCall;
+use wz_session_core::decl_watch::{DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey};
 use wz_session_core::session_zid::ZID_MAX;
 
 pub use crate::closures::{
@@ -308,7 +307,18 @@ fn erase_event_call(
     }
 }
 
-/// How the engine calls a C declaration closure of a listener of the entity kind `ENTITY`: the
+/// The entity code of the kind a listener of `plane` is of, which [`plane_of`] reads back. The
+/// tokio engine's form names it in its marshal (`marshal_of`).
+#[cfg(not(feature = "engine-tokio"))]
+fn entity_of(plane: DeclPlane) -> zext_entity_kind_t {
+    match plane {
+        DeclPlane::Subscribers => ZEXT_ENTITY_SUBSCRIBER,
+        DeclPlane::Queryables => ZEXT_ENTITY_QUERYABLE,
+        DeclPlane::Tokens => ZEXT_ENTITY_LIVELINESS_TOKEN,
+    }
+}
+
+/// How the engine calls a C declaration closure of a listener of the entity kind `entity`: the
 /// event's record handed by pointer, marked as one of the program's callbacks, so an undeclare it
 /// makes of its own listener returns at once rather than waiting on itself. An unwind out of the
 /// C callback is caught here rather than crossing into the thread that delivers.
@@ -316,9 +326,10 @@ fn erase_event_call(
 /// # Safety
 /// `call` is a C declaration callback [`erase_event_call`] erased, and `context` its context,
 /// alive until its drop runs, which comes after the last call.
-unsafe fn marshal_event<const ENTITY: zext_entity_kind_t>(
+pub(crate) unsafe fn marshal_event(
     call: CCall,
     context: *mut c_void,
+    entity: zext_entity_kind_t,
     event: &DeclWatchEvent<'_>,
 ) {
     // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
@@ -328,7 +339,7 @@ unsafe fn marshal_event<const ENTITY: zext_entity_kind_t>(
             unsafe extern "C" fn(*const crate::closures::zext_declaration_event_t, *mut c_void),
         >(call)
     };
-    let record = record_of(ENTITY, event);
+    let record = record_of(entity, event);
     InCallback::run(&mut || {
         // SAFETY: the caller's: the event the closure family names opaquely is this record, which
         // outlives the call.
@@ -341,25 +352,53 @@ unsafe fn marshal_event<const ENTITY: zext_entity_kind_t>(
     });
 }
 
-/// The marshal of a listener of `plane`: each event told with the entity code of the plane's kind.
-fn marshal_of(plane: DeclPlane) -> DeclWatchMarshal {
+/// [`marshal_event`] of a listener of the entity kind `ENTITY`, as the port's sink holds it.
+///
+/// # Safety
+/// As [`marshal_event`]'s.
+#[cfg(feature = "engine-tokio")]
+unsafe fn marshal_planed<const ENTITY: zext_entity_kind_t>(
+    call: CCall,
+    context: *mut c_void,
+    event: &DeclWatchEvent<'_>,
+) {
+    // SAFETY: the caller's.
+    unsafe { marshal_event(call, context, ENTITY, event) }
+}
+
+/// The marshal of a listener of `plane` as the port's sink holds it: each event told with the
+/// entity code of the plane's kind.
+#[cfg(feature = "engine-tokio")]
+fn marshal_of(plane: DeclPlane) -> wz_capi_port::DeclWatchMarshal {
     match plane {
-        DeclPlane::Subscribers => marshal_event::<ZEXT_ENTITY_SUBSCRIBER>,
-        DeclPlane::Queryables => marshal_event::<ZEXT_ENTITY_QUERYABLE>,
-        DeclPlane::Tokens => marshal_event::<ZEXT_ENTITY_LIVELINESS_TOKEN>,
+        DeclPlane::Subscribers => marshal_planed::<ZEXT_ENTITY_SUBSCRIBER>,
+        DeclPlane::Queryables => marshal_planed::<ZEXT_ENTITY_QUERYABLE>,
+        DeclPlane::Tokens => marshal_planed::<ZEXT_ENTITY_LIVELINESS_TOKEN>,
     }
 }
 
 /// The engine's callback of the program's closure `closure` for a listener of `plane`: the row
-/// holds its parts, calls it through [`marshal_of`] and runs its `drop(context)` once, after its
-/// last call. Nothing is allocated.
-fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> DeclWatchSink {
+/// holds its parts and the entity code of the plane's kind, calls it through [`marshal_event`]
+/// and runs its `drop(context)` once, after its last call. Nothing is allocated.
+#[cfg(not(feature = "engine-tokio"))]
+fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWatch {
     let (context, call, drop) = closure.into_c_parts();
     // SAFETY: the program's closure may be called from any thread the session hands its callbacks
-    // out on, as the module doc says, and `marshal_of` calls its own C function with its own
-    // context; the row runs its drop once, after the last call, as the port's row lets it go.
+    // out on, as the module doc says, and its own C function is called with its own context; the
+    // row runs its drop once, after the last call.
     unsafe {
-        DeclWatchSink::c(
+        crate::callbacks::PicoWatch::c(call.map(erase_event_call), context, drop, entity_of(plane))
+    }
+}
+
+/// See the cooperative engine's form: the port's sink, called through [`marshal_of`].
+#[cfg(feature = "engine-tokio")]
+fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWatch {
+    let (context, call, drop) = closure.into_c_parts();
+    // SAFETY: as the cooperative engine's form; the port's row runs the drop once, after the
+    // last call.
+    unsafe {
+        wz_capi_port::DeclWatchSink::c(
             marshal_of(plane),
             call.map(erase_event_call),
             context,
@@ -559,6 +598,7 @@ pub unsafe extern "C" fn zext_internal_declaration_listener_check(
 mod tests {
     use super::*;
     use crate::entity_kind::{ZEXT_ENTITY_PUBLISHER, ZEXT_ENTITY_QUERIER};
+    use wz_session_core::callbacks::DeclWatchCallback;
 
     const PEER: [u8; 5] = [0x10, 0x20, 0x00, 0x30, 0x40];
 
@@ -902,7 +942,7 @@ mod tests {
             DeclPlane::Queryables,
         );
         for _ in 0..2 {
-            sink.call(DeclWatchEvent::Undeclared {
+            sink.hand(DeclWatchEvent::Undeclared {
                 id: 3,
                 keyexpr: "",
                 peer: None,
@@ -914,8 +954,8 @@ mod tests {
         assert_eq!(DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// Each plane's marshal tells its own kind's entity code. Turned red by a plane whose marshal
-    /// names another kind.
+    /// Each plane's listener tells its own kind's entity code, which names the plane back. Turned
+    /// red by a plane whose row names another kind.
     #[test]
     fn each_planes_marshal_tells_its_own_entity_code() {
         use core::sync::atomic::{AtomicU8, Ordering};
@@ -936,7 +976,7 @@ mod tests {
                 WatchClosure::uncounted(core::ptr::null_mut(), Some(note), None),
                 plane,
             );
-            sink.call(DeclWatchEvent::Synced { peer: None });
+            sink.hand(DeclWatchEvent::Synced { peer: None });
             assert_eq!(TOLD.load(Ordering::SeqCst), code, "{plane:?}");
         }
     }

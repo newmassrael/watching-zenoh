@@ -4237,7 +4237,7 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
     // SAFETY: the function reads neither the event nor the context, and nothing is dropped.
@@ -4272,7 +4272,7 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-    use wz_capi_port::ext_listeners::ExtListenerRows;
+    use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
     for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {

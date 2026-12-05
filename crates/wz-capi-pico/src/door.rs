@@ -17,7 +17,7 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::{Declared, EntityOrder, EntityRow, LetGo, OwnPrefix, WireKey};
+use wz_capi_port::{Declared, EntityRow, LetGo, OwnPrefix, WireKey};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
@@ -26,7 +26,7 @@ use crate::door_links::DoorLinks;
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
-use crate::session::{z_loaned_session_t, EngineHold};
+use crate::session::{z_loaned_session_t, EngineHold, Order};
 
 /// Whether an entity's retraction names its own key beside its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl Retraction {
 /// session's engine, and for a background door the hold its session's close waits on, which the
 /// order's callback lets go of after the closure.
 pub(crate) type OrderOf =
-    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> EntityOrder;
+    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> Order;
 
 /// What a kind whose handle is its row of the session's tables differs by: every such kind is
 /// declared from its facts by one body ([`declare_by`]), its door by [`declare`]'s.
@@ -345,7 +345,7 @@ pub(crate) fn declare_by(
     keyexpr: &str,
     existing: Option<&DeclaredKeyexpr>,
     announced_on: Option<WireKey>,
-    order: EntityOrder,
+    order: Order,
     links: LinkRestriction,
 ) -> Result<Declared<EntityRow>, ZResult> {
     let Some(retracts_naming_key) = facts.retraction.names_key(role) else {
@@ -626,7 +626,7 @@ mod tests {
         _options: *const c_void,
         _engine: &EngineHold,
         _then: Option<LetGo>,
-    ) -> EntityOrder {
+    ) -> Order {
         unreachable!("a refused session asks the kind for no order")
     }
 

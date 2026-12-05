@@ -502,7 +502,7 @@ impl<S: StreamSocket + 'static, C, H: HostChannel> Timed<S, C, H> {
     /// channel's own code ([`HostChannel::drop_reason`]); a drop with no error is a stall.
     #[cfg(feature = "event-ring")]
     fn tell_the_log(&self) {
-        use wz_capi_port::observation::events::{emit_tls_handshake_dropped, TLS_DROP_STALLED};
+        use wz_node_time::observation::events::{emit_tls_handshake_dropped, TLS_DROP_STALLED};
 
         let dropped = self.inner.dropped();
         let new = dropped.saturating_sub(self.told.get());
