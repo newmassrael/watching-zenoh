@@ -14595,9 +14595,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of the row that lies at `at`, its last call ended ([`CallEnd::LetGo`]), by `take`
     /// under the session's lock, and drop it after the lock.
-    // Out of line: each place a call of a row ends would carry the lock, the take and the drop of
-    // every kind's row inlined, where the call that ends is rarely the last.
-    #[inline(never)]
+    // One body per kind: each place a call of a row ends would carry the lock, the take and the
+    // drop of that kind's row, where the call that ends is rarely the last. Not held out of line:
+    // a build where one place ends a kind's calls keeps that body in line at it, as its only use.
     fn let_go_over<R>(
         &self,
         at: NonNull<u8>,
