@@ -410,6 +410,11 @@ impl Drop for PublisherState {
 }
 
 impl PublisherState {
+    /// Where the publisher's puts go: its peers, its own session, or both.
+    pub(crate) fn destination(&self) -> Locality {
+        self.base.allowed_destination
+    }
+
     /// The id a put on this publisher names its key by: the key the caller declared, or the
     /// one the publisher took for itself, or `None` for the literal.
     pub(crate) fn wire_mapping(&self) -> Option<wz_session_core::wire_id::ExprId> {
@@ -1797,6 +1802,61 @@ mod engine_tests {
                 );
                 close(session);
             }
+        }
+    }
+
+    /// A publisher's matching status counts the subscribers where it sends: a subscriber of its
+    /// own session matches a publisher to both or to the session alone, and not one to the peers
+    /// alone.
+    #[test]
+    fn a_publisher_is_matched_only_where_it_sends() {
+        use crate::matching::{z_matching_status_t, z_publisher_get_matching_status};
+        use wz_capi_port::{EntityOrder, SubscriberSink, WireKey};
+        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::sink::SampleRef;
+
+        // SAFETY: a session, a subscription and publishers this test declares, loaned for each
+        // call.
+        unsafe {
+            let session = open();
+            let engine = session_handle(z_session_loan(&session))
+                .expect("an open session")
+                .engine();
+            let row = engine
+                .declare_entity_on_link_set(
+                    KEY,
+                    WireKey::literal(),
+                    LinkRestriction::Any,
+                    None,
+                    EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    },
+                )
+                .expect("an open session with ids left declares")
+                .id;
+            for (destination, matched) in [
+                (ZC_LOCALITY_ANY, true),
+                (ZC_LOCALITY_SESSION_LOCAL, true),
+                (ZC_LOCALITY_REMOTE, false),
+            ] {
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                let mut status = z_matching_status_t { matching: !matched };
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(&publisher), &mut status),
+                    Z_OK
+                );
+                assert_eq!(status.matching, matched, "destination {destination}");
+                assert_eq!(
+                    z_undeclare_publisher(
+                        (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            engine.undeclare_entity(row);
+            close(session);
         }
     }
 }

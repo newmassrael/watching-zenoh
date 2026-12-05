@@ -758,12 +758,15 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
             return Z_ENULL;
         };
         let matching = match held {
+            // Counted where the publisher sends, as zenoh's publisher asks its session
+            // (`zenoh/src/api/publisher.rs` @ `fn matching_status`): a publisher to the peers
+            // alone is not matched by a subscriber of its own session.
             crate::publisher::PublisherHandle::Registry(state) => state
                 .engine
                 .matching_status(
                     wz_capi_port::FilterPlane::Subscribers,
                     &state.keyexpr.keyexpr,
-                    wz_session_core::locality::Locality::Any,
+                    state.destination(),
                 )
                 .unwrap_or(false),
             #[cfg(feature = "router-node")]
