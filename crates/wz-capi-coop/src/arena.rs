@@ -288,10 +288,6 @@ pub enum ArenaPart {
     SessionHandle,
     QuerierPlaceFlags,
     QuerierPlaces,
-    PendingGetPlaceFlags,
-    PendingGetPlaces,
-    PendingLivelinessGetPlaceFlags,
-    PendingLivelinessGetPlaces,
     TransportEventsListenerPlaceFlags,
     TransportEventsListenerPlaces,
     AdvancedPublisherPlaceFlags,
@@ -363,16 +359,6 @@ impl ArenaPart {
             Self::SessionHandle => ("session handle", ""),
             Self::QuerierPlaceFlags => ("querier place flags", "MAX_QUERIERS"),
             Self::QuerierPlaces => ("querier places", "MAX_QUERIERS"),
-            Self::PendingGetPlaceFlags => ("pending get place flags", "MAX_PENDING_QUERIES"),
-            Self::PendingGetPlaces => ("pending get places", "MAX_PENDING_QUERIES"),
-            Self::PendingLivelinessGetPlaceFlags => (
-                "pending liveliness get place flags",
-                "MAX_PENDING_LIVELINESS_GETS",
-            ),
-            Self::PendingLivelinessGetPlaces => (
-                "pending liveliness get places",
-                "MAX_PENDING_LIVELINESS_GETS",
-            ),
             Self::TransportEventsListenerPlaceFlags => (
                 "transport events listener place flags",
                 "MAX_TRANSPORT_EVENTS_LISTENERS",
@@ -603,14 +589,11 @@ const fn place_parts(kind: EntityKind) -> Option<[ArenaPart; 2]> {
         | EntityKind::Queryable
         | EntityKind::Token
         | EntityKind::LivelinessSubscriber
+        | EntityKind::PendingGet
+        | EntityKind::PendingLivelinessGet
         | EntityKind::MatchingListener
         | EntityKind::DeclWatch => return None,
         EntityKind::Querier => [ArenaPart::QuerierPlaceFlags, ArenaPart::QuerierPlaces],
-        EntityKind::PendingGet => [ArenaPart::PendingGetPlaceFlags, ArenaPart::PendingGetPlaces],
-        EntityKind::PendingLivelinessGet => [
-            ArenaPart::PendingLivelinessGetPlaceFlags,
-            ArenaPart::PendingLivelinessGetPlaces,
-        ],
         EntityKind::TransportEventsListener => [
             ArenaPart::TransportEventsListenerPlaceFlags,
             ArenaPart::TransportEventsListenerPlaces,
@@ -4646,8 +4629,8 @@ mod tests {
             None,
             None,
             Some("querier places"),
-            Some("pending get places"),
-            Some("pending liveliness get places"),
+            None,
+            None,
             None,
             None,
             Some("transport events listener places"),
@@ -4692,7 +4675,7 @@ mod tests {
     fn the_places_of_each_kind_named_are_laid_out_and_lent_past_the_kinds_with_none() {
         const NAMED: [EntityKind; 3] = [
             EntityKind::Querier,
-            EntityKind::PendingGet,
+            EntityKind::AdvancedPublisher,
             EntityKind::LinkEventsListener,
         ];
         let place = Layout::new::<[u64; 2]>();
@@ -4708,8 +4691,8 @@ mod tests {
         let named = [
             "querier place flags",
             "querier places",
-            "pending get place flags",
-            "pending get places",
+            "advanced publisher place flags",
+            "advanced publisher places",
             "link events listener place flags",
             "link events listener places",
         ];

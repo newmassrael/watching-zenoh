@@ -2661,15 +2661,13 @@ fn the_arena_of_a_session_by_row_measured() {
     }
 }
 
-/// The ABI's places of pending gets are as many as the rows of a table of pending gets, and those
-/// of pending liveliness gets as many as its liveliness gets', each kind under its own limit; a
-/// build that asks no get, or no liveliness get, lays none of the kind. Turned red by places
-/// counted by another limit, or a kind laid out in a build that cannot ask for it.
-// The places are laid out where the arena holds them; on use each is counted by
-// `EntityPlaces::counted` (`arena::tests`).
+/// A pending get of either kind keeps no place of the ABI's, its row holding its callback and how
+/// its end is told: an ABI that names a place for the kind is laid out none, while the table of
+/// pending gets keeps as many rows as its limit admits. Turned red by places laid out for a
+/// pending get, or rows no longer counted by the limit.
 #[cfg(not(wz_on_use))]
 #[test]
-fn the_places_of_pending_gets_are_the_rows_of_a_table_of_them() {
+fn a_pending_get_keeps_no_place_beside_its_row() {
     use crate::arena::{EntityKind, HeldPlaces};
     let place = core::alloc::Layout::new::<u64>();
     let held = HeldPlaces::default()
@@ -2679,22 +2677,18 @@ fn the_places_of_pending_gets_are_the_rows_of_a_table_of_them() {
         .expect("the build's limits lay an arena out");
     plan.holding(&held)
         .expect("the build's limits lay the places out");
-    let count = |part: &str| {
-        plan.rows()
-            .find(|row| row.part() == part)
-            .map(|row| row.count)
-    };
-    assert_eq!(
-        count("pending get places"),
-        cfg!(feature = "query").then(|| plan.gets().rows.queries)
-    );
-    assert_eq!(
-        count("pending liveliness get places"),
-        cfg!(feature = "liveliness-get").then(|| plan.gets().rows.liveliness_gets)
+    assert!(
+        plan.rows().all(|row| !row.part().contains("get place")),
+        "no place is laid out for a pending get"
     );
     assert_eq!(
         plan.entities().of_kind(EntityKind::PendingGet),
         plan.gets().rows.queries
+    );
+    #[cfg(feature = "query")]
+    assert!(
+        plan.gets().rows.queries > 0,
+        "CONTROL: the build's limits admit pending gets"
     );
 }
 

@@ -69,8 +69,9 @@ impl EntityKind {
     /// Whether an ABI keeps a place of its own beside the kind's rows. A subscriber, a queryable, a
     /// token, a liveliness subscriber, a matching listener and a declaration watch keep none: their
     /// C handle is their engine and their row, the row holds their callback, and what an ABI lends
-    /// of them (a key's loan) lies in the row's own words. Nor does a publisher, whose handle is its engine and its
-    /// write filter, whose row keeps its key, its loan, its facts and its schema.
+    /// of them (a key's loan) lies in the row's own words. Nor does a publisher, whose handle is
+    /// its engine and its write filter, whose row keeps its key, its loan, its facts and its schema,
+    /// nor a pending get of either kind, whose row holds its callback and how its end is told.
     pub const fn keeps_place(self) -> bool {
         !matches!(
             self,
@@ -79,6 +80,8 @@ impl EntityKind {
                 | Self::Queryable
                 | Self::Token
                 | Self::LivelinessSubscriber
+                | Self::PendingGet
+                | Self::PendingLivelinessGet
                 | Self::MatchingListener
                 | Self::DeclWatch
         )
