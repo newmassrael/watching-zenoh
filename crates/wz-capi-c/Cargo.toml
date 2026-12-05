@@ -441,15 +441,15 @@ e2e-sender = ["engine-tokio", "dep:wz-capture", "wz-capi-core/e2e-sender"]
 config-verdict = ["engine-tokio", "wz-capi-core/config-verdict"]
 # The four instruments of the observation plane, and the `wz_capi_c_*` doors that drive them.
 # wz's own, which zenoh-c has not, so each is off as the reference build is: a build without one
-# links none of its doors. What each does is `wz-capi-port`'s `observation`, which the pico ABI's
+# links none of its doors. What each does is `wz-node-time`'s `observation`, which the pico ABI's
 # `zext_*` doors act on too, so the two ABIs hold one behaviour. A program registers a clock
 # `z_timestamp_new` then reads (`clock-source`), writes and reads the node's event log
 # (`event-ring`), supervises checkpoints (`supervision`) and asks for a snapshot of the node's
 # resources (`resource-snapshot`).
-clock-source = ["engine-tokio", "timestamping", "wz-capi-core/clock-source", "wz-capi-port/clock-source"]
-event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-capi-port/event-ring"]
-supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-capi-port/supervision"]
-resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-capi-port/resource-snapshot"]
+clock-source = ["engine-tokio", "timestamping", "wz-capi-core/clock-source", "wz-node-time/clock-source"]
+event-ring = ["engine-tokio", "wz-capi-core/event-ring", "wz-node-time/event-ring"]
+supervision = ["engine-tokio", "wz-capi-core/supervision", "wz-node-time/supervision"]
+resource-snapshot = ["engine-tokio", "wz-capi-core/resource-snapshot", "wz-node-time/resource-snapshot"]
 # A time base the program supplies (`wz_capi_c_time_base_*`, `wz_capi_c_config_time_base`), which
 # the timers of a session opened from the config that names it run on in place of the system's
 # clock. wz's own, which zenoh-c has not, so off as the reference build is. The time base is
@@ -487,14 +487,15 @@ wz-capi-core = { path = "../wz-capi-core", optional = true, default-features = f
 # `wz-capi-core`'s runtime already turns on.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["publish-statements"] }
 # The engine's port and the advanced plane's rules, for the advanced subscriber's host
-# (`advanced`), for the doors of the observation plane, and for the counts a cancellation token
+# (`advanced`), and for the counts a cancellation token
 # and a get's registration on it are shared by (`lodge::Strong`). Already in the graph through
 # `wz-capi-core`; named here because those doors are this crate's own and use it directly.
 # `shared-sinks`: a matching listener's C closure is shared by every face's watch.
 wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 # The node's clock, its wall clock and a program's time base, which the doors name from where they
-# live rather than through the tokio engine's re-exports. At its defaults (`std`'s wall clock), as
-# `wz-runtime-tokio` takes it, so the tokio engine's build gains no feature by it.
+# live rather than through the tokio engine's re-exports, and what the doors of the observation
+# plane do (`observation`), shared with the pico ABI's doors. At its defaults (`std`'s wall clock),
+# as `wz-runtime-tokio` takes it, so the tokio engine's build gains no feature by it.
 wz-node-time = { path = "../wz-node-time" }
 # The encoding id table and the `zint` codec, named where they live as the node's clock is.
 wz-codecs = { path = "../wz-codecs", default-features = false }

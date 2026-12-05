@@ -8,7 +8,7 @@
 //!
 //! An advanced subscriber's gets keep nothing in a place: the engine's row of each holds its
 //! callback, which names the subscriber and the tag of what its end runs
-//! (`ReplyCallback::of_owner`), so a build without the program's gets lays out no place for them.
+//! (`wz_capi_port::MadeReply::of_owner`), so a build without the program's gets lays out no place for them.
 
 use core::mem::ManuallyDrop;
 

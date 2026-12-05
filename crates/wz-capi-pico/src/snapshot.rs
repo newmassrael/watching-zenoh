@@ -21,14 +21,14 @@
 //! call any of these doors. Time is microseconds on the monotonic clock since the first call,
 //! counted in 32 bits that wrap, which the sampler's comparison is written to survive.
 //!
-//! What the sampler does is [`wz_capi_port::observation::snapshot`]'s, which the zenoh-c ABI's
+//! What the sampler does is [`wz_node_time::observation::snapshot`]'s, which the zenoh-c ABI's
 //! doors act on too; this file is the pico ABI's names and result codes for it, and the session
 //! whose received messages the snapshot counts.
 
 use core::ffi::c_void;
 
-use wz_capi_port::observation::snapshot;
-use wz_capi_port::observation::Refusal;
+use wz_node_time::observation::snapshot;
+use wz_node_time::observation::Refusal;
 use wz_platform::os::StaticMutex;
 
 use crate::ffi::SendPtr;

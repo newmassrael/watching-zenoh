@@ -21,10 +21,6 @@ use wz_session_core::session_tables::KeyexprRef;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
-#[cfg(feature = "liveliness")]
-use crate::LivelinessSink;
-#[cfg(feature = "queryable")]
-use crate::QueryableSink;
 use crate::{
     Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, PortCallbacks,
     Refusal, SessionEngine, WireKey,
@@ -116,7 +112,7 @@ pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
         /// Whose queries it answers.
         allowed_origin: Locality,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: QueryableSink,
+        sink: A::Queryable,
     },
     /// A liveliness token.
     #[cfg(feature = "liveliness")]
@@ -127,7 +123,7 @@ pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
         /// Whether the tokens already alive are delivered first.
         history: bool,
         /// Its callback, let go of with its row, or with the refusal.
-        sink: LivelinessSink,
+        sink: A::Liveliness,
     },
 }
 

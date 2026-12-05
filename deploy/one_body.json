@@ -161,7 +161,7 @@
           "why": "two timestamps compared in one body (f474196a89)"
         },
         {
-          "helper": "<wz_capi_port::ext_listeners::ExtListenerRows>::each",
+          "helper": "<wz_session_core::ext_listeners::ExtListenerRows>::each",
           "count": 1,
           "why": "an owner's listeners walked in one body (753fd1a6ec)"
         },

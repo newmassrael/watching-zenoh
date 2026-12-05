@@ -270,7 +270,7 @@ impl HostChannel for MbedTls {
     /// reports a full store as its generic handshake failure).
     #[cfg(feature = "event-ring")]
     fn drop_reason(error: TlsError) -> (u64, u32) {
-        use wz_capi_port::observation::events::{TLS_DROP_NO_ROOM, TLS_DROP_OTHER};
+        use wz_node_time::observation::events::{TLS_DROP_NO_ROOM, TLS_DROP_OTHER};
 
         match error {
             TlsError::OutOfMemory => (TLS_DROP_NO_ROOM, 0),

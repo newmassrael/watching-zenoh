@@ -16,7 +16,7 @@
 use alloc::string::String;
 use core::ffi::c_void;
 
-use wz_host_sync::{Instant, OnceLock};
+use wz_host_sync::{Instant, Mutex, MutexGuard, OnceLock};
 
 use wz_session_core::resource_snapshot::{
     BuildMessageReading, BuildSampler, HeapReading, ResourceReading, Snapshot, HAS_CPU, HAS_HEAP,
@@ -24,7 +24,6 @@ use wz_session_core::resource_snapshot::{
 };
 
 use super::Refusal;
-use wz_platform::os::{Mutex, MutexGuard};
 
 /// The snapshot this build takes: `SNAPSHOT_HISTOGRAM_BUCKETS` buckets.
 type BuildSnapshot = Snapshot<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;
@@ -193,7 +192,7 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
     // losing events beside the load that may be the reason.
     #[cfg(feature = "event-ring")]
     let reading = ResourceReading {
-        events_dropped: Some(wz_node_time::event_log::global().dropped()),
+        events_dropped: Some(crate::event_log::global().dropped()),
         ..reading
     };
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);

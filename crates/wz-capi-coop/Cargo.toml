@@ -653,11 +653,11 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
-# The node's event log (`wz-capi-port`'s `event-ring`), so that a `tls/` listener tells it when it
+# The node's event log (`wz-node-time`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
 # `tls-mbedtls` or `tls-rustls` there is no listener to tell it, and the feature adds only the log.
-event-ring = ["wz-capi-port/event-ring"]
+event-ring = ["dep:wz-node-time", "wz-node-time/event-ring"]
 # Delivery of the session's own get to the session's own queryables (`Z_FEATURE_LOCAL_QUERYABLE`),
 # carried into the build: a session whose `local-queryable` policy is on has a get reach the
 # queryables of the session that made it, after it has gone out on the link, and a querier's write

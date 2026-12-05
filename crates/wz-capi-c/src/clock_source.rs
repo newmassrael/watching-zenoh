@@ -11,7 +11,7 @@
 //! registers it as a read callback; the node's clock then reads it, and `z_timestamp_new` gives a
 //! program that clock's time.
 //!
-//! What the registry does is [`wz_capi_port::observation::clock`]'s, which the pico ABI's
+//! What the registry does is [`wz_node_time::observation::clock`]'s, which the pico ABI's
 //! `zext_clock_*` doors act on too; this file is this ABI's names and result codes for it.
 //!
 //! The library cannot know whether the registered clock follows a reference. The program can, so
@@ -21,7 +21,7 @@
 
 use std::ffi::c_void;
 
-use wz_capi_port::observation::{clock, Refusal};
+use wz_node_time::observation::{clock, Refusal};
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, WZ_CAPI_C_E_FULL, Z_EINVAL, Z_ENULL, Z_OK};

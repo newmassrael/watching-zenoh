@@ -85,13 +85,6 @@ use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 
 #[cfg(feature = "peer")]
 use crate::gossip::GossipPolicy;
-#[cfg(any(
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-use wz_capi_port::{
-    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
-};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -144,6 +137,16 @@ use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
 use wz_session_core::wire_id::{EntityId, ExprId};
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+use {
+    wz_capi_port::DeclWatchSink,
+    wz_session_core::decl_watch::{
+        DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey,
+    },
+};
 
 #[cfg(feature = "multicast-transport")]
 mod multicast;
@@ -3128,7 +3131,8 @@ pub struct SharedSession {
     /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
-    pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    pub(crate) kept_queries:
+        Arc<wz_session_core::held_slab::HeldSlab<crate::engine_port::FaceKept>>,
     /// The gets the session asked for itself that still hold their callback, which its close ends and joins
     /// ([`SharedSession::end_live_gets`]).
     pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
@@ -3163,7 +3167,7 @@ pub struct SharedSession {
     /// `MAX_ADVANCED_SUBSCRIBERS` bounds nothing on this engine's heap, so a fixed table would
     /// refuse the listeners of a subscriber past it.
     #[cfg(feature = "advanced")]
-    pub(crate) ext_listeners: Box<wz_capi_port::ext_listeners::ExtListenerRows>,
+    pub(crate) ext_listeners: Box<wz_session_core::ext_listeners::ExtListenerRows>,
     /// The one value of a C ABI's the session keeps for its life, last: its drop runs after every
     /// other field, the record of the faces' watchers among them, which may borrow it.
     pub(crate) abi_value: crate::engine_port::AbiValue,
@@ -3735,7 +3739,7 @@ impl SharedSession {
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
-            kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            kept_queries: Arc::new(wz_session_core::held_slab::HeldSlab::new()),
             live_gets: Arc::default(),
             #[cfg(feature = "query")]
             pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),
@@ -3748,7 +3752,7 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+            ext_listeners: wz_session_core::ext_listeners::ExtListenerRows::boxed(
                 true,
                 session_policy.advanced_miss_self_retract(),
             ),
@@ -15128,8 +15132,8 @@ mod send_deferral_tests {
 mod ext_listener_tests {
     use super::*;
     use core::ffi::c_void;
-    use wz_capi_port::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
     use wz_capi_port::SessionEngine;
+    use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
 
@@ -15169,7 +15173,7 @@ mod ext_listener_tests {
     /// reentrant by the build alone.
     #[test]
     fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::ext_listeners::ExtListenerRows;
         use wz_session_core::policy::AdvancedMissSelfRetract;
         for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
             let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);

@@ -11,7 +11,7 @@
 //!
 //! A device often has a better clock than the system's, a disciplined hardware clock or a time
 //! master on its bus. A program registers it as a read callback, and `z_timestamp_new` then stamps
-//! with it. What the registry does is [`wz_capi_port::observation::clock`]'s, which the zenoh-c
+//! with it. What the registry does is [`wz_node_time::observation::clock`]'s, which the zenoh-c
 //! ABI's doors act on too; this file is the pico ABI's names and result codes for it.
 //!
 //! The library cannot know whether the registered clock follows a reference. The program can, so it
@@ -23,7 +23,7 @@
 
 use core::ffi::c_void;
 
-use wz_capi_port::observation::{clock, Refusal};
+use wz_node_time::observation::{clock, Refusal};
 
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
