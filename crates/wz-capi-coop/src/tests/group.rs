@@ -1867,6 +1867,72 @@ mod watched {
     };
     use crate::CoopConfig;
 
+    /// Each member's row is labelled by the group it came on, read off the config's group by the
+    /// group's row: the endpoint that group was joined by, the kind of link its members are reached
+    /// on, and whether its transports are shared-memory ones. A session joined to two groups, the
+    /// second stated as shared memory, reads the one other member on each as a row of that group's,
+    /// in the order of the groups' rows, and so do its snapshots. The CONTROL is the first group's
+    /// row, plain. Turned red by a row labelled by another group than its own, or by the
+    /// shared-memory flag of another (`Core::member_row`).
+    #[cfg(feature = "multicast-beside-unicast")]
+    #[test]
+    fn each_groups_members_rows_name_its_own_endpoint_kind_and_shm() {
+        let shm_group = format!("{GROUP};pad=2");
+        let mut config = member_config(1, GROUP);
+        let mut shm = config.groups[0].clone();
+        shm.endpoint = shm_group.clone();
+        shm.is_shm = true;
+        config.groups.push(shm);
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, config).expect("the first joins both groups");
+        assert_eq!(network.joins_of(1), 2, "the stack joined both groups");
+        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        let rows = || {
+            (0..)
+                .map_while(|at| SessionEngine::face_link_at(&*first, at))
+                .map(|(row, texts)| {
+                    let endpoint = row.group_endpoint(&texts).map(str::to_owned);
+                    (row.zid[0], endpoint, row.kind, row.is_shm)
+                })
+                .collect::<Vec<_>>()
+        };
+        eventually("the second to stand on both of the first's groups", || {
+            rows().len() == 2
+        });
+        assert_eq!(
+            rows(),
+            [
+                (2, Some(GROUP.to_owned()), Some(LinkKind::Udp), false),
+                (2, Some(shm_group.clone()), Some(LinkKind::Udp), true),
+            ],
+            "each row names its own group"
+        );
+        let faces = first.face_snapshots();
+        let read: Vec<(u8, bool, Option<String>)> = faces
+            .iter()
+            .map(|face| {
+                let group = face.links[0].group.as_ref();
+                (
+                    face.zid[0],
+                    face.is_shm,
+                    group.map(|group| group.endpoint.clone()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (2, false, Some(GROUP.to_owned())),
+                (2, true, Some(shm_group.clone())),
+            ],
+            "each snapshot names its own group"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     #[test]
     fn each_member_is_a_transport_a_watcher_is_told_of_as_it_comes_and_goes() {
         let network = Arc::new(Network::default());
@@ -5242,7 +5308,7 @@ mod gap_return {
     /// The return of a member let go of for a gap asks the group again for its members'
     /// subscribers on the filter's key, once; its first arrival asked nothing again. CONTROL: the
     /// filter's Interest at its declaration. Turned red by a return that owes nothing
-    /// (`FaceCells::note_members`), a renewed ask that leaves the filters out
+    /// (`RowCells::note_members`), a renewed ask that leaves the filters out
     /// (`Core::ask_filters_of` not called where `GroupFace::renew_asks` answers `true`), or
     /// a mark of the return left standing, which asks at every read.
     #[test]
@@ -5267,7 +5333,7 @@ mod gap_return {
 
     /// A member that left by its close returns as any first member does, and declares what it
     /// holds to the session as to every new peer: nothing is asked again. Turned red by a
-    /// departure of another reason than a gap kept as one (`FaceCells::note_members`).
+    /// departure of another reason than a gap kept as one (`RowCells::note_members`).
     #[test]
     fn a_member_that_closed_and_returns_is_asked_nothing_again() {
         let network = Arc::new(Network::default());
