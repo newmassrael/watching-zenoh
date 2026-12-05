@@ -202,6 +202,7 @@ unsafe fn split(
 
 #[test]
 fn the_frames_one_door_hands_out_are_joined_by_the_other() {
+    let _program = crate::programs::admit();
     // SAFETY: every handle is made by its door and dropped before the test returns, and the
     // receiver's storage outlives it.
     unsafe {
