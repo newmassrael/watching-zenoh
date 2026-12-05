@@ -2092,7 +2092,7 @@ pub struct PumpFields<
 /// deadline, keepalive deadline — is written ONCE and both drivers share
 /// it: the synchronous `run_session` loop, and `session_task`, the
 /// `!Send` future that runs the session as a task ON the cooperative
-/// executor via [`CoopLocalSet::spawn_local`].
+/// executor via `CoopLocalSet::spawn_local`.
 ///
 /// Generic over the link `L` it OWNS: the synchronous loop may hand it a
 /// borrow-backed link, while a spawned task must be `'static` and therefore
@@ -2168,7 +2168,7 @@ impl<
     /// Takes its collaborators BY VALUE. Every one of them is a cheap
     /// shared handle (`CoopRuntime` is `Arc`-backed; the action bundle is
     /// `Rc`; `CoopTime` is a clock handle), so owning them costs a refcount
-    /// and buys the `'static` that [`CoopLocalSet::spawn_local`] requires.
+    /// and buys the `'static` that `CoopLocalSet::spawn_local` requires.
     ///
     /// R2965 (open-debt item 847) — never inlined, for the caller's STACK. The
     /// engine is built here as a local and MOVED into the pump; inlined, both
@@ -2827,7 +2827,7 @@ enum Opened {
 }
 
 /// The MCU session AS A TASK — the `!Send` future that
-/// [`CoopLocalSet::spawn_local`] hosts.
+/// `CoopLocalSet::spawn_local` hosts.
 ///
 /// R2364. This is the MCU answer to what `TokioRuntime::spawn` gives the AP
 /// profile: the MCU action bundle is `Rc`-backed and `!Send` on purpose (that

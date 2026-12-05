@@ -620,7 +620,7 @@ pub struct CoopConfig<E = Vec<String>> {
     pub clock_moves: Option<ClockMovesWord>,
     /// Which roles of the node stamp with its node clock, and the runtime limits the clock runs
     /// under: the open builds the clock from the session's zid and policy and keeps it in the
-    /// engine's place, where whatever stamps for the session borrows it ([`CoopEngine::node_clock`]).
+    /// engine's place, where whatever stamps for the session borrows it (`CoopEngine::node_clock`).
     /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
     /// `node-clock`, whose [`NodeClockAsk`] has no value.
     pub node_clock: Option<NodeClockAsk>,

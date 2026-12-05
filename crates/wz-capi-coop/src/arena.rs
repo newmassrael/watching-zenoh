@@ -1107,7 +1107,7 @@ impl RegionSet for OpenRegion {
 }
 
 /// The regions of a build that lays the rows of every open out from its config
-/// ([`PlanFrom::config`]): none. No value of it is made, so no open is handed
+/// (`PlanFrom::config`): none. No value of it is made, so no open is handed
 /// [`PlanFrom::Regions`] of it and an open over it holds no admission of a region in its image.
 #[derive(Debug)]
 pub enum NoRegions {}
