@@ -27,9 +27,9 @@
 //! alone ([`RawSlots`]): taking a slot, finding a row and removing one are bodies of no type, which
 //! a caller that names a table by a value and not by a type reaches every table through, and what
 //! is typed is the cast of a place to its row and the growing of the columns. The columns are the
-//! storage policy's ([`SlotColumns`]): sequences fixed on the static policy, lent on the lent one,
-//! growable on the heap one, where `N` is advisory as it is for every table of that policy and the
-//! bound is the one [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]; on the region policy the table
+//! storage policy's ([`SlotColumns`]): sequences fixed on the static policy, growable on the heap
+//! one, where `N` is advisory as it is for every table of that policy and the bound is the one
+//! [`SlotMap::limit_to`] sets, or [`MAX_SLOTS`]; on the lent and the region policies the table
 //! keeps its count and its columns' spans, and its set lends it its rows for each operation. A
 //! table at its bound refuses an insert and hands the value back; nothing grows past it (P3).
 //!
@@ -1260,7 +1260,8 @@ pub trait SlotColumns<T> {
     }
 
     /// Drop every row the columns made, where it lies, the set lending `lend`, for columns whose
-    /// rows their own drop does not reach (the region policy's); nothing for the others.
+    /// rows their own drop does not reach (the lent and the region policies'); nothing for the
+    /// others.
     ///
     /// # Safety
     /// `lend` is what the columns' set lends them, and no row is reached after.
@@ -1322,27 +1323,11 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
         }
     }
 
-    // Where both columns are lent tables (the lent policy) one body adds a slot to every table by
-    // its rows' stride (`grow_lent_slot`); elsewhere the columns grow by their own type. The rows'
-    // column first: a slot of the metadata column is a place of the rows' column too, so the
-    // metadata column never grows past it. Both columns' room is made before either grows, so a
-    // column that takes its memory at its first row and is refused it leaves the other as it was.
+    // The rows' column first: a slot of the metadata column is a place of the rows' column too, so
+    // the metadata column never grows past it. Both columns' room is made before either grows, so
+    // a column that takes its memory at its first row and is refused it leaves the other as it
+    // was.
     fn grow(&mut self, (): ()) -> bool {
-        if let Some(rows) = self.rows.lent_rows() {
-            if let Some(meta) = self.meta.as_lent() {
-                // SAFETY: `rows` is this table's rows column, a lent table of `Option<T>`, whose
-                // stride is its size, reached by nothing else while the columns are borrowed, and
-                // `write_none::<T>` writes a `None` of that type.
-                return unsafe {
-                    grow_lent_slot(
-                        meta,
-                        rows,
-                        core::mem::size_of::<Option<T>>(),
-                        write_none::<T>,
-                    )
-                };
-            }
-        }
         if !self.meta.make_room() || !self.rows.room_for_one() {
             return false;
         }
@@ -1350,10 +1335,10 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
     }
 }
 
-/// The two columns of a slot map whose set lends it its rows (the region policy's), apart from
-/// their rows' type: the spans its slots' metadata and its rows lie in from its set's handle
-/// ([`Span`]) and how many slots it has made. One type for every table of the policy, so the body
-/// that adds a slot to them is one (`add_free_span_slot`).
+/// The two columns of a slot map whose set lends it its rows (the lent and the region policies'),
+/// apart from their rows' type: the spans its slots' metadata and its rows lie in from its set's
+/// handle ([`Span`]) and how many slots it has made. One type for every table of both policies, so
+/// the body that adds a slot to them is one (`add_free_span_slot`).
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct SpanCols {
@@ -1528,9 +1513,9 @@ unsafe fn add_free_span_slot(
     core.adopt(meta, at);
 }
 
-/// Add a free slot's place to both columns of a table whose columns are lent tables, as
-/// [`SlotColumns::grow`] does: its row's `None` written by `write_none` and its metadata a free
-/// slot's. One body for every row type and bound. `false`, nothing added, when either is full.
+/// Add a free slot's place to both columns of a table whose columns are lent tables, as the slot
+/// chains' head grows ([`ChainSlots`]): its row's `None` written by `write_none` and its metadata
+/// a free slot's. One body for every row type and bound. `false`, nothing added, when either is full.
 ///
 /// # Safety
 /// `rows` points at the table's rows column, a [`LentSeq`] of rows of an `Option<T>` whose size
@@ -1551,8 +1536,8 @@ unsafe fn grow_lent_slot(
     pushed && meta.push(Meta::FREED).is_ok()
 }
 
-/// Add a free slot's place to both columns of a table of the region policy, whose count of slots
-/// is at `slots`: its row's `None` written by `write_none` among the rows from `rows`, and its
+/// Add a free slot's place to both columns of a table whose set lends it its rows, whose count of
+/// slots is at `slots`: its row's `None` written by `write_none` among the rows from `rows`, and its
 /// metadata a free slot's among those from `meta`. One body for every row type and bound, which
 /// counts the row by the body every column shares ([`take_row_at`]). `false`, nothing added,
 /// when `room` slots are made.
@@ -1600,7 +1585,7 @@ pub type SlotsLend<T, const N: usize, P> = <P as Storage>::Lend<SlotRows<T, N>>;
 /// A table of at most `N` rows of `T`, named by [`Handle<K>`], kept as the storage policy `P`
 /// keeps a table. See the module. Every operation on its rows is made through a lend of it, to
 /// read ([`Self::lend_ref`]) or to change ([`Self::lend`], [`Self::lend_for_insert`]), which is
-/// what its set lends it its rows by on the region policy and nothing elsewhere.
+/// what its set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
     cols: P::SlotColumns<T, N>,
     core: Core,
@@ -1609,8 +1594,8 @@ pub struct SlotMap<K, T, const N: usize, P: Storage = Profile> {
 
 impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// A table of no rows, holding at most `N` on a policy that enforces its capacity and at most
-    /// [`MAX_SLOTS`] on the growable one. On the region policy a table its set lent no rows
-    /// refuses every insert.
+    /// [`MAX_SLOTS`] on the growable one. On the lent and the region policies a table its set lent
+    /// no rows refuses every insert.
     pub fn new() -> Self {
         Self {
             cols: <P::SlotColumns<T, N> as SlotColumns<T>>::empty(),
@@ -1724,7 +1709,7 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     }
 
     /// Drop every row the table made where it lies, for a table whose own drop does not reach
-    /// them (the region policy's): what its set does as it goes. Nothing elsewhere.
+    /// them (the lent and the region policies'): what its set does as it goes. Nothing elsewhere.
     ///
     /// # Safety
     /// `lend` is what the table's set lends it, and the table's rows are reached by nothing after.
