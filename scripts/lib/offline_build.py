@@ -1376,6 +1376,28 @@ def selftest() -> int:
     expect("--print-cargo-argv of an unknown bundle (or one the lane computes) is refused",
            _refused(lambda: cargo_commands(decl, "build", ["@UNKNOWN@"])))
 
+    def mode(*words: str) -> tuple[int, str]:
+        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), *words], capture_output=True,
+                              text=True, check=False)
+        return done.returncode, done.stdout
+
+    def printed(lines: list[str]) -> tuple[int, str]:
+        return 0, "".join(line + "\n" for line in lines)
+
+    first = decl["firmware"][0]
+    # Red if a printer reads another word than its ID (and FIELD), prints another build's lines, or
+    # takes a word count its mode does not.
+    expect("each firmware printer reads its ID, and --firmware-field its FIELD, after the option",
+           mode("--firmware-ids") == printed([f["id"] for f in decl["firmware"]])
+           and mode("--firmware-cargo", first["id"]) == printed(firmware_argv(first))
+           and mode("--firmware-env", first["id"]) == printed(firmware_env(first))
+           and mode("--firmware-commands", first["id"]) == printed(firmware_commands(decl, first))
+           and mode("--firmware-field", first["id"], "target") == printed(firmware_field(first, "target")))
+    expect("a printer given another number of words than its mode reads is refused",
+           [mode(*words)[0] for words in (("--firmware-cargo",), ("--firmware-field", first["id"]),
+                                          ("--firmware-ids", first["id"]), ("--check", first["id"]),
+                                          ("--firmware-env", first["id"], "x"))] == [2] * 5)
+
     if fails:
         for f in fails:
             print(f"offline_build selftest FAIL: {f}", file=sys.stderr)
@@ -1575,14 +1597,21 @@ def main() -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--product-dir", action="store_true")
     mode.add_argument("--firmware-ids", action="store_true")
-    mode.add_argument("--firmware-cargo", metavar="ID")
-    mode.add_argument("--firmware-env", metavar="ID")
-    mode.add_argument("--firmware-commands", metavar="ID")
-    mode.add_argument("--firmware-field", nargs=2, metavar=("ID", "FIELD"))
+    # A firmware printer is named by its option alone and reads its ID (and FIELD) as the words
+    # after it: the planner reads a run's mode off the options its command line spells, and keys a
+    # printer's run by what that mode reads (`lane_digest.py`); an option's value it cannot.
+    mode.add_argument("--firmware-cargo", action="store_true", help="ID: that build's cargo argv")
+    mode.add_argument("--firmware-env", action="store_true", help="ID: that build's environment")
+    mode.add_argument("--firmware-commands", action="store_true", help="ID: the commands its tools put on PATH")
+    mode.add_argument("--firmware-field", action="store_true", help="ID FIELD: one field of that build")
+    ap.add_argument("words", nargs="*", metavar="ID", help="the ID (and FIELD) a firmware printer reads")
     ap.add_argument("--bundle", action="append", default=[], help="with --build: one bundle id (repeatable)")
     ap.add_argument(PRINT_CARGO_ARGV, action="store_true",
                     help="print the cargo commands the run would make, one JSON object a line, and run none")
     args = ap.parse_args()
+    reads = 2 if args.firmware_field else int(args.firmware_cargo or args.firmware_env or args.firmware_commands)
+    if len(args.words) != reads:
+        ap.error(f"this mode reads {reads} word(s) after its option, not {len(args.words)}")
     try:
         if args.print_cargo_argv:
             decl = load()
@@ -1599,14 +1628,14 @@ def main() -> int:
             lines = [decl["cargo"]["product_dir"]]
         elif args.firmware_ids:
             lines = [f["id"] for f in decl["firmware"]]
-        elif args.firmware_cargo is not None:
-            lines = firmware_argv(firmware_build(decl, args.firmware_cargo))
-        elif args.firmware_env is not None:
-            lines = firmware_env(firmware_build(decl, args.firmware_env))
-        elif args.firmware_commands is not None:
-            lines = firmware_commands(decl, firmware_build(decl, args.firmware_commands))
-        elif args.firmware_field is not None:
-            lines = firmware_field(firmware_build(decl, args.firmware_field[0]), args.firmware_field[1])
+        elif args.firmware_cargo:
+            lines = firmware_argv(firmware_build(decl, args.words[0]))
+        elif args.firmware_env:
+            lines = firmware_env(firmware_build(decl, args.words[0]))
+        elif args.firmware_commands:
+            lines = firmware_commands(decl, firmware_build(decl, args.words[0]))
+        elif args.firmware_field:
+            lines = firmware_field(firmware_build(decl, args.words[0]), args.words[1])
         if lines is not None:
             sys.stdout.write("".join(line + "\n" for line in lines))
             return 0
@@ -1617,7 +1646,8 @@ def main() -> int:
                   f"submodules {', '.join(graph.submodules) or 'none'}; "
                   f"{len(decl['firmware'])} firmware builds)")
             return 0
-        build(decl, args.bundle)
+        if args.build:
+            build(decl, args.bundle)
         return 0
     except Finding as e:
         print(f"offline_build FAIL: {e}", file=sys.stderr)
