@@ -1459,6 +1459,11 @@ what changes is who may write it.
     times, letting the earlier one go makes the read wait for the later one. This is the K3
     criterion of section 7 that r3 inherits.
   - A departed face kept for what it still owes holds no receive state and no up facts.
+- Done at r3d: the three are `tests/listen.rs` @
+  `fn a_row_its_link_left_holds_no_receive_and_the_next_is_written_where_it_lay`,
+  `fn the_earliest_due_moves_when_a_row_goes` and
+  `fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link`, each seen red with the line
+  its comment names reverted.
 - One commit per step (S1e, S1g-4b, S1h). The twin's and the client's `.text` are read by the
   main session at each SHA.
 

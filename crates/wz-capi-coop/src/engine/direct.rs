@@ -2580,6 +2580,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> FaceRx for LinkRx<L, C> {
 /// exactly while the pump is written. The row drops it with itself (`drop_receive`).
 type RowRead<L, C> = FaceRead<LinkRx<L, C>, Option<LinkRecords<C, SinkOf<L>>>>;
 
+/// What a departed face's place holds of the link it lost (`CoopEngine::departed_places`).
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "liveliness"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DepartedPlace {
+    /// The place in the face table.
+    pub(crate) at: usize,
+    /// Whether the face's record holds a link other than none.
+    pub(crate) link_held: bool,
+    /// Whether the face's record holds what the link's peer said of itself (`UpFacts`).
+    pub(crate) facts_held: bool,
+    /// Whether the row's gate holds a link its sends resolve.
+    pub(crate) gate_live: bool,
+}
+
 /// Where a quiet pass writes the entries its wait found ready, while they fit: one run the pump
 /// holds across its passes (`CoopEngine::pump`), which each pass clears and writes in place and
 /// lends its turn (`QuietPass::ready`). A run carried in the pass's value was copied whole at
@@ -10773,6 +10795,71 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.direct
             .walked()
             .map(|face| wz_session_core::due_word::wait_due_ms(&face.due_word.0))
+            .collect()
+    }
+
+    /// Where the pump of the row `row` lies, and whether the row holds any of its link's
+    /// receive (the pump, what its steps are handed, the gate's handle on the link), read with the
+    /// row's read slot held: `None` past the table or for a row not made yet.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn row_receive(&self, row: usize) -> Option<(Option<usize>, bool)> {
+        let face = self.direct.get(row)?;
+        Some(self.with_slot(face, |slot| {
+            let pump = pump_of(slot).map(|pump| core::ptr::from_ref(pump) as usize);
+            let holds = records_of(slot).is_some() || slot.rx().placed.is_some();
+            (pump, holds)
+        }))
+    }
+
+    /// When each row of the face table is next due as its timers hold it, in the order of the
+    /// places, `u64::MAX` for a row due never or not made yet.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(crate) fn row_dues(&self) -> Vec<u64> {
+        self.direct
+            .slots()
+            .map(|face| face.map_or(u64::MAX, |face| face.read.due.earliest_us()))
+            .collect()
+    }
+
+    /// Each departed face's place the table keeps for what it still owes, read under the
+    /// session's lock alone, as a callback the session's hand-out calls may read it.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "liveliness"
+    ))]
+    pub(crate) fn departed_places(&self) -> Vec<DepartedPlace> {
+        let core = self.core.lock();
+        let faces = &core.0.session.faces;
+        faces
+            .placed()
+            .filter(|(_, place)| place.told.departed)
+            .map(|(at, _)| DepartedPlace {
+                at,
+                link_held: faces
+                    .face(at)
+                    .is_some_and(|face| !matches!(face.link(), Link::Idle)),
+                facts_held: faces.face(at).is_some_and(|face| face.up.facts.is_some()),
+                gate_live: self.direct.get(at).is_some_and(|row| row.gate.0.is_live()),
+            })
             .collect()
     }
 
