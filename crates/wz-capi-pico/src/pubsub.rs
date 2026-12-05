@@ -2781,36 +2781,17 @@ pub(crate) mod send_rows {
         LAST_DEFAULT.with(Cell::get)
     }
 
-    /// The bytes a default door leaves in a struct that held `0xAA` in every byte, and the row
-    /// its one body wrote by.
+    /// The bytes a default door leaves in a struct that held `0xAA` in every byte
+    /// ([`crate::option_fields::filled`]), and the row its one body wrote by.
     ///
     /// # Safety
     /// `door` fills a `T` it is handed, as pico's `*_options_default` doors do.
     pub(crate) unsafe fn defaulted<T>(
         door: unsafe extern "C" fn(*mut T),
     ) -> (std::vec::Vec<u8>, *const SendFacts) {
-        let mut options = core::mem::MaybeUninit::<T>::uninit();
-        let size = core::mem::size_of::<T>();
-        // SAFETY: every byte of the struct is written before the door runs and read as bytes
-        // after it, and the door is the caller's.
-        unsafe {
-            options.as_mut_ptr().cast::<u8>().write_bytes(0xAA, size);
-            door(options.as_mut_ptr());
-            let bytes = core::slice::from_raw_parts(options.as_ptr().cast::<u8>(), size);
-            (bytes.to_vec(), last_default())
-        }
-    }
-
-    /// The bytes of `value`, which a test builds from a zeroed struct so its padding is zero.
-    pub(crate) fn bytes_of<T>(value: &T) -> std::vec::Vec<u8> {
-        // SAFETY: `value` is a live `T`, read as its bytes for its size.
-        unsafe {
-            core::slice::from_raw_parts(
-                core::ptr::from_ref(value).cast::<u8>(),
-                core::mem::size_of::<T>(),
-            )
-        }
-        .to_vec()
+        // SAFETY: the caller's.
+        let bytes = unsafe { crate::option_fields::filled(|at| door(at)) };
+        (bytes, last_default())
     }
 }
 
@@ -3052,7 +3033,8 @@ mod put_options_tests {
     /// unwritten, or a level written at another field's offset.
     #[test]
     fn each_write_default_is_written_by_its_row() {
-        use super::send_rows::{bytes_of, defaulted, last_default};
+        use super::send_rows::{defaulted, last_default};
+        use crate::option_fields::bytes_of;
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
         let row = |facts: &'static SendFacts| core::ptr::from_ref(facts);
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed

@@ -64,6 +64,38 @@ pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: u
     unsafe { options.cast::<u8>().add(offset).cast::<T>().read() }
 }
 
+/// The bytes a default door leaves in a struct of its type that held `0xAA` in every byte, so a
+/// test sees a byte the door did not write. In test builds alone.
+///
+/// # Safety
+/// `door` fills the `T` it is handed, as pico's `*_options_default` doors do.
+#[cfg(test)]
+pub(crate) unsafe fn filled<T>(door: impl FnOnce(*mut T)) -> std::vec::Vec<u8> {
+    let mut options = core::mem::MaybeUninit::<T>::uninit();
+    let size = core::mem::size_of::<T>();
+    // SAFETY: every byte of the struct is written before the door runs and read as bytes after it,
+    // and the door is the caller's.
+    unsafe {
+        options.as_mut_ptr().cast::<u8>().write_bytes(0xAA, size);
+        door(options.as_mut_ptr());
+        core::slice::from_raw_parts(options.as_ptr().cast::<u8>(), size).to_vec()
+    }
+}
+
+/// The bytes of `value`, which a test builds from a zeroed struct so its padding is zero. In test
+/// builds alone.
+#[cfg(test)]
+pub(crate) fn bytes_of<T>(value: &T) -> std::vec::Vec<u8> {
+    // SAFETY: `value` is a live `T`, read as its bytes for its size.
+    unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::from_ref(value).cast::<u8>(),
+            core::mem::size_of::<T>(),
+        )
+    }
+    .to_vec()
+}
+
 /// Write `value` into the field at `offset` of the options `options` points at.
 ///
 /// # Safety
