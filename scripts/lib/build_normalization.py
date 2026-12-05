@@ -364,7 +364,7 @@ SHIP_TO = "_"
 #: to its role's token (`ship_role_token`), so a path no file entry names keeps which directory it
 #: was under and the rule stays one to one, which `ShipNames` reads back. A role names no host,
 #: user or package; every reader takes the roles from here.
-SHIP_ROLES = ("checkout", "artifacts", "workspace", "target", "cargo", "sysroot", "rustc")
+SHIP_ROLES = ("checkout", "artifacts", "workspace", "target", "cargo-home", "sysroot", "rustc")
 #: The role of the toolchain's virtual root `/rustc/<commit>`, under which its library sources keep
 #: their public names (`shipped_names.TOOLCHAIN_LIBRARY`).
 SHIP_TOOLCHAIN_ROLE = "rustc"
@@ -583,7 +583,7 @@ def ship_prefixes(metadata: Mapping, env: Mapping[str, str], sysroot: str | None
         env.get("HOME") or env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
     found = (("checkout", str(CHECKOUT)), ("artifacts", str(artifact_root(dict(env), CHECKOUT))),
              ("workspace", str(metadata["workspace_root"])), ("target", str(metadata["target_directory"])),
-             ("cargo", cargo_home), ("sysroot", sysroot or ""),
+             ("cargo-home", cargo_home), ("sysroot", sysroot or ""),
              ("rustc", f"/rustc/{rustc_commit}" if rustc_commit else ""))
     roles: dict[str, str] = {}
     for role, path in found:
@@ -677,23 +677,31 @@ class ShipNames:
         """The inverse of the argument file at `path` (`write_ship_args`)."""
         return cls(read_ship_args(path.read_text(encoding="utf-8")), prefixes)
 
+    @staticmethod
+    def rooted(path: str) -> bool:
+        """Whether `path` is one the rule wrote whole, a file's name or a path under a token (or the
+        bare `SHIP_TO` of a rule that had no tokens): absolute as an absolute path is, so a reader
+        joins no directory before it."""
+        first = re.split(r"[\\/]", path)[0]
+        return bool(SHIP_NAME.fullmatch(first) or SHIP_ROLE_TOKEN.fullmatch(first) or first == SHIP_TO)
+
     def source(self, written: str) -> str:
-        """`written`, a path as a reader of the shipped library joins it, as the gate's rule writes
-        it. A last component that is a file's name is that file, whatever directory the reader
-        joined before it; a first component that is a token is its directory; a path with neither,
-        which the rule did not write, is `written`. A name or a token this rule did not give, and a
-        name before the last component, are refused by name: the reading is never placed nowhere."""
+        """`written`, a path of the shipped library (`rooted` ones joined to no directory), as the
+        gate's rule writes it: a file's name is that file, a path under a token is under its
+        directory, and a path the rule did not write is `written`. A name or a token this rule did
+        not give, and a name inside a longer path, which the rule never writes, are refused by
+        name: the reading is never placed nowhere."""
         parts = re.split(r"[\\/]", written)
-        if SHIP_NAME.fullmatch(parts[-1]):
-            found = self._files.get(parts[-1])
+        if len(parts) == 1 and SHIP_NAME.fullmatch(written):
+            found = self._files.get(written)
             if found is None:
-                raise NormalizationError(f"{parts[-1]} (in {written!r}) is the name of no file of "
-                                         f"this build's ship rule")
+                raise NormalizationError(f"{written} is the name of no file of this build's ship rule")
             return _remapped(found, self._gate)
-        stray = next((part for part in parts[:-1] if SHIP_NAME.fullmatch(part)), None)
+        stray = next((part for part in parts if SHIP_NAME.fullmatch(part)), None)
         if stray is not None:
-            raise NormalizationError(f"{written!r} holds the file name {stray} before its last part")
-        if not parts[0].startswith(SHIP_TO):
+            raise NormalizationError(f"{written!r} holds the file name {stray} inside a longer path, "
+                                     f"which the ship rule never writes")
+        if not self.rooted(written):
             return written
         root = self._roots.get(parts[0])
         if root is None:
@@ -1149,7 +1157,7 @@ def selftest() -> int:
         expect("the broad prefixes are the checkout, the build's directories, the cargo home and the "
                "toolchain's roots, each once by its role and without a trailing separator",
                prefixes[:1] == [("checkout", str(CHECKOUT))] and roles.get(str(crates)) == "workspace"
-               and roles.get(str(crates / "target")) == "target" and roles.get("/opt/cargo") == "cargo"
+               and roles.get(str(crates / "target")) == "target" and roles.get("/opt/cargo") == "cargo-home"
                and roles.get("/opt/rust") == "sysroot" and roles.get("/rustc/abc123") == "rustc"
                and len(prefixes) == len(roles))
         expect("a toolchain that states no commit adds no virtual root",
@@ -1167,13 +1175,11 @@ def selftest() -> int:
                and [back.source(w) for w in written] == ["/opt/rust" + tail, "/rustc/abc123" + tail])
         shipped = ship_mappings(sources, [("checkout", str(top / "ws")), ("workspace", str(crates)),
                                           ("target", str(crates / "target")),
-                                          ("cargo", str(top / "home" / ".cargo"))])
+                                          ("cargo-home", str(top / "home" / ".cargo"))])
         names = ShipNames(shipped, gate)
         lib_rs = _remapped(str(pathlib.Path("a", "src", "lib.rs")), shipped)
-        expect("a file's name reads back as the file under the gate's rule, whatever directory the "
-               "reader joined before it",
-               names.source(lib_rs) == names.source("_workspace/" + lib_rs)
-               == f"{WORKSPACE_TO}/crates/a/src/lib.rs"
+        expect("a file's name reads back as the file under the gate's rule",
+               names.source(lib_rs) == f"{WORKSPACE_TO}/crates/a/src/lib.rs"
                and names.source(_remapped(str(registry / "src" / "lib.rs"), shipped))
                == f"{CARGO_TO}/registry/src/idx/r-1.0.0/src/lib.rs"
                and names.source(_remapped(f"{a}/../../out/a/gen.rs", shipped))
@@ -1186,9 +1192,14 @@ def selftest() -> int:
                == f"{WORKSPACE_TO}/crates/target/gen/out.rs"
                and _remapped(str(crates / "target" / "gen" / "out.rs"), shipped) == "_target/gen/out.rs"
                and names.source("_workspace/a/src/new.rs") == f"{WORKSPACE_TO}/crates/a/src/new.rs")
-        expect("a path the rule did not write reads as written",
+        expect("a path the rule did not write reads as written, and is not rooted",
                names.source("/usr/include/stdio.h") == "/usr/include/stdio.h"
-               and names.source("src/x.rs") == "src/x.rs")
+               and names.source("src/x.rs") == "src/x.rs" and names.source("_x.rs") == "_x.rs"
+               and not ShipNames.rooted("src/x.rs")
+               and not ShipNames.rooted("_x.rs"))
+        expect("a name and a path under a token, or under the bare neutral name, are rooted",
+               ShipNames.rooted(lib_rs) and ShipNames.rooted("_workspace/a") and ShipNames.rooted("_/a")
+               and ShipNames.rooted("_cargo-home2\\x"))
         for unknown, word in (("_workspace/_0123456789ab", "_0123456789ab"),
                               ("_/library/core/src/lib.rs", "'_'"), ("_sysroot7/x.rs", "_sysroot7"),
                               ("_0123456789ab/x.rs", "_0123456789ab")):
@@ -1212,7 +1223,8 @@ def selftest() -> int:
                == [("/p", "_workspace"), ("/q", "_workspace2")]
                and ShipNames([("/p", "_workspace"), ("/q", "_workspace2")], gate).source("_workspace2/x")
                == "/q/x")
-        for bad_maps, word in (([("/p", "_x")], "'_x'"), ([("/p", "_cargo"), ("/q", "_cargo")], "both"),
+        for bad_maps, word in (([("/p", "_x")], "'_x'"),
+                               ([("/p", "_cargo-home"), ("/q", "_cargo-home")], "both"),
                                ([("a/b.rs", ship_name("a :b.rs"))], "absolute")):
             try:
                 ShipNames(bad_maps, gate)
@@ -1224,6 +1236,8 @@ def selftest() -> int:
             expect("a role the rule has none of is refused", False)
         except NormalizationError as e:
             expect("a role the rule has none of is refused, by name", "'home'" in str(e))
+        expect("no role is the word cargo, which a reader of argv lists takes for a cargo command",
+               "cargo" not in SHIP_ROLES)
         expect("no role is a file's name, and every token is read as one",
                not any(SHIP_NAME.fullmatch(ship_role_token(role)) for role in SHIP_ROLES)
                and all(SHIP_ROLE_TOKEN.fullmatch(ship_role_token(role, n)) for role in SHIP_ROLES

@@ -231,7 +231,7 @@ compiler reads a source file:
    `/rustc/<commit>`.
 
 A broad prefix maps to the token of its role, `_` and the role's word (`SHIP_ROLES`: `_checkout`,
-`_artifacts`, `_workspace`, `_target`, `_cargo`, `_sysroot`, `_rustc`; a second directory of
+`_artifacts`, `_workspace`, `_target`, `_cargo-home`, `_sysroot`, `_rustc`; a second directory of
 one role takes an ordinal, `_workspace2`). A role token names no host, no user and no package: it
 says which kind of directory of the build a path was under, as every build has one. Each file maps
 to a neutral name of its own, `_` and twelve hex digits of the digest of its package and its path
