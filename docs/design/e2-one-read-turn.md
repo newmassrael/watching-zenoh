@@ -126,11 +126,11 @@ Each step is its own commit. Each deletes what it replaces and keeps every test.
 | step | change | deletes | est. B (twin) | risk |
 |---|---|---|---:|---|
 | E2a | One loop of the read. The group-only session's read is a pass of `pump` whose walk meets two places at most, the dial role's (no face) and the group's. Its wait is `pump_wait`'s awaited path: where the group is the transport, `link_wait` asks `Core::group_receive_ms` and gathers no wait over the rows; beside links it reads `awaited_alone` as before. | `group_read`, `group_pass` | -1,200 to -1,600 | a group-only read walks two rows and gathers through `link_wait`: the receive's Ir is measured against the merge base |
-| E2b | One reading of the session's dues. `Core::dues` takes the session's due from the word `quiet_due_ms` wrote (the hold's due, `SessionDue`) and adds only the faces' and the replays'. The gets' deadline, the tickers and the ports again are read once, into the word. | the second min over gets, tickers and ports in `dues`; `left_ms`'s own read | -500 to -900 | a due the word misses is a wait too long: each input `DueInputs` follows is the word's, as today |
+| E2b | One reading of the session's timers. The tickers' and the refused ports' due is read once with the session's word (`Core::left_dues`, cached by `DueInputs`) and kept beside it; `Core::dues` takes it from there and reads only the gets', the replays' and the faces' itself. The gets stay read from the tables, whose due the ledger only follows. | the second reading of the tickers and the ports in `dues` | -150 to -400 | a timer the cache misses is a wait too long: each input `DueInputs` follows is the word's, as today |
 | E2c | Not taken. The open's handshake stays a line of its own (`open_turns`), as zenoh-pico's `_z_unicast_handshake_open` is: nothing is handed out or run before the link is up. Folded into `pump`, a mode argument for the open would eat the saving, as `open_turns` already shares `row_turn`, `link_wait` and the dues' reads. | nothing | 0 | none |
 | E2d | The face site's link in the face row's L0 column under the one lock: CP-T2 with U1 r3 | `FaceSite`, `FaceAt`, `Wire`, `LinkSupervisor`'s walks, `once_rows`'s lending | -4,000 to -6,000 | U1 r3 owns the record's move; done with it, not before |
 
-E2a and E2b come to -1,700 to -2,500. With E2d, -5,700 to -8,500. The coordinator's -6,000 to -10,000
+E2a and E2b come to -1,350 to -2,000. With E2d, -5,350 to -8,000. The coordinator's -6,000 to -10,000
 for the read turn holds only with E2d.
 
 The rest of the read turn's 17 K is the work each task does, not a second loop. That is the
