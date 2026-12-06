@@ -36,6 +36,33 @@ A row table is a TOML document of one shape, which `tomllib` reads as a flat tab
 What a key and a value mean is the table's: `legs` reads `LEGS_TABLE`, and the census reads
 `SURFACE_TABLE` itself.
 
+## Merging a table by its rows
+
+`--merge O A B [P]` is a git merge driver (`%O %A %B %P`). It merges the three copies key by
+key: a row is its value and its comments, and of the ancestor's, our and their copy of a row
+(each possibly absent) it takes the one side changed, or the one both sides agree on. A row both
+sides changed differently, a row one side changed and the other removed, and a header both sides
+changed differently are refused. The merged rows are then read as the table at P is read
+(`legs` for `LEGS_TABLE`, `grouped` for `SURFACE_TABLE`), so a token row left without its leg
+is refused too. A refused merge leaves git's text merge of the three copies in A, conflict
+markers and all, and exits 1, so the path stays unmerged as it would with no driver.
+
+Two changes that each add a leg, a token to one leg, a feature or a clause to one package merge
+with no conflict, because each is a row of its own: that is what the form is for. What a merge
+cannot judge (a feature the merged manifests no longer declare, a leg whose test moved) is judged
+by the readers' own checks on the merged tree.
+
+`.gitattributes` names the driver `wz-row-table` for these tables; git config keeps a driver's
+command, so each clone registers it once:
+
+    git config merge.wz-row-table.driver \
+      'python3 scripts/lib/row_table.py --merge %O %A %B %P || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+
+git runs the program of our side's tree, and one from before --merge existed refuses the argument
+with status 2 and writes nothing: the second half then gives that merge git's text merge. --merge
+itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
+`[land.merge.row-tables]` of bx.toml.
+
 ## Interface
 
     TABLES, LEGS_TABLE, SURFACE_TABLE    the row tables of this tree, from the root
@@ -49,10 +76,14 @@ What a key and a value mean is the table's: `legs` reads `LEGS_TABLE`, and the c
     legs(table) -> list[Leg]             the legs of a table of legs, in key order
     legs_text(rows) -> str               a table of legs from `package|scope|tokens|filter|handoff`
                                          rows, each named for its place, for a selftest's fixture
+    merge_tables(base, ours, theirs, path=None) -> str
+                                         the table three copies merge to; `Refused` when they
+                                         do not
 
     python3 scripts/lib/row_table.py --selftest
     python3 scripts/lib/row_table.py --check       every table of TABLES is in the form, reads as
                                                    tomllib reads it, and its reader takes it
+    python3 scripts/lib/row_table.py --merge O A B [P]   merge three copies into A (above)
     python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
                                                    tab, and `package|scope|tokens|filter|handoff`
                                                    with the tokens joined by commas
@@ -61,8 +92,11 @@ What a key and a value mean is the table's: `legs` reads `LEGS_TABLE`, and the c
 from __future__ import annotations
 
 import argparse
+import difflib
+import json
 import pathlib
 import re
+import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -74,6 +108,18 @@ LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
 #: The `OFF_AXIS` and `AXIS_REACHABLE` rows of `scripts/lib/feature_public_surface_census.py`.
 SURFACE_TABLE = "scripts/lib/feature_surface_rows.toml"
 TABLES = (LEGS_TABLE, SURFACE_TABLE)
+#: The merges whose copies of the two tables met as a text conflict before the tables were rows,
+#: replayed by `--selftest`. A case holds the rows where the ancestor, both parents and the result a
+#: person wrote differ, with the row of each token's leg and each feature's package (`rows`, each
+#: `[key, value]` or `[key, value, comments]`; a census value and each comment line as a digest of
+#: its text, which is all a merge compares), the rows of each of the four (`ancestor`, `ours`,
+#: `theirs`, `human`, indexes into `rows`), the verdict the driver gives it, and why, where the
+#: verdict is not the person's rows and notes. The legs of a historic copy are named across the
+#: four as a leg keeps its name here: a leg one side edited keeps the ancestor's leg's name.
+REPLAY = "scripts/lib/row_table_replay.json"
+#: A replay case's verdict: the person's rows and comments, the person's rows with other comments,
+#: other rows, or a refusal.
+VERDICTS = ("same", "same-rows", "differs", "refused")
 
 _KEY = r'[^"\\\x00-\x1f\x7f]+'
 _VALUE = r'(?:[^"\\\x00-\x1f\x7f]|\\["\\])*'
@@ -83,6 +129,10 @@ _UNESCAPE = re.compile(r'\\(["\\])')
 
 class Malformed(ValueError):
     pass
+
+
+class Refused(ValueError):
+    """Three copies of a table that do not merge by their rows."""
 
 
 @dataclass(frozen=True)
@@ -230,6 +280,148 @@ def legs_text(rows: list[str], header: str = "# legs") -> str:
     return render(Table((header,), tuple(sorted(out, key=lambda r: r.key))))
 
 
+# --- the merge ------------------------------------------------------------------------------------
+
+
+def _pick(what: str, base: object, ours: object, theirs: object) -> object:
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    raise Refused(f"{what} was changed on both sides, differently")
+
+
+def _insertions(base: tuple[str, ...], side: tuple[str, ...]) -> list[list[str]] | None:
+    """The lines `side` inserted before each line of `base` and after the last, or None where it
+    changed or removed one."""
+    gaps: list[list[str]] = [[] for _ in range(len(base) + 1)]
+    for op, b0, b1, s0, s1 in difflib.SequenceMatcher(None, base, side, autojunk=False).get_opcodes():
+        if op == "insert":
+            gaps[b0].extend(side[s0:s1])
+        elif op != "equal":
+            return None
+    return gaps
+
+
+def _comments(key: str, base: tuple[str, ...], ours: tuple[str, ...],
+              theirs: tuple[str, ...]) -> tuple[str, ...]:
+    """A row's comments: one side's change, or, where each side only inserted lines, the ancestor's
+    lines with both sides' insertions at each place, ours first. Two notes written above one row
+    on two branches are both kept, as a person merging them keeps them."""
+    if ours == theirs or theirs == base:
+        return ours
+    if ours == base:
+        return theirs
+    mine, yours = _insertions(base, ours), _insertions(base, theirs)
+    if mine is None or yours is None:
+        raise Refused(f"the comments of the row {key!r} were changed on both sides, differently")
+    out: list[str] = []
+    for n, (a, b) in enumerate(zip(mine, yours)):
+        out.extend(a)
+        out.extend(b if b != a else [])
+        if n < len(base):
+            out.append(base[n])
+    return tuple(out)
+
+
+def _read_as(table: Table, path: str | None) -> None:
+    if path == LEGS_TABLE:
+        legs(table)
+    elif path == SURFACE_TABLE:
+        for prefix in ("off_axis", "axis_reachable"):
+            grouped(table, prefix)
+
+
+def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | None = None) -> str:
+    """The table three copies merge to, in the form `render` writes; `Refused` when they do not."""
+    sides = []
+    for which, text in (("the ancestor's", base_text), ("our", ours_text), ("their", theirs_text)):
+        try:
+            sides.append(parse(text))
+        except Malformed as err:
+            raise Refused(f"{which} copy is no row table: {err}") from None
+    base, ours, theirs = sides
+    header = _pick("the header", base.header, ours.header, theirs.header)
+    rows = [{row.key: (row.value, row.comments) for row in side.rows} for side in sides]
+    merged: list[Row] = []
+    for key in sorted(set(rows[0]) | set(rows[1]) | set(rows[2])):
+        copies = [side.get(key) for side in rows]
+        if copies[1] is not None and copies[2] is not None:
+            # A row both sides hold, or both added: its value as one fact, its comments as notes.
+            base_value, base_comments = copies[0] if copies[0] is not None else (None, ())
+            value = _pick(f"the row {key!r}", base_value, copies[1][0], copies[2][0])
+            comments = _comments(key, base_comments, copies[1][1], copies[2][1])
+            merged.append(Row(key, value, comments))
+            continue
+        got = _pick(f"the row {key!r}", *copies)
+        if got is not None:
+            merged.append(Row(key, *got))
+    table = Table(header, tuple(merged))
+    try:
+        _read_as(table, path)
+    except Malformed as err:
+        raise Refused(f"the merged rows make no table its reader takes: {err}") from None
+    return render(table)
+
+
+def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path,
+                path: str | None) -> tuple[int, str | None]:
+    """A git merge driver's work: the merge written into `ours` and 0, or git's text merge of the
+    three copies written there and 1 with the reason the rows did not merge."""
+    try:
+        texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
+        merged = merge_tables(*texts, path)
+    except (Refused, OSError, UnicodeDecodeError) as err:
+        label = path or str(ours)
+        try:
+            subprocess.run(["git", "merge-file", "-q",
+                            "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
+                            "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
+                           check=False, capture_output=True)
+        except OSError:
+            pass
+        return 1, (f"the rows of {label} do not merge, so it is left as git's text merge of the "
+                   f"three copies: {err}")
+    # Bytes, so no platform turns the table's line ends into its own.
+    ours.write_bytes(merged.encode("utf-8"))
+    return 0, None
+
+
+
+@dataclass
+class Replayed:
+    counts: dict[str, dict[str, int]]
+    mismatches: list[str]
+
+
+def replay(cases: list[dict]) -> Replayed:
+    """Each case merged by `merge_tables` and judged against the person's rows."""
+    counts: dict[str, dict[str, int]] = {}
+    mismatches: list[str] = []
+    for case in cases:
+        path = LEGS_TABLE if case["table"] == "legs" else SURFACE_TABLE
+        rows = [Row(r[0], r[1], tuple(r[2]) if len(r) > 2 else ()) for r in case["rows"]]
+        copies = [render(Table(("# replay",), tuple(sorted((rows[i] for i in case[side]), key=lambda x: x.key))))
+                  for side in ("ancestor", "ours", "theirs", "human")]
+        try:
+            merged = parse(merge_tables(*copies[:3], path))
+        except Refused as err:
+            verdict, detail = "refused", str(err)
+        else:
+            human = parse(copies[3])
+            if merged.rows == human.rows:
+                verdict, detail = "same", ""
+            else:
+                got, want = merged.values(), human.values()
+                verdict = "same-rows" if got == want else "differs"
+                detail = (f"only merged: {sorted(set(got.items()) - set(want.items()))}; "
+                          f"only the person's: {sorted(set(want.items()) - set(got.items()))}")
+        if verdict not in VERDICTS or case["verdict"] != verdict:
+            mismatches.append(f"{case['merge']} {case['table']}: {verdict}, recorded {case['verdict']}: {detail}")
+        table = counts.setdefault(case["table"], dict.fromkeys(VERDICTS, 0))
+        table[verdict] += 1
+    return Replayed(counts, mismatches)
+
 # --- the check ------------------------------------------------------------------------------------
 
 
@@ -321,6 +513,77 @@ def selftest() -> int:
             expect(f"refused: {name}", word in str(err), err)
         else:
             raise AssertionError(f"row_table selftest: {name} was read")
+
+    def table(*rows: tuple, header: str = "# h") -> str:
+        return render(Table((header,), tuple(sorted((Row(*r) for r in rows), key=lambda x: x.key))))
+
+    def refused_merge(name: str, word: str, *copies: str, path: str | None = LEGS_TABLE) -> None:
+        try:
+            merge_tables(*copies, path)
+        except Refused as err:
+            expect(f"refused: {name}", word in str(err), err)
+        else:
+            expect(f"refused: {name}", False, "it merged")
+
+    a, b = ("a:*:0", "a|hook||"), ("b:*:1", "b|lane||")
+    base_m = table(a, ("a:*:0 f", ""), b, ("b:*:1 g", ""))
+    ours_m = table(a, ("a:*:0 f", ""), ("a:*:0 x", ""), b, ("b:*:1 g", ""), ("c:*:2", "c|hook||"),
+                   ("c:*:2 h", ""))
+    theirs_m = table(a, ("a:*:0 f", ""), ("a:*:0 y", ""), b, ("d:*:3", "d|hook||"), ("d:*:3 k", ""))
+    # Red if a row one side added is lost, a row one side removed comes back, or the rows of the
+    # merge are not in key order.
+    got = merge_tables(base_m, ours_m, theirs_m, LEGS_TABLE)
+    expect("legs and tokens both sides add merge, and a removal holds", got == table(
+        a, ("a:*:0 f", ""), ("a:*:0 x", ""), ("a:*:0 y", ""), b, ("c:*:2", "c|hook||"),
+        ("c:*:2 h", ""), ("d:*:3", "d|hook||"), ("d:*:3 k", "")), got)
+    commented = table(("a:*:0", "a|hook||", ("# why a",)), ("a:*:0 f", ""), b, ("b:*:1 g", ""))
+    got = merge_tables(base_m, commented, table(a, ("a:*:0 f", ""), b), LEGS_TABLE)
+    expect("a comment one side wrote merges with the other side's removal", got == table(
+        ("a:*:0", "a|hook||", ("# why a",)), ("a:*:0 f", ""), b), got)
+    expect("a row both sides added alike is one row", merge_tables(base_m, ours_m, ours_m) == ours_m)
+    noted = table(("a:*:0", "a|hook||", ("# one",)), ("a:*:0 f", ""), b, ("b:*:1 g", ""))
+    mine = table(("a:*:0", "a|hook||", ("# one", "# mine")), ("a:*:0 f", ""), b, ("b:*:1 g", ""))
+    yours = table(("a:*:0", "a|hook||", ("# yours", "# one")), ("a:*:0 f", ""), b, ("b:*:1 g", ""))
+    # Red if a note one side added above a row is dropped when the other side added one too.
+    got = merge_tables(noted, mine, yours, LEGS_TABLE)
+    expect("notes both sides added above one row are both kept", got == table(
+        ("a:*:0", "a|hook||", ("# yours", "# one", "# mine")), ("a:*:0 f", ""), b, ("b:*:1 g", "")), got)
+    added = (table(b), table(b, ("c:*:2", "c|hook||", ("# mine",))), table(b, ("c:*:2", "c|hook||", ("# yours",))))
+    # Red if a row both sides added alike is refused for its notes, or loses one.
+    got = merge_tables(*added, LEGS_TABLE)
+    expect("a row both sides added keeps both notes", got == table(b, ("c:*:2", "c|hook||", ("# mine", "# yours"))), got)
+    refused_merge("a row both sides added differently", "both sides", table(b), table(b, ("c:*:2", "c|hook||")),
+                  table(b, ("c:*:2", "c|lane||")))
+    refused_merge("comments one side rewrote and the other added to", "comments", noted,
+                  table(("a:*:0", "a|hook||", ("# 1",)), ("a:*:0 f", ""), b, ("b:*:1 g", "")), mine)
+    refused_merge("a row both sides changed differently", "both sides",
+                  base_m, table(a, ("a:*:0 f", ""), ("b:*:1", "b|hook||"), ("b:*:1 g", "")),
+                  table(a, ("a:*:0 f", ""), ("b:*:1", "b|lane|t::|"), ("b:*:1 g", "")))
+    refused_merge("a row one side changed and the other removed", "both sides",
+                  base_m, table(a, ("a:*:0 f", ""), ("b:*:1", "b|hook||"), ("b:*:1 g", "")),
+                  table(a, ("a:*:0 f", "")))
+    refused_merge("a header both sides changed differently", "the header", base_m,
+                  table(a, ("a:*:0 f", ""), b, ("b:*:1 g", ""), header="# one"),
+                  table(a, ("a:*:0 f", ""), b, ("b:*:1 g", ""), header="# two"))
+    orphan = (base_m, table(a, ("a:*:0 f", "")),
+              table(a, ("a:*:0 f", ""), b, ("b:*:1 g", ""), ("b:*:1 h", "")))
+    # Red if the merged rows are not read as the table the path names.
+    refused_merge("a token row left without its leg", "reader takes", *orphan)
+    expect("a table of no known path is not read as legs", "b:*:1 h" in merge_tables(*orphan, None))
+    refused_merge("a copy that is no table", "no row table", base_m, "x\n", base_m)
+    p = ("off_axis p", "why")
+    got = merge_tables(table(p), table(p, ("off_axis p f", "`f` gates x")),
+                       table(p, ("off_axis p g", "`g` gates y")), SURFACE_TABLE)
+    expect("two clauses for one package merge as two rows", got == table(
+        p, ("off_axis p f", "`f` gates x"), ("off_axis p g", "`g` gates y")), got)
+    replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
+    for line in replayed.mismatches:
+        print(f"row_table selftest: replay {line}")
+    # Red if a merge of the replay comes out other than its recorded verdict.
+    expect("every replayed merge has its recorded verdict", not replayed.mismatches, len(replayed.mismatches))
+    expect("the replay has cases of both tables", set(replayed.counts) == {"legs", "surface"}, replayed.counts)
+    for name, counts in sorted(replayed.counts.items()):
+        print(f"row_table selftest: replay {name}: " + ", ".join(f"{counts[v]} {v}" for v in VERDICTS))
     print(f"row_table selftest: {cases} cases pass")
     return 0
 
@@ -331,9 +594,20 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--legs", type=pathlib.Path, metavar="PATH")
+    mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
+                      help="the ancestor's, our and their copy, and the table's path")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.merge:
+        if len(args.merge) not in (3, 4):
+            print("row_table: FAIL --merge takes O A B and the table's path", file=sys.stderr)
+            return 1
+        path = args.merge[3].as_posix() if len(args.merge) == 4 else None
+        status, why = merge_files(*args.merge[:3], path)
+        if why:
+            print(f"row_table: FAIL {why}", file=sys.stderr)
+        return status
     if args.legs:
         try:
             listed = legs(parse(args.legs.read_text(encoding="utf-8")))

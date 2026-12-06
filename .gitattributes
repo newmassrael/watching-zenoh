@@ -36,6 +36,16 @@ docs/.atomic/ledger/*.json text eol=lf
 # back to git's text merge, and the landing queue installs its own from bx.toml.
 deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
 
+# The legs of the non-default tests gate and the census's off-axis rows are row tables, one fact a
+# line under a key, and two branches that each add a leg, a token, a feature or a note meet in them
+# as a text conflict though no row conflicts. The driver merges them key by key, keeps the notes
+# both sides added above one row, and refuses a row both sides changed differently, leaving git's
+# text merge; the readers' checks judge the merged tree. A clone registers it once
+# (scripts/lib/row_table.py, "Merging a table by its rows"); one that has not falls back to git's
+# text merge, and the landing queue installs its own from bx.toml.
+scripts/lib/nondefault_test_legs.toml merge=wz-row-table
+scripts/lib/feature_surface_rows.toml merge=wz-row-table
+
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
 # file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived
