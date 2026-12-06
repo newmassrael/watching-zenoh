@@ -1093,7 +1093,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // frame, and the face's peer and its buffer are neither written nor let go of while it
             // runs (`queries`).
             Ok(Some(query)) => {
-                let mut query = unsafe { super::queries::past_the_lock(query, record) };
+                let mut query = unsafe { super::past_the_lock(query, record) };
                 self.engine.hand_query(held, &self.records, &mut query);
             }
             Ok(None) => self.records.end_arrivals(),
@@ -1121,7 +1121,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // the pump the read holds through it, `room` stays in this frame, and the face's peer
             // is neither written nor let go of while it runs (`replies`).
             Ok(Some(reply)) => {
-                let reply = unsafe { super::reply_past_the_read(reply, record) };
+                let reply = unsafe { super::past_the_lock(reply, record) };
                 self.engine.hand_reply(held, face, &reply.record());
             }
             Ok(None) => {}

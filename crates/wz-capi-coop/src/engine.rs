@@ -5490,26 +5490,45 @@ type CoopSubscriber<Abi> = wz_session_core::session_tables::Subscriber<CoopRows<
 pub(crate) type CoopGet<Abi> =
     wz_session_core::session_tables::PendingGet<CoopRows<Abi>, RowPolicy>;
 
-/// `reply`, read under the session's lock, held past the borrow of the registry that read it, for
-/// as long as the read lends `_frame`: what the admission of the reply to its get and the call or
-/// the round's record of it read, the registry written in between.
+/// What the session's lock reads off a record the read lends and hands on past that lock, for as
+/// long as the record is lent ([`past_the_lock`]): a peer's query to the queryables it reaches, a
+/// reply to the get it answers.
 ///
 /// # Safety
 ///
-/// Nothing the reply borrows is written or let go of while the result is held.
+/// `Past` is `Self` with the lifetime of its borrow of what the lock read made `'r` and every
+/// other part the same, so the two are laid out alike.
+#[cfg(any(feature = "query", feature = "queryable"))]
+unsafe trait HeldPast<'r> {
+    type Past;
+}
+
+#[cfg(feature = "queryable")]
+// SAFETY: the two differ in the query's one lifetime alone.
+unsafe impl<'r> HeldPast<'r> for wz_session_core::query::pinned::PinnedQuery<'_> {
+    type Past = wz_session_core::query::pinned::PinnedQuery<'r>;
+}
+
 #[cfg(feature = "query")]
-unsafe fn reply_past_the_read<'r, 'f>(
-    reply: wz_session_core::reply::LentReply<'_, 'f>,
-    _frame: &'r wz_session_core::driver_loop::InPlaceRecord<'_, 'f>,
-) -> wz_session_core::reply::LentReply<'r, 'f> {
-    // SAFETY: the two types differ in one lifetime alone, so they are laid out alike; what the
-    // result borrows is the caller's to keep where it lies.
-    unsafe {
-        core::mem::transmute::<
-            wz_session_core::reply::LentReply<'_, 'f>,
-            wz_session_core::reply::LentReply<'r, 'f>,
-        >(reply)
-    }
+// SAFETY: the two differ in the borrow of the registry that read the reply alone; the frame's
+// lifetime is kept.
+unsafe impl<'r, 'f: 'r> HeldPast<'r> for wz_session_core::reply::LentReply<'_, 'f> {
+    type Past = wz_session_core::reply::LentReply<'r, 'f>;
+}
+
+/// `value`, read under the session's lock, held past it for as long as `_record`, the record it
+/// was read off, is lent: what a hand-out after the lock reads, the tables written in between.
+///
+/// # Safety
+///
+/// Nothing the value borrows is written or let go of while the result is held.
+#[cfg(any(feature = "query", feature = "queryable"))]
+unsafe fn past_the_lock<'r, T: HeldPast<'r>, R: ?Sized>(value: T, _record: &'r R) -> T::Past {
+    const { assert!(core::mem::size_of::<T>() == core::mem::size_of::<T::Past>()) };
+    let value = core::mem::ManuallyDrop::new(value);
+    // SAFETY: `HeldPast`'s contract lays the two out alike, and `value` is not dropped here, so
+    // it is moved once; what the result borrows is the caller's to keep where it lies.
+    unsafe { core::mem::transmute_copy::<core::mem::ManuallyDrop<T>, T::Past>(&value) }
 }
 
 /// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,

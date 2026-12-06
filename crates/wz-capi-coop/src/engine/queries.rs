@@ -133,7 +133,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
         // call: `request` is the caller's, `room` stays in this frame, and the face's peer and
         // its buffer are neither written nor let go of while it runs (see the module's docs).
-        let mut query = unsafe { past_the_lock(query, request) };
+        let mut query = unsafe { super::past_the_lock(query, request) };
         self.hand_query(held, records, &mut query);
     }
 
@@ -189,19 +189,4 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
     }
-}
-
-/// `query`, read under the session's lock, held past it for as long as `_record`, the record it
-/// was read off, is lent.
-///
-/// # Safety
-///
-/// Nothing the query borrows is written or let go of while the result is held.
-pub(super) unsafe fn past_the_lock<'r, R: ?Sized>(
-    query: PinnedQuery<'_>,
-    _record: &'r R,
-) -> PinnedQuery<'r> {
-    // SAFETY: the two types differ in their lifetime alone, so they are laid out alike; what the
-    // result borrows is the caller's to keep where it lies.
-    unsafe { core::mem::transmute::<PinnedQuery<'_>, PinnedQuery<'r>>(query) }
 }
