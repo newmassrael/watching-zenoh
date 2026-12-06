@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
+use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::ReadableAmong;
@@ -85,29 +86,34 @@ impl Connecting {
         let stopped = Arc::clone(&stop);
         let reached = Arc::new(AtomicBool::new(false));
         let reaching = Arc::clone(&reached);
+        // In the span current where the scouting is started, as upstream's orchestrator scouts
+        // in a task spawned from the open's span.
+        let caller = CallerSpan::current();
         let thread = std::thread::Builder::new()
             .name(String::from("wz-scout-autoconnect"))
             .spawn(move || {
-                let mut buffer = vec![0u8; DATAGRAM_BYTES];
-                let stop_now =
-                    || stopped.load(Ordering::Acquire) || SessionDrive::is_closed(&*engine);
-                survey_until::<S, K>(
-                    &clock,
-                    ask,
-                    AskSockets {
-                        interface: sockets.interface.as_deref(),
-                        ttl: sockets.ttl,
-                        loopback: sockets.loopback,
-                    },
-                    &mut buffer,
-                    |hello| {
-                        if admit(hello) && connect(&engine, hello, open_wait, &stop_now) {
-                            reaching.store(true, Ordering::Release);
-                        }
-                        true
-                    },
-                    &stop_now,
-                );
+                caller.in_scope(|| {
+                    let mut buffer = vec![0u8; DATAGRAM_BYTES];
+                    let stop_now =
+                        || stopped.load(Ordering::Acquire) || SessionDrive::is_closed(&*engine);
+                    survey_until::<S, K>(
+                        &clock,
+                        ask,
+                        AskSockets {
+                            interface: sockets.interface.as_deref(),
+                            ttl: sockets.ttl,
+                            loopback: sockets.loopback,
+                        },
+                        &mut buffer,
+                        |hello| {
+                            if admit(hello) && connect(&engine, hello, open_wait, &stop_now) {
+                                reaching.store(true, Ordering::Release);
+                            }
+                            true
+                        },
+                        &stop_now,
+                    );
+                })
             })?;
         Ok(Self {
             stop,

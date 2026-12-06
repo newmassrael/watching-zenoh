@@ -167,12 +167,10 @@ impl Closee for RuntimeCloser {
             }
         };
         // In the span of the caller of the close, as the session's close runs (`WeakSession`'s).
-        #[cfg(feature = "engine-tokio")]
-        let close = {
-            let caller = wz_capi_core::caller_span::CallerSpan::current();
-            move || caller.in_scope(close)
-        };
-        let _ = ZRuntime::Net.spawn_blocking(close).await;
+        let caller = wz_platform::caller_span::CallerSpan::current();
+        let _ = ZRuntime::Net
+            .spawn_blocking(move || caller.in_scope(close))
+            .await;
     }
 }
 

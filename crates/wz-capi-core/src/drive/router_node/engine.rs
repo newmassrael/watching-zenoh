@@ -38,9 +38,9 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::{next_u32_id, u32_id_taken, EntityId};
 
 use super::{RouterKept, RouterState};
-use crate::caller_span::CallerSpan;
 use crate::deliveries::Deliveries;
 use crate::faces::{Released, SinkRelease};
+use wz_platform::caller_span::CallerSpan;
 
 /// A job that runs `tick` every period on a thread of its own, until `tick` answers `false` or this
 /// is dropped. Dropping tells the thread, which ends at its next wake and is not waited for: the
