@@ -11492,7 +11492,7 @@ layer_c1bm_cargo_test_pico_failfast() {
                 link_features=transport-link-unixpipe ;;
             quic)
                 suite=quic_listen_cert
-                link_features=host-std,transport-link-quic ;;
+                link_features="host-std,transport-link-quic" ;;
         esac
         wz_test_args wz-capi-pico "$suite"
         out="$(cd crates && cargo test -p wz-capi-pico \
