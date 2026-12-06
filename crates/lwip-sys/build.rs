@@ -310,6 +310,7 @@ fn main() {
         .allowlist_function("tcp_close")
         .allowlist_function("tcp_abort")
         .allowlist_function("wz_lwip_tcp_sndbuf")
+        .allowlist_function("wz_lwip_tcp_write_room")
         .allowlist_function("wz_lwip_tcp_window")
         .allowlist_function("wz_lwip_tcp_local_port")
         .allowlist_function("wz_lwip_tcp_remote_ip")

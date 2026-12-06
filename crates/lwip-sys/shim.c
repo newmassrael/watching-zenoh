@@ -36,6 +36,22 @@ unsigned int wz_lwip_tcp_sndbuf(const struct tcp_pcb *pcb) {
     return (unsigned int)tcp_sndbuf(pcb);
 }
 
+/* The bytes one `tcp_write` of a copied part takes on `pcb` now, as far as the pcb tells: none
+ * while its queue holds as many pbufs as the port allows (the check `tcp_write_checks` makes
+ * before anything is queued), and otherwise the send buffer, held to a segment for each place
+ * left in that queue, since a write whose segments would pass it is refused whole. */
+unsigned int wz_lwip_tcp_write_room(const struct tcp_pcb *pcb) {
+    u16_t most = (u16_t)LWIP_MIN(TCP_SND_QUEUELEN, (TCP_SNDQUEUELEN_OVERFLOW + 1));
+    u32_t by_queue;
+    u32_t buf;
+    if (pcb->snd_queuelen >= most) {
+        return 0;
+    }
+    by_queue = (u32_t)(most - pcb->snd_queuelen) * (u32_t)tcp_mss(pcb);
+    buf = (u32_t)tcp_sndbuf(pcb);
+    return (unsigned int)(buf < by_queue ? buf : by_queue);
+}
+
 /* The receive window the port advertises with every byte of it free (TCP_WND): the most a peer
  * may have in flight to us, and so the most a receive buffer must hold to refuse nothing. */
 unsigned int wz_lwip_tcp_window(void) {

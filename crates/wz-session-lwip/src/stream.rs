@@ -6,13 +6,15 @@
 //! ([`StreamFlow`](wz_runtime_coop::stream_link::StreamFlow)) and everything above it, written
 //! once for every stack with sockets, runs over `wz_link_lwip::tcp::LwipTcpSocket`.
 //!
-//! ## Blocking on a stack that has no threads
+//! ## Waiting on a stack that has no threads
 //!
-//! The contract of a [`StreamSocket`] blocks: a write returns when the stack has taken every byte,
-//! a wait returns when bytes are queued or the time is out. lwIP here runs `NO_SYS`, on the one
-//! thread that drives the session, and nothing happens in it until it is polled. So each wait is a
-//! loop that POLLS lwIP (its input path and its timers, which are what move a TCP connection:
-//! acknowledgements, retransmission) until the thing it waits for has happened or the time is out.
+//! A write takes what the connection has room for now and never waits
+//! ([`StreamSocket::WRITES_NOW`]): the link owes the rest and waits for room outside the write,
+//! within the session's lease. A wait, for bytes or for room, returns when what it waits for has
+//! come or the time is out. lwIP here runs `NO_SYS`, on the one thread that drives the session,
+//! and nothing happens in it until it is polled. So each wait is a loop that POLLS lwIP (its input
+//! path and its timers, which are what move a TCP connection: acknowledgements, retransmission)
+//! until the thing it waits for has happened or the time is out.
 //! Time is the port's own millisecond clock, the one lwIP's timers run on
 //! ([`LwipLink::now_ms`]), so a stalled peer ends a wait on the target as it does on the host.
 //!
@@ -40,9 +42,6 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 /// How long a dial waits for the handshake before it gives the link up.
 pub const DIAL_TIMEOUT_MS: u32 = 5_000;
-
-/// How long a write waits for send-buffer room before it reports the stall.
-pub const SEND_TIMEOUT_MS: u32 = 5_000;
 
 /// What an image runs on every poll beyond lwIP's own: pump its MACs, so the frames they hold reach
 /// lwIP. `None` where the only interface is the loopback.
@@ -90,19 +89,33 @@ where
         }
     }
 
-    // The write waits for the send buffer, up to its bound, and returns once it took every byte.
+    const WRITES_NOW: bool = true;
+
+    // What the connection has room for now, `0` when it has none: the link owes the rest, and a
+    // peer that never makes room is ended by the session's lease, not by a bound of the write's.
     fn write(&self, bytes: &[u8]) -> Result<usize, TcpError> {
+        self.socket.borrow_mut().send_some(bytes)
+    }
+
+    // The send buffer drains as the peer acknowledges, which lwIP learns only when it is polled:
+    // the wait polls it until a write would take bytes or the connection has ended (the write
+    // that follows reports which), or the time is out, on the port's millisecond clock.
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let started = self.link.now_ms();
+        let bound_ms = timeout_us.div_ceil(1_000);
         loop {
-            match self.socket.borrow_mut().send_parts(&[bytes]) {
-                Err(TcpError::WouldBlock)
-                    if self.link.now_ms().wrapping_sub(started) < SEND_TIMEOUT_MS =>
-                {
-                    // The send buffer drains as the peer acknowledges: poll lwIP and ask again.
-                    pump(&self.link, self.service);
+            let spent_ms = u64::from(self.link.now_ms().wrapping_sub(started));
+            {
+                let socket = self.socket.borrow();
+                let writable = matches!(socket.state(), TcpState::Open | TcpState::PeerClosed);
+                if !writable || socket.write_room() > 0 {
+                    return (true, spent_ms.saturating_mul(1_000));
                 }
-                other => return other.map(|()| bytes.len()),
             }
+            if spent_ms >= bound_ms {
+                return (false, spent_ms.saturating_mul(1_000));
+            }
+            pump(&self.link, self.service);
         }
     }
 
@@ -652,6 +665,75 @@ mod tests {
 
     #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
     static LISTENER: LwipTcpListener<RX, 2> = LwipTcpListener::new();
+
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    static QUIET_LISTENER: LwipTcpListener<RX, 2> = LwipTcpListener::new();
+
+    /// A peer that never reads keeps the connection's send buffer full. The link writes what the
+    /// connection takes, owes the rest and stands (the CONTROL); once a frame has waited a lease
+    /// with no byte taken, the link ends as lost (`Timeout`) at the session's lease and not at a
+    /// bound of the write's own. Turned red by a write that waits inside itself for room
+    /// (`LwipTcpStream::write`), whose bound ends the link with the write's error after seconds,
+    /// or by a wait for room that answers room while the connection takes nothing
+    /// (`LwipTcpStream::wait_writable`), which counts no wait toward the lease.
+    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    #[test]
+    fn a_peer_that_never_reads_ends_the_link_at_its_lease() {
+        use wz_runtime_coop::link_body::LinkBody;
+        use wz_runtime_coop::link_storage::TxRegion;
+        use wz_runtime_coop::session_drive::SessionDatagramLink;
+        use wz_runtime_coop::stream_link::StreamFlow;
+        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, LostCause};
+        use wz_session_core::reliability::Reliability;
+
+        const LEASE_MS: u32 = 300;
+        let (_gate, link) = lwip_test_link();
+        let link: &'static LwipLink = std::boxed::Box::leak(std::boxed::Box::new(link));
+        QUIET_LISTENER.listen(47_512).unwrap();
+        let listen = LwipTcpListen::new(link, &QUIET_LISTENER);
+        let dialled = dial(link)
+            .dial(SocketAddr::from(([127, 0, 0, 1], 47_512)))
+            .expect("dial");
+        let mut accepted = None;
+        for _ in 0..4_000 {
+            if let Some(stream) = listen.accept().expect("the listener is sound") {
+                accepted = Some(stream);
+                break;
+            }
+        }
+        // Held and never read: its receive window closes, then the dialler's send buffer fills.
+        let _accepted = accepted.expect("the connection that arrived");
+
+        // Slots for the frame owed, the one that waits behind it and the one that waits a lease.
+        let client: LinkBody<LwipTcpStream<&'static LwipLink, RX>> =
+            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
+        client.set_lease(u64::from(LEASE_MS));
+        let batch = [5u8; 1_000];
+        let mut owed_and_standing = false;
+        let started = link.now_ms();
+        for _ in 0..100_000 {
+            let sent = client.send_blocking(&batch, Reliability::Reliable);
+            if client.lost().is_some() {
+                break;
+            }
+            assert!(
+                matches!(sent, LinkSendOutcome::Sent),
+                "{sent:?} with the link standing"
+            );
+            owed_and_standing |= client.owes_write();
+        }
+        let spent = link.now_ms().wrapping_sub(started);
+        assert!(
+            owed_and_standing,
+            "CONTROL: the link owed a frame and stood"
+        );
+        assert_eq!(client.lost(), Some(LostCause::Timeout), "lost at the lease");
+        assert!(spent >= LEASE_MS, "not before the lease: {spent} ms");
+        assert!(
+            spent < 4_000,
+            "at the lease, not a bound of the write's: {spent} ms"
+        );
+    }
 
     /// Both ends of a connection are the same stream: a dial and an accept yield streams that the
     /// stream link frames alike, and a batch crosses each way, whole, with the accepted end

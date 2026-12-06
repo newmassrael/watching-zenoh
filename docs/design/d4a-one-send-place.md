@@ -134,7 +134,7 @@ Out of scope:
 | 3a | `9e385268b9`: a link lends a slot and its memory in one answer (`tx_lend`, `TxLent`) | queued |
 | 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place | this branch |
 | 3b2 | a link owes its rest in its own place; `TX_POOL_SLOTS` counts the spare slots | this branch |
-| 3c | lwIP, Zephyr and serial | after 3b2 |
+| 3c | lwIP's and Zephyr's streams write what the stack takes now; serial already did | this branch |
 | 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | after 3c |
 
 ### 3b, as agreed with the coordinator
@@ -256,6 +256,26 @@ Out of scope:
   pico preset's value 2, and `hold_remainder` / `hold_remainder_within`. More links may owe
   than `OWING_WAITS` holds now; the drive waits on the first, and the write after the wait looks
   at every link.
+
+### 3c, as agreed with the coordinator
+
+- Every stack's stream link is `StreamFlow` (3b); what differed was the stack's write and its
+  wait for room. Zephyr's write looped a blocking `send` until every byte was taken, and its
+  waits answered room unasked. lwIP's write polled lwIP for up to five seconds for the send
+  buffer. A write that waits stops the thread's reads and its other links, and two ends that
+  fill each other's stream wait on each other.
+- Zephyr: a write asks `poll` for `POLLOUT` and sends with `MSG_DONTWAIT`, taking what the
+  stack takes now (`errno` is out of the FFI's reach, so room is asked first, as a read's bytes
+  are). `wait_writable`, `ZephyrWaits::wait_room` and a wait entry that asks for room poll for
+  `POLLOUT`.
+- lwIP: `LwipTcpSocket::send_some` queues what one `tcp_write` takes now
+  (`wz_lwip_tcp_write_room`: the send buffer, none while the segment queue is full, held to a
+  segment per place left in it); `ERR_MEM` queues nothing and is `0`. `wait_writable` polls
+  lwIP on the port's clock. The five-second bound is gone: a peer that never reads ends the link
+  at the session's lease (`LostCause::Timeout`), shown by a test.
+- Serial: the line's write never waited and its wait for room polls the line; unchanged.
+- Left: an `ERR_MEM` of lwIP's segment pool with room in the buffer answers room at once, so the
+  link asks again without waiting until a segment is freed.
 
 ### The depth of a place
 

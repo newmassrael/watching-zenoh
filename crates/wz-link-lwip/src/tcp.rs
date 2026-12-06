@@ -25,7 +25,9 @@
 //! checked first, and a short one is [`TcpError::WouldBlock`] with nothing written. A part that
 //! lwIP then fails to queue (its segment pool ran out between two parts) would leave half a frame
 //! in a stream, which cannot be taken back; the connection is aborted and the call says
-//! [`TcpError::Write`].
+//! [`TcpError::Write`]. [`send_some`](LwipTcpSocket::send_some) is the stream's own write: one
+//! part, as much of it as the connection takes now, so the writer keeps the rest and writes it
+//! later, and what it queued is whole in the stream.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
@@ -41,7 +43,7 @@ use lwip_sys::{
     pbuf_copy_partial, pbuf_free, tcp_abort, tcp_accept, tcp_arg, tcp_bind, tcp_close, tcp_connect,
     tcp_err, tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved,
     tcp_write, wz_lwip_tcp_remote_ip, wz_lwip_tcp_remote_port, wz_lwip_tcp_sndbuf,
-    wz_lwip_tcp_window,
+    wz_lwip_tcp_window, wz_lwip_tcp_write_room,
 };
 
 use crate::LwipLink;
@@ -441,6 +443,16 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         self.inner.held
     }
 
+    /// How many bytes [`Self::send_some`] would queue now: none once the control block is gone.
+    pub fn write_room(&self) -> usize {
+        let pcb = self.inner.pcb;
+        if pcb.is_null() {
+            return 0;
+        }
+        // SAFETY: `pcb` is the live control block of this connection.
+        unsafe { wz_lwip_tcp_write_room(pcb) as usize }
+    }
+
     /// The local port of the connection: the one the stack picked at the connect. Zero once the
     /// control block is gone (the connection failed or was shut down).
     pub fn local_port(&self) -> u16 {
@@ -450,6 +462,48 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         }
         // SAFETY: `pcb` is the live control block of this connection.
         unsafe { lwip_sys::wz_lwip_tcp_local_port(pcb) }
+    }
+
+    /// Queue as much of `bytes` as the connection takes now ([`Self::write_room`]), in order:
+    /// how many, `0` when it takes none. A writer that keeps the rest and writes it later leaves
+    /// the stream whole, as a stream that takes part of a write does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_parts`], never [`TcpError::WouldBlock`]: a connection that takes nothing
+    /// is `Ok(0)`, lwIP's refusal for want of a segment (`ERR_MEM`, which queues nothing of the
+    /// write) among it.
+    pub fn send_some(&mut self, bytes: &[u8]) -> Result<usize, TcpError> {
+        let room = self.write_room();
+        let state = self.state_mut();
+        match state.state {
+            TcpState::Open | TcpState::PeerClosed => {}
+            TcpState::Failed(err) => return Err(TcpError::Failed(err)),
+            TcpState::Connecting => return Err(TcpError::NotOpen),
+        }
+        let pcb = state.pcb;
+        if pcb.is_null() {
+            return Err(TcpError::NotOpen);
+        }
+        let len = bytes.len().min(room).min(usize::from(u16::MAX));
+        let (Some(part), Ok(len16)) = (bytes.get(..len), u16::try_from(len)) else {
+            return Ok(0);
+        };
+        if len16 == 0 {
+            return Ok(0);
+        }
+        // SAFETY: `pcb` is live; the bytes are copied (`WRITE_COPY`).
+        let err = unsafe { tcp_write(pcb, part.as_ptr().cast(), len16, WRITE_COPY) };
+        if err as core::ffi::c_int == err_enum_t_ERR_MEM as core::ffi::c_int {
+            return Ok(0);
+        }
+        if err as core::ffi::c_int != err_enum_t_ERR_OK as core::ffi::c_int {
+            self.abort();
+            return Err(TcpError::Write(err));
+        }
+        // SAFETY: `pcb` is live. A push that fails leaves the bytes queued for lwIP's timers.
+        unsafe { tcp_output(pcb) };
+        Ok(len)
     }
 
     /// Queue every part, in order, for sending, or none of them.
@@ -989,6 +1043,64 @@ mod tests {
     // refusal is the queue's (`Q`) and never the pool's; without it `S` is unused.
     static LISTENER: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
     static NARROW: LwipTcpListener<RX, 1, 2> = LwipTcpListener::new();
+    static QUIET: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
+
+    /// A write of the stream takes what the connection has room for and no more: against a peer
+    /// that reads nothing the room runs out, a write then queues nothing and says so, and nothing
+    /// of the connection fails. Once the peer reads, the room is back and a write takes bytes,
+    /// and the peer reads every byte the writes said they took, in order. Turned red by a write
+    /// that takes more than `write_room` says (lwIP refuses it whole) or one that aborts on a full
+    /// buffer.
+    #[test]
+    fn a_write_takes_what_the_connection_has_room_for() {
+        let (_gate, link) = lwip_test_link();
+        tcp_listen(&QUIET, 47_430).unwrap();
+        let mut client = tcp_connect::<RX>(&link, [127, 0, 0, 1], 47_430).unwrap();
+        until(&link, || QUIET.waiting() == 1);
+        let mut accepted = QUIET.accept().expect("the connection that arrived");
+        until(&link, || client.state() == TcpState::Open);
+
+        let chunk: std::vec::Vec<u8> = (0..4_096u32).map(|at| at as u8).collect();
+        let mut sent = std::vec::Vec::new();
+        for _ in 0..4_000 {
+            let room = client.write_room();
+            let taken = client
+                .send_some(&chunk)
+                .expect("a full buffer is no failure");
+            assert!(taken <= room, "a write takes no more than the room");
+            sent.extend_from_slice(&chunk[..taken]);
+            if taken == 0 && room == 0 {
+                break;
+            }
+            pump(&link);
+        }
+        assert!(
+            !sent.is_empty(),
+            "the connection took bytes before it filled"
+        );
+        assert_eq!(client.write_room(), 0, "the peer read nothing: no room");
+        assert_eq!(
+            client.send_some(&chunk),
+            Ok(0),
+            "and a write queues nothing"
+        );
+        assert_eq!(client.state(), TcpState::Open);
+
+        let mut read = std::vec::Vec::new();
+        let mut buf = [0u8; 1_024];
+        until(&link, || {
+            while let Ok(Some(n)) = accepted.try_read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                read.extend_from_slice(&buf[..n]);
+            }
+            read.len() == sent.len()
+        });
+        assert_eq!(read, sent, "every byte the writes took, in order");
+        until(&link, || client.write_room() > 0);
+        assert!(client.send_some(b"after").expect("a write") > 0);
+    }
 
     /// A connection that arrives is handed out as a socket that reads and writes like a dialled
     /// one, with the dialler's address as its peer; and the listener's second `listen` is refused.
