@@ -1590,8 +1590,9 @@
 "wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e router" = ""
 
 # The router role with shared memory (`transport-shm`, which the router core carries beside
-# it): the routing session's own buffer, put or asked with, sent to each face as its
-# descriptor or its bytes as that face negotiated (`tests::router_role::routed_shared_memory::`).
+# it): the routing session's own buffer, put, asked with or answered with, sent to each face as
+# its descriptor or its bytes as that face negotiated
+# (`tests::router_role::routed_shared_memory::`).
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346" = "wz-capi-coop|hook|tests::router_role::routed_shared_memory::|"
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 get-to-peer" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 local-queryable" = ""
