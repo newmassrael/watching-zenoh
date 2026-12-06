@@ -3037,8 +3037,10 @@ class ReadingStore:
     back where every fact still has its value. A reading is a function of what it reads, so one
     whose facts all hold is the reading a new one would make."""
 
-    def __init__(self, directory: Path | None) -> None:
+    def __init__(self, directory: Path | None, clock: Callable[[], float] = time.monotonic) -> None:
         self.directory = directory
+        #: what times each fact's check
+        self._clock = clock
         self.kept = 0
         self.made = 0
         self._reader: str | None = None
@@ -3090,11 +3092,11 @@ class ReadingStore:
         if self._against is None or any(a is not b for a, b in zip(self._against, against)):
             self._against, self._now = against, {}
         if (kind, name) not in self._now:
-            started = time.monotonic()
+            started = self._clock()
             self._now[(kind, name)] = fact_now(kind, name, tree, query, marks)
             spent = self.checks.setdefault(kind, [0, 0.0])
             spent[0] += 1
-            spent[1] += time.monotonic() - started
+            spent[1] += self._clock() - started
         return self._now[(kind, name)]
 
     def save(self, lane: str, key: str, facts: Facts, reading: Reading) -> None:
@@ -4059,9 +4061,9 @@ def selftest() -> int:
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query)
     # Red when a lane is read back where something it read moved, or read again where nothing did.
     with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:
-        first_store = ReadingStore(Path(kept_dir))
+        first_store = ReadingStore(Path(kept_dir), still)
         first, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=first_store)
-        again = ReadingStore(Path(kept_dir))
+        again = ReadingStore(Path(kept_dir), still)
         second, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query, store=again)
         expect("every lane read again with nothing moved is read back, the same reading",
                first_store.made == len(first) and again.kept == len(first) and again.made == 0
@@ -4075,13 +4077,13 @@ def selftest() -> int:
         only_e = sorted(read_of("E") - read_of("D"))
         moved_tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI,
                                only_e[0]: (tree.text(only_e[0]) or "") + "\n# moved\n"})
-        third = ReadingStore(Path(kept_dir))
+        third = ReadingStore(Path(kept_dir), still)
         third_got, _ = read_lanes(_FIXTURE_RUNCI, moved_tree, clock=still, names=names, providers={}, query=query,
                                   store=third)
         expect("a file one lane read moves that lane alone", bool(only_e) and third.made == 1
                and third.kept == len(first) - 1 and third_got["D"] == first["D"],
                (only_e, third.made, third.kept))
-        fourth = ReadingStore(Path(kept_dir))
+        fourth = ReadingStore(Path(kept_dir), still)
         read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=frozenset({"WZ_PORT"}), providers={}, query=query, store=fourth)
         expect("what every lane is given moves every lane", fourth.kept == 0 and fourth.made == len(first),
                (fourth.kept, fourth.made))
@@ -4090,11 +4092,11 @@ def selftest() -> int:
             got = query(cwd, env, argv, path)
             return got + "WZ_LIMIT_X=9\n" if isinstance(got, str) and "WZ_LIMIT_X=4" in got else got
 
-        fifth = ReadingStore(Path(kept_dir))
+        fifth = ReadingStore(Path(kept_dir), still)
         fifth_got, _ = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=other_query, store=fifth)
         expect("a program's new answer moves the lanes that asked it", 0 < fifth.made < len(first)
                and fifth_got["E"] != first["E"], (fifth.made, fifth.kept))
-        expect("no store keeps nothing", ReadingStore(None).lookup("E", "k", tree, query, {}) is None)
+        expect("no store keeps nothing", ReadingStore(None, still).lookup("E", "k", tree, query, {}) is None)
         counted: list[str] = []
 
         def counting(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
@@ -4102,7 +4104,7 @@ def selftest() -> int:
             return 0
 
         asking = json.dumps(["", [], ["python3", "q.py"], "q.py"])
-        once, marks0 = ReadingStore(None), {}
+        once, marks0 = ReadingStore(None, still), {}
         got = [once._fact("query", asking, tree, counting, marks0) for _ in range(2)]
         got.append(once._fact("query", asking, moved_tree, counting, marks0))
         # Red if a fact is checked again for each lane that holds it, or kept past the tree it
