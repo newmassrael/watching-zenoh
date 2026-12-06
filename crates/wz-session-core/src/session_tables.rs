@@ -5787,7 +5787,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::next_matching_change`] recorded) when it is not the one it was last told. A
     /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
     /// find, so two calls of one never overlap and each is told the status it is owed last.
-    fn owed_status(&self, row: &Subscriber<F, P>) -> Option<(&Matching<F>, bool)> {
+    fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {
         let listener = listener_of::<F, P>(row)?;
         let now = self
             .kept_write_filter(listener.filter)
