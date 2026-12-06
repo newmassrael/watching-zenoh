@@ -5475,6 +5475,19 @@ fn tables_mut<Abi: EngineCallbacks>(app: &mut App<Abi>) -> &mut CoopTables<Abi> 
     &mut app.tables
 }
 
+/// The row of the subscriber the port names by `row`, while it stands: what a column is attached
+/// to and walked through. `None` for a row of another table or kind, and for one that went.
+// Out of line: a column's attach and each of its walks read the row by this one body.
+#[cfg(feature = "advanced")]
+#[inline(never)]
+fn column_row<Abi: EngineCallbacks>(
+    tables: &CoopTables<Abi>,
+    row: EntityRow,
+) -> Option<&SubscriberRow<Abi>> {
+    let handle = DeclaredRow::from_bits(row.bits())?.handle::<kind::Subscriber>()?;
+    tables.subscriber(handle)?.callback().samples()
+}
+
 /// One more hold of the column that lies at `owner`, where a get's own callback is called
 /// (`ReplyCallback::owned_context`) or a job's owner, taken from the subscriber row that holds
 /// it; none when no row of the session holds a column there.
@@ -19225,13 +19238,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         machine: wz_capi_port::column::Column,
         life: core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     ) -> Result<(), Declined> {
-        let handle = DeclaredRow::from_bits(row.bits())
-            .and_then(DeclaredRow::handle::<kind::Subscriber>)
-            .ok_or(Declined::NotBuilt)?;
         let guard = self.live().ok_or(Declined::Closed)?;
-        let subscriber = tables(&guard.0.session.app)
-            .subscriber(handle)
-            .and_then(|entity| entity.callback().samples())
+        let subscriber = column_row(tables(&guard.0.session.app), row)
             .filter(|subscriber| subscriber.column().is_none())
             .ok_or(Declined::NotBuilt)?;
         // SAFETY: the caller's: no hold of the place was taken, and nothing reaches it before this
@@ -19250,18 +19258,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
     #[cfg(feature = "advanced")]
     fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
-        let Some(handle) =
-            DeclaredRow::from_bits(row.bits()).and_then(DeclaredRow::handle::<kind::Subscriber>)
-        else {
-            return;
-        };
         let call = {
             let Some(core) = self.live() else {
                 return;
             };
-            tables(&core.0.session.app)
-                .subscriber(handle)
-                .and_then(|entity| entity.callback().samples())
+            column_row(tables(&core.0.session.app), row)
                 .and_then(RowCallback::begin)
                 .map(SubscriberCall::new)
         };
