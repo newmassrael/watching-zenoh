@@ -6313,7 +6313,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The next standing get at or after `cursor` whose deadline is at or before `now`. The walk's
-    /// miss, past the last row, settles the gets' due time ([`Self::settle_get_due`]), so a walk
+    /// miss, past the last row, settles the gets' due time (`Self::settle_get_due`), so a walk
     /// from cursor `0` to `None` leaves it the next standing get's.
     pub fn next_expired_get(&mut self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
         loop {

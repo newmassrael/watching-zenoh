@@ -5696,7 +5696,7 @@ impl BatchLendCounts {
 }
 
 /// R311y214 — one conduit's outbound Frame SN generator, SPLIT per reliability channel, held
-/// under the conduit's lock ([`BatchTx::sn`]). Both zenoh and zenoh-pico split the TX SN by
+/// under the conduit's lock (`BatchTx::sn`). Both zenoh and zenoh-pico split the TX SN by
 /// reliability even at one priority conduit: zenoh's non-QoS `TransportPriorityTx { reliable,
 /// best_effort }` still holds two generators (`io/zenoh-transport/src/common/priority.rs`), and
 /// pico's `_z_transport_tx_get_sn(ztc, reliability)` mints from `_sn_tx_reliable` /

@@ -226,7 +226,7 @@ impl Default for ProgressStamp {
 const REPLAY_RANKS: usize = if ReplayPacing::REACHABLE { 1 } else { 0 };
 
 /// The rank of a declaration among the rows of its table in slot order, which a paced replay's
-/// cursor reads its place by. Kept in [`REPLAY_RANKS`] words, as [`ProgressStamp`] is kept, so
+/// cursor reads its place by. Kept in `REPLAY_RANKS` words, as [`ProgressStamp`] is kept, so
 /// a build that reaches no pace holds no byte of it, reads no rank and answers 0. A table counts
 /// its rows in a `u16`, so a rank fits one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
