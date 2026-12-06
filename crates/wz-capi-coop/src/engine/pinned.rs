@@ -230,7 +230,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        self.pin_and_call(held, Handed::Token(sample), &mut fan, false);
+        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), false);
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
