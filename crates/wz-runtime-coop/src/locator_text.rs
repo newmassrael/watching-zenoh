@@ -496,6 +496,9 @@ fn socket_addr<const IPV6: bool>(
 /// or `auto`, read as upstream's streamed link reads them
 /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`).
 ///
+/// A build with the QoS metadata of a link (`session-extqos`) reads its `prio` too, the band its
+/// link offers in its handshake whatever the protocol, as on an IP link (`qos_view`).
+///
 /// A key no link here honours is [`DialRefused::Unsupported`], as is a `#config` span, whose TLS
 /// material reaches the dial apart from the text, and a link of datagrams in a build without them
 /// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
@@ -506,9 +509,11 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
     if !view.config.is_empty() {
         return Err(DialRefused::Unsupported);
     }
-    if config_span_keys(view.metadata)
-        .any(|key| !matches!(key, "multistream" | "mixed_rel" | "rel"))
-    {
+    let reads = |key: &str| {
+        matches!(key, "multistream" | "mixed_rel" | "rel")
+            || (cfg!(feature = "session-extqos") && key == "prio")
+    };
+    if config_span_keys(view.metadata).any(|key| !reads(key)) {
         return Err(DialRefused::Unsupported);
     }
     // Upstream parses `rel` as a `u8` and compares it with its two classes
@@ -518,6 +523,9 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
         Some(Ok(0)) => true,
         Some(_) => return Err(DialRefused::BadAddress),
     };
+    #[cfg(feature = "session-extqos")]
+    wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+        .map_err(|_| DialRefused::BadAddress)?;
     if best_effort || datagrams {
         return quic_datagrams();
     }
@@ -1256,12 +1264,6 @@ mod tests {
     #[test]
     fn a_quic_text_this_link_does_not_carry_is_refused() {
         for (text, why) in [
-            ("quic/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
-            ("quic/127.0.0.1:7447?rel=0;prio=1", DialRefused::Unsupported),
-            (
-                "quic/127.0.0.1:7447?rel=1;prio=1-5",
-                DialRefused::Unsupported,
-            ),
             (
                 "quic/127.0.0.1:7447#root_ca_certificate=x",
                 DialRefused::Unsupported,
@@ -1275,6 +1277,55 @@ mod tests {
             ("quic/127.0.0.1:7447?mixed_rel=2", DialRefused::BadAddress),
             ("quic/127.0.0.1:0", DialRefused::BadAddress),
             ("quic/router.local:7447", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
+    }
+
+    /// A build without the QoS metadata of a link refuses a `quic/` text that states a band, as one
+    /// no link here honours. Turned red by a reader that opens the link and drops the band.
+    #[cfg(all(feature = "quic", not(feature = "session-extqos")))]
+    #[test]
+    fn a_quic_text_that_states_a_band_is_refused_without_the_qos_metadata() {
+        for text in [
+            "quic/127.0.0.1:7447?prio=1",
+            "quic/127.0.0.1:7447?rel=0;prio=1",
+            "quic/127.0.0.1:7447?rel=1;prio=1-5",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+    }
+
+    /// A build with the QoS metadata of a link reads a `quic/` text's `prio` beside its stream
+    /// keys: the link it names is the one the text names without it, a band upstream refuses
+    /// names no link, and a key no link here honours beside it is refused as before. Turned red
+    /// by a reader that refuses the band on QUIC, takes a value upstream refuses, or lets the band
+    /// change the link.
+    #[cfg(all(feature = "quic", feature = "session-extqos"))]
+    #[test]
+    fn a_quic_text_reads_the_qos_band_its_endpoint_states() {
+        for (text, without) in [
+            ("quic/127.0.0.1:7447?prio=1", "quic/127.0.0.1:7447"),
+            (
+                "quic/127.0.0.1:7447?rel=1;prio=1-5",
+                "quic/127.0.0.1:7447?rel=1",
+            ),
+            (
+                "quic/127.0.0.1:7447?multistream=0;prio=6-7",
+                "quic/127.0.0.1:7447?multistream=0",
+            ),
+        ] {
+            let read = parse_locator(text);
+            std::assert!(read.is_ok(), "{text}: {read:?}");
+            std::assert_eq!(read, parse_locator(without), "{text}");
+        }
+        for (text, why) in [
+            ("quic/127.0.0.1:7447?prio=8", DialRefused::BadAddress),
+            ("quic/127.0.0.1:7447?prio=5-2", DialRefused::BadAddress),
+            (
+                "quic/127.0.0.1:7447?prio=1;iface=eth0",
+                DialRefused::Unsupported,
+            ),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
         }

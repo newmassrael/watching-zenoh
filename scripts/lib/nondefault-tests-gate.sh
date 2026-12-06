@@ -2120,6 +2120,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The QoS band and class an IP endpoint states (`session-extqos`): read by every reader of an
     # endpoint's text, a value upstream refuses and a key beside them refused.
     "wz-runtime-coop|hook|session-extqos|locator_text::tests::"
+    "wz-runtime-coop|hook|quic,session-extqos|locator_text::tests::a_quic_text"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.
