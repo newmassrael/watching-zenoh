@@ -322,6 +322,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::SessionApi::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        #[cfg(feature = "router")]
+        if row.generation == super::router_role::ROUTED_QUERY {
+            return self.keep_routed(row);
+        }
         let me = core::ptr::from_ref(self) as usize;
         let answer = answering::HEADS
             .with_innermost(|answer| {
@@ -354,6 +358,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<R, Option<ReplyError>> {
         if super::SessionApi::is_closed(self) {
             return Err(None);
+        }
+        #[cfg(feature = "router")]
+        if row.generation == super::router_role::ROUTED_QUERY {
+            return self.reply_routed(row.rid, write);
         }
         let me = core::ptr::from_ref(self) as usize;
         let mut write = Some(write);
