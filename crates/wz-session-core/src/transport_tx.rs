@@ -3292,23 +3292,10 @@ pub struct BatchTx {
 }
 
 impl BatchTx {
-    /// Conduit `conduit`, with nothing staged, whose first frame on either channel is numbered
+    /// A conduit with nothing staged, whose first frame on either channel is numbered
     /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
     /// conduit is the place's own, mapped by the sender, and the link compresses what it is handed.
-    fn numbered_from(conduit: usize, initial_sn: u64) -> Self {
-        #[cfg(not(any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )))]
-        let _ = conduit;
+    fn numbered_from(initial_sn: u64) -> Self {
         Self {
             #[cfg(any(
                 feature = "codec-push",
@@ -3323,7 +3310,7 @@ impl BatchTx {
                 feature = "liveliness-token",
             ))]
             place: crate::send_place::SendPlace::numbered(
-                LinkLend::new(conduit),
+                LinkLend::new(),
                 ConduitTxSn::new(initial_sn),
                 GroupTxLimits {
                     frame_budget: 0,
@@ -4259,9 +4246,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             // keep their sequence numbers), and a probe takes it without waiting
             // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
             // the conduit's own lock is (`SessionRuntime::OwnLock`).
-            conduits: core::array::from_fn(|conduit| {
-                R::own_lock(BatchTx::numbered_from(conduit, initial_sn))
-            }),
+            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::numbered_from(initial_sn))),
             #[cfg(any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -4366,22 +4351,24 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// every priority collapses onto the single conduit.
     // Its readers are the batching paths of a build that sends network messages (the dispatch and
     // `Self::write`, under the one list of message features both read, and the express flush
-    // within it), and `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
-    // frame under `transport-tx-lend`.
-    #[cfg(all(
-        feature = "transport-batching",
-        any(
-            feature = "transport-qos",
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
+    // within it), `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
+    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`).
+    #[cfg(any(
+        all(feature = "transport-batching", feature = "transport-qos"),
+        all(
+            any(feature = "transport-batching", feature = "transport-tx-lend"),
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
         )
     ))]
     pub(crate) const fn conduit_index(priority: Priority) -> usize {

@@ -8263,7 +8263,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.from_slot().is_empty());
@@ -8293,7 +8293,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.as_bytes().is_empty(), "nothing was copied out");
@@ -8317,7 +8317,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(
             link.aborted.load(Ordering::SeqCst),
@@ -8348,7 +8348,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0);
+        let mut lend = LinkLend::new();
         assert!(lend.claim(&wire, 4, FRAME));
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
@@ -8356,6 +8356,41 @@ mod link_place {
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
         assert_eq!(link.from_slot().len(), 1);
+    }
+
+    /// A batch claimed on a conduit other than the default one has its slot recorded on its link
+    /// at that conduit's row, the row the route takes the conduit by, and is given back and sent
+    /// from there. Turned red by a lender that records, gives back or sends the slot at another
+    /// row than the claim's conduit's.
+    #[cfg(all(feature = "transport-tx-lend", feature = "transport-qos"))]
+    #[test]
+    fn a_batch_claimed_on_another_conduit_is_recorded_at_that_conduits_row() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        let high = BatchFor {
+            priority: Priority::DataHigh,
+            ..FRAME
+        };
+        let row = usize::from(Priority::DataHigh.wire_byte());
+        let default_row = usize::from(Priority::DEFAULT.wire_byte());
+        assert_ne!(row, default_row);
+        let held = |at: usize| route.own.batch_slots[at].holds(TxSlot(0));
+        assert!(lend.claim(&wire, 4, high), "the claim is granted");
+        assert!(held(row), "recorded at the claim's conduit");
+        assert!(!held(default_row), "and at no other");
+        lend.release(&wire);
+        assert!(!held(row), "given back from there");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert_eq!(send_four(&mut lend, &wire, high), PlaceOffer::Sent);
+        assert_eq!(
+            link.from_slot(),
+            [alloc::vec![1, 2, 3, 4]],
+            "sent as the slot"
+        );
+        assert!(!held(row), "the record cleared as it left");
     }
 
     /// A link that lends its slot with its room has the frame that asked written in that slot,
@@ -8371,7 +8406,7 @@ mod link_place {
         let route = group.route();
         {
             let wire = LinkWire::new(&route);
-            let mut lend = LinkLend::new(0);
+            let mut lend = LinkLend::new();
             let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
             assert_eq!(room.room, LinkRoom::Free);
             assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
@@ -8416,7 +8451,7 @@ mod link_place {
             kind: BatchKind::Batch,
             ..FRAME
         };
-        let mut lend = LinkLend::new(0);
+        let mut lend = LinkLend::new();
         assert!(lend.claim(&wire, 4, batch), "the claim is granted");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
         lend.began();

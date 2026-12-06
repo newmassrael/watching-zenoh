@@ -210,11 +210,9 @@ enum Lent {
 /// recorded on the lending link at the conduit's index so the batch finds it there whatever the
 /// conduit routes to by the time it leaves, or, where the link lends none that holds a batch, a
 /// buffer of the place's own, kept for the batches after it. Each batch is counted by where it
-/// was written and what it opened with, once its first frame is in it.
+/// was written and what it opened with, once its first frame is in it. The conduit's index is
+/// read off the claim (`conduit_of`), which names the conduit, so the lender keeps none.
 pub struct LinkLend {
-    /// The conduit's index: where the lending link records the slot.
-    #[cfg(feature = "transport-tx-lend")]
-    conduit: usize,
     /// What the claimed batch opened with, and where it is written; `None` with no claim.
     claim: Option<(BatchFor, Lent)>,
     /// The slot the claimed batch is written in.
@@ -254,15 +252,16 @@ impl core::fmt::Debug for LinkLend {
     }
 }
 
+impl Default for LinkLend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LinkLend {
-    /// The bytes of conduit `conduit`'s batches.
-    pub fn new(conduit: usize) -> Self {
-        // A build that lends no slot has none to record.
-        #[cfg(not(feature = "transport-tx-lend"))]
-        let _ = conduit;
+    /// The bytes of a conduit's batches, none claimed.
+    pub fn new() -> Self {
         Self {
-            #[cfg(feature = "transport-tx-lend")]
-            conduit,
             claim: None,
             #[cfg(feature = "transport-tx-lend")]
             slot: None,
@@ -327,10 +326,11 @@ impl LinkLend {
         len: usize,
         tx: &super::TransportTx<R>,
     ) -> bool {
-        let Some(open) = self.slot.as_ref() else {
+        // A slot is held only under the claim it was lent for, which names its conduit.
+        let (Some(open), Some((what, _))) = (self.slot.as_ref(), self.claim) else {
             return true;
         };
-        let Some(record) = link.batch_slots.get(self.conduit) else {
+        let Some(record) = link.batch_slots.get(conduit_of::<R>(what.priority)) else {
             return true;
         };
         if !record.holds(open.slot()) {
@@ -526,7 +526,9 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         };
         #[cfg(feature = "tx-lend-only")]
         {
-            if let SlotAnswer::Lent(open, _spare) = wire.lend_slot(self.conduit, want, what) {
+            if let SlotAnswer::Lent(open, _spare) =
+                wire.lend_slot(conduit_of::<R>(what.priority), want, what)
+            {
                 self.lent_slot(open, _spare, what);
                 return true;
             }
@@ -536,7 +538,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             #[cfg(feature = "transport-tx-lend")]
-            let lent = match wire.lend_slot(self.conduit, want, what) {
+            let lent = match wire.lend_slot(conduit_of::<R>(what.priority), want, what) {
                 SlotAnswer::Lent(open, spare) => {
                     self.lent_slot(open, spare, what);
                     return true;
@@ -575,13 +577,17 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         priority: Priority,
         reliable: bool,
     ) -> PlaceOffer {
-        if self.claim.take().is_none() {
+        let Some((what, _)) = self.claim.take() else {
             return PlaceOffer::Failed;
-        }
+        };
+        // A build that lends no slot keeps no record of one.
+        #[cfg(not(feature = "transport-tx-lend"))]
+        let _ = what;
         #[cfg(feature = "transport-tx-lend")]
         if let Some(mut open) = self.slot.take() {
             open.wrote(len);
-            let (sent, led) = wire.send_slot(self.conduit, open, priority, reliable);
+            let conduit = conduit_of::<R>(what.priority);
+            let (sent, led) = wire.send_slot(conduit, open, priority, reliable);
             match led {
                 Led::ByLender => {}
                 #[cfg(not(feature = "tx-lend-only"))]
@@ -606,23 +612,25 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     }
 
     fn release(&mut self, wire: &LinkWire<'r, 'a, R>) {
-        self.claim = None;
+        let claim = self.claim.take();
+        // A slot is held only under the claim it was lent for, which names its conduit.
         #[cfg(feature = "transport-tx-lend")]
-        if let Some(open) = self.slot.take() {
-            wire.give_back_slot(self.conduit, open);
+        if let (Some((what, _)), Some(open)) = (claim, self.slot.take()) {
+            wire.give_back_slot(conduit_of::<R>(what.priority), open);
         }
         #[cfg(not(feature = "transport-tx-lend"))]
-        let _ = wire;
+        let _ = (wire, claim);
     }
 
     /// The slot is still the claim's where a link records it for the conduit; a link that went
     /// gave it back as it went, and the batch in it is lost.
     fn holds_claim(&mut self, wire: &LinkWire<'r, 'a, R>) -> bool {
         #[cfg(feature = "transport-tx-lend")]
-        if let Some(open) = self.slot.as_ref() {
+        if let (Some(open), Some((what, _))) = (self.slot.as_ref(), self.claim) {
+            let conduit = conduit_of::<R>(what.priority);
             if !wire
                 .route
-                .with_batch_holder(self.conduit, open.slot(), |found| found.is_some())
+                .with_batch_holder(conduit, open.slot(), |found| found.is_some())
             {
                 self.slot = None;
                 self.claim = None;
@@ -669,6 +677,14 @@ impl LinkLend {
         #[cfg(not(all(feature = "transport-batching", feature = "session-unicast-accept")))]
         let _ = spare;
     }
+}
+
+/// The index of the conduit a batch claimed on `priority` rides, which the lending link records
+/// the batch's slot at: the one the sender's route took the conduit by
+/// (`TxConduits::conduit_index`).
+#[cfg(feature = "transport-tx-lend")]
+fn conduit_of<R: SessionRuntime>(priority: Priority) -> usize {
+    super::TxConduits::<R>::conduit_index(priority)
 }
 
 /// What a link answered a claim's ask for a slot.
