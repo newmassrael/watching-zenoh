@@ -1077,7 +1077,9 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A session's own tokens answer its own liveliness get as zenoh's do (`liveliness-to-self`,
+    # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,liveliness-to-self,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
     # and each OAM a face reads, what it answers kept until the session's turn carries it out
     # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
@@ -1108,11 +1110,12 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # leaves out: its quota, its deadline and a reliable start left unread while the pool is empty
     # (`tests::face_routers::`).
     "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,reassembly-router,scout,ticker,transport-stats|tests::face_routers::"
-    # A scout window's two capabilities zenoh-pico's scout does not have (`scout::tests::`): the
-    # group socket asking where no other member can (`scout-group-socket`), and each datagram the
-    # window does not take counted under its own verdict (`scout-rx-verdicts`). The two rows
+    # A scout window's capabilities zenoh-pico's scout does not have (`scout::tests::`): the
+    # group socket asking where no other member can (`scout-group-socket`), each datagram the
+    # window does not take counted under its own verdict (`scout-rx-verdicts`), and zenoh's scout
+    # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
-    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts|scout::tests::"
+    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
@@ -1691,6 +1694,10 @@ tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate
     # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
     # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.
     "wz-runtime-posix|hook|unixpipe|"
+    # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
+    # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
+    # refused, the name drawn.
+    "wz-runtime-posix|hook|unixsock-stream|unixsock::"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
@@ -1844,6 +1851,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-qos,\
         udp-listen,\
         unixpipe,\
+        unixsock-stream,\
         ws\
         |"
     # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,

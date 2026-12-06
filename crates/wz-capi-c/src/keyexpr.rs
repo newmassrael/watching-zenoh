@@ -115,7 +115,11 @@ impl DeclaredKeyexpr {
     /// actually use.
     #[cfg(any(
         feature = "query",
-        all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api"))
+        all(
+            feature = "advanced",
+            feature = "router-node",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
     ))]
     pub(crate) fn literal(&self) -> &str {
         &self.state.keyexpr

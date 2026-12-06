@@ -16,12 +16,16 @@ use std::time::Duration;
 
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
-use wz_open_plan::open_plan::OpenRefusal;
+use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
+use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+#[cfg(feature = "scout")]
+use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+#[cfg(feature = "scout")]
+use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
@@ -29,35 +33,79 @@ use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
-/// and the random source a zid is minted from. `tcp/` links, and `udp/` ones with `link-udp`: the
-/// doors that would carry another link are the tokio engine's until they move onto the port.
+/// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
+/// dials them (`link-udp`), and on a POSIX host `unixsock-stream/` ones where the build has them
+/// (`transport_unixsock-stream`): the doors that would carry another link are the tokio engine's
+/// until they move onto the port.
 #[cfg(not(windows))]
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    /// The host's sockets as the engine makes its links of them: without its datagram links in a
+    /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
     type Made = wz_runtime_posix::links::PosixLinks;
     #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::links::PosixStreamLinks;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
-    /// The host's sockets as the session's links: without its datagram links in a build without
-    /// the unicast UDP link (`link-udp`), whose `udp/` dial and listener the links refuse.
+    /// The host's datagram socket a scout asks and listens on.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
+    /// [`Made`], counted as the engine's sessions count the parts of a link.
     #[cfg(feature = "link-udp")]
     pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "link-udp"))]
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
 
+    /// The links a session reads: the host's sockets', each of the one type they are.
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// The links a session reads: the host's sockets', and links over its Unix-domain stream
+    /// sockets beside them, which `unixsock-stream/` locators are dialled and listened on with.
+    #[cfg(feature = "transport_unixsock-stream")]
+    pub(super) type Links =
+        wz_runtime_posix::unixsock::PosixUnixsockLinks<Placed, wz_capi_coop::LinkCount>;
+
+    /// The place every link holds its socket in: the host's sockets' and the Unix-domain stream
+    /// socket a `unixsock-stream/` link holds, so a link of either is one body.
+    #[cfg(feature = "transport_unixsock-stream")]
+    type Place = wz_capi_coop::OneOf<
+        <Counted as ComposedLinks>::Place,
+        wz_runtime_posix::unixsock::PosixUnixsockStream,
+    >;
+
+    /// The host's sockets' links, holding their sockets in [`Place`].
+    #[cfg(feature = "transport_unixsock-stream")]
+    type Placed = <<Counted as ComposedLinks>::Closed as ComposedLinks>::PlacedIn<Place>;
+
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> <Counted as ComposedLinks>::Closed {
+    #[cfg(not(feature = "transport_unixsock-stream"))]
+    pub(super) fn links() -> Links {
+        sockets().closed().waited_by_owner()
+    }
+
+    /// [`sockets`] as above, and links over the host's Unix-domain stream sockets beside them,
+    /// waited for as those are, each listener holding its path as zenoh's holds it.
+    #[cfg(feature = "transport_unixsock-stream")]
+    pub(super) fn links() -> Links {
+        let placed: Placed = sockets().closed().placed_in::<Place>().waited_by_owner();
+        wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
+            (),
+            wz_runtime_posix::unixsock::PosixUnixsockOpen,
+        )
+        .counted_by::<wz_capi_coop::LinkCount, Placed>(placed)
+        .waited_by_owner()
+    }
+
+    /// The host's sockets, counted as the engine's sessions count the parts of a link.
+    fn sockets() -> Counted {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::stream::PosixTcpDial,
         )
         .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -74,14 +122,17 @@ mod host {
 mod host {
     use wz_capi_coop::ComposedLinks;
 
+    /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
     #[cfg(not(feature = "link-udp"))]
     type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
-    /// Winsock's sockets as the session's links: without its datagram links in a build without
-    /// the unicast UDP link (`link-udp`).
+    /// See the POSIX host's.
+    #[cfg(feature = "scout")]
+    pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
+    /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
@@ -89,9 +140,13 @@ mod host {
     pub(super) type Counted =
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
 
+    /// See the POSIX host's: Winsock opens no Unix-domain stream socket here, so a
+    /// `unixsock-stream/` locator is one these links do not carry.
+    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+
     /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> <Counted as ComposedLinks>::Closed {
+    pub(super) fn links() -> Links {
         Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::windows::stream::WindowsTcpDial,
@@ -122,16 +177,19 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
     use wz_capi_coop::LinkProto;
     static SCHEMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     SCHEMES.get_or_init(|| {
-        [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
+        let ip = [LinkProto::Tcp, LinkProto::Udp, LinkProto::Tls]
             .into_iter()
             .filter(|proto| host::Counted::carries(*proto))
-            .map(LinkProto::scheme)
-            .collect()
+            .map(LinkProto::scheme);
+        // The Unix-domain stream links stand beside the host's sockets where the build has them.
+        #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
+        let ip = ip.chain([wz_session_core::endpoint::Scheme::UnixsockStream.as_str()]);
+        ip.collect()
     })
 }
 
 /// The links a session of this ABI reads, as the engine composes the host's.
-type Links = <host::Counted as ComposedLinks>::Closed;
+type Links = host::Links;
 
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -407,6 +465,107 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     }
 }
 
+/// What a client's lookup scouts with: the plan's scouting, for a client that has no endpoint to
+/// dial and looks for a node, as zenoh's client does (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`); `None` for every other open, which dials what it states.
+#[cfg(feature = "scout")]
+fn lookup_of(plan: &OpenPlan) -> Option<ScoutingPlan> {
+    plan.scouting.clone().filter(|scouting| {
+        plan.role == WhatAmI::Client && plan.connect.is_empty() && scouting.scouts()
+    })
+}
+
+/// A client's lookup: scouting for the first node it can open a session to.
+#[cfg(feature = "scout")]
+mod lookup {
+    use wz_capi_port::ScoutAsk;
+    use wz_open_plan::scouting_plan::ScoutingPlan;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::scouting_host::ScoutedHello;
+
+    use super::{
+        open_planned, plan_of, CoopBuild, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
+    };
+    use crate::config::ConfigState;
+
+    /// Scout as `scouting` says, under `policy`, and open a session to the first node that
+    /// answers and can be opened to, through the first of its locators that reaches it, as
+    /// zenoh's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `if self.connect(&hello.zid, &hello.locators).await {`); a node none of whose locators
+    /// opens, or that turns out to be another node than the one that answered, is passed over and
+    /// the lookup goes on. A lookup that outlives `scouting/timeout` fails the open, as zenoh's
+    /// does, as a session that could not be established. Each session reads shared memory through
+    /// `shm_clients` and sends its keep-alives where `lease` says.
+    pub(super) fn open_first(
+        cfg: &ConfigState,
+        scouting: &ScoutingPlan,
+        policy: &SessionPolicy,
+        shm_clients: ShmClients,
+        lease: Option<LeaseBesideRead>,
+    ) -> Result<SessionHandle, NotOpened> {
+        let ask = ScoutAsk::under(
+            (scouting.group, scouting.port),
+            scouting.what(),
+            None,
+            u64::try_from(scouting.timeout.as_millis()).unwrap_or(u64::MAX),
+            policy,
+        );
+        let mut opened = None;
+        super::survey(ask, crate::scout::sockets_of(scouting, policy), |hello| {
+            opened = open_to(cfg, hello, shm_clients.clone(), lease);
+            opened.is_none()
+        });
+        opened.ok_or(NotOpened::NoneFound)
+    }
+
+    /// The session `cfg` states, opened to the node `hello` names over its locators, or `None`
+    /// when none reaches it, reading shared memory through `shm_clients` and sending its keep-alives
+    /// where `lease` says.
+    pub(super) fn open_to(
+        cfg: &ConfigState,
+        hello: &ScoutedHello,
+        shm_clients: ShmClients,
+        lease: Option<LeaseBesideRead>,
+    ) -> Option<SessionHandle> {
+        if hello.locators.is_empty() {
+            return None;
+        }
+        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        plan.connect = hello.locators.clone();
+        let session = open_planned(plan, super::ConfigKeeps::of(cfg), shm_clients, lease).ok()?;
+        // zenoh opens to a scouted node expecting its zid, and closes a link another node
+        // answers (`open_transport_unicast_with_zid`); this session closes as it is dropped.
+        session
+            .peer_identities()
+            .iter()
+            .any(|(zid, _)| zid.as_slice() == hello.zid.as_slice())
+            .then_some(session)
+    }
+}
+
+/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
+#[cfg(feature = "scout")]
+const SCOUT_DATAGRAM_BYTES: usize = 65_535;
+
+/// Scout as `ask` says over the host's sockets and clock, lending each Hello to `each` until it
+/// declines or the budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which
+/// `z_scout` and a client's lookup both run.
+#[cfg(feature = "scout")]
+pub(crate) fn survey(
+    ask: wz_capi_port::ScoutAsk,
+    sockets: wz_capi_coop::scout::AskSockets<'_>,
+    each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
+) {
+    let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+    wz_capi_coop::scout::survey::<host::Multicast, _>(
+        &host::clock(),
+        ask,
+        sockets,
+        &mut buffer,
+        each,
+    );
+}
+
 /// [`open`], the session reading shared memory through `storage` and advertising its protocols,
 /// as the tokio engine's does: `z_open_with_custom_shm_clients`.
 ///
@@ -465,6 +624,9 @@ enum NotOpened {
     Engine(OpenError),
     /// The session's read task did not start.
     ReadTask,
+    /// A client's lookup found no node it could open a session to within `scouting/timeout`.
+    #[cfg(feature = "scout")]
+    NoneFound,
     /// The client storage the program gave lists more protocols than an auth segment has slots
     /// for, which upstream's `AuthUnicast::new` refuses.
     #[cfg(all(
@@ -504,6 +666,8 @@ impl NotOpened {
             )
             | Self::ReadTask
             | Self::LeaseTask => Z_ENETWORK,
+            #[cfg(feature = "scout")]
+            Self::NoneFound => Z_ENETWORK,
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -517,7 +681,8 @@ impl NotOpened {
 }
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
-/// anything is bound or dialled.
+/// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
+/// node it finds (`scout`).
 fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
     open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
 }
@@ -530,12 +695,47 @@ fn open_keeping(
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
-    // The time base the config names, which the session's clock reads and its reads wait on the
-    // word of; the session holds it through that word, so the config's hold goes with the config.
-    #[cfg(feature = "time-base")]
-    let time_base = cfg.time_base.clone();
-    drop(cfg);
     plan.admit_process_limits().map_err(NotOpened::Read)?;
+    #[cfg(feature = "scout")]
+    if let Some(scouting) = lookup_of(&plan) {
+        return lookup::open_first(&cfg, &scouting, &plan.session_policy, shm_clients, lease);
+    }
+    let keeps = ConfigKeeps::of(&cfg);
+    drop(cfg);
+    open_planned(plan, keeps, shm_clients, lease)
+}
+
+/// What an open reads off its config beside the plan: the time base the config names, which the
+/// session's clock reads and its reads wait on the word of. The session holds it through that
+/// word, so the config's own hold goes with the config.
+struct ConfigKeeps {
+    #[cfg(feature = "time-base")]
+    time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+}
+
+impl ConfigKeeps {
+    fn of(cfg: &ConfigState) -> Self {
+        #[cfg(not(feature = "time-base"))]
+        let _ = cfg;
+        Self {
+            #[cfg(feature = "time-base")]
+            time_base: cfg.time_base.clone(),
+        }
+    }
+}
+
+/// Open the session `plan` states over the host, with what `keeps` kept of its config, reading
+/// shared memory through `shm_clients` and its keep-alives sent where `lease` says.
+fn open_planned(
+    plan: OpenPlan,
+    keeps: ConfigKeeps,
+    shm_clients: ShmClients,
+    lease: Option<LeaseBesideRead>,
+) -> Result<SessionHandle, NotOpened> {
+    let ConfigKeeps {
+        #[cfg(feature = "time-base")]
+        time_base,
+    } = keeps;
     #[cfg(feature = "rx-callback-offload")]
     let limits = plan.session_limits;
     // The program's word that its time moved on, which ends a read's wait beside the session's
@@ -559,6 +759,12 @@ fn open_keeping(
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
         reply_keys: ReplyKeyDialect::Zenoh,
+        // zenoh's session answers its own liveliness gets with its own tokens, as the tokio
+        // engine's open states it; a build without the get has no snapshot to answer.
+        #[cfg(feature = "liveliness-get")]
+        liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+        #[cfg(not(feature = "liveliness-get"))]
+        liveliness_to_self: None,
         clock_moves,
         lease_beside_read: lease,
     };
@@ -753,6 +959,143 @@ mod tests {
             "{nothing:?}"
         );
         assert_eq!(nothing.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
+    /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
+    /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
+    /// to dial. Turned red by a lookup run for an open that states where to go.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
+        let planned = |entries: &[(&str, &str)]| {
+            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
+        };
+        assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"client\""),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]"),
+        ]))
+        .is_none());
+        assert!(lookup_of(&planned(&[
+            ("mode", "\"peer\""),
+            ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+        ]))
+        .is_none());
+        assert!(plan_of::<CoopBuild>(&stating(&[
+            ("mode", "\"client\""),
+            ("scouting/multicast/enabled", "false"),
+        ]))
+        .is_err());
+    }
+
+    /// A client's lookup opens to the node that answered only through a locator that reaches that
+    /// node: a Hello naming the node at the locator opens a session to it, one naming another
+    /// node is passed over and the session it opened closed, and one with no locator opens
+    /// nothing. Turned red by a lookup that opened to whoever answered at the locator.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_opens_to_the_node_that_answered_and_to_no_other() {
+        use wz_session_core::scouting_host::ScoutedHello;
+        use wz_session_core::session_zid::SessionZid;
+
+        let endpoint = format!(
+            "tcp/127.0.0.1:{}",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let listed = format!("[\"{endpoint}\"]");
+        // SAFETY: the session is a local of the test's, dropped by move.
+        let (code, mut peer) = unsafe {
+            open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", listed.clone()),
+            ])
+        };
+        assert_eq!(code, Z_OK, "the peer listens");
+        // The peer's zid as a session that reaches it reads it, the form a Hello names it in.
+        let zid = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", listed.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .expect("CONTROL: a client reaches the peer at its endpoint")
+        .peer_identities()
+        .first()
+        .expect("one peer")
+        .0
+        .clone();
+        let mut other = zid.clone();
+        if let Some(last) = other.last_mut() {
+            *last ^= 0x01;
+        }
+        let hello = |zid: &[u8], locators: Vec<String>| ScoutedHello {
+            version: 0x09,
+            whatami: None,
+            zid: SessionZid::new(zid).expect("a zid"),
+            locators,
+        };
+        let cfg = stating(&[("mode", "\"client\"")]);
+        assert!(
+            lookup::open_to(
+                &cfg,
+                &hello(&other, vec![endpoint.clone()]),
+                NO_SHM_CLIENTS,
+                Some(LeaseBesideRead)
+            )
+            .is_none(),
+            "another node answers at the locator"
+        );
+        assert!(
+            lookup::open_to(
+                &cfg,
+                &hello(&zid, Vec::new()),
+                NO_SHM_CLIENTS,
+                Some(LeaseBesideRead)
+            )
+            .is_none(),
+            "no locator to open to"
+        );
+        let found = lookup::open_to(
+            &cfg,
+            &hello(&zid, vec![endpoint]),
+            NO_SHM_CLIENTS,
+            Some(LeaseBesideRead),
+        )
+        .expect("the node that answered is opened to");
+        assert_eq!(found.peer_identities().len(), 1);
+        drop(found);
+        // SAFETY: the session is the test's own, dropped once.
+        unsafe {
+            z_session_drop(
+                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            )
+        };
+    }
+
+    /// A client's lookup that finds nobody within `scouting/timeout` fails its open as a session
+    /// that could not be established, once the timeout has passed. Turned red by a lookup that
+    /// gave up early or opened a session to nothing.
+    #[cfg(feature = "scout")]
+    #[test]
+    fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
+        let started = std::time::Instant::now();
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("scouting/multicast/address", "\"239.255.77.32:7532\""),
+                ("scouting/timeout", "200"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        let took = started.elapsed();
+        assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+        assert!(
+            took >= std::time::Duration::from_millis(199),
+            "gave up after {took:?}"
+        );
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
@@ -1923,6 +2266,193 @@ mod tests {
         }
     }
 
+    /// A client of the cooperative engine dials a `udp/` endpoint where the build dials them
+    /// (`link-udp`), and a put it makes over that link reaches the subscriber of the peer that
+    /// listens there whole. Turned red by host links without their datagram links, which refuse
+    /// the endpoint by its scheme.
+    #[cfg(feature = "link-udp")]
+    #[test]
+    fn a_client_reaches_a_peer_over_udp() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens on udp/");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer over udp/");
+
+            let key = CString::new("wz/coop/udp").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(7);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 7);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build that dials no `udp/` (`link-udp` off) refuses a client's `udp/` endpoint at its
+    /// open, as a scheme its links do not carry. The CONTROL is the build with it, which reaches a
+    /// peer there (`a_client_reaches_a_peer_over_udp`).
+    #[cfg(not(feature = "link-udp"))]
+    #[test]
+    fn a_build_without_udp_refuses_a_udp_endpoint() {
+        let endpoint = format!(
+            "[\"udp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: the session is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_ne!(code, Z_OK, "the udp/ endpoint is refused");
+            z_session_drop(
+                (&mut client as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+            );
+        }
+    }
+
+    /// A socket path of this test process alone, short enough for every row's locator.
+    #[cfg(unix)]
+    fn unix_socket_path(tag: &str) -> String {
+        format!("/tmp/wz-cc-{}-{tag}.sock", std::process::id())
+    }
+
+    /// A client of the cooperative engine dials a `unixsock-stream/` endpoint where the build has
+    /// the link (`transport_unixsock-stream`), and a put it makes over that link reaches the
+    /// subscriber of the peer that listens there whole. Turned red by host links without the
+    /// Unix-domain stream links beside them, which refuse the endpoint by its scheme, or by a
+    /// listener the peer's open cannot bind.
+    #[cfg(all(feature = "transport_unixsock-stream", unix))]
+    #[test]
+    fn a_client_reaches_a_peer_over_a_unix_socket() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let path = unix_socket_path("put");
+        let endpoint = format!("[\"unixsock-stream/{path}\"]");
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens on unixsock-stream/");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(
+                code, Z_OK,
+                "the client reaches the peer over unixsock-stream/"
+            );
+
+            let key = CString::new("wz/coop/unixsock").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_peer = subscribe(&peer, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(9);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the client's put reached the peer's subscriber"
+            );
+            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+        let _ = std::fs::remove_file(format!("{path}.lock"));
+    }
+
+    /// A build without the link (`transport_unixsock-stream` off) refuses a `unixsock-stream/`
+    /// endpoint at the open, to listen on and to dial alike, as a scheme its links do not carry.
+    /// The CONTROL is the build with it, which reaches a peer there
+    /// (`a_client_reaches_a_peer_over_a_unix_socket`).
+    #[cfg(all(not(feature = "transport_unixsock-stream"), unix))]
+    #[test]
+    fn a_build_without_unixsock_refuses_a_unixsock_endpoint() {
+        let path = unix_socket_path("refused");
+        let endpoint = format!("[\"unixsock-stream/{path}\"]");
+        for (mode, key) in [
+            ("peer", "listen/endpoints"),
+            ("client", "connect/endpoints"),
+        ] {
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut session) =
+                    open_stating(&[("mode", format!("\"{mode}\"")), (key, endpoint.clone())]);
+                assert_ne!(
+                    code, Z_OK,
+                    "the unixsock-stream/ endpoint is refused to {key}"
+                );
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t)
+                        .cast::<crate::abi::z_moved_session_t>(),
+                );
+            }
+        }
+        assert!(
+            std::fs::symlink_metadata(&path).is_err(),
+            "no listener bound the path"
+        );
+    }
+
     #[cfg(feature = "queryable")]
     unsafe extern "C" fn no_query(
         _query: *mut crate::abi::z_loaned_query_t,
@@ -2820,6 +3350,99 @@ mod tests {
         }
     }
 
+    /// A session's liveliness get is answered with the session's own tokens on its key though no
+    /// peer is linked, as zenoh's session answers it: one reply for the token on the key and none
+    /// for the token off it, and none once that token was undeclared, the get ending once each
+    /// time. Turned red by an open that states the cooperative engine's `liveliness_to_self` off,
+    /// or a snapshot that asks the session's peers alone.
+    #[cfg(feature = "liveliness-get")]
+    #[test]
+    fn a_sessions_liveliness_get_finds_its_own_token_until_it_goes() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{z_liveliness_declare_token, z_liveliness_undeclare_token};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each get's context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let view_of = |text: &CString| {
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, text.as_ptr()), Z_OK);
+                view
+            };
+            let (on, off, asked) = (
+                CString::new("wz/coop/self/a").unwrap(),
+                CString::new("wz/coop/elsewhere").unwrap(),
+                CString::new("wz/coop/self/**").unwrap(),
+            );
+            let (on, off, asked) = (view_of(&on), view_of(&off), view_of(&asked));
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut token,
+                    z_view_keyexpr_loan(&on),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+            let mut elsewhere: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(
+                    z_session_loan(&peer),
+                    &mut elsewhere,
+                    z_view_keyexpr_loan(&off),
+                    std::ptr::null()
+                ),
+                Z_OK
+            );
+
+            let found: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), found), Z_OK);
+            assert!(
+                within_stall(|| found.ended.load(SeqCst) == 1),
+                "the get ended"
+            );
+            assert_eq!(found.replies.load(SeqCst), 1, "the token on the key alone");
+
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            let gone: &'static Answered = Box::leak(Box::default());
+            assert_eq!(get_tokens(&peer, z_view_keyexpr_loan(&asked), gone), Z_OK);
+            assert!(
+                within_stall(|| gone.ended.load(SeqCst) == 1),
+                "the second get ended"
+            );
+            assert_eq!(gone.replies.load(SeqCst), 0, "CONTROL: the token went");
+            assert_eq!(
+                z_liveliness_undeclare_token(
+                    (&mut elsewhere as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A session's own put reaches its own subscriber inside the call, as zenoh-c's session
     /// delivers it when the open states nothing, and reaches none when the open states the
     /// `local-subscriber` policy off: both in this binary, the policy and not a build choosing.
@@ -3634,6 +4257,11 @@ mod tests {
                     .into_owned()
             })
             .collect();
+        assert_eq!(
+            listed.contains(&"unixsock-stream".to_owned()),
+            cfg!(all(feature = "transport_unixsock-stream", not(windows))),
+            "unixsock-stream in {listed:?}"
+        );
         for (scheme, opens) in [("tcp", true), ("udp", cfg!(feature = "link-udp"))] {
             assert_eq!(
                 listed.contains(&scheme.to_owned()),
@@ -3656,6 +4284,1058 @@ mod tests {
                         (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
                     );
                 }
+            }
+        }
+    }
+
+    /// A publisher's and a querier's matching on this engine follows what the client declares, as
+    /// zenoh's status reads it: false while the client declares nothing of the key, true by the
+    /// status and by the listener once the client's subscriber (queryable) arrives, and false again
+    /// once it goes; a publisher to the peers alone reads it off the write filter it asks them by,
+    /// one to both off the engine's answer by key. Turned red by a matching asked of this engine
+    /// by key that it does not answer, or a filter's answer that does not follow the peers.
+    #[test]
+    fn a_publishers_and_a_queriers_matching_follows_the_peers_declarations() {
+        use crate::abi::{
+            z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::matching::{
+            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+            z_moved_matching_listener_t, z_owned_closure_matching_status_t,
+            z_owned_matching_listener_t, z_publisher_declare_matching_listener,
+            z_publisher_get_matching_status, z_undeclare_matching_listener,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let matched: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/matching").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::z_declare_publisher(
+                    z_session_loan(&peer),
+                    &mut publisher,
+                    ke,
+                    std::ptr::null_mut()
+                ),
+                Z_OK
+            );
+            let mut options: crate::publisher::z_publisher_options_t = std::mem::zeroed();
+            crate::publisher::z_publisher_options_default(&mut options);
+            options.allowed_destination = crate::publisher::ZC_LOCALITY_REMOTE;
+            let mut to_peers: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::z_declare_publisher(
+                    z_session_loan(&peer),
+                    &mut to_peers,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+            let matches = |publisher: &z_owned_publisher_t| {
+                let mut status = z_matching_status_t { matching: false };
+                assert_eq!(
+                    z_publisher_get_matching_status(
+                        crate::publisher::z_publisher_loan(publisher),
+                        &mut status
+                    ),
+                    Z_OK
+                );
+                status.matching
+            };
+            let publisher_matches = || matches(&publisher) && matches(&to_peers);
+            assert!(
+                !matches(&publisher) && !matches(&to_peers),
+                "nothing matches before the client subscribes"
+            );
+            let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
+            z_closure_matching_status(
+                &mut on_match,
+                Some(count_matched),
+                None,
+                (matched as *const Heard).cast_mut().cast(),
+            );
+            let mut listener: z_owned_matching_listener_t = std::mem::zeroed();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    crate::publisher::z_publisher_loan(&publisher),
+                    &mut listener,
+                    (&mut on_match as *mut z_owned_closure_matching_status_t)
+                        .cast::<z_moved_closure_matching_status_t>(),
+                ),
+                Z_OK,
+                "the publisher's filter takes a listener"
+            );
+            assert_eq!(matched.samples.load(SeqCst), 0);
+
+            let mut subscriber = subscribe(&client, ke, heard);
+            assert!(
+                settle_until(publisher_matches),
+                "the publisher matches the client's subscriber"
+            );
+            assert!(
+                settle_until(|| matched.samples.load(SeqCst) > 0),
+                "the listener is told the publisher matches"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| !matches(&publisher) && !matches(&to_peers)),
+                "the publishers match nothing once the subscriber goes"
+            );
+            assert_eq!(
+                z_undeclare_matching_listener(
+                    (&mut listener as *mut z_owned_matching_listener_t)
+                        .cast::<z_moved_matching_listener_t>()
+                ),
+                Z_OK
+            );
+            for publisher in [&mut publisher, &mut to_peers] {
+                assert_eq!(
+                    crate::publisher::z_undeclare_publisher(
+                        (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
+
+            #[cfg(all(feature = "query", feature = "queryable"))]
+            {
+                use crate::abi::{z_moved_querier_t, z_moved_queryable_t, z_owned_querier_t};
+                static LEN: usize = 3;
+                let mut querier: z_owned_querier_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::querier::z_declare_querier(
+                        z_session_loan(&peer),
+                        &mut querier,
+                        ke,
+                        std::ptr::null_mut()
+                    ),
+                    Z_OK
+                );
+                let querier_matches = || {
+                    let mut status = z_matching_status_t { matching: false };
+                    assert_eq!(
+                        crate::matching::z_querier_get_matching_status(
+                            crate::querier::z_querier_loan(&querier),
+                            &mut status
+                        ),
+                        Z_OK
+                    );
+                    status.matching
+                };
+                assert!(
+                    !querier_matches(),
+                    "nothing answers before the client's queryable"
+                );
+                let mut queryable = answer_on(&client, ke, &LEN);
+                assert!(
+                    settle_until(querier_matches),
+                    "the querier matches the client's queryable"
+                );
+                assert_eq!(
+                    crate::query::z_undeclare_queryable(
+                        (&mut queryable as *mut crate::abi::z_owned_queryable_t)
+                            .cast::<z_moved_queryable_t>()
+                    ),
+                    Z_OK
+                );
+                assert!(
+                    settle_until(|| !querier_matches()),
+                    "the querier matches nothing once the queryable goes"
+                );
+                assert_eq!(
+                    crate::querier::z_undeclare_querier(
+                        (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A publisher and a querier that send to their own session alone are matched by what that
+    /// session declares, as zenoh's status of one reads that session's subscribers and queryables
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`): false while only the client's
+    /// subscriber (queryable) stands, though a publisher (querier) to the peers on the same key
+    /// matches it, the CONTROL that the client's declaration arrived; true, by the status and the
+    /// listener, once the session declares its own, of whatever origin; false again once that one
+    /// goes. Turned red by an engine that answers no matching asked by key, one whose answer for
+    /// the session alone counts a peer's declaration, or one that leaves out a subscriber of its
+    /// own that hears the peers alone, which matches a publisher to both and not one to the peers
+    /// alone, as zenoh's status reads them (same file, `Locality::Any => {`).
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
+        use crate::abi::{
+            z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::matching::{
+            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+            z_moved_matching_listener_t, z_owned_closure_matching_status_t,
+            z_owned_matching_listener_t, z_publisher_declare_matching_listener,
+            z_publisher_get_matching_status, z_undeclare_matching_listener,
+        };
+        use crate::publisher::{
+            z_publisher_loan, z_publisher_options_default, z_publisher_options_t, zc_locality_t,
+            ZC_LOCALITY_REMOTE, ZC_LOCALITY_SESSION_LOCAL,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        /// A publisher of `ke` on `session` that sends to `destination`.
+        unsafe fn publisher_to(
+            session: &z_owned_session_t,
+            ke: *const crate::abi::z_loaned_keyexpr_t,
+            destination: zc_locality_t,
+        ) -> z_owned_publisher_t {
+            // SAFETY: the options and the publisher are locals handed on.
+            unsafe {
+                let mut options: z_publisher_options_t = std::mem::zeroed();
+                z_publisher_options_default(&mut options);
+                options.allowed_destination = destination;
+                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::publisher::z_declare_publisher(
+                        z_session_loan(session),
+                        &mut publisher,
+                        ke,
+                        &mut options
+                    ),
+                    Z_OK
+                );
+                publisher
+            }
+        }
+
+        /// Whether `publisher` matches now.
+        unsafe fn publisher_matches(publisher: &z_owned_publisher_t) -> bool {
+            let mut status = z_matching_status_t { matching: false };
+            // SAFETY: the publisher is the test's, loaned for the call.
+            unsafe {
+                assert_eq!(
+                    z_publisher_get_matching_status(z_publisher_loan(publisher), &mut status),
+                    Z_OK
+                );
+            }
+            status.matching
+        }
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static Heard = Box::leak(Box::default());
+        let own_heard: &'static Heard = Box::leak(Box::default());
+        let matched: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/own-matching").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut own = publisher_to(&peer, ke, ZC_LOCALITY_SESSION_LOCAL);
+            let mut remote = publisher_to(&peer, ke, ZC_LOCALITY_REMOTE);
+            let mut any = publisher_to(&peer, ke, crate::publisher::ZC_LOCALITY_ANY);
+            let mut on_match: z_owned_closure_matching_status_t = std::mem::zeroed();
+            z_closure_matching_status(
+                &mut on_match,
+                Some(count_matched),
+                None,
+                (matched as *const Heard).cast_mut().cast(),
+            );
+            let mut listener: z_owned_matching_listener_t = std::mem::zeroed();
+            assert_eq!(
+                z_publisher_declare_matching_listener(
+                    z_publisher_loan(&own),
+                    &mut listener,
+                    (&mut on_match as *mut z_owned_closure_matching_status_t)
+                        .cast::<z_moved_closure_matching_status_t>(),
+                ),
+                Z_OK,
+                "the session alone takes a listener on the key"
+            );
+            assert!(!publisher_matches(&own));
+
+            let mut theirs = subscribe(&client, ke, heard);
+            assert!(
+                settle_until(|| publisher_matches(&remote)),
+                "control: the client's subscriber reached the peer"
+            );
+            assert!(
+                !publisher_matches(&own),
+                "a peer's subscriber does not match a publisher to its own session alone"
+            );
+            assert_eq!(matched.samples.load(SeqCst), 0);
+
+            let mut ours = subscribe(&peer, ke, own_heard);
+            assert!(
+                settle_until(|| publisher_matches(&own)),
+                "the session's own subscriber matches it"
+            );
+            assert!(
+                settle_until(|| matched.samples.load(SeqCst) > 0),
+                "the listener is told it matches"
+            );
+            for subscriber in [&mut ours, &mut theirs] {
+                assert_eq!(
+                    crate::sub::z_undeclare_subscriber(
+                        (subscriber as *mut crate::abi::z_owned_subscriber_t)
+                            .cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
+                );
+            }
+            assert!(
+                settle_until(|| !publisher_matches(&own) && !publisher_matches(&remote)),
+                "neither matches once both subscribers went"
+            );
+
+            // A subscriber of the session's own that hears only the peers matches it all the
+            // same, as zenoh's status counts each of its own whatever its origin.
+            let mut sub_options: crate::sub::z_subscriber_options_t = std::mem::zeroed();
+            crate::sub::z_subscriber_options_default(&mut sub_options);
+            sub_options.allowed_origin = ZC_LOCALITY_REMOTE;
+            let mut closure: crate::abi::z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear),
+                None,
+                (own_heard as *const Heard).cast_mut().cast(),
+            );
+            let mut remote_only: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut remote_only,
+                    ke,
+                    (&mut closure as *mut crate::abi::z_owned_closure_sample_t)
+                        .cast::<crate::abi::z_moved_closure_sample_t>(),
+                    &mut sub_options,
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| publisher_matches(&own)),
+                "the session's own subscriber of the peers alone matches it"
+            );
+            assert!(
+                publisher_matches(&any),
+                "and a publisher to both, which counts its own session first"
+            );
+            assert!(
+                !publisher_matches(&remote),
+                "but not one to the peers alone"
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut remote_only as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert!(settle_until(|| !publisher_matches(&own)));
+            assert_eq!(
+                z_undeclare_matching_listener(
+                    (&mut listener as *mut z_owned_matching_listener_t)
+                        .cast::<z_moved_matching_listener_t>()
+                ),
+                Z_OK
+            );
+            for publisher in [&mut own, &mut remote, &mut any] {
+                assert_eq!(
+                    crate::publisher::z_undeclare_publisher(
+                        (publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                    ),
+                    Z_OK
+                );
+            }
+
+            #[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+            {
+                use crate::abi::{z_moved_querier_t, z_moved_queryable_t, z_owned_querier_t};
+                use crate::querier::{
+                    z_querier_loan, z_querier_options_default, z_querier_options_t,
+                };
+
+                /// A querier of `ke` on `session` that asks `destination`.
+                unsafe fn querier_to(
+                    session: &z_owned_session_t,
+                    ke: *const crate::abi::z_loaned_keyexpr_t,
+                    destination: zc_locality_t,
+                ) -> z_owned_querier_t {
+                    // SAFETY: the options and the querier are locals handed on.
+                    unsafe {
+                        let mut options: z_querier_options_t = std::mem::zeroed();
+                        z_querier_options_default(&mut options);
+                        options.allowed_destination = destination;
+                        let mut querier: z_owned_querier_t = std::mem::zeroed();
+                        assert_eq!(
+                            crate::querier::z_declare_querier(
+                                z_session_loan(session),
+                                &mut querier,
+                                ke,
+                                &mut options
+                            ),
+                            Z_OK
+                        );
+                        querier
+                    }
+                }
+
+                /// Whether `querier` matches now.
+                unsafe fn querier_matches(querier: &z_owned_querier_t) -> bool {
+                    let mut status = z_matching_status_t { matching: false };
+                    // SAFETY: the querier is the test's, loaned for the call.
+                    unsafe {
+                        assert_eq!(
+                            crate::matching::z_querier_get_matching_status(
+                                z_querier_loan(querier),
+                                &mut status
+                            ),
+                            Z_OK
+                        );
+                    }
+                    status.matching
+                }
+
+                static LEN: usize = 3;
+                let mut own = querier_to(&peer, ke, ZC_LOCALITY_SESSION_LOCAL);
+                let mut remote = querier_to(&peer, ke, ZC_LOCALITY_REMOTE);
+                let mut theirs = answer_on(&client, ke, &LEN);
+                assert!(
+                    settle_until(|| querier_matches(&remote)),
+                    "control: the client's queryable reached the peer"
+                );
+                assert!(
+                    !querier_matches(&own),
+                    "a peer's queryable does not match a querier of its own session alone"
+                );
+                let mut ours = answer_on(&peer, ke, &LEN);
+                assert!(
+                    settle_until(|| querier_matches(&own)),
+                    "the session's own queryable matches it"
+                );
+                for queryable in [&mut ours, &mut theirs] {
+                    assert_eq!(
+                        crate::query::z_undeclare_queryable(
+                            (queryable as *mut crate::abi::z_owned_queryable_t)
+                                .cast::<z_moved_queryable_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                assert!(
+                    settle_until(|| !querier_matches(&own)),
+                    "it matches nothing once the session's own queryable goes"
+                );
+                for querier in [&mut own, &mut remote] {
+                    assert_eq!(
+                        crate::querier::z_undeclare_querier(
+                            (querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A query callback that counts the queries it is handed and answers none.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe extern "C" fn count_query(
+        _query: *mut crate::abi::z_loaned_query_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Heard` of the test's.
+        unsafe {
+            (*(context as *const Heard))
+                .samples
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// An advanced subscriber given a period asks the source it met again each period on this
+    /// engine: once its live sample names the publisher, the gets on the publisher's recovery key
+    /// keep coming, which a queryable of the peer beside the publisher's cache counts. The build
+    /// chooses how the jobs are run (`advanced-periodic-at-declare`: one job from the declaration,
+    /// else one for each source), and either asks each period. Turned red by a job the engine does
+    /// not run, or a subscriber whose declaration starts none.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "queryable",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn an_advanced_subscriber_asks_the_source_it_met_each_period() {
+        use crate::abi::{
+            z_moved_closure_query_t, z_moved_closure_sample_t, z_moved_queryable_t,
+            z_moved_session_t, z_owned_closure_query_t, z_owned_closure_sample_t,
+            z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::advanced::{
+            ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
+            ze_advanced_publisher_options_t, ze_advanced_publisher_put,
+            ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+            ze_declare_advanced_publisher, ze_declare_advanced_subscriber,
+            ze_moved_advanced_publisher_t, ze_moved_advanced_subscriber_t,
+            ze_owned_advanced_publisher_t, ze_owned_advanced_subscriber_t,
+            ze_undeclare_advanced_publisher, ze_undeclare_advanced_subscriber,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let live: &'static Lengths = Box::leak(Box::default());
+        let asked: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/periodic").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let recovery = CString::new("wz/coop/periodic/@adv/**").unwrap();
+            let mut recovery_view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut recovery_view, recovery.as_ptr()),
+                Z_OK
+            );
+
+            let mut on_query: z_owned_closure_query_t = std::mem::zeroed();
+            crate::query::z_closure_query(
+                &mut on_query,
+                Some(count_query),
+                None,
+                (asked as *const Heard).cast_mut().cast(),
+            );
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::z_declare_queryable(
+                    z_session_loan(&peer),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&recovery_view),
+                    (&mut on_query as *mut z_owned_closure_query_t)
+                        .cast::<z_moved_closure_query_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 4;
+            options.sample_miss_detection.is_enabled = true;
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(&peer),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+
+            let mut sub_options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut sub_options);
+            sub_options.recovery.is_enabled = true;
+            sub_options.recovery.last_sample_miss_detection.is_enabled = true;
+            sub_options
+                .recovery
+                .last_sample_miss_detection
+                .periodic_queries_period_ms = 50;
+            let mut closure = length_closure(live);
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_subscriber(
+                    z_session_loan(&client),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut sub_options,
+                ),
+                Z_OK,
+                "a subscriber with periodic queries declares on this engine"
+            );
+
+            let loaned = ze_advanced_publisher_loan(&publisher);
+            assert!(
+                settle_until(|| {
+                    let mut payload = payload_of(2);
+                    assert_eq!(
+                        ze_advanced_publisher_put(
+                            loaned,
+                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                .cast::<crate::abi::z_moved_bytes_t>(),
+                            std::ptr::null_mut(),
+                        ),
+                        Z_OK
+                    );
+                    !live.0.lock().unwrap().is_empty()
+                }),
+                "a live sample names the publisher to the subscriber"
+            );
+            let met = asked.samples.load(SeqCst);
+            assert!(
+                settle_until(|| asked.samples.load(SeqCst) >= met + 3),
+                "the source it met is asked again each period: {} after {met}",
+                asked.samples.load(SeqCst)
+            );
+
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(
+                    (&mut subscriber as *mut ze_owned_advanced_subscriber_t)
+                        .cast::<ze_moved_advanced_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// The lengths of the payloads an advanced subscriber's closure was handed, in order.
+    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    #[derive(Default)]
+    struct Lengths(std::sync::Mutex<Vec<usize>>);
+
+    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    unsafe extern "C" fn note_length(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Lengths` of the test's; the sample is the door's, live
+        // for this call.
+        unsafe {
+            let len = crate::bytes::z_bytes_len(crate::sample::z_sample_payload(sample));
+            (*(context as *const Lengths)).0.lock().unwrap().push(len);
+        }
+    }
+
+    /// A sample closure whose samples `lengths` records.
+    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    fn length_closure(lengths: &'static Lengths) -> crate::abi::z_owned_closure_sample_t {
+        // SAFETY: the closure is a local handed on by move; the context is 'static.
+        unsafe {
+            let mut closure: crate::abi::z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(note_length),
+                None,
+                (lengths as *const Lengths).cast_mut().cast(),
+            );
+            closure
+        }
+    }
+
+    /// A matching listener's call that counts each time it is told the entity matches.
+    unsafe extern "C" fn count_matched(
+        status: *const crate::matching::z_matching_status_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Heard` of the test's; the status is the door's, live
+        // for this call.
+        unsafe {
+            if (*status).matching {
+                (*(context as *const Heard))
+                    .samples
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Wait until `done` holds, within a bound that only names a stall.
+    fn settle_until(mut done: impl FnMut() -> bool) -> bool {
+        let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < stall {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        done()
+    }
+
+    /// An advanced publisher and subscriber on two sessions of this engine, a peer that listens
+    /// and a client that dials it: the samples the publisher put before the subscriber came are
+    /// answered out of its cache by the subscriber's history get, in order, and the one put after
+    /// follows them live; the publisher matches the subscriber, by its status and its listener,
+    /// read off the write filter of the plain publisher it sends through; the subscriber's
+    /// detection of
+    /// publishers is told the publisher's token, and the publisher's identity is its session's.
+    /// Turned red by a cache that answers nothing on this engine, a sample that is not stamped
+    /// and numbered, a matching read off nothing, or a token the publisher did not declare.
+    #[cfg(all(feature = "advanced", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn an_advanced_publishers_cache_answers_a_late_subscriber_and_live_samples_follow() {
+        use crate::abi::{
+            z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_closure_sample_t, z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::advanced::{
+            ze_advanced_publisher_id, ze_advanced_publisher_loan,
+            ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+            ze_advanced_publisher_put, ze_advanced_subscriber_detect_publishers,
+            ze_advanced_subscriber_loan, ze_advanced_subscriber_options_default,
+            ze_advanced_subscriber_options_t, ze_declare_advanced_publisher,
+            ze_declare_advanced_subscriber, ze_moved_advanced_publisher_t,
+            ze_moved_advanced_subscriber_t, ze_owned_advanced_publisher_t,
+            ze_owned_advanced_subscriber_t, ze_undeclare_advanced_publisher,
+            ze_undeclare_advanced_subscriber,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let history: &'static Lengths = Box::leak(Box::default());
+        let detected: &'static Heard = Box::leak(Box::default());
+        let matched: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let key = CString::new("wz/coop/advanced").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 10;
+            options.sample_miss_detection.is_enabled = true;
+            options.publisher_detection = true;
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(&peer),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK,
+                "a cache with miss detection declares on a peer that does not stamp"
+            );
+            let loaned = ze_advanced_publisher_loan(&publisher);
+            let id = ze_advanced_publisher_id(loaned);
+            assert_eq!(id.zid.id, crate::zid::z_info_zid(z_session_loan(&peer)).id);
+            let put = |len: usize| {
+                let mut payload = payload_of(len);
+                ze_advanced_publisher_put(
+                    loaned,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            for len in 1..=3 {
+                assert_eq!(put(len), Z_OK);
+            }
+            let mut on_match: crate::matching::z_owned_closure_matching_status_t =
+                std::mem::zeroed();
+            crate::matching::z_closure_matching_status(
+                &mut on_match,
+                Some(count_matched),
+                None,
+                (matched as *const Heard).cast_mut().cast(),
+            );
+            let mut listener: crate::matching::z_owned_matching_listener_t = std::mem::zeroed();
+            assert_eq!(
+                crate::matching::ze_advanced_publisher_declare_matching_listener(
+                    loaned,
+                    &mut listener,
+                    (&mut on_match as *mut crate::matching::z_owned_closure_matching_status_t)
+                        .cast::<crate::matching::z_moved_closure_matching_status_t>(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                matched.samples.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "nothing matches before the client subscribes"
+            );
+
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let mut sub_options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut sub_options);
+            sub_options.history.is_enabled = true;
+            let mut closure = length_closure(history);
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_subscriber(
+                    z_session_loan(&client),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut sub_options,
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| history.0.lock().unwrap().len() >= 3),
+                "the history get was answered out of the cache: {:?}",
+                history.0.lock().unwrap()
+            );
+            assert_eq!(*history.0.lock().unwrap(), [1, 2, 3]);
+
+            assert_eq!(put(4), Z_OK);
+            assert!(
+                settle_until(|| history.0.lock().unwrap().len() >= 4),
+                "the sample put after the history followed it live"
+            );
+            assert_eq!(*history.0.lock().unwrap(), [1, 2, 3, 4]);
+
+            let mut status = crate::matching::z_matching_status_t { matching: false };
+            assert!(
+                settle_until(|| {
+                    assert_eq!(
+                        crate::matching::ze_advanced_publisher_get_matching_status(
+                            loaned,
+                            &mut status
+                        ),
+                        Z_OK
+                    );
+                    status.matching
+                }),
+                "the publisher matches the client's subscriber"
+            );
+            assert!(
+                settle_until(|| matched.samples.load(std::sync::atomic::Ordering::SeqCst) > 0),
+                "the matching listener is told the publisher matches"
+            );
+            assert_eq!(
+                crate::matching::z_undeclare_matching_listener(
+                    (&mut listener as *mut crate::matching::z_owned_matching_listener_t)
+                        .cast::<crate::matching::z_moved_matching_listener_t>()
+                ),
+                Z_OK
+            );
+
+            let mut detection: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut detection,
+                Some(hear),
+                None,
+                (detected as *const Heard).cast_mut().cast(),
+            );
+            let mut detect_options =
+                crate::liveliness::z_liveliness_subscriber_options_t { history: true };
+            let mut detector: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    ze_advanced_subscriber_loan(&subscriber),
+                    &mut detector,
+                    (&mut detection as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut detect_options,
+                ),
+                Z_OK
+            );
+            assert!(
+                settle_until(|| detected.samples.load(std::sync::atomic::Ordering::SeqCst) > 0),
+                "the detection is told the publisher's token"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut detector as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_advanced_subscriber(
+                    (&mut subscriber as *mut ze_owned_advanced_subscriber_t)
+                        .cast::<ze_moved_advanced_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// An advanced publisher is refused before anything is declared, the gravestone left: on no
+    /// session (`Z_ENULL`), with a heartbeat of no period (`Z_EINVAL`), and with a cache that
+    /// orders by time on a session whose role does not stamp (`Z_EGENERIC`, as upstream's
+    /// publisher on a node with no clock); the same cache on a session that stamps is declared.
+    /// Turned red by a refusal that declares, or a clock read off anything but the session's.
+    #[cfg(all(
+        feature = "advanced",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "timestamping"
+    ))]
+    #[test]
+    fn an_advanced_publisher_is_refused_where_its_options_or_its_session_refuse_it() {
+        use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
+        use crate::advanced::{
+            ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
+            ze_declare_advanced_publisher, ze_internal_advanced_publisher_check,
+            ze_moved_advanced_publisher_t, ze_owned_advanced_publisher_t,
+            ze_undeclare_advanced_publisher, ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let key = CString::new("wz/coop/advanced/refused").unwrap();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let declare =
+                |session: *const crate::abi::z_loaned_session_t,
+                 options: &mut ze_advanced_publisher_options_t| {
+                    let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+                    let code = ze_declare_advanced_publisher(session, &mut publisher, ke, options);
+                    let declared = ze_internal_advanced_publisher_check(&publisher);
+                    if declared {
+                        assert_eq!(
+                            ze_undeclare_advanced_publisher(
+                                (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                                    .cast::<ze_moved_advanced_publisher_t>()
+                            ),
+                            Z_OK
+                        );
+                    }
+                    (code, declared)
+                };
+            let mut plain: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut plain);
+            assert_eq!(declare(std::ptr::null(), &mut plain), (Z_ENULL, false));
+
+            let mut no_period: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut no_period);
+            no_period.sample_miss_detection.is_enabled = true;
+            no_period.sample_miss_detection.heartbeat_mode =
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
+            no_period.sample_miss_detection.heartbeat_period_ms = 0;
+            let mut by_time: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut by_time);
+            by_time.cache.is_enabled = true;
+
+            for (stamps, cached) in [(false, crate::result::Z_EGENERIC), (true, Z_OK)] {
+                let mut entries = vec![
+                    ("mode", "\"peer\"".to_owned()),
+                    (
+                        "listen/endpoints",
+                        format!(
+                            "[\"tcp/127.0.0.1:{}\"]",
+                            wz_runtime_tokio_test_support::free_port()
+                        ),
+                    ),
+                ];
+                if stamps {
+                    entries.push(("timestamping", "{ enabled: { peer: true } }".to_owned()));
+                }
+                let (code, mut session) = open_stating(&entries);
+                assert_eq!(code, Z_OK);
+                let loaned = z_session_loan(&session);
+                assert_eq!(
+                    declare(loaned, &mut no_period),
+                    (crate::result::Z_EINVAL, false),
+                    "a heartbeat of no period, stamping {stamps}"
+                );
+                assert_eq!(
+                    declare(loaned, &mut by_time),
+                    (cached, cached == Z_OK),
+                    "a cache ordered by time, stamping {stamps}"
+                );
+                assert_eq!(declare(loaned, &mut plain), (Z_OK, true));
+                z_session_drop(
+                    (&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                );
             }
         }
     }

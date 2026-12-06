@@ -56,10 +56,10 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, PosixNetError> {
 /// SIGPIPE (`MSG_NOSIGNAL`; on macOS the socket's `SO_NOSIGPIPE`, set when it is made or
 /// accepted, says it instead). That the send does not wait is the descriptor's `O_NONBLOCK`.
 #[cfg(not(target_os = "macos"))]
-const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
+pub(crate) const SEND_FLAGS: c_int = libc::MSG_NOSIGNAL;
 /// See the form of this constant for the other hosts.
 #[cfg(target_os = "macos")]
-const SEND_FLAGS: c_int = 0;
+pub(crate) const SEND_FLAGS: c_int = 0;
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the kernel has
 /// no socket of is permanent for the locator, no descriptor left is worth a later try, a port

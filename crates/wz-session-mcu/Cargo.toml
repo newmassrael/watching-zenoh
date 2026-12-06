@@ -43,8 +43,9 @@ path = "src/lib.rs"
 # built with it. Each profile is a set of its own, with every other feature.
 [package.metadata.wz-docs]
 feature-sets = [
-    # The heap profile: every feature but the slot selector, every target.
-    { name = "heap", except = ["session-slot"] },
+    # The heap profile: every feature but the slot selector, every target. It keeps `alloc`: without
+    # it and without the slot selector the runtime has no task pool, which `wz-runtime-coop` refuses.
+    { name = "heap", keeps = ["alloc"], except = ["session-slot"] },
     # The slot profile, with every other feature beside it: the build `--all-features` makes.
     { name = "slot", except = [] },
 ]
