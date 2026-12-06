@@ -3973,6 +3973,7 @@ dependencies = [
  "wz-open-plan",
  "wz-platform",
  "wz-router-core",
+ "wz-routing-graph",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",

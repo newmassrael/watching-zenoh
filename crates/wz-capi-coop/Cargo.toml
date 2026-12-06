@@ -118,8 +118,11 @@ portable-atomic = { version = "1", default-features = false, features = ["fallba
 # The queues of the delivery lane (`lane::SharedLane`), generated from their SCE document into
 # `out/wz-capi-coop/`, name the runtime's queue and codec types.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
-# The gossip of a peer, sans-I/O (`gossip`): the same core the tokio engine runs.
+# The gossip of a peer, sans-I/O (`gossip`): the same core the tokio engine runs; and the router
+# itself, on the host's engine family (`router`).
 wz-router-core = { path = "../wz-router-core", optional = true }
+# The node id the router is made with (`router`).
+wz-routing-graph = { path = "../wz-routing-graph", optional = true }
 # The session shell's action bundle, its group session and the application layer's dispatch.
 wz-session-mcu = { path = "../wz-session-mcu", default-features = false, features = [
     "alloc",
@@ -364,6 +367,21 @@ gossip = [
     "dep:wz-router-core",
     "wz-router-core/gossip",
     "wz-session-core/codec-linkstate",
+]
+# `router`: the router role (docs/design/t5-router-on-coop.md, R6): `wz-router-core`'s router,
+# owned by the engine, over the session's faces, each reached through its own send place, on the
+# host's engine family (`wz-router-core`'s `host_router`). A host's, as the router is: it takes
+# `std`, the faces beside the dial role's (`listen`) and a read task beside the program's calls
+# (`threads`). The router core's features that read a face's session through a reference it
+# keeps (`transport-stats`, `session-close-ingress`) are not among those it turns on: a face
+# reached through its place lends nothing past the call.
+router = [
+    "std",
+    "threads",
+    "listen",
+    "dep:wz-router-core",
+    "dep:wz-routing-graph",
+    "wz-router-core/router",
 ]
 # `link-admission`: one link to a remote node when both dial, or one dials twice. Each link is
 # given its place in the session's admission (the session core's `LinkRegistry`, laid out in the

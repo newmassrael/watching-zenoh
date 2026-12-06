@@ -397,6 +397,9 @@ mod faces_added;
 // A peer's gossip: the session's core under its lock, and what its answers are carried out by.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role: the router core's router over the session's faces, owned by the engine.
+#[cfg(feature = "router")]
+mod router_role;
 
 mod transport;
 use transport::TransportState;
@@ -2255,6 +2258,11 @@ pub struct CoopEngine<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
+    /// The router over the session's faces (`router`, `Self::route_faces`), empty until it is
+    /// made. Before `direct`: each face the router holds is a handle on a row of `direct`
+    /// (`router_role::CoopFace`), so the router, and every handle with it, is dropped before the rows.
+    #[cfg(feature = "router")]
+    router: std::sync::OnceLock<router_role::CoopRouter<L, C, Abi>>,
     /// The session's faces as the read steps them, apart from the session's state, so that a
     /// callback a link's records reach takes the state while the link lends them
     /// (`direct`). Before `core`: dropped first, as a link's session holds handles of the
@@ -11439,6 +11447,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`SharedClaim::value`), so each field is too; each field but the state, which the open
         // wrote, is written once, below, and the locks are made where they stay.
         unsafe {
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).router).write(std::sync::OnceLock::new());
             direct::init_face_rows(
                 NonNull::new_unchecked(addr_of_mut!((*at).direct)),
                 #[cfg(all(
@@ -11552,6 +11562,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`lend_session`): a field added to the engine and not in one of them fails this pattern.
         let _every_field_is_written = |engine: &Self| {
             let Self {
+                #[cfg(feature = "router")]
+                    router: _,
                 direct: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     epoch_us: _,

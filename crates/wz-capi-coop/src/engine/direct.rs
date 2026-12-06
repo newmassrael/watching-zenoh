@@ -3849,6 +3849,52 @@ pub(super) struct ReadHalf {
 #[cfg(not(feature = "threads"))]
 unsafe impl Sync for ReadHalf {}
 
+/// A face as the engine's router reaches it (`router`): its row, and the actions of its link lent
+/// through its send place, as a publish's leg reaches them.
+#[cfg(feature = "router")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The face's row in the session's table of faces.
+    pub(super) fn row(&self) -> usize {
+        self.at()
+    }
+
+    /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
+    /// on the link told to the place as it lets go; `None` while the place holds no link.
+    pub(super) fn lend_actions<U: Send>(
+        &self,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send,
+    ) -> Option<U> {
+        let site = &self.site;
+        site.lend(|held| {
+            let mark = site.facts().write_mark();
+            let lent = held.lend(|parts| parts.wire().map(|wire| f(&wire.actions)));
+            site.tell_written(mark, held);
+            lent
+        })
+        .flatten()
+    }
+
+    /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
+    /// place, [`Lend::Empty`] while it holds no link.
+    pub(super) fn try_lend_actions<U: Send>(
+        &self,
+        f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send,
+    ) -> Lend<U> {
+        let site = &self.site;
+        let lent = site.try_lend(|held| {
+            let mark = site.facts().write_mark();
+            let lent = held.lend(|parts| parts.wire().map(|wire| f(&wire.actions)));
+            site.tell_written(mark, held);
+            lent
+        });
+        match lent {
+            Lend::Lent(Some(answer)) => Lend::Lent(answer),
+            Lend::Lent(None) | Lend::Empty => Lend::Empty,
+            Lend::Held => Lend::Held,
+        }
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
     /// The face's row in the session's table of faces. The face table's first, a constant, where
     /// the dial role's face is the only face: every look of the face's life and link up in the
@@ -4601,7 +4647,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// dial role's, whose life dials the session's endpoints whether or not it holds a link, then
     /// each past it whose row holds a face; where no row lies past the dial role's, that one.
     #[inline(always)]
-    fn turned(&self) -> impl Iterator<Item = &DirectFace<L, C, Abi>> {
+    pub(super) fn turned(&self) -> impl Iterator<Item = &DirectFace<L, C, Abi>> {
         #[cfg(any(feature = "listen", feature = "group"))]
         {
             self.direct.faces()
