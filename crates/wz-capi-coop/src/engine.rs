@@ -18143,7 +18143,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let rid = own.rid();
         let qos = opts.qos.unwrap_or(QosLevel::DEFAULT);
         // The session's queryables only begin a call and hold the query's Final
-        // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none writes a reply here, under
+        // (`QueryPlane::arrive_own`), so none writes a reply here, under
         // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
         if let Some(get) = get {

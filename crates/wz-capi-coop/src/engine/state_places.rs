@@ -14,9 +14,8 @@
 //! in a state of the session's own (`OwnState`), beside the budget its keys are counted against:
 //! the state of the session's image, the one block the open takes from the memory it is handed,
 //! which reserves no arena, held by `crate::image::ImageState`, which drops it after every owner
-//! written in it. The rows of the plain tables
-//! and of the round are not among those places: each of those tables takes its own at its first row
-//! (`PlacedTables::counted`, `RoundRows::counted`).
+//! written in it. The rows of the plain tables are not among those places: each of those tables
+//! takes its own at its first row (`PlacedTables::counted`).
 
 #[cfg(wz_on_use)]
 use core::alloc::Layout;

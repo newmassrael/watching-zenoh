@@ -1823,7 +1823,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own aimed at `target`:
-    /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive`), so none
+    /// each that matches begins a call and holds the get's Final (`QueryPlane::arrive_own`), so none
     /// writes a reply into `replies`. How many matched.
     #[cfg(feature = "local-queryable")]
     pub(super) fn ask_own_queryables(
