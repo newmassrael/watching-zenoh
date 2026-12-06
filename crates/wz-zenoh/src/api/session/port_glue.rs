@@ -7,7 +7,7 @@
 //! crate's. The engines name the same types (`wz-session-core`, `wz-capi-port`), so the one
 //! reading serves both.
 
-use wz_capi_port::{EntityRow, FanoutError, SubscriberSink, WireKey};
+use wz_capi_port::{FanoutError, SubscriberSink, WireKey};
 #[cfg(feature = "unstable")]
 use wz_session_core::reliability::Reliability as EngineReliability;
 #[cfg(feature = "unstable")]
@@ -34,7 +34,6 @@ use crate::api::{
     handlers::{Callback, Ordered},
     key_expr::KeyExpr,
     sample::{Locality, QoS, Sample, SampleKind},
-    Id,
 };
 #[cfg(feature = "unstable")]
 use crate::api::{sample::SourceInfo, timestamp_stack::TimestampSource};
@@ -267,13 +266,6 @@ pub(super) fn subscriber_sink(
             Err(error) => tracing::error!("a sample could not be delivered: {error}"),
         }
     })
-}
-
-/// The id the API names an entity of the registry by: the registry names its entities by
-/// their ids ([`EntityRow::by_id`]), so a row that names none is not one of its own.
-pub(super) fn id_of(row: EntityRow, kind: &str) -> ZResult<Id> {
-    row.as_id()
-        .ok_or_else(|| zerror!("the engine named a {kind} by no id").into())
 }
 
 /// The sample the engine's view of a frame is.

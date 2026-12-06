@@ -7,9 +7,12 @@
 //! thread beside it (the driver thread of 2.3). What the engine does not carry for this crate is
 //! refused by name ([`not_carried`]), never taken and left undone.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
-use wz_capi_port::{KeyHolds, SessionApi};
+
+use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
 use wz_open_plan::session_defaults::PromotedMessages;
 use wz_session_core::policy::SessionPolicy;
@@ -123,6 +126,10 @@ pub(super) struct CoopSession {
     drive: CoopDrive<host::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
+    /// The row of each entity the session declared, by the id the API names it by: the engine
+    /// names an entity by its row and the wire by its id ([`SessionApi::entity_id_of`]), and an
+    /// undeclaration is handed the id.
+    rows: Mutex<HashMap<Id, EntityRow>>,
 }
 
 impl CoopSession {
@@ -209,6 +216,7 @@ impl CoopSession {
                 lease,
                 drive,
                 policy,
+                rows: Mutex::new(HashMap::new()),
             },
             zid,
         ))
@@ -321,16 +329,37 @@ impl CoopSession {
             },
         )
         .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
-        port_glue::id_of(declared.id, "subscriber")
+        self.keep_row(declared.id, "subscriber")
+    }
+
+    /// Keep `row`, the entity of `kind` just declared, under the id the wire names it by, which
+    /// is the id the API is handed. An entity the engine names by no id is undeclared again and
+    /// refused, as nothing could undeclare it after.
+    fn keep_row(&self, row: EntityRow, kind: &str) -> ZResult<Id> {
+        let engine = self.drive.engine_ref();
+        let Some(id) = SessionApi::entity_id_of(engine, row) else {
+            SessionApi::undeclare_entity_detached(engine, row);
+            bail!("the engine named a {kind} by no id");
+        };
+        self.rows_held().insert(id, row);
+        Ok(id)
+    }
+
+    /// The row the entity `id` names, let go of: `None` for an id the session holds no entity by.
+    fn take_row(&self, id: Id) -> Option<EntityRow> {
+        self.rows_held().remove(&id)
+    }
+
+    fn rows_held(&self) -> std::sync::MutexGuard<'_, HashMap<Id, EntityRow>> {
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Stop the delivery to the subscription `id` and let go of what it keeps; returns at once,
     /// as upstream's undeclare does.
     pub(super) fn undeclare_subscriber(&self, id: Id) {
-        SessionApi::undeclare_entity_detached(
-            self.drive.engine_ref(),
-            wz_capi_port::EntityRow::by_id(id),
-        );
+        if let Some(row) = self.take_row(id) {
+            SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
+        }
     }
 
     /// The next timestamp off the node's clock, or `None` for a node that holds none, as the

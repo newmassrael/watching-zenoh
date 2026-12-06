@@ -1276,7 +1276,7 @@ impl Engine {
                         },
                     )
                     .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
-                port_glue::id_of(declared.id, "subscriber")
+                tokio_engine::id_of(declared.id, "subscriber")
             }
         }
     }
@@ -1480,7 +1480,7 @@ impl Engine {
                         },
                     )
                     .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
-                port_glue::id_of(declared.id, "queryable")
+                tokio_engine::id_of(declared.id, "queryable")
             }
         }
     }
@@ -1684,7 +1684,7 @@ impl Engine {
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness token: {refused}")
                     })?;
-                port_glue::id_of(declared.id, "liveliness token")
+                tokio_engine::id_of(declared.id, "liveliness token")
             }
         }
     }
@@ -1772,7 +1772,7 @@ impl Engine {
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness subscriber: {refused}")
                     })?;
-                port_glue::id_of(declared.id, "liveliness subscriber")
+                tokio_engine::id_of(declared.id, "liveliness subscriber")
             }
         }
     }
@@ -2647,6 +2647,14 @@ mod tokio_engine {
         sample::{peer_zid, Locality, QoS, Sample, SampleKind, TargetPeer},
         Id,
     };
+
+    /// The id the API names an entity of the registry by: the registry names its entities by
+    /// their ids ([`wz_capi_port::EntityRow::by_id`]), so a row that names none is not one of its
+    /// own.
+    pub(super) fn id_of(row: wz_capi_port::EntityRow, kind: &str) -> ZResult<Id> {
+        row.as_id()
+            .ok_or_else(|| zerror!("the engine named a {kind} by no id").into())
+    }
 
     /// Start a scout for the roles `what` names, on the group, the interface and the hop limit
     /// the configuration states, handing each Hello to `callback` as it arrives, until what this
