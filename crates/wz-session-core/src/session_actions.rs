@@ -6460,6 +6460,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 self.negotiated_batch_mtu(),
                 self.params.effective_batch_size() as usize,
             ));
+            link.set_lease(self.adopted_lease_ms());
         }
     }
 

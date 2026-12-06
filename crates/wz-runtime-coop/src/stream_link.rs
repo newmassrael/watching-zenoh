@@ -1093,6 +1093,10 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// The length of a bare Close: its header and its reason.
 const CLOSE_BYTES: usize = 2;
 
+/// The lease a link bounds its waits for the stream by until its session states the one it
+/// adopted: upstream's default (`commons/zenoh-config/src/defaults.rs` @ `lease: 10_000,`).
+const DEFAULT_LEASE_MS: u32 = 10_000;
+
 /// What a stream link owes its stream: bytes `from .. end` of a slot of the link's, held out of
 /// its pool until they are written. A frame is begun only once nothing is owed
 /// ([`StreamFlow::tx_offer`]), and owed from its hand-over until the stream took all of it,
@@ -1265,7 +1269,7 @@ use tx_half::{TxHalf, TxHold};
 mod tx_half {
     use core::cell::Cell;
 
-    use super::{Owed, CLOSE_BYTES};
+    use super::{Owed, CLOSE_BYTES, DEFAULT_LEASE_MS};
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
@@ -1296,6 +1300,9 @@ mod tx_half {
         /// Whether a send place may keep a batch the link refused to begin: `last` waits until the
         /// session says none is kept, so the Close leaves behind those batches too.
         hold_last: Cell<bool>,
+        /// The lease of the link's session, in milliseconds: the longest a frame waits for the
+        /// stream to take none of what is before it (`StreamFlow::begin`).
+        lease_ms: Cell<u32>,
     }
 
     impl<C: CellFlag> TxHalf<C> {
@@ -1308,6 +1315,7 @@ mod tx_half {
                 waiting: Cell::new(None),
                 last: Cell::new(None),
                 hold_last: Cell::new(false),
+                lease_ms: Cell::new(DEFAULT_LEASE_MS),
             }
         }
 
@@ -1320,7 +1328,9 @@ mod tx_half {
         }
 
         /// The half, held, once a holder that has it now lets go: no holder waits for its stream
-        /// while it holds the half, so this waits for writes that do not wait. No reach of the
+        /// while it holds the half, so this waits for writes that do not wait, but for a frame
+        /// behind one that waits already, which waits for the stream within the session's lease
+        /// (`StreamFlow::begin`). No reach of the
         /// half is made from inside another's hold on the same thread: each step under a hold is
         /// handed that hold.
         pub(super) fn hold(&self) -> TxHold<'_, C> {
@@ -1395,6 +1405,11 @@ mod tx_half {
         /// Whether the Close waits for the session's kept batches.
         pub(super) fn hold_last(&self) -> &Cell<bool> {
             &self.half.hold_last
+        }
+
+        /// The lease of the link's session, in milliseconds.
+        pub(super) fn lease_ms(&self) -> &Cell<u32> {
+            &self.half.lease_ms
         }
     }
 
@@ -2329,6 +2344,24 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.write_owed(&tx);
     }
 
+    pub(crate) fn set_lease(&self, lease_ms: u64) {
+        self.tx
+            .hold()
+            .lease_ms()
+            .set(u32::try_from(lease_ms).unwrap_or(u32::MAX));
+    }
+
+    /// The bytes the link owes the stream: the rest of the frame it began, and the frame that
+    /// waits behind it.
+    fn owed_bytes(tx: &TxHold<'_, C>) -> usize {
+        [tx.owed().get(), tx.waiting().get()]
+            .into_iter()
+            .flatten()
+            .fold(0, |bytes, owed| {
+                bytes.saturating_add(owed.end.saturating_sub(owed.from))
+            })
+    }
+
     /// Whether the frame `start .. start + len` of `slot` is a bare KeepAlive: its one byte is the
     /// message's header, which carries no flag.
     fn keep_alive(tx: &TxHold<'_, C>, slot: TxSlot, start: usize, len: usize) -> bool {
@@ -2414,13 +2447,33 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // message that may not be dropped waits for
         // (`vendor/zenoh-pico/src/transport/common/tx.c` @
         // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+        // pico's peer is read by a task of its own meanwhile; this link is not read while it
+        // waits, so two ends that each fill the other's stream would wait for each other for
+        // good. The wait ends with the session's lease of time in which the stream took none of
+        // what the link owes, and the link ends as lost, as upstream's link ends once its lease
+        // runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
+        // `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`);
+        // every byte the stream takes starts the lease again.
+        let lease_us = u64::from(tx.lease_ms().get()).saturating_mul(1_000);
+        let mut stalled_us = 0u64;
         while wait
             && !clear
             && tx.waiting().get().is_some()
             && !Self::keep_alive(&tx, slot, start, len)
         {
-            self.socket.wait_writable(SERVICE_WAIT_US);
+            if stalled_us >= lease_us {
+                self.end(LostCause::Timeout);
+                self.drop_owed(&tx);
+                break;
+            }
+            let before = Self::owed_bytes(&tx);
+            let (_, waited_us) = self.socket.wait_writable(SERVICE_WAIT_US);
             clear = self.write_owed(&tx);
+            stalled_us = if Self::owed_bytes(&tx) < before {
+                0
+            } else {
+                stalled_us.saturating_add(waited_us)
+            };
         }
         if self.lost.get().is_some() {
             tx.region().release(slot);
@@ -2970,6 +3023,9 @@ mod tests {
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
+        /// What every wait for room leaves the writes that do not wait taking, the peer reading
+        /// that much by the end of the whole wait; `None` leaves them as they were.
+        trickle: Cell<Option<usize>>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3030,6 +3086,10 @@ mod tests {
 
         fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
             self.room_waits.borrow_mut().push(timeout_us);
+            if let Some(takes) = self.trickle.get() {
+                self.takes.set(Some(takes));
+                return (true, timeout_us);
+            }
             if let Some(takes) = self.room_after_wait.take() {
                 self.takes.set(Some(takes));
             }
@@ -5786,6 +5846,78 @@ mod tests {
         }
     }
 
+    /// A frame behind one that waits already, on a stream that takes nothing more, waits a lease of
+    /// the stream's waits and no more: the link then ends as lost (`Timeout`), the frame is
+    /// answered with the writer gone and every slot goes back. Turned red by a wait for the stream
+    /// with no bound, which never returns, or one that ends before the lease.
+    #[test]
+    fn a_frame_behind_a_waiting_one_waits_no_longer_than_the_lease() {
+        let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
+        link.set_lease(5);
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(
+            send_lent(&link, b"waits", Some(0)),
+            LinkSendOutcome::Sent,
+            "it waits behind the owed one"
+        );
+        assert_eq!(
+            send_lent(&link, b"third", Some(0)),
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
+            "the lease ran out with nothing taken"
+        );
+        assert_eq!(link.lost(), Some(LostCause::Timeout));
+        assert_eq!(
+            link.pipe().room_waits.borrow().iter().sum::<u64>(),
+            5_000,
+            "a lease of waits, and no more"
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3].to_vec(),
+            "nothing more written"
+        );
+        let slots: Vec<_> =
+            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        assert_eq!(slots.len(), 4, "every slot is back");
+        for grant in slots {
+            link.tx_slot_abort(grant.slot);
+        }
+    }
+
+    /// A frame behind one that waits already waits on while the stream takes bytes, however long
+    /// the waits add up to: each byte taken starts the lease again, and the frame waits behind
+    /// the one that waited once that one is begun. The CONTROL is the stream that takes nothing
+    /// (`a_frame_behind_a_waiting_one_waits_no_longer_than_the_lease`). Turned red by a lease
+    /// counted from the first wait rather than from the last byte taken.
+    #[test]
+    fn a_wait_whose_stream_takes_bytes_outlasts_the_lease() {
+        let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
+        link.set_lease(2);
+        assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+        assert_eq!(send_lent(&link, b"waits", Some(0)), LinkSendOutcome::Sent);
+        link.pipe().trickle.set(Some(1));
+        assert_eq!(
+            send_lent(&link, b"third", Some(0)),
+            LinkSendOutcome::Sent,
+            "the stream took a byte in every wait"
+        );
+        assert_eq!(link.lost(), None, "the link stands");
+        assert_eq!(
+            link.pipe().room_waits.borrow().iter().sum::<u64>(),
+            4_000,
+            "a wait for each byte of the owed frame's rest, past the lease of two"
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first"),
+            "the owed frame whole"
+        );
+        assert!(
+            link.owes(),
+            "the frame that waited is owed, the third waits behind it"
+        );
+    }
+
     /// A Close handed over behind a frame that waits already is kept as the link's last write, no
     /// slot held for it: closing the link writes the owed frame, the waiting one and then the
     /// Close, and gives back every slot. A second Close is answered sent and written once. Turned
@@ -6190,11 +6322,20 @@ mod tests {
         /// clock: the session's handle on the actions, and the parts, which keep the link and the
         /// actions while a test reads them, declared after the handle so it goes first.
         fn owned(link: crate::link_cells::CellRc<Heap>, runtime: &CoopRuntime<Stopped>) -> Owned {
+            owned_with(link, runtime, params())
+        }
+
+        /// [`owned`], the session made with `params`.
+        fn owned_with(
+            link: crate::link_cells::CellRc<Heap>,
+            runtime: &CoopRuntime<Stopped>,
+            params: SessionInitParams,
+        ) -> Owned {
             let Ok(opened) = owned_link(link) else {
                 panic!("a link made just now has one handle");
             };
             let (_key, parts) =
-                owned_actions::<Stopped, Heap, Shared, _>(opened, params(), CoopTime::new(runtime))
+                owned_actions::<Stopped, Heap, Shared, _>(opened, params, CoopTime::new(runtime))
                     .expect("the heap has room");
             (parts.actions().clone(), parts)
         }
@@ -6678,33 +6819,27 @@ mod tests {
             assert!(keep < second, "behind the KeepAlive: {wire:?}");
         }
 
-        /// A window's batch flushed while the stream owes the rest of a frame and another frame
-        /// waits behind it is not lost in a build whose send places keep nothing the link refuses:
-        /// the batch waits in the link for the stream to take what is before it, and leaves behind
-        /// the frame that waited. The waiting frame is an express message of a more urgent
-        /// conduit, which leaves its own window and none other. The CONTROL is the wire before
-        /// the flush, which holds none of the window's message. Turned red by a link that answers
-        /// the flushed batch with no room (`NoRoom`) and drops it.
+        /// A session over `link`, established with a conduit for each priority, whose stream took
+        /// the first bytes of a data frame and no more since: a blocking message for each key of
+        /// `window` in the Data conduit's open window, and behind the owed frame an express one
+        /// of the more urgent DataHigh conduit (`home/express`), which leaves its own window and
+        /// none other and waits in the link.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
             feature = "transport-keepalive"
         ))]
-        #[test]
-        fn a_window_flushed_behind_a_waiting_frame_waits_for_the_stream() {
-            if wz_session_core::link::SESSION_KEEPS_REFUSED {
-                return;
-            }
-            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = owned(trying_link(), &runtime);
-            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
-            let link = unsafe { held.pump().reference() };
+        fn window_behind_a_waiting_frame(
+            actions: &SessionHandle<Stopped, Heap, Shared>,
+            link: &Heap,
+            window: &[&str],
+        ) {
             assert!(
                 actions.set_qos_offer(true),
                 "the session carries a conduit for each priority"
             );
             actions.enter_established();
-            pipe(&link).takes.set(Some(3));
+            pipe(link).takes.set(Some(3));
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
@@ -6728,8 +6863,33 @@ mod tests {
                     )
                     .expect("the message is handed over");
             };
-            blocking("home/second", false, Priority::Data);
-            blocking("home/third", true, Priority::DataHigh);
+            for key in window {
+                blocking(key, false, Priority::Data);
+            }
+            blocking("home/express", true, Priority::DataHigh);
+        }
+
+        /// A window's batch flushed while the stream owes the rest of a frame and another frame
+        /// waits behind it is not lost in a build whose send places keep nothing the link refuses:
+        /// the batch waits in the link for the stream to take what is before it, and leaves behind
+        /// the frame that waited. The CONTROL is the wire before the flush, which holds none of
+        /// the window's message. Turned red by a link that answers the flushed batch with no room
+        /// (`NoRoom`) and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_window_flushed_behind_a_waiting_frame_waits_for_the_stream() {
+            if wz_session_core::link::SESSION_KEEPS_REFUSED {
+                return;
+            }
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            window_behind_a_waiting_frame(&actions, &link, &["home/second"]);
             let has =
                 |wire: &[u8], what: &[u8]| wire.windows(what.len()).any(|bytes| bytes == what);
             let control = pipe(&link).writes.borrow().concat();
@@ -6745,9 +6905,70 @@ mod tests {
             let frames = frames_of(&wire);
             let at = |key: &[u8]| frames.iter().position(|frame| has(&frame[..], key));
             let second = at(b"home/second").expect("the window's message left");
-            let third = at(b"home/third").expect("the express message left");
-            assert!(third < second, "behind the frame that waited: {wire:?}");
+            let express = at(b"home/express").expect("the express message left");
+            assert!(express < second, "behind the frame that waited: {wire:?}");
             assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// Two sessions on one thread, each over a stream its peer does not read while the other
+        /// runs, so that neither reads what the other writes: each flushes a window behind a frame
+        /// that waits, one after the other, and neither waits for good. Each flush returns once a
+        /// lease of the session's (the one `enter_established` states to the link, not the one
+        /// a link bounds its waits by before) passed with
+        /// nothing of what its link owes taken, and its link ends as lost (`Timeout`); nothing
+        /// of either window reached its stream. Turned red by a wait for the stream with no bound,
+        /// which never returns, or a link that waits past the lease or not as long.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn two_ends_that_read_each_other_not_end_their_waits_within_the_lease() {
+            if wz_session_core::link::SESSION_KEEPS_REFUSED {
+                return;
+            }
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            // Not the lease a link bounds its waits by before its session states one.
+            let lease_ms = 3_000;
+            let leased = || SessionInitParams {
+                lease_ms,
+                ..params()
+            };
+            let ends = [
+                owned_with(trying_link(), &runtime, leased()),
+                owned_with(trying_link(), &runtime, leased()),
+            ];
+            let window = ["home/w0", "home/w1", "home/w2", "home/w3"];
+            for (actions, held) in &ends {
+                // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+                let link = unsafe { held.pump().reference() };
+                window_behind_a_waiting_frame(actions, &link, &window);
+            }
+            let lease_us = lease_ms * 1_000;
+            for (actions, held) in &ends {
+                // SAFETY: as above.
+                let link = unsafe { held.pump().reference() };
+                actions.batch_flush().expect("the flush returns");
+                let LinkBody::Stream(flow) = &*link else {
+                    panic!("the test's link is made over a stream");
+                };
+                assert_eq!(
+                    flow.lost(),
+                    Some(wz_session_core::link::LostCause::Timeout),
+                    "the link ended"
+                );
+                assert_eq!(
+                    pipe(&link).room_waits.borrow().iter().sum::<u64>(),
+                    lease_us,
+                    "a lease of waits, and no more"
+                );
+                let wire = pipe(&link).writes.borrow().concat();
+                assert!(
+                    !wire.windows(7).any(|bytes| bytes == b"home/w0"),
+                    "nothing of the window reached the stream: {wire:?}"
+                );
+            }
         }
 
         /// A blocking message of another conduit sent while the stream still owes a frame is

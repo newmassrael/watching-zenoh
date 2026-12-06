@@ -340,6 +340,15 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // A datagram socket takes each datagram at once, and never waits for its peer to read.
+    fn set_lease(&self, lease_ms: u64) {
+        match self {
+            LinkBody::Stream(flow) => flow.set_lease(lease_ms),
+            LinkBody::Added(link) => link.set_lease(lease_ms),
+            LinkBody::Datagram(_) => {}
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))

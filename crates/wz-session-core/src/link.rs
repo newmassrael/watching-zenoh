@@ -1079,6 +1079,17 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
+    /// The lease the link's established session adopted, in milliseconds: the longest a link that
+    /// waits for its stream to take what it owes may see none of it taken before it ends as lost,
+    /// as upstream's link ends once its lease runs out
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+    /// A driver that never waits for its stream has nothing to bound. A driver that WRAPS another
+    /// must forward this.
+    fn set_lease(&self, lease_ms: u64) {
+        let _ = lease_ms;
+    }
+
     /// Have the link's writer run `hook` whenever it is about to wait with nothing to write,
     /// and answer whether it will: the seam that lets a session stage frames and have the link
     /// pull them when it has room, which is zenoh's transmission pipeline (its writer takes

@@ -163,7 +163,12 @@ Out of scope:
   is free, and waits for the link otherwise. A batch handed over with no room asked first (a
   window's flush, the drain before a KeepAlive) that finds the cell taken waits in the link for
   the stream to take what is before it (`StreamFlow::begin`), as pico's sender waits under its
-  lock; it is not dropped. A KeepAlive behind a waiting frame is still answered sent.
+  lock; it is not dropped. A KeepAlive behind a waiting frame is still answered sent. pico reads
+  its peer on a task of its own while it waits; a cooperative link is not read then, so two ends
+  that fill each other's stream would wait for each other for good. The wait is bounded by the
+  session's lease (`BoxedLinkDriver::set_lease`, stated at establishment): a lease with no byte
+  taken ends the link as lost (`Timeout`), as upstream's link ends when its lease runs out, and
+  every byte taken starts it again.
 - The drive offers the kept batches: `SessionLinkActions::offer_kept` walks the conduits in
   ascending band under a try of each lock, and only while the transport's `kept` mark is up. A
   pump step calls it after the link's service (`session_drive`), and so does every
