@@ -179,7 +179,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 ///
 /// `held` gives the route's entry for a face of the store, read from the
 /// tables the store belongs to; a face it gives nothing for is left out of the
-/// route. `wire` and the resource test as [`data_route`] takes them.
+/// route. `wire` and the resource test as `data_route` takes them.
 pub fn client_route<F: Clone, L: RwLockFamily>(
     store: &ClientSubStore,
     cached: Cached<'_, ClientRoutes<F, L>>,
@@ -279,7 +279,7 @@ pub type ClientQueryRoutes<L> = RouteCache<Arc<[ClientQueryable]>, (), L>;
 /// client with a queryable intersecting it, in face order, served while the
 /// store is unchanged. The querier's own face and the query target are
 /// applied by the caller, as upstream applies both to a cached route per
-/// query. `wire` and the resource test as [`data_route`] takes them.
+/// query. `wire` and the resource test as `data_route` takes them.
 pub fn client_query_route<L: RwLockFamily>(
     store: &ClientQablStore,
     cached: Cached<'_, ClientQueryRoutes<L>>,
@@ -562,7 +562,7 @@ pub type QueryRoutes<L> = RouteCache<Arc<[QueryCandidate]>, Zid, L>;
 /// Self is excluded (its own queryables answer through the local path), and a
 /// peer with no next hop on the source's tree is left out, as
 /// `directions_toward` left it out. `wire` and the resource test as
-/// [`data_route`] takes them.
+/// `data_route` takes them.
 pub fn query_candidates<L: RwLockFamily>(
     net: &LinkstateNetwork,
     qabls: &LinkstatepeerInterest<QueryableInfo>,
@@ -785,7 +785,7 @@ pub fn is_tree_forward_target(
 /// the shared SSOT of the `dump_interest_{subs,qabls}` legs of every hat. The
 /// caller GATHERS its plane-specific `per_ke` (each keyexpr already folded to ONE
 /// value `V` — `()` for subs, a merged
-/// [`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo) for qabls);
+/// [`QueryableInfo`] for qabls);
 /// this fn owns only the aggregate-vs-explicit reply shape, identical for every
 /// plane:
 /// - AGGREGATE => ONE `Declare` keyed on the INTEREST keyexpr `target`, carrying

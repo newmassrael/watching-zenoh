@@ -35,6 +35,25 @@ Beside them, read on `peerit-1206`'s shipped images (not reading P):
 
 zenoh-pico's for the same job: 9,483 B (`l3-parity.md` section 4.1), four copies of one flow.
 
+### 2.1 `declare_row` by line (A1b)
+
+The twin's debug image built by the capability-cost lane on `peerit2-1206`, whose four A1 bodies
+read the same bytes as reading P (`declare_row` 8,401, `declare_entity` 2,744, `undeclare_row`
+2,169, `admit_listener` 1,559), read with `objdump -d -l --inlines`. Each instruction is
+counted to the innermost workspace function of its inline chain:
+
+| innermost function | B |
+|---|---:|
+| `declare_row` itself: each kind's callback moved field by field from its order into its ask | 2,057 |
+| `declare_entity_on` itself: each kind's ask taken apart and made again into the row's facts and callback | 1,640 |
+| the write filter's put (`put_filter` 572, `kept_name` 277, `plane_has_room` 206) | 1,055 |
+| the row's write (`put` 347, `put_listener` 278, the slot map's insert 269, `admit_if` 246) | 1,140 |
+| `into_anchor`, inlined once per kind | 476 |
+| the slot map's walks, `owning`, `planned_whole`, `lent_key`, `announce_whole`, the rest | 2,033 |
+
+The two largest are one cost: the callback moved per kind twice before the one write. `put` and
+`put_listener` are inlined again in `declare_filter_matching_listener`.
+
 ## 3. The shape A1 and A2 share
 
 `KindFacts` is one table, read by every body that takes a row of any kind:
@@ -53,7 +72,8 @@ a step that reads more is folded into the next.
 | step | change | deletes | est. B (twin) |
 |---|---|---|---:|
 | A1a | `KindFacts` and `KindRecord`; `DeclaredTable::of_listener` reads the facts | the kind-to-table match as its own arms | about 0 |
-| A1b | read `declare_row` by line (a debug image of the twin) and price what it inlines apart from the job: the write filter's put, the listener's put, `lent_key`, the liveliness ask | none: the reading the next steps are cut by | 0 |
+| A1b | read `declare_row` by line (section 2.1) | none: the reading the next steps are cut by | 0 |
+| A1c' | the ask of every kind with a callback one variant, `EntityAsk::Listener`, made as the row keeps it by `EntityAsk::subscriber` and its kin: `declare_entity_on` moves it to the write as it came | the ask taken apart and made again per kind | -800 to -1,400 |
 | A1c | the listener's put one body (`put_listener` out of line), the one write of a row of the one table, which `declare_row` and `declare_matching_listener` each inline | the second copy | -300 to -700 |
 | A1d | the port's declaration (`SessionApi::declare_entity`) one call of `declare_row`: the order made once, its kinds data | two of the three inlined calls and their order's drops | -500 to -1,200 |
 | A1e | `CoopEngine::undeclare_row`'s two paths one: the tables' undeclaration and the owned filter's release one body under either hold | the step-ended path's own copy | -200 to -500 |
@@ -61,5 +81,5 @@ a step that reads more is folded into the next.
 | A1g | the write filter a kind of the one relation (its own design note) | `put_filter` and the second table's insert and undeclaration | -1,500 to -3,000 |
 | E2 | the groups' asks and retractions through the one tell over face rows (`l3-parity.md` E2) | `ask_filter`, `retract_from_group`, `end_liveliness_ask` | -1,546 to -1,846 (`l3-parity.md`) |
 
-Sum: -4,200 to -7,600 on the twin (estimate). A1b decides A1c to A1f's order; each step's range
-is read again by line before it is written.
+Sum: -5,000 to -9,000 on the twin (estimate). Section 2.1 puts A1c' first, then A1c to A1f; each
+step's range is read again by line before it is written.
