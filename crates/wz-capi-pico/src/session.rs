@@ -4209,11 +4209,12 @@ unsafe fn open_on_coop(
     let mut found_views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let found: &[&str] = {
-        let written = scouted
-            .as_ref()
-            .map_or(0, |node| node.views(&mut found_views));
+        // Their rows as a slice whose length is data: a walk of the array itself is unrolled into
+        // one judgement of each locator it holds.
+        let rows = wz_session_core::bounded::rows_of_mut(&mut found_views);
+        let written = scouted.as_ref().map_or(0, |node| node.views(&mut *rows));
         // The scout's answer is read as the stated endpoints are, before anything is opened.
-        match dialled_found(&mut found_views, written) {
+        match dialled_found(rows, written) {
             Ok(found) => found,
             Err(code) => return code,
         }
