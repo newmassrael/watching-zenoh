@@ -785,7 +785,7 @@ pub fn is_tree_forward_target(
 /// the shared SSOT of the `dump_interest_{subs,qabls}` legs of every hat. The
 /// caller GATHERS its plane-specific `per_ke` (each keyexpr already folded to ONE
 /// value `V` — `()` for subs, a merged
-/// [`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo) for qabls);
+/// [`QueryableInfo`] for qabls);
 /// this fn owns only the aggregate-vs-explicit reply shape, identical for every
 /// plane:
 /// - AGGREGATE => ONE `Declare` keyed on the INTEREST keyexpr `target`, carrying
