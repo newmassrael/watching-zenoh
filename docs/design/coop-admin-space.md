@@ -72,6 +72,12 @@ link key differs from upstream's.
 Where the session's own subscribers are delivered its puts (`local-subscriber`), each transport
 that comes is put under its key and then each of its links, and each that goes is deleted, its
 links first, on the session alone, as upstream's session publishes its transport and link events
-(`zenoh/src/api/admin.rs:193-301`). Upstream tells a lost last link and then its transport
-(`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`), but a transport it closes
-alone (`:154-176`). A face's going here does not say which, so both are told.
+(`zenoh/src/api/admin.rs:193-301`). A transport lost with its last link (a lease that ran out,
+a link that broke, a peer's Close of the link alone) tells that link and then the transport
+(`io/zenoh-transport/src/unicast/universal/transport.rs:185-221`); one closed whole (this side's
+close, the peer's Close of the session, a send that failed) tells the transport alone
+(`:154-176`). The face's Down carries which: the session notes a transport closed whole as it
+reads the Close or makes it (`SessionLinkActions::closed_whole`), and the engine copies that
+onto the face's row as the face goes (`FaceSnapshot::closed_whole`). A group's member tells its
+transport alone, as upstream's group tells no link
+(`io/zenoh-transport/src/multicast/transport.rs:436-452`).

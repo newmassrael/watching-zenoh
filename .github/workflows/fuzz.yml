@@ -15,18 +15,38 @@
 # The corpus is cached per target and restored from the newest entry, so the
 # coverage each night reached is where the next one starts. A run started by
 # hand may give a shorter or longer time per target.
+#
+# A THIRD OF THE TARGETS A NIGHT, measured (2026-12-06). A target's job is a cold
+# build and 1,200 s of fuzzing, 21 to 24 minutes, so the 29 targets asked about
+# 11 job-hours a night of the twenty runners the account shares, and they queued
+# behind every other workflow as the ci.yml runs did (NIGHTLY LANES there). The
+# first job deals the targets `scripts/fuzz.sh targets` prints into thirds by
+# their position and runs the third of the day (days since the epoch, modulo
+# three): about ten jobs and four job-hours a night, and every target fuzzed for
+# the same 1,200 s, from its own corpus, every third night. What a night finds is
+# kept as it was: a crash is a regression input that Layer Fz replays on every
+# push. A run started by hand fuzzes every target unless `third` is ticked.
+#
+# 11:17 UTC is the hour the account's other runs were fewest in, by its runs of
+# 2026-12-02 to 2026-12-06 (17 runs at once against 22 to 36 in most hours, and
+# off ci.yml's nightly run at 00:13). A schedule is a request: the scheduled
+# runs of this workflow at 03:17 were created between 02:36 and 12:49.
 
 name: Fuzz
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 11 * * *"
   workflow_dispatch:
     inputs:
       seconds:
         description: "Seconds of fuzzing per target"
         required: false
         default: "1200"
+      third:
+        description: "Fuzz only today's third of the targets, as the schedule does"
+        type: boolean
+        default: false
 
 concurrency:
   group: fuzz
@@ -36,20 +56,48 @@ permissions:
   contents: read
 
 jobs:
+  tonight:
+    name: the targets of this run
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.deal.outputs.targets }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Every target on a manual run unless `third` is ticked; the third of the
+      # day on a scheduled one. The list is `scripts/fuzz.sh targets`'s, so a
+      # target added there is fuzzed with no edit of this file.
+      - name: Deal the targets into thirds and take this run's
+        id: deal
+        env:
+          WZ_FUZZ_THIRDS: ${{ github.event_name == 'schedule' || github.event.inputs.third == 'true' }}
+        run: |
+          mapfile -t all < <(bash scripts/fuzz.sh targets)
+          if [ "${#all[@]}" -eq 0 ]; then
+            echo "fuzz: scripts/fuzz.sh targets printed no target" >&2
+            exit 1
+          fi
+          day=$(( $(date -u +%s) / 86400 % 3 ))
+          picked=()
+          for i in "${!all[@]}"; do
+            if [ "$WZ_FUZZ_THIRDS" != "true" ] || [ $(( i % 3 )) -eq "$day" ]; then
+              picked+=("${all[$i]}")
+            fi
+          done
+          echo "fuzz: ${#picked[@]} of ${#all[@]} targets (third $day): ${picked[*]}"
+          echo "targets=$(printf '%s\n' "${picked[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
   fuzz:
     name: fuzz ${{ matrix.target }}
+    needs: tonight
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # The targets `scripts/fuzz.sh targets` prints; Layer C0 does not read
-        # this list, so a target added there is added here in the same commit.
-        target: [pcap, live, transport, text, proto, e2e, replay, config, sender, selector_term,
-                 ingress_frames, codec_roundtrip, session_unicast, slot_session, coop_read,
-                 pico_transport, pico_config, pico_e2e, pico_instance_key, pico_catalog, pico_payload,
-                 pico_stream_supervisor, pico_node, pico_statements, pico_session, pico_replies, pico_tls,
-                 pico_links, pico_transfer]
+        target: ${{ fromJSON(needs.tonight.outputs.targets) }}
     env:
       WZ_FUZZ_SECONDS: ${{ github.event.inputs.seconds || '1200' }}
     steps:

@@ -294,3 +294,28 @@ its push, the queue's own record): 238 s median and 487 s at the 90th percentile
 the derive actions (`abi-file`, `file-round`) 128 s median and 364 s at the 90th percentile,
 the judge and push 82 s and 204 s. The derive phase is what passes five minutes, and it is the
 next measurement.
+
+## 12. Hosted CI judges a lane on every push or once a night
+
+On hosted CI, the time a run takes is its job-hours divided by the runners it gets. The account
+shares twenty runners with other workflows and repositories. The ten runs on main to 2026-12-06
+took 4.9 to 11.3 h for 17 to 24 job-hours each, and nearly all of that time was waiting for a
+runner. So a lane also declares its hosted cadence (`cadence` in `lanes.toml`, schema
+`wz-lanes/4`):
+
+- `push`, the default: judged on every push to main.
+- `nightly`: judged once a day by `ci.yml`'s scheduled run (or by `mutation.yml`).
+
+Only a postsubmit lane may be nightly. The cadence is not part of a lane's key: it says when the
+lane runs, not what it judges.
+
+`lanes_gate.py` holds the cadence to the workflows (CADENCE):
+
+- Every job of a workflow that both a push and a schedule start says in its `if` which run it
+  belongs to.
+- No job runs a lane on a run other than the lane's declared cadence.
+
+The first nightly lanes are C1bzr, C1bnl, C1cn and Vmiri, 47 percent of a push run's job-minutes,
+and Cmut, which was already nightly. `ci.yml` writes, for each of them, what a push still judges
+of its defect class. A nightly red is printed on the push runs that follow it (`ci.yml`'s
+`nightly-verdict` job).
