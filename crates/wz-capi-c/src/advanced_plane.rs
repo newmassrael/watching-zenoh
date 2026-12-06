@@ -15,6 +15,7 @@
 //! that comes up, the session's own plane included, so ONE publisher (one cache ring, one token)
 //! serves every peer.
 
+#[cfg(any(feature = "engine-tokio", feature = "zenoh-c-shared-memory"))]
 use std::sync::Arc;
 
 #[cfg(feature = "router-node")]
@@ -25,18 +26,21 @@ use wz_capi_core::faces::SharedSession;
 // engine is reached as the trait's object, whose calls need no import, but by a node.
 #[cfg(any(feature = "router-node", feature = "os-host"))]
 use wz_capi_port::SessionApi;
-use wz_capi_port::{
-    EngineHolder, EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
-};
+use wz_capi_port::{FilterId, FilterPlane, WireKey};
+#[cfg(any(feature = "router-node", all(test, feature = "engine-tokio")))]
 use wz_ext_pubsub::advanced_cache::CacheStore;
+#[cfg(feature = "router-node")]
+use wz_ext_pubsub::advanced_publisher::heartbeat_publish_options;
+use wz_ext_pubsub::advanced_publisher::host::PublisherEntities;
 use wz_ext_pubsub::advanced_publisher::{
-    heartbeat_publish_options, AdvancedPublisherError, AdvancedPublisherOptions,
-    AdvancedPutOptions, PublisherBlock, PublisherPlan,
+    AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions, PublisherBlock,
+    PublisherPlan,
 };
 #[cfg(feature = "router-node")]
 use wz_node_time::node_clock::NodeHlc;
 use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
+#[cfg(feature = "router-node")]
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::session_zid::SessionZid;
@@ -148,79 +152,6 @@ impl CPlane {
         ))
     }
 
-    /// The cache's queryable on `keyexpr`, answering out of `store`.
-    fn declare_cache_queryable(
-        &self,
-        keyexpr: &str,
-        store: &CacheStore,
-    ) -> Result<CacheQueryable, AdvancedPublisherError> {
-        // One handler for the queryable, kept in its row: it needs no face's session, a reply
-        // going out on the query's own, by the row of the call. The session is held weakly: the
-        // queryable lives in it, and a strong hold would keep it standing through its own
-        // declaration.
-        let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
-        let engine = EngineHolder::downgrade(&self.engine);
-        let sink = QueryableSink::shared(
-            move |query: &wz_session_core::query_sink::QueryRef<'_>, row: QueryRow| {
-                // A session that is gone answers nothing.
-                if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&engine) {
-                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
-                }
-            },
-        );
-        // INCOMPLETE, which is upstream's default and the only honest answer a bounded ring can
-        // give.
-        let id = self
-            .engine
-            .declare_entity_on_wire(
-                keyexpr,
-                WireKey::literal(),
-                None,
-                // The cache's queryable: a row kept for history caches where the engine keeps any.
-                wz_capi_port::EntityOrder::Queryable {
-                    history: true,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink,
-                },
-            )
-            .map_err(|_| Self::refusal("cache queryable"))?
-            .id;
-        Ok(CacheQueryable {
-            engine: self.engine.clone(),
-            id,
-        })
-    }
-
-    /// The `@adv` liveliness token on `keyexpr`.
-    fn declare_token(&self, keyexpr: &str) -> Result<Token, AdvancedPublisherError> {
-        let id = self
-            .engine
-            .declare_entity_on_wire(
-                keyexpr,
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Token,
-            )
-            .map(|declared| declared.id)
-            .map_err(|_| Self::refusal("liveliness token"))?;
-        Ok(Token {
-            engine: self.engine.clone(),
-            id,
-        })
-    }
-
-    /// The beacon's job, the engine's own periodic job; `None` from an engine that runs none,
-    /// whose publisher sends no beacon.
-    fn start_beacon(
-        &self,
-        period: std::time::Duration,
-        tick: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Option<Ticker<EngineHold>> {
-        let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-        Ticker::start_on(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
-    }
-
     /// Send one sample to every face and the session's own plane, so it reaches a subscriber of
     /// this very session as well as every peer: the publication `z_put` makes on a literal key.
     fn publish(
@@ -266,36 +197,6 @@ impl CPlane {
             Err(_) => self.publish(keyexpr, payload.bytes(), options),
         }
     }
-
-    /// Send one beacon on the session's literal key, with no publisher of its own. A failure is
-    /// not fatal: the next period sends it again.
-    fn send_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        let _ = self.publish(keyexpr, payload, &heartbeat_publish_options(sporadic));
-    }
-}
-
-/// A cache queryable the engine holds, retracted when this is dropped.
-pub(crate) struct CacheQueryable {
-    engine: EngineHold,
-    id: EntityRow,
-}
-
-impl Drop for CacheQueryable {
-    fn drop(&mut self) {
-        self.engine.undeclare_entity(self.id);
-    }
-}
-
-/// A liveliness token the engine holds, retracted when this is dropped.
-pub(crate) struct Token {
-    engine: EngineHold,
-    id: EntityRow,
-}
-
-impl Drop for Token {
-    fn drop(&mut self) {
-        self.engine.undeclare_entity(self.id);
-    }
 }
 
 /// The question an advanced publisher asks every face for the subscribers of its key, held for
@@ -315,17 +216,15 @@ impl Drop for PublisherInterest {
 }
 
 /// An advanced publisher of a zenoh-c session: the question its plain publisher asks, its `@adv`
-/// entities, the beacon's job, and the block its samples are stamped and kept by.
+/// entities and the beacon's job (`wz-ext-pubsub`'s host of them on the session's engine), and the
+/// block its samples are stamped and kept by.
 pub(crate) struct SessionPublisher {
     /// The plain publisher, retracted first; `Some` until the drop.
     publisher: Option<PublisherInterest>,
-    token: Option<Token>,
-    beacon: Option<Ticker<EngineHold>>,
-    queryable: Option<CacheQueryable>,
+    /// The token, the beacon's job and the cache's queryable; `Some` until the drop.
+    entities: Option<PublisherEntities<EngineHold>>,
     block: PublisherBlock,
-    /// The session, which the beacon's job reaches weakly, so a run under way as the publisher
-    /// goes sends nothing after.
-    plane: Arc<CPlane>,
+    plane: CPlane,
 }
 
 impl SessionPublisher {
@@ -338,43 +237,16 @@ impl SessionPublisher {
         options: AdvancedPublisherOptions,
         zid: SessionZid,
     ) -> Result<Self, AdvancedPublisherError> {
-        let plane = Arc::new(plane);
         let plan = PublisherPlan::check(keyexpr, options, zid, plane.clock().is_stamping())?;
-        let cache = plan.cache().map(CacheStore::new);
         let (publisher, eid) =
             plane.declare_publisher(plan.keyexpr(), &plan.publisher_options())?;
-        let adv_keyexpr = plan.adv_keyexpr(eid);
-        let queryable = match &cache {
-            Some(store) => match plane.declare_cache_queryable(&adv_keyexpr, store) {
-                Ok(queryable) => Some(queryable),
-                Err(refused) => {
-                    drop(publisher);
-                    return Err(refused);
-                }
-            },
-            None => None,
-        };
-        let token = if plan.detection() {
-            match plane.declare_token(&adv_keyexpr) {
-                Ok(token) => Some(token),
-                Err(refused) => {
-                    drop(publisher);
-                    drop(queryable);
-                    return Err(refused);
-                }
-            }
-        } else {
-            None
-        };
-        let block = plan.into_block(eid, cache);
-        let beacon = block
-            .beacon_tick(&plane, CPlane::send_beacon)
-            .and_then(|(period, tick)| plane.start_beacon(period, tick));
+        // A refusal retracts what the host declared, then the plain publisher, as upstream's
+        // declaration lets go of what it made.
+        let (block, entities) =
+            PublisherEntities::declare(&plane.engine, plan, eid, CPlane::refusal)?;
         Ok(Self {
             publisher: Some(publisher),
-            token,
-            beacon,
-            queryable,
+            entities: Some(entities),
             block,
             plane,
         })
@@ -446,14 +318,12 @@ impl SessionPublisher {
 /// The entities go in the reference library's order of retraction
 /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
-/// publisher, the token, the beacon's job, the cache's queryable, and then the block, whose cache
-/// holds the samples.
+/// publisher, then the token, the beacon's job and the cache's queryable, which the host retracts
+/// in that order, and then the block, whose cache holds the samples.
 impl Drop for SessionPublisher {
     fn drop(&mut self) {
         drop(self.publisher.take());
-        drop(self.token.take());
-        drop(self.beacon.take());
-        drop(self.queryable.take());
+        drop(self.entities.take());
     }
 }
 

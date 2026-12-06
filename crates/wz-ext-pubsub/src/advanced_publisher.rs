@@ -1133,5 +1133,8 @@ pub fn heartbeat_publish_options(sporadic: bool) -> PublishOptions<'static> {
     opts
 }
 
+#[cfg(feature = "publisher-host")]
+pub mod host;
+
 #[cfg(test)]
 mod tests;

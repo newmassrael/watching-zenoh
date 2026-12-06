@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The publisher's host against the scripted engine the subscriber's host is tested on: the
+//! entities and the order they are declared and retracted in, what a refusal retracts, and the
+//! beacon's job.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use wz_node_time::node_clock::NodeHlc;
+
+use super::super::{
+    heartbeat_payload, AdvancedPublisherError, AdvancedPublisherOptions, AdvancedPutOptions,
+    MissDetectionConfig, PublisherBlock, PublisherPlan, Sequencing,
+};
+use super::PublisherEntities;
+use crate::advanced_cache::CacheConfig;
+use crate::advanced_subscriber::host::tests::{engine, Script, ZID};
+
+/// What a declaration on the scripted engine hands back.
+type Declared = (
+    PublisherBlock,
+    PublisherEntities<Arc<wz_capi_port::PortEngine>>,
+);
+
+/// A plan on `demo/data` of the scripted session, which stamps.
+fn plan(options: AdvancedPublisherOptions) -> PublisherPlan {
+    PublisherPlan::check("demo/data", options, ZID.into(), true).expect("the plan is admitted")
+}
+
+/// What a host names a refused entity in its own words.
+fn refused(entity: &'static str) -> AdvancedPublisherError {
+    AdvancedPublisherError::Plane { entity, code: -1 }
+}
+
+/// A publisher that asks for every entity: a cache, its token and a beacon every 500 ms.
+fn every_entity() -> AdvancedPublisherOptions {
+    AdvancedPublisherOptions {
+        sequencing: Sequencing::SequenceNumber,
+        cache: Some(CacheConfig::default()),
+        publisher_detection: true,
+        sample_miss_detection: MissDetectionConfig::default().heartbeat(Duration::from_millis(500)),
+        ..AdvancedPublisherOptions::default()
+    }
+}
+
+/// Declare `plan` beside the plain publisher of entity id 7.
+fn declare(script: &Arc<Script>, plan: PublisherPlan) -> Declared {
+    PublisherEntities::declare(&engine(script), plan, 7, refused).expect("the engine hosts them")
+}
+
+/// The cache's queryable on `adv`, as the script records it: kept for history, incomplete.
+fn queryable_on(adv: &str) -> String {
+    format!("declare queryable {adv} (history true, complete false)")
+}
+
+/// The queryable, the token and the beacon's job go up in that order on the `@adv` key, and come
+/// down token, job, queryable. Turned red by a host that declares out of the reference library's
+/// order, declares the queryable complete or for no history, or retracts in another order.
+#[test]
+fn the_entities_go_up_in_the_reference_order_and_down_in_its_retraction_order() {
+    let script = Script::new(1);
+    let plan = plan(every_entity());
+    let adv = plan.adv_keyexpr(7);
+    assert!(adv.starts_with("demo/data/@adv/pub/"), "{adv}");
+    let (_block, entities) = declare(&script, plan);
+    assert_eq!(
+        script.events(),
+        [
+            queryable_on(&adv),
+            format!("declare token {adv}"),
+            "start ticker 500".to_owned(),
+        ]
+    );
+    drop(entities);
+    assert_eq!(
+        script.events()[3..],
+        [
+            "retract token".to_owned(),
+            "stop ticker".to_owned(),
+            format!("retract {adv}"),
+        ]
+    );
+}
+
+/// A token the engine refuses refuses the publisher by the host's words for it, and the queryable
+/// that stood is retracted. Turned red by a refusal that leaves the queryable standing, or names
+/// another entity.
+#[test]
+fn a_refused_token_names_the_entity_and_retracts_the_queryable() {
+    let script = Script::new(1);
+    script.tokens_refused.store(true, Ordering::SeqCst);
+    let plan = plan(every_entity());
+    let adv = plan.adv_keyexpr(7);
+    let Err(error) = PublisherEntities::declare(&engine(&script), plan, 7, refused) else {
+        panic!("a refused token refuses the publisher");
+    };
+    assert!(
+        matches!(
+            error,
+            AdvancedPublisherError::Plane {
+                entity: "liveliness token",
+                code: -1
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        script.events(),
+        [queryable_on(&adv), format!("retract {adv}")]
+    );
+}
+
+/// A publisher that asks for no cache, no detection and no beacon declares nothing on the engine
+/// and retracts nothing. Turned red by a host that declares an entity the plan did not ask for.
+#[test]
+fn a_publisher_that_asks_for_nothing_declares_nothing() {
+    let script = Script::new(1);
+    let (block, entities) = declare(
+        &script,
+        plan(AdvancedPublisherOptions {
+            sequencing: Sequencing::None,
+            cache: None,
+            publisher_detection: false,
+            ..AdvancedPublisherOptions::default()
+        }),
+    );
+    assert!(script.events().is_empty(), "{:?}", script.events());
+    assert!(block.cache().is_none());
+    drop(entities);
+    assert!(script.events().is_empty(), "{:?}", script.events());
+}
+
+/// The beacon's job says nothing before a first sample, then the last number on the `@adv` key,
+/// and stops with the publisher. Turned red by a beacon sent on another key or with another
+/// payload, or a job that outlives the publisher.
+#[test]
+fn the_beacon_says_the_last_number_on_the_adv_key_until_the_publisher_goes() {
+    let script = Script::new(1);
+    let plan = plan(AdvancedPublisherOptions {
+        cache: None,
+        publisher_detection: false,
+        ..every_entity()
+    });
+    let adv = plan.adv_keyexpr(7);
+    let (block, entities) = declare(&script, plan);
+    assert_eq!(script.events(), ["start ticker 500"]);
+    assert!(script.tick(0), "the job goes on while the publisher stands");
+    assert_eq!(script.events().len(), 1, "no beacon before a first sample");
+    block
+        .put_with(
+            NodeHlc::disabled().view(),
+            b"v",
+            AdvancedPutOptions::default(),
+            |_, _| Ok(1),
+        )
+        .expect("the put is sent");
+    assert!(script.tick(0));
+    let payload = heartbeat_payload(1).expect("the first sample took a number");
+    assert_eq!(
+        script.events()[1],
+        format!("publish {adv} {:?}", &payload[..])
+    );
+    drop(entities);
+    assert_eq!(script.events()[2], "stop ticker");
+    assert!(!script.tick(0), "a stopped job runs no more");
+    assert_eq!(script.events().len(), 3);
+}
+
+/// An engine that runs no periodic job still hosts the publisher, which sends no beacon. Turned red
+/// by a host that refuses the publisher when its beacon cannot start.
+#[test]
+fn an_engine_that_runs_no_job_hosts_the_publisher_without_a_beacon() {
+    let script = Script::new(1);
+    script.no_tickers.store(true, Ordering::SeqCst);
+    let plan = plan(every_entity());
+    let adv = plan.adv_keyexpr(7);
+    let (_block, entities) = declare(&script, plan);
+    assert_eq!(
+        script.events(),
+        [queryable_on(&adv), format!("declare token {adv}")]
+    );
+    drop(entities);
+    assert_eq!(
+        script.events()[2..],
+        ["retract token".to_owned(), format!("retract {adv}")]
+    );
+}

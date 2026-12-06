@@ -51,7 +51,7 @@ use crate::test_alloc::allocations;
 use wz_capi_port::lodge::{Lodging, Strong};
 
 /// The zid the scripted session has, as the port hands it: padded to 16 bytes.
-const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
+pub(crate) const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
 /// What a subscription's sink mints.
 type SampleFn = Box<dyn FnMut(&wz_session_core::sink::SampleRef<'_>) + Send>;
@@ -114,12 +114,14 @@ struct HeldGet {
 
 /// An engine that records and hands over.
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     next: AtomicU64,
     now: AtomicU64,
     closed: AtomicBool,
     /// Whether the engine runs periodic jobs.
-    no_tickers: AtomicBool,
+    pub(crate) no_tickers: AtomicBool,
+    /// Whether the engine refuses every liveliness token, as one with no row left for one does.
+    pub(crate) tokens_refused: AtomicBool,
     /// Whether the session has handed out every declaration id, so a subscription is refused.
     ids_spent: AtomicBool,
     /// How many legs a get is issued as.
@@ -134,6 +136,9 @@ struct Script {
     liveliness: Mutex<Vec<LivelinessRecord>>,
     /// The ids of the tokens declared, which a retraction is told apart by.
     tokens: Mutex<Vec<SubId>>,
+    /// The id and the keyexpr of each queryable declared.
+    #[cfg(feature = "publisher-host")]
+    queryables: Mutex<Vec<(SubId, String)>>,
     gets: Mutex<Vec<GetRecord>>,
     tickers: Mutex<Vec<(TickerId, u64, Tick)>>,
     /// A pause the next reader of the clock meets twice, set by a test that acts between the two.
@@ -184,7 +189,7 @@ impl ScriptColumn {
 }
 
 impl Script {
-    fn new(legs: usize) -> Arc<Self> {
+    pub(crate) fn new(legs: usize) -> Arc<Self> {
         let script = Self::default();
         *script.legs.lock().unwrap() = legs;
         // Room for the walks of every column at once, so a walk takes no memory of the script's.
@@ -202,7 +207,7 @@ impl Script {
         self.events.lock().unwrap().push(what.into());
     }
 
-    fn events(&self) -> Vec<String> {
+    pub(crate) fn events(&self) -> Vec<String> {
         self.events.lock().unwrap().clone()
     }
 
@@ -253,7 +258,7 @@ impl Script {
 
     /// Run the `n`th job started once, as an engine runs it: moved out of the table for the run,
     /// with the table unlocked, and back after it. Whether it goes on.
-    fn tick(&self, n: usize) -> bool {
+    pub(crate) fn tick(&self, n: usize) -> bool {
         // A stopped job runs no more, as an engine's.
         let stopped = self.tickers.lock().unwrap()[n].0;
         if self.stopped.lock().unwrap().contains(&stopped) {
@@ -392,6 +397,9 @@ impl wz_capi_port::SessionApi for Script {
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
             EntityOrder::Token => {
+                if self.tokens_refused.load(Ordering::SeqCst) {
+                    return Err(Refusal::TableFull);
+                }
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!("declare token {keyexpr}"));
                 self.tokens.lock().unwrap().push(id);
@@ -414,7 +422,25 @@ impl wz_capi_port::SessionApi for Script {
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
-            // The script hosts no queryable, nor any kind another crate of the build adds.
+            // A queryable is recorded and its callback let go of: no test of the script queries.
+            #[cfg(feature = "publisher-host")]
+            EntityOrder::Queryable {
+                history, complete, ..
+            } => {
+                let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
+                self.event(format!(
+                    "declare queryable {keyexpr} (history {history}, complete {complete})"
+                ));
+                self.queryables
+                    .lock()
+                    .unwrap()
+                    .push((id, keyexpr.to_owned()));
+                Ok(wz_capi_port::Declared {
+                    id: EntityRow::by_id(id),
+                    key: wz_capi_port::KeyView::ABSENT,
+                })
+            }
+            // The script hosts no other kind, nor any kind another crate of the build adds.
             _ => Err(Refusal::NotBuilt),
         }
     }
@@ -543,6 +569,15 @@ impl wz_capi_port::SessionApi for Script {
                     .find(|s| Some(s.0) == id)
                     .map(|s| s.1.clone())
             });
+        #[cfg(feature = "publisher-host")]
+        let known = known.or_else(|| {
+            self.queryables
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|q| Some(q.0) == id)
+                .map(|q| q.1.clone())
+        });
         self.event(format!("retract {}", known.unwrap_or_default()));
         wz_capi_port::Retraction::Retracted
     }
@@ -599,11 +634,12 @@ impl wz_capi_port::SessionApi for Script {
 
     fn publish_on_wire_all(
         &self,
-        _keyexpr: &str,
+        keyexpr: &str,
         _wire: &WireKey,
-        _payload: &[u8],
+        payload: &[u8],
         _opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        self.event(format!("publish {keyexpr} {payload:?}"));
         Ok(0)
     }
 
@@ -862,7 +898,7 @@ impl wz_capi_port::SessionApi for Script {
     }
 }
 
-fn engine(script: &Arc<Script>) -> Arc<wz_capi_port::PortEngine> {
+pub(crate) fn engine(script: &Arc<Script>) -> Arc<wz_capi_port::PortEngine> {
     let engine: Arc<wz_capi_port::PortEngine> = script.clone();
     engine
 }
