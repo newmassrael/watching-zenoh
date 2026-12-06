@@ -5813,7 +5813,7 @@ struct VerdictInputs {
 /// part that changes, a count that moves at every change of it (the ledger's, the faces' table's,
 /// the faces' declaration tables', the periodic jobs', the lost tokens' retractions'), and where
 /// the part is read as cheaply as a count would be, the part itself (whether a port is to be
-/// asked). The rest of what the due is read off (the session's wake, a clock the program moves,
+/// asked, when the router's next tick is due). The rest of what the due is read off (the session's wake, a clock the program moves,
 /// the epoch) is fixed at the open. Equal at two holds, the due read at the first is the due at the
 /// second (`Core::left_due_ms`).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -5827,6 +5827,8 @@ struct DueInputs {
     tickers: u32,
     #[cfg(feature = "liveliness")]
     retractions: u32,
+    #[cfg(feature = "router")]
+    router_tick_us: u64,
 }
 
 /// The session's own due as a hold leaves it (`Core::left_dues`): the word every hold writes as
@@ -9975,6 +9977,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             tickers: self.engine.tickers.moves(),
             #[cfg(feature = "liveliness")]
             retractions: self.session.departed.retractions_moved(),
+            #[cfg(feature = "router")]
+            router_tick_us: self.engine.router_tick_us,
         }
     }
 
