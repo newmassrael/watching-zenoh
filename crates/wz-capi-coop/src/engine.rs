@@ -1265,6 +1265,75 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
 
+/// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`),
+/// behind a count of its own: a QUIC connection keeps its endpoint, and its waker with it,
+/// until the session's last link of it goes, which may be after the session's wake, whose waker
+/// may count nothing (`SessionWake::waker`). A port wakes the wake through this cell, which the
+/// session empties first ([`PortWakeOwner`]); a wake after that reaches nothing.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+struct PortWake(wz_host_sync::in_place::Mutex<Option<core::task::Waker>>);
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl alloc::task::Wake for PortWake {
+    fn wake(self: alloc::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+        if let Some(waker) = self.0.lock().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+/// The session's hold of its [`PortWake`], which empties it as it is dropped.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+struct PortWakeOwner(alloc::sync::Arc<PortWake>);
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl PortWakeOwner {
+    /// The cell of `wake`'s waker.
+    ///
+    /// # Safety
+    /// The owner is dropped before `wake` (a field of the session's declared before it).
+    unsafe fn of(wake: &impl SessionWake) -> Self {
+        // SAFETY: the clone is let go of as the owner is dropped, before `wake` (the caller's
+        // contract), and is woken only while it is held.
+        let waker = unsafe { wake.waker() };
+        Self(alloc::sync::Arc::new(PortWake(
+            wz_host_sync::in_place::Mutex::new(Some(waker)),
+        )))
+    }
+
+    /// A waker of the cell, which any port may keep past the session.
+    fn waker(&self) -> core::task::Waker {
+        core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
+    }
+}
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl Drop for PortWakeOwner {
+    fn drop(&mut self) {
+        let waker = self.0 .0.lock().take();
+        drop(waker);
+    }
+}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -6121,6 +6190,13 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
         not(feature = "threads")
     ))]
     group_places_made: usize,
+    /// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`):
+    /// declared before `wake`, so they let go of its waker before the wake closes its handles.
+    #[cfg(all(
+        feature = "threads",
+        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    ))]
+    port_wake: Option<PortWakeOwner>,
     /// The session's wake, made by the links' stack at the open, which every read waits on beside
     /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
     /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
@@ -6757,6 +6833,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn end_cause(&self) -> wz_session_core::link::LinkCause {
         self.actions.end_cause()
+    }
+
+    fn closed_whole(&self) -> bool {
+        self.actions.closed_whole()
     }
 
     #[cfg(feature = "resource-snapshot")]
@@ -8872,6 +8952,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once and the open goes on, nothing it is left with failing it (`Self::listen_behind`). A
     /// build without `listen` refuses every port.
     fn open_ports(&mut self) -> Result<(), OpenError> {
+        // A port, or a link the stack dials, whose work moves where no wait on it finds it wakes
+        // the session's reader: given before the first port and the first dial.
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        if let Some(owner) = self.engine.port_wake.as_ref() {
+            let waker = owner.waker();
+            self.engine.transport.links.wake_links_with(waker);
+        }
         #[cfg(feature = "listen")]
         {
             let persistence = self.engine.config.persistence;
@@ -9038,12 +9128,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// own handle on the link's actions: called by that read under the session's lock and before
     /// it lets go of it, so a face stands for a reader of the session exactly while its link's
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
-    /// Its facts stay until the loss is taken, which is told by them.
+    /// Its facts stay until the loss is taken, which is told by them, whether its transport was
+    /// closed whole (`closed_whole`) with them.
     fn end_closed_facts(
         &mut self,
         at: usize,
         established: bool,
         cause: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         // Looked at in place first: a face reached to be written counts as a move of the links,
         // which a look that ended no session must not make.
@@ -9067,9 +9159,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             if let Some(row) = facts.row.as_mut() {
                 row.cause = cause;
+                #[cfg(feature = "transport-closed-whole")]
+                {
+                    row.closed_whole = closed_whole;
+                }
             }
             #[cfg(not(feature = "connectivity"))]
             let _ = cause;
+            #[cfg(not(feature = "transport-closed-whole"))]
+            let _ = closed_whole;
         }
     }
 
@@ -10905,9 +11003,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         id: FaceId,
         told: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         #[cfg(not(feature = "connectivity"))]
         let _ = told;
+        #[cfg(not(feature = "transport-closed-whole"))]
+        let _ = closed_whole;
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -10942,6 +11043,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     if told.is_stated() || !row.cause.is_stated() {
                         row.cause = ending;
+                    }
+                    // Whether the transport was closed whole, as the cause: what the caller read off
+                    // the link's session, what the read that saw its session end told the row, or
+                    // what the link's session says as it goes.
+                    #[cfg(feature = "transport-closed-whole")]
+                    {
+                        row.closed_whole = closed_whole
+                            || row.closed_whole
+                            || place
+                                .face
+                                .link()
+                                .wire()
+                                .is_some_and(|wire| wire.closed_whole());
                     }
                     watchers.went(&mut place.told.untold, row);
                 }
@@ -11679,6 +11793,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // wakes it by its word.
         #[cfg(feature = "threads")]
         let wake = waits.wake();
+        // SAFETY: the owner is a field of the session's state declared before its wake
+        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
         #[cfg(all(feature = "threads", feature = "query"))]
@@ -11941,6 +12062,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
             addr_of_mut!((*session).lane).write(());
+            #[cfg(all(
+                feature = "threads",
+                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            ))]
+            addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(not(wz_on_use))]
@@ -12059,6 +12185,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     shm: _,
                                 router: _,
                             },
+                        #[cfg(all(
+                            feature = "threads",
+                            any(
+                                feature = "quic",
+                                all(feature = "listen", feature = "serial-host")
+                            )
+                        ))]
+                            port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
                         #[cfg(not(wz_on_use))]
@@ -21728,6 +21862,7 @@ mod up_facts_tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
+            closed_whole: false,
         };
         let (mut row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         row.links = links;

@@ -332,8 +332,10 @@ fn a_dial_is_refused_on_a_wrong_answer_and_when_its_time_is_up() {
 
 /// A listener answers each accepted connection's request with the accept value of its key and
 /// yields the link, its first batch the masked frame the client sent behind the request; it names
-/// itself a `ws/` locator. Turned red by a listener that answers before the request is whole, with
-/// a wrong value, or loses what followed it.
+/// itself a `ws/` locator. Idle, it is asked for a connection once a wait finds its queue ready;
+/// with a handshake under way, at every step. Turned red by a listener that answers before the
+/// request is whole, with a wrong value, or loses what followed it, or by one asked when ready
+/// with a handshake under way or at every step with none (`WsListener::asked_when_ready`).
 #[test]
 fn a_listener_answers_the_request_and_yields_the_link() {
     let (links, dial) = stack();
@@ -343,6 +345,10 @@ fn a_listener_answers_the_request_and_yields_the_link() {
     assert_eq!(
         listener.local(),
         Locator::ws(SocketAddr::from(([0, 0, 0, 0], 7447)))
+    );
+    assert!(
+        listener.asked_when_ready(),
+        "an idle listener is asked once its queue is found ready"
     );
     let net = Rc::new(Net::default());
     let key = client_key(b"the sample nonce");
@@ -359,6 +365,10 @@ fn a_listener_answers_the_request_and_yields_the_link() {
         listener.input_wait().is_none(),
         "a handshake is read at the node's pace"
     );
+    assert!(
+        !listener.asked_when_ready(),
+        "a handshake under way is stepped at every step"
+    );
     net.inbox.borrow_mut().push_back(request[len - 1]);
     let mut frame = alloc::vec![0x82, 0x83, 1, 2, 3, 4, b'a', b'b', b'c'];
     apply_mask(&mut frame[6..], [1, 2, 3, 4]);
@@ -368,6 +378,10 @@ fn a_listener_answers_the_request_and_yields_the_link() {
     let expected_len = write_response(&mut expected, &accept_value(&key)).expect("room");
     assert_eq!(&net.outbox.borrow()[..], &expected[..expected_len]);
     assert_eq!(received(&link).as_deref(), Some(&b"abc"[..]));
+    assert!(
+        listener.asked_when_ready(),
+        "idle again once the link is out"
+    );
 }
 
 /// A connection whose request is no upgrade, or whose request has not ended when its time is up,
@@ -470,4 +484,5 @@ fn a_listener_of_no_rows_takes_no_connection() {
     assert!(listener.accept().expect("no failure").is_none());
     assert_eq!(dial.queue.borrow().len(), 1);
     assert!(listener.input_wait().is_none());
+    assert!(!listener.asked_when_ready(), "asked at every step");
 }

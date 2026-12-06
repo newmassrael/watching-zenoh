@@ -48,6 +48,15 @@ about its write filter's subscribers with a CURRENT-only Interest
 (`vendor/zenoh-pico/src/net/filtering.c:231`). A zenoh-pico peer answers that Interest, so the
 zenoh-pico preset must answer it too. A peer of upstream's zenoh never sends one.
 
+## The zenoh crate's session
+
+The zenoh crate's session on this engine (`engine-coop`) declares the same space where its
+document enables `adminspace`. It answers under what the session's configuration holds at each
+query (`AdminSpace::answer_stated`), as upstream's runtime reads the permission there. A write
+under the space's `config/**`, which the session applies when its document grants the write
+permission (`crates/wz-zenoh/src/api/runtime_admin.rs`), is therefore what the next `config`
+answer reports. The `plugins` key is not answered: this engine runs no plugin.
+
 ## Not yet listed
 
 These are open parity debts of the zenoh preset, in the order they will be paid:
@@ -72,6 +81,12 @@ link key differs from upstream's.
 Where the session's own subscribers are delivered its puts (`local-subscriber`), each transport
 that comes is put under its key and then each of its links, and each that goes is deleted, its
 links first, on the session alone, as upstream's session publishes its transport and link events
-(`zenoh/src/api/admin.rs:193-301`). Upstream tells a lost last link and then its transport
-(`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`), but a transport it closes
-alone (`:154-176`). A face's going here does not say which, so both are told.
+(`zenoh/src/api/admin.rs:193-301`). A transport lost with its last link (a lease that ran out,
+a link that broke, a peer's Close of the link alone) tells that link and then the transport
+(`io/zenoh-transport/src/unicast/universal/transport.rs:185-221`); one closed whole (this side's
+close, the peer's Close of the session, a send that failed) tells the transport alone
+(`:154-176`). The face's Down carries which: the session notes a transport closed whole as it
+reads the Close or makes it (`SessionLinkActions::closed_whole`), and the engine copies that
+onto the face's row as the face goes (`FaceSnapshot::closed_whole`). A group's member tells its
+transport alone, as upstream's group tells no link
+(`io/zenoh-transport/src/multicast/transport.rs:436-452`).
