@@ -84,6 +84,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   arguments of ABI, on the ABI's engine
     --drop-in-features c HEADER   the cargo arguments of the wz-capi-c build a program compiled
                                   against an installed zenoh-c's zenoh_configure.h links
+    --default-on-engine c ENGINE  the cargo arguments of wz-capi-c's default build on ENGINE (tokio,
+                                  the manifest's default, or coop, its features that do not turn
+                                  the tokio engine on, on os-host); with the words of
+                                  --drop-in-features, the drop-in on that engine
     --env pico CONFIG             the WZ_LIMIT_<NAME>=<n> environment of the wz-capi-pico build
                                   that states the numbers a pico config.h states for its value
                                   switches (batch sizes, lease, timeouts), each where it differs
@@ -3156,6 +3160,34 @@ def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     if abi == "pico":
         feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
     return feats
+
+
+#: The engines of the zenoh-c ABI and the feature of wz-capi-c that names each: a build names one,
+#: and the manifest's default names the tokio one.
+C_ENGINE_FEATURES = {"tokio": "engine-tokio", "coop": BASE_ENGINE_FEATURE}
+
+
+def tokio_only_features(table: dict) -> set[str]:
+    """The features of the zenoh-c ABI's manifest (`table`, its `[features]`) that turn the tokio
+    engine on, that engine's own feature among them: what only the tokio engine runs, which a build on
+    the cooperative engine cannot name (crates/wz-capi-c/src/lib.rs refuses each beside `os-host`).
+    The manifest's `default` is not one: it is a build, not a capability."""
+    tokio = C_ENGINE_FEATURES["tokio"]
+    return {f for f in table if f != "default" and tokio in enabled_features(table, [f])}
+
+
+def default_on_engine(table: dict, engine: str) -> list[str]:
+    """The features of the zenoh-c ABI's default build on `engine`, `table` the manifest's
+    `[features]`: the default as the manifest states it on the tokio engine; on the cooperative
+    engine, its feature first and then every feature of the default that does not turn the tokio
+    engine on, in the manifest's order. Raises PresetError for an engine the ABI has not."""
+    if engine not in C_ENGINE_FEATURES:
+        raise PresetError(f"`{engine}` is no engine of the zenoh-c ABI; one of {', '.join(C_ENGINE_FEATURES)}")
+    default = list(table.get("default", []))
+    if engine == "tokio":
+        return default
+    tokio_only = tokio_only_features(table)
+    return [C_ENGINE_FEATURES["coop"]] + [f for f in default if f not in tokio_only]
 
 
 def coop_features(feats: list[str]) -> list[str]:
@@ -8058,6 +8090,28 @@ def cmd_selftest() -> int:
            check_manifest(decl, "c", c_good, names_only) == []
            and check_manifest(decl, "c", nofwd, names_only)
            == ["c: `query` does not forward wz-capi-core/query"])
+    toy = {"default": ["engine-tokio", "a", "b", "c"], "engine-tokio": [], "os-host": [],
+           "a": [], "b": ["engine-tokio"], "c": ["b"], "d": ["dep:x", "x?/engine-tokio"]}
+    expect("a feature that turns the tokio engine on, itself or through another, is tokio's alone, and "
+           "one that names only a dependency's feature of that name is not",
+           tokio_only_features(toy) == {"engine-tokio", "b", "c"})
+    expect("the default on the cooperative engine is os-host and the default's features the tokio "
+           "engine does not hold, in order; on the tokio engine it is the default as stated",
+           default_on_engine(toy, "coop") == ["os-host", "a"]
+           and default_on_engine(toy, "tokio") == ["engine-tokio", "a", "b", "c"])
+    try:
+        default_on_engine(toy, "async-std")
+        refused_engine = False
+    except PresetError:
+        refused_engine = True
+    expect("an engine the zenoh-c ABI has not is refused", refused_engine)
+    c_coop = default_on_engine(c_good, "coop")
+    expect("the zenoh-c ABI's default on the cooperative engine names os-host first, nothing that "
+           "turns the tokio engine on, and the default's roles beside it",
+           c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
+           and {"peer", "query", "queryable", "liveliness"} <= set(c_coop)
+           and "engine-tokio" in enabled_features(c_good, ["router-node"])
+           and "router-node" not in c_coop)
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
@@ -10470,6 +10524,7 @@ def main() -> int:
     ap.add_argument("--resolve-features", action="store_true")
     ap.add_argument("--env", action="store_true")
     ap.add_argument("--drop-in-features", action="store_true")
+    ap.add_argument("--default-on-engine", action="store_true")
     ap.add_argument("--original-features", action="store_true")
     ap.add_argument("--original-env", action="store_true")
     ap.add_argument("--resolve-env", action="store_true")
@@ -10487,7 +10542,7 @@ def main() -> int:
     w = args.words
     modes = (args.check, args.selftest, args.write, args.emit, args.features, args.check_presets,
              args.check_equivalence, args.resolve_build, args.resolve_features, args.env,
-             args.drop_in_features, args.original_features, args.original_env, args.resolve_env,
+             args.drop_in_features, args.default_on_engine, args.original_features, args.original_env, args.resolve_env,
              args.resolve_conformance_statement, args.original_conformance_statement,
              args.conformance_statement, args.bench_engine, args.print_preset_features,
              args.build_cargo_args, args.bench_cargo_args, args.bench_config_h, args.pico_config_h)
@@ -10589,6 +10644,15 @@ def main() -> int:
         # zenoh-c calls, rather than keeping a copy of it.
         decl = load_decl()
         print(drop_in_features(decl, pathlib.Path(w[1]).read_text(encoding="utf-8")))
+        return 0
+    elif args.default_on_engine:
+        if len(w) != 2 or w[0] != "c":
+            return usage()
+        try:
+            print(cargo_args_of(default_on_engine(manifest_features(MANIFESTS["c"]), w[1])))
+        except PresetError as e:
+            print(f"wz-config: {e}", file=sys.stderr)
+            return 1
         return 0
     elif args.original_features:
         if len(w) != 1 or w[0] not in BASE_ABI:
