@@ -35,10 +35,10 @@ module and 23 submodules (13,316 lines, about half of them tests). It is generic
 to, and it is still tied to the tokio engine in these places, each read from the tree:
 
 1. **The inbound seam is the tokio engine's.** The accept loop hands a face's records to the router
-   through `FaceForwarder` (`accept_loop.rs:753`, implemented at `router_forward.rs:16068`). It
+   through `FaceForwarder` (`accept_loop.rs:753`, implemented at `router_forward.rs:16133`). It
    names the tokio session type (`register`, `admit` and `refuses_face` take
    `&Arc<SessionLinkActions>`) and the tokio wake type (`read_gate`, `wake_signal` and
-   `deadline_revised` answer `Arc<tokio::sync::Notify>`, `router_forward.rs:16127`, `:16134`). What
+   `deadline_revised` answer `Arc<tokio::sync::Notify>`, `router_forward.rs:16192`, `:16199`). What
    it carries is otherwise neutral: the records come as the session core's `IterationEvent`
    (`wz-session-core/src/driver_loop.rs:386`).
 2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceRuntime::gate_wake`,
@@ -48,7 +48,7 @@ to, and it is still tied to the tokio engine in these places, each read from the
    the routing thread by `spawn_blocking` on the current runtime or a `std::thread`
    (`egress.rs:896-903`).
 4. **The autoconnect intents leave by a tokio channel** (`enable_autoconnect`,
-   `router_forward.rs:5693`), which the accept loop drains.
+   `router_forward.rs:5698`), which the accept loop drains.
 5. **The locks are the runtime's aliases of the std locks** (`PlainMutex`, `PlainRwLock`: 43 sites in
    `router_forward.rs` alone; `sync.rs:49`, `:440`). The session core already has the seam for this,
    `LockFamily` (`wz-session-core/src/plane_lock.rs:19`), with a std family and the cooperative
@@ -160,6 +160,7 @@ made, since the router has one user; it is split off when a second one appears.
 | **R8b** | Queryables and gets. Each queryable of the session that answers other nodes is a queryable the router hosts; what the router hands it is a query the router keeps (`hold_current_query`), copied and handed by the session's own entry to that queryable's row with nothing held, under a generation no link takes (`ROUTED_QUERY`): its replies go through the router's hold, a keep of it is a hold more, and the router's Final follows the callback's return and the last keep's release. The session's get holds a leg on the router (`ROUTER_PLACE` of the get's column, a place only the router build has) and asks the router by `local_get` once the session is let go of; what the router tells the session's local face of it (`attach_local_face`: its replies and its end) is read as a face's reply is and handed to the get's row by the session's own entry |
 | **R8c** | Liveliness and matching: the session's tokens and liveliness subscribers through the router's local tokens, and a write filter's and a matching listener's verdict read off the router's tables |
 | **R8d** | `router_node::engine::port_tests` carried to the cooperative node, the case `capic-router-node-coop` of the C ABI, and the A5 reading of section 3's R8 row |
+| open | A write filter of the routing session addressed to one node (`publish-target`) matches nothing: the router answers what the other nodes declare together (`FaceRouter::matching`), so `Peers::declares_at` answers no face as that node's. Answering it needs the router's matching of one node's face, as `FaceRouter::local_get_to` sends a get to one; until then its verdict holds nothing back (`CoopEngine::holds_back_in`) and its matching listeners are told no match |
 
 What R8a to R8c leave, each to the step named: the routing session's tokens, liveliness
 subscribers and liveliness gets are not the router's (R8c, its second landing); a write filter of

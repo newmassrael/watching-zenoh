@@ -92,6 +92,52 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
     (heard, row)
 }
 
+/// A write of the routing session's publisher goes to the router while its filter holds no answer
+/// of the router's yet: the filter is declared after C's subscriber, and the write is made before
+/// the session serves its own entry, which asks the router. That the filter still reads nothing
+/// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
+/// in the router role (`CoopEngine::holds_back_in` without the router's early answer: C hears
+/// nothing), as the router routes each write by its own tables.
+#[test]
+fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        let at_c = hearing(&c, KEY);
+        sim.turns_to_rest();
+        let filter = hub
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                false,
+                None,
+            )
+            .expect("the hub declares the filter")
+            .id;
+        assert!(
+            hub.write_filter_active(filter),
+            "CONTROL: the filter holds no answer of the router's yet"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(matches!(
+            hub.publish_filtered(filter, b"early", FilteredWrite::Options(&options)),
+            FilteredPut::Sent(Ok(_))
+        ));
+        sim.turns_until("C to hear the write", || {
+            heard(&at_c).iter().any(|got| got == b"early")
+        });
+    });
+}
+
 /// The key the routing session's matching listener watches.
 #[cfg(feature = "key-matching-listener")]
 const MATCHED: &str = "demo/matched/**";
