@@ -97,7 +97,7 @@ lent, flags and bytes (`crates/wz-session-core/src/bounded.rs:4570-4574`), as is
 over it: `CoopEngine::open_with_key_ids` reserves from `&AllocatorMemory`
 (`crates/wz-capi-coop/src/engine.rs:11046-11064`), called by `crates/wz-capi-c/src/session/coop_engine.rs:1406`
 and `crates/wz-zenoh/src/api/session/coop_engine.rs:231`. The pico ABI opens over fresh pages
-(`crates/wz-capi-pico/src/session.rs:3694`, `crates/wz-capi-pico/src/os/pages.rs`), whose block is
+(`crates/wz-capi-pico/src/session.rs:3694`, `HostPages`, now `crates/wz-capi-coop/src/arena.rs`), whose block is
 laid over as it lies (`Arena::over_zeroed`) and written only where a row is used.
 
 Over fresh pages the open wrote 116 KiB of the 84,376 KiB block: 52 KiB of the image's head, the

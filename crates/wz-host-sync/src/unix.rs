@@ -572,3 +572,47 @@ pub(crate) unsafe fn unmap_pages(base: core::ptr::NonNull<u8>, bytes: usize) {
     // A whole mapping of this process is never refused, so the call's answer says nothing.
     unsafe { libc::munmap(base.as_ptr().cast::<c_void>(), bytes) };
 }
+
+/// The bytes of the host's page, as the system states it.
+pub(crate) fn page_bytes() -> usize {
+    // SAFETY: `sysconf` reads a value of the system and writes nothing.
+    let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    usize::try_from(bytes)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(4096)
+}
+
+/// The bytes of the `bytes` at `base` resident now, in whole pages, read with `mincore`, which a
+/// process asks of its own mappings with no privilege, a batch of pages at a time into a table of
+/// the caller's frame. `None` when the system refuses the range.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Option<usize> {
+    const BATCH: usize = 256;
+    let page = page_bytes();
+    let pages = bytes.div_ceil(page);
+    let mut states = [0_u8; BATCH];
+    let (mut read, mut resident) = (0_usize, 0_usize);
+    while read < pages {
+        let now = (pages - read).min(BATCH);
+        let at = base.as_ptr().wrapping_add(read.wrapping_mul(page));
+        // SAFETY: the call reads which of `now` pages from `at` are resident and writes a byte
+        // for each into `states`, which holds at least `now`; a range not mapped is refused,
+        // not read.
+        if unsafe { libc::mincore(at.cast::<c_void>(), now * page, states.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        resident += states[..now]
+            .iter()
+            .filter(|state| **state & 1 == 1)
+            .count();
+        read += now;
+    }
+    Some(resident.saturating_mul(page))
+}
+
+/// A POSIX host that states no residency of a page this crate reads.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn resident_bytes(_base: core::ptr::NonNull<u8>, _bytes: usize) -> Option<usize> {
+    None
+}

@@ -3,8 +3,10 @@
 
 //! The system's fresh pages: a block mapped for its caller alone, every byte of it zero as the
 //! system hands it, and resident a page at a time as each is first written. An anonymous private
-//! `mmap` on a POSIX host, `VirtualAlloc` reserved and committed on Windows; given back with
-//! `munmap` and `VirtualFree`, which return its pages to the system at once.
+//! `mmap` on a POSIX host, `VirtualAlloc` reserved and committed on Windows (the whole block
+//! charged to the commit limit at once, the working set grown by the pages touched); given back
+//! with `munmap` and `VirtualFree`, which return its pages to the system at once.
+//! [`resident_bytes`] reads how much of a block is resident, on Linux, Android and Windows.
 //!
 //! What a block whose untouched bytes must read zero is reserved from: the allocator's zeroed
 //! block is written whole when the allocator hands it from memory given back to it before (glibc's
@@ -27,6 +29,20 @@ pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
         return None;
     }
     sys::map_pages(bytes)
+}
+
+/// The bytes of the host's page: what a block is made resident by, one at a time.
+pub fn page_bytes() -> usize {
+    sys::page_bytes()
+}
+
+/// The bytes of the block of `bytes` at `base` that are resident now, in whole pages, as the
+/// system states it: `mincore` on Linux and Android, the working set (`QueryWorkingSetEx`) on
+/// Windows. A page of a block [`reserve`] gave is resident once it is written, so this is what
+/// the block's owner wrote of it. `None` where the system does not say, on another host, or
+/// when `base` is not the start of a page of a mapping of this process.
+pub fn resident_bytes(base: NonNull<u8>, bytes: usize) -> Option<usize> {
+    sys::resident_bytes(base, bytes)
 }
 
 /// Give back the block at `base`: its pages return to the system, and its bytes are no longer
@@ -75,50 +91,52 @@ mod tests {
         assert_eq!(reserve(0), None);
     }
 
-    /// The host's page size.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn page_bytes() -> usize {
-        // SAFETY: `sysconf` reads a value of the system and writes nothing.
-        let bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        usize::try_from(bytes).expect("the system names its page size")
-    }
-
-    /// Whether each page of the `bytes` at `base` is resident, read with `mincore`, which a
-    /// process may ask of its own mappings with no privilege.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn resident(base: NonNull<u8>, bytes: usize) -> std::vec::Vec<bool> {
-        let mut pages = std::vec![0_u8; bytes.div_ceil(page_bytes())];
-        // SAFETY: `base` starts a page of a mapping of this process at least `bytes` long, and
-        // `pages` holds a byte for each page of it, which is what the call writes.
-        let read = unsafe { libc::mincore(base.as_ptr().cast(), bytes, pages.as_mut_ptr()) };
-        assert_eq!(read, 0, "mincore reads the mapping");
-        pages.iter().map(|page| page & 1 == 1).collect()
-    }
-
-    /// No page of a block is resident before it is written, and a page written is. The block is
-    /// smaller than a huge page, so no page is made resident beside the one written. The CONTROL
-    /// is the page written, which is then resident. Turned red by a reservation that writes its
-    /// block (the allocator's zeroed block of a reused chunk) or maps it populated.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    /// No page of a block is resident before it is written, and a page written is, read through
+    /// [`resident_bytes`] on each host that states it: the system makes a fresh page resident at
+    /// its first write, on Linux as on Windows, whose reservation commits the block and maps no
+    /// page of it. The block is smaller than a huge page, so no page is made resident beside the
+    /// one written. The CONTROL is the page written, which is then resident. Turned red by a
+    /// reservation that writes its block (the allocator's zeroed block of a reused chunk) or maps
+    /// it populated, or by a reading of residency that counts pages not written.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
     fn a_page_of_a_block_is_resident_only_once_written() {
         const PAGES: usize = 64;
-        let bytes = PAGES * page_bytes();
+        let page = page_bytes();
+        let bytes = PAGES * page;
         let base = reserve(bytes).expect("the system has the pages");
-        let before = resident(base, bytes);
-        assert_eq!(before.len(), PAGES, "a byte for each page");
         assert_eq!(
-            before.iter().filter(|page| **page).count(),
-            0,
+            resident_bytes(base, bytes),
+            Some(0),
             "a page no one wrote is resident"
         );
         let written = PAGES / 2;
         // SAFETY: a byte inside the block, which is this test's alone.
-        unsafe { base.as_ptr().add(written * page_bytes()).write_volatile(1) };
-        assert!(
-            resident(base, bytes)[written],
-            "CONTROL: a written page is resident"
+        unsafe { base.as_ptr().add(written * page).write_volatile(1) };
+        assert_eq!(
+            resident_bytes(base, bytes),
+            Some(page),
+            "CONTROL: the written page alone is resident"
         );
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, bytes) };
+    }
+
+    /// A reading of more pages than one call of the system reads at once counts every page
+    /// written, the last among them. Turned red by a reading that stops after its first batch.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
+    #[test]
+    fn a_reading_past_one_batch_counts_the_last_page_written() {
+        const PAGES: usize = 1000;
+        let page = page_bytes();
+        let bytes = PAGES * page;
+        let base = reserve(bytes).expect("the system has the pages");
+        // SAFETY: bytes inside the block, which is this test's alone.
+        unsafe {
+            base.as_ptr().write_volatile(1);
+            base.as_ptr().add((PAGES - 1) * page).write_volatile(1);
+        }
+        assert_eq!(resident_bytes(base, bytes), Some(2 * page));
         // SAFETY: given back once, and nothing reads it after.
         unsafe { release(base, bytes) };
     }
