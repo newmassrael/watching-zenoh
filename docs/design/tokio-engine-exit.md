@@ -995,6 +995,36 @@ lands alone.
 | 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
 | 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | unassigned | |
 
+A callback that waits inside the cooperative arm is not a row of this table: it is section 1.3,
+row 3 (the per-face drive, carried by the bounded callback pool of section 6, decision 4), one
+piece of work for both C ABIs and `wz-zenoh`. Today one read task calls every callback, and a
+wait inside a callback is refused (`refuse_a_wait_in_a_callback`). Upstream calls callbacks on
+two receive workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). Its
+query timeout runs on another runtime, and it answers its own queryables on the caller's thread.
+Agreed with the owners of 4.1 and 4.4, the pool's readers are taken from the owner pool of 4.4
+when they are needed. The pool is min(CPU, 16) wide, `READ_TEAM` where the core count is not
+known, and a spare owner takes the other faces of an owner that is stuck. A client-only session
+reads with `READ_TEAM` readers on the leaders' seat. Three conditions hold:
+
+- (a) Owners exist only under the `wz_owners` cfg: `concurrent-reads`, `read-team`,
+  `threads` and `listen` or `group`, and not `wz_one_lock`. A build with one lock or one
+  reader refuses at the open a session that needs a callback to wait. This is D4's refusal at the
+  open, and only for those builds.
+- (b) The owner pool gives a mark that its owner blocks. It is a guard taken at the place that
+  refuses the wait today, so that the pool hands the owner's other faces to a spare owner while
+  the callback waits.
+- (c) An undeclaration does not wait for a callback of its entity that runs on another thread.
+  It waits only where it is asked to, as upstream's does (`zenoh/src/api/subscriber.rs` @
+  `if self.wait_callbacks {`, `false` by default). Done on `wz-zenoh`: the arm undeclares
+  detached (`undeclare_entity_detached`), and `wait_callbacks` waits on the entity's sync group.
+  The test is `an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks`.
+  Its control waits with `wait_callbacks`.
+
+A get's deadline does not wait for the read either. The keep-alive turn beside the read ends
+every get whose deadline has passed (`lease_turn`, as upstream's
+`.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`). This holds where the session sends its
+keep-alives beside the read.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
