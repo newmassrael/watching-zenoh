@@ -76,6 +76,7 @@ const ENGINE_DOORS: &[&str] = &[
     "admission-retry",
     "atomic-publish",
     "link-restriction",
+    "open-policies",
     "shared-key-ids",
     "targeted-query",
 ];

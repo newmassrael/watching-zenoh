@@ -122,8 +122,9 @@ atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off
-# by default for the reason `link-restriction` is; `wz::ext::policies` turns it on.
-open-policies = ["engine-tokio"]
+# by default for the reason `link-restriction` is; `wz::ext::policies` turns it on. Either engine
+# opens under the layer, and a build with no engine refuses it (`build.rs`).
+open-policies = []
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key

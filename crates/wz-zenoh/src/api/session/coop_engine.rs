@@ -613,6 +613,53 @@ mod tests {
         .expect("a configuration zenoh reads")
     }
 
+    /// The open's own statement of a policy wins over the document's `zext` member, the profile it
+    /// names is the layer below the member, and the engine runs under the snapshot the session
+    /// says it resolved. Turned red by an open on this engine that drops the open's layer, or an
+    /// engine handed another snapshot than the one the session reports.
+    #[cfg(feature = "open-policies")]
+    #[test]
+    fn the_opens_own_layer_of_policies_reaches_the_engine() {
+        use crate::config::Origin;
+        use wz_session_core::policy::{SessionPolicy, POLICIES};
+
+        let entry = POLICIES
+            .iter()
+            .find(|entry| entry.id() == "subscriber-overload")
+            .expect("`subscriber-overload` is a policy of the build");
+        let default = entry.value_in(&SessionPolicy::defaults());
+        let other = entry
+            .values()
+            .iter()
+            .find(|value| *value != default && entry.domain().contains(value))
+            .expect("a hosted build allows a second value of `subscriber-overload`");
+        let mut config = Config::from_json5(&format!(
+            r#"{{ mode: "peer",
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }},
+                  zext: {{ policies: {{ "subscriber-overload": "{other}" }} }} }}"#
+        ))
+        .expect("the member is held beside zenoh's configuration");
+        config
+            .state_policy("subscriber-overload", default)
+            .expect("the build's own value");
+        config
+            .state_profile("standard")
+            .expect("a hosted build allows every value the `standard` profile states");
+        let session = crate::open(config).wait().expect("opens");
+        let resolved = session.resolved_policies();
+        assert_eq!(resolved.policy.subscriber_overload().id(), default);
+        assert_eq!(
+            resolved.provenance.origin("subscriber-overload"),
+            Some(Origin::Api)
+        );
+        assert_eq!(
+            resolved.provenance.origin("key-set"),
+            Some(Origin::Profile("standard"))
+        );
+        assert_eq!(resolved.policy, *session.0.engine.session_policy());
+    }
+
     /// The ids `session` sees as peers, once it sees one or after five seconds.
     fn peers_of(session: &crate::Session) -> Vec<String> {
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -4103,6 +4103,7 @@ wz-session-core/query-reply-err|"
         admission-retry,\
         targeted-query,\
         atomic-publish,\
+        open-policies,\
         shared-key-ids|api::session::coop_engine::"
     # The same module where the build's defaults turn on the four policies those doors state, so a
     # statement each refuses above is taken, and carried to the engine, here.

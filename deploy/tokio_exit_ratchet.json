@@ -105,8 +105,7 @@
     "zenoh": {
       "activate": [
         "default",
-        "engine-tokio",
-        "open-policies"
+        "engine-tokio"
       ],
       "forward": [
         "shared-key-ids",
