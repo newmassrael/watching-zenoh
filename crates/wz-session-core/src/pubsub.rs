@@ -770,7 +770,7 @@ mod in_place;
     feature = "storage-profile",
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
-pub use in_place::{LentPush, LentRoom};
+pub use in_place::{KeptNaming, LentPush, LentRoom, NotKept};
 
 /// R3040 (transport-shm) -- the priority band a received Push was sent at: the
 /// shared [`priority_band`](crate::put_payload::priority_band) over the push's own

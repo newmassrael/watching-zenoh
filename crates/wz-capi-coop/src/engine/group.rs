@@ -1470,6 +1470,9 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 #[cfg(all(test, feature = "std", feature = "queryable"))]
                 after_pushes: false,
                 abi: core::marker::PhantomData,
+                // A group's Pushes are handed under its step's hold, which keeps nothing apart.
+                #[cfg(wz_leaders)]
+                apart: super::pinned::PushApart::new(),
             },
         };
         let send = GroupTx {

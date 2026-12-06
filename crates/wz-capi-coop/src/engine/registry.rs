@@ -1915,13 +1915,16 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
     /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
     /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
-    /// table no longer holds lends nothing.
+    /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
+    /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
+    /// the session held (`KeptNaming::lend`).
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        #[cfg(wz_leaders)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
         match face_set(
             #[cfg(all(test, feature = "std"))]
@@ -1932,13 +1935,13 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             false,
         ) {
             Some(set) => {
-                let peer = &mut set.peer;
-                peer.subscribers_mut().lend_in_place_apart(
-                    &self.state.app.tables,
-                    record,
-                    room,
-                    key,
-                )
+                let side = set.peer.subscribers_mut();
+                let tables = &self.state.app.tables;
+                #[cfg(wz_leaders)]
+                if let Some(kept) = kept {
+                    return side.lend_in_place_kept(tables, record, room, key, kept);
+                }
+                side.lend_in_place_apart(tables, record, room, key)
             }
             None => Ok(None),
         }

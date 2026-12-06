@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The subscribers' rows of the session's tables as a read finds them with nothing of the session
+//! held (`pinned`'s `hand_push_apart`), where several threads read the session's links at once
+//! (`wz_leaders`): the tables tell each subscriber's row as it is written and before it goes, and
+//! whether their key gate asks anything of a peer's message (`RowsPublished`), and this keeps
+//! what they told in two lists, one read while the other is written (left-right).
+//!
+//! A reader counts itself on the list the readers are turned to and begins a call on each row its
+//! fan reaches there, so the row's latch keeps the row once the reader left the list. A writer
+//! holds the tables, so there is one at a time: it writes the list no reader reads, turns the
+//! readers to it, waits until no reader is left on the other, and writes that one the same. A row
+//! is told gone before its slot is touched, and the telling returns once no reader holds a list
+//! that names it, so a row a list names stands while a reader holds that list. A row is read
+//! shared alone, where it lies apart from every `&mut` of the tables
+//! (`SessionTables::publish_rows_to` asserts it), and only through its latch, which is atomic.
+
+use core::cell::UnsafeCell;
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+use wz_session_core::session_tables::RowsPublished;
+
+/// The most rows a list names: the build's bound of subscribers, to which the tables hold their
+/// subscribers' rows. A row told past it leaves the lists short of a row for good, and a reader
+/// then pins under the session's hold instead (`Reading::rows`).
+const ROWS: usize = wz_session_core::caps::MAX_SUBSCRIPTIONS;
+
+/// The subscribers' rows the session's tables told, kept for readers that do not hold the tables.
+/// Made in place, all of zero bytes ([`Self::init_at`]): an empty list on each side, readers
+/// turned to the first, and a gate that asks something of every peer's message until the tables
+/// tell theirs.
+pub(crate) struct PublishedRows<Row> {
+    /// The side readers are turned to: `0` the first, `1` the second.
+    active: AtomicUsize,
+    first: Side<Row>,
+    second: Side<Row>,
+}
+
+/// One of the two lists, and the count of the readers that hold it.
+struct Side<Row> {
+    readers: AtomicUsize,
+    list: UnsafeCell<RowList<Row>>,
+}
+
+/// The rows told and not withdrawn, by place, in the order of their places.
+struct RowList<Row> {
+    rows: [(usize, *const Row); ROWS],
+    len: usize,
+    /// A row was told that the list had no room for: it names fewer than the tables hold.
+    short: bool,
+    /// Whether the key gate admits a peer's message without asking anything of it.
+    gate_open: bool,
+}
+
+// SAFETY: a list is written only by the tables' holder, one at a time, and only while no reader
+// holds it (the module's left-right); the rows it names are read shared alone, where they lie
+// apart from every `&mut` of the tables, through their atomic latches, as the pins with the tables
+// held read them on other threads already.
+unsafe impl<Row> Sync for PublishedRows<Row> {}
+// SAFETY: as `Sync`: what it holds of a row is its address, which any thread reads the same.
+unsafe impl<Row> Send for PublishedRows<Row> {}
+
+impl<Row> PublishedRows<Row> {
+    /// Make the lists at `at`, where they stay.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it.
+    pub(super) unsafe fn init_at(at: NonNull<Self>) {
+        // SAFETY: the caller's; every field is an atomic word, a word, a raw address or a flag, of
+        // which all zero bytes are a value: readers turned to the first side, no reader, no row
+        // and a gate that asks something of every message.
+        unsafe { at.as_ptr().write_bytes(0, 1) };
+    }
+
+    /// The handle the tables tell these lists through, which names them where they stay.
+    pub(super) fn told(&self) -> PublishedTo<Row> {
+        PublishedTo(Some(NonNull::from(self)))
+    }
+
+    /// Hold the list the readers are turned to, until the reading drops.
+    pub(super) fn read(&self) -> Reading<'_, Row> {
+        loop {
+            let at = self.active.load(Ordering::SeqCst);
+            let side = self.side(at);
+            side.readers.fetch_add(1, Ordering::SeqCst);
+            // A writer that turned the readers away from this side before the count was taken
+            // may be writing it: counted, the reader looks again, and leaves it.
+            if self.active.load(Ordering::SeqCst) == at {
+                return Reading { side };
+            }
+            side.readers.fetch_sub(1, Ordering::Release);
+        }
+    }
+
+    fn side(&self, at: usize) -> &Side<Row> {
+        if at == 0 {
+            &self.first
+        } else {
+            &self.second
+        }
+    }
+
+    /// Write `change` into both lists, the one no reader holds first, readers turned to it and
+    /// waited off the other before that one is written. Called by the tables' holder alone.
+    fn change(&self, mut change: impl FnMut(&mut RowList<Row>)) {
+        // Written by the writer alone, which this is.
+        let at = self.active.load(Ordering::Relaxed);
+        let other = at ^ 1;
+        // SAFETY: no reader holds the list the readers are not turned to: the last change waited
+        // until none was left on it, and a reader that counted itself on it since finds the
+        // readers turned away and leaves it unread.
+        change(unsafe { &mut *self.side(other).list.get() });
+        self.active.store(other, Ordering::SeqCst);
+        let old = self.side(at);
+        while old.readers.load(Ordering::SeqCst) != 0 {
+            core::hint::spin_loop();
+        }
+        // SAFETY: the readers are turned to the other side and none is left on this one, so no
+        // reader holds it until the next change turns them back.
+        change(unsafe { &mut *old.list.get() });
+    }
+}
+
+impl<Row> RowList<Row> {
+    /// The live part of the list.
+    fn live(&self) -> &[(usize, *const Row)] {
+        self.rows.get(..self.len).unwrap_or(&[])
+    }
+
+    /// Name `row` at `place`, in the order of places.
+    fn write(&mut self, place: usize, row: *const Row) {
+        match self.live().binary_search_by_key(&place, |(at, _)| *at) {
+            Ok(found) => {
+                if let Some(entry) = self.rows.get_mut(found) {
+                    *entry = (place, row);
+                }
+            }
+            Err(_) if self.len == ROWS => self.short = true,
+            Err(at) => {
+                self.rows.copy_within(at..self.len, at.saturating_add(1));
+                if let Some(entry) = self.rows.get_mut(at) {
+                    *entry = (place, row);
+                }
+                self.len = self.len.saturating_add(1);
+            }
+        }
+    }
+
+    /// Name no row at `place`.
+    fn withdraw(&mut self, place: usize) {
+        if let Ok(found) = self.live().binary_search_by_key(&place, |(at, _)| *at) {
+            self.rows
+                .copy_within(found.saturating_add(1)..self.len, found);
+            self.len = self.len.saturating_sub(1);
+        }
+    }
+}
+
+/// A hold of the list the readers were turned to as it was taken: the rows it names stand while
+/// it is held.
+pub(super) struct Reading<'a, Row> {
+    side: &'a Side<Row>,
+}
+
+impl<Row> Reading<'_, Row> {
+    fn list(&self) -> &RowList<Row> {
+        // SAFETY: this reading is counted on the side, and no writer writes a side a reader is
+        // counted on (`PublishedRows::change`).
+        unsafe { &*self.side.list.get() }
+    }
+
+    /// Whether the key gate admits a peer's message without asking anything of it.
+    pub(super) fn gate_open(&self) -> bool {
+        self.list().gate_open
+    }
+
+    /// The rows the list names, with their places, in the order of their places; `None` for a list
+    /// short of a row the tables hold.
+    pub(super) fn rows(&self) -> Option<impl Iterator<Item = (usize, &Row)> + '_> {
+        let list = self.list();
+        if list.short {
+            return None;
+        }
+        Some(list.live().iter().map(|&(place, row)| {
+            // SAFETY: a row the list names was told written and not withdrawn, and a withdrawal
+            // returns only once no reading holds a list that names it, before the row is retired
+            // or leaves its slot; the row is read shared alone (the module's doc).
+            (place, unsafe { &*row })
+        }))
+    }
+}
+
+impl<Row> Drop for Reading<'_, Row> {
+    fn drop(&mut self) {
+        self.side.readers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Where the session's tables tell their subscribers' rows ([`PublishedRows`]): `None`, which
+/// tells no one, until the engine names its lists.
+pub(crate) struct PublishedTo<Row>(Option<NonNull<PublishedRows<Row>>>);
+
+impl<Row> Default for PublishedTo<Row> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+// SAFETY: it names lists that are `Sync`, a field of the engine that outlives the tables told.
+unsafe impl<Row> Send for PublishedTo<Row> {}
+// SAFETY: as `Send`; a shared handle tells nothing, as telling takes it mutably.
+unsafe impl<Row> Sync for PublishedTo<Row> {}
+
+impl<Row> PublishedTo<Row> {
+    /// The lists this tells, where it tells any.
+    fn lists(&self) -> Option<&PublishedRows<Row>> {
+        // SAFETY: the lists are a field of the engine whose tables hold this handle, declared after
+        // the engine's state so they outlive the tables (`CoopEngine::published`).
+        self.0.map(|lists| unsafe { lists.as_ref() })
+    }
+}
+
+// SAFETY: all zero bytes and `Default` are `None`, which tells no one.
+unsafe impl<Row> RowsPublished<Row> for PublishedTo<Row> {
+    const TOLD: bool = true;
+
+    fn written(&mut self, place: usize, row: NonNull<Row>) {
+        if let Some(lists) = self.lists() {
+            lists.change(|list| list.write(place, row.as_ptr().cast_const()));
+        }
+    }
+
+    fn withdrawn(&mut self, place: usize) {
+        if let Some(lists) = self.lists() {
+            lists.change(|list| list.withdraw(place));
+        }
+    }
+
+    fn gated(&mut self, open: bool) {
+        if let Some(lists) = self.lists() {
+            lists.change(|list| list.gate_open = open);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    /// Lists made in place, as the engine makes them.
+    fn lists() -> std::boxed::Box<PublishedRows<u32>> {
+        let mut place = std::boxed::Box::<PublishedRows<u32>>::new_uninit();
+        // SAFETY: the box's place is valid for writes of the lists and aligned for them.
+        unsafe { PublishedRows::<u32>::init_at(NonNull::from(&mut *place).cast()) };
+        // SAFETY: written whole just above.
+        unsafe { place.assume_init() }
+    }
+
+    /// The places and values a reading finds, `None` for a short list.
+    fn found(lists: &PublishedRows<u32>) -> Option<std::vec::Vec<(usize, u32)>> {
+        let reading = lists.read();
+        let rows = reading.rows()?;
+        Some(rows.map(|(place, row)| (place, *row)).collect())
+    }
+
+    /// A list names each row told and not withdrawn, in the order of its places, whichever side the
+    /// readers are turned to, and the gate last told; a row told again at its place replaces the
+    /// first; a list told a row past its room says it is short, for good. Red on a change written
+    /// to one side alone, or a list that keeps the order of the tellings.
+    #[test]
+    fn the_lists_name_the_rows_told_in_the_order_of_their_places() {
+        let rows = [10u32, 20, 30, 40];
+        let lists = lists();
+        let mut to = lists.told();
+        assert_eq!(found(&lists), Some(std::vec![]));
+        assert!(
+            !lists.read().gate_open(),
+            "a gate open before the tables told it"
+        );
+        to.gated(true);
+        assert!(lists.read().gate_open());
+        for (place, row) in [(3, &rows[2]), (1, &rows[0]), (2, &rows[1])] {
+            to.written(place, NonNull::from(row));
+        }
+        assert_eq!(found(&lists), Some(std::vec![(1, 10), (2, 20), (3, 30)]));
+        to.withdrawn(2);
+        to.withdrawn(7);
+        assert_eq!(found(&lists), Some(std::vec![(1, 10), (3, 30)]));
+        to.written(1, NonNull::from(&rows[3]));
+        assert_eq!(found(&lists), Some(std::vec![(1, 40), (3, 30)]));
+        // Each change wrote both sides: turned back and forth, the readers find the same.
+        to.gated(false);
+        assert_eq!(found(&lists), Some(std::vec![(1, 40), (3, 30)]));
+        assert!(!lists.read().gate_open());
+
+        let row = 0u32;
+        for place in 0..=ROWS {
+            to.written(place, NonNull::from(&row));
+        }
+        assert_eq!(found(&lists), None, "a list short of a row named every row");
+        to.withdrawn(0);
+        assert_eq!(found(&lists), None, "a short list named every row again");
+    }
+
+    /// A handle of no lists tells no one, and all of its zero bytes are that handle.
+    #[test]
+    fn a_handle_of_no_lists_tells_no_one() {
+        let mut none = PublishedTo::<u32>::default();
+        assert!(none.lists().is_none());
+        let row = 1u32;
+        none.written(0, NonNull::from(&row));
+        none.withdrawn(0);
+        none.gated(true);
+        // SAFETY: `RowsPublished`'s contract: all zero bytes are a handle.
+        let zero: PublishedTo<u32> = unsafe { core::mem::zeroed() };
+        assert!(zero.lists().is_none());
+    }
+
+    /// A reader holding a list keeps a writer from writing it: the withdrawal of a row the reader
+    /// finds returns only once the reading is let go of. Red on a change that does not wait for
+    /// the readers of the side it writes second.
+    #[test]
+    fn a_withdrawal_waits_for_the_reading_that_found_the_row() {
+        use std::sync::atomic::AtomicBool;
+        let lists = lists();
+        let mut to = lists.told();
+        let row = 5u32;
+        to.written(4, NonNull::from(&row));
+        let reading = lists.read();
+        let withdrawn = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let lists = &*lists;
+            let withdrawn = &withdrawn;
+            scope.spawn(move || {
+                let mut to = lists.told();
+                to.withdrawn(4);
+                withdrawn.store(true, Ordering::SeqCst);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(
+                !withdrawn.load(Ordering::SeqCst),
+                "the row was withdrawn while a reading held it"
+            );
+            assert_eq!(reading.rows().map(Iterator::count), Some(1));
+            drop(reading);
+        });
+        assert!(withdrawn.load(Ordering::SeqCst));
+        assert_eq!(found(&lists), Some(std::vec![]));
+    }
+}

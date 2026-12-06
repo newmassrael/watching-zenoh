@@ -2364,10 +2364,11 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
         SAMPLES,
         "each Push to the subscribers' plane alone"
     );
-    assert_eq!(
-        lookups_after - lookups,
-        SAMPLES,
-        "one lookup of the face a Push, its drains included"
+    // A read that hands a link's Push with nothing of the session held looks the face up for
+    // none of them but the first, which keeps what the others are read by.
+    assert!(
+        lookups_after - lookups <= SAMPLES,
+        "more than one lookup of the face a Push, its drains included"
     );
     assert_eq!(
         fanned_after, fanned,
