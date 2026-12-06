@@ -12694,8 +12694,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sites
     }
 
-    /// Run `f` while this thread holds the session's lock, as a drop made under it would.
-    #[cfg(all(test, feature = "std"))]
+    /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
+    /// the test of a take made again on the holding thread runs, which a debug build has alone.
+    #[cfg(all(test, feature = "std", debug_assertions))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.core.lock();
         f()
