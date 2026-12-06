@@ -7,8 +7,8 @@
 # its schedule and a manual dispatch start this workflow, a push or a pull request never does.
 # The push and pull-request run is ci.yml. They are two files because GitHub starts no run of a
 # workflow file larger than 500 KB (docs.github.com, Actions limits, "Workflow file size"), and
-# the push run then fails with no job and no verdict; scripts/lib/workflow_size_gate.py holds
-# every workflow file under that limit with room to spare.
+# the push run then fails with no job and no verdict; scripts/lib/soft_job_gate.py (OVERSIZE)
+# holds every workflow file under that limit with room to spare.
 #
 # NIGHTLY LANES, measured (2026-12-06, the ten newest runs on main that ran jobs,
 # 47633449680 back to 46932458400). A run took 4.9 to 11.3 h for 17 to 24 job-hours: it

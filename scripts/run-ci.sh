@@ -2956,7 +2956,9 @@ layer_c0_test_discipline() {
     # becomes a gate, the red streak it may show, an expiry), and `--check` holds
     # sites and entries to each other and each entry to its date, so this leg can
     # turn red on the calendar alone. The hosted half reads the runs
-    # (`--hosted-last`, docs/agent-reference.md).
+    # (`--hosted-last`, docs/agent-reference.md). `--check` also holds each
+    # workflow file under the 500 KB past which GitHub starts no run of it
+    # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it
@@ -2964,10 +2966,6 @@ layer_c0_test_discipline() {
     # fails at its checkout on every run. A text read of the workflow files.
     _runci_leg windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --selftest
     _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- python3 scripts/lib/windows_longpaths_gate.py --check
-    # No workflow file grows toward the 500 KB at which GitHub starts no run of it: past it a push
-    # makes a run with no jobs, so every lane of the file loses its hosted verdict, quietly.
-    _runci_leg workflow_size_gate.selftest -- python3 scripts/lib/workflow_size_gate.py --selftest
-    _runci_leg workflow_size_gate --after workflow_size_gate.selftest -- python3 scripts/lib/workflow_size_gate.py --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest

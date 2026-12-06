@@ -56,8 +56,8 @@ on:
 # workflow that only its schedule and a manual dispatch start; this file holds the push and
 # pull-request run. They are two files because GitHub starts no run of a workflow file larger
 # than 500 KB (docs.github.com, Actions limits, "Workflow file size"): the push run fails with
-# no job and no verdict. scripts/lib/workflow_size_gate.py holds every workflow file under that
-# limit with room to spare. What a push still judges of each nightly lane is written in
+# no job and no verdict. scripts/lib/soft_job_gate.py (OVERSIZE) holds every workflow file
+# under that limit with room to spare. What a push still judges of each nightly lane is written in
 # nightly.yml (NIGHTLY LANES), and a nightly red is printed on the next push run by the
 # `nightly-verdict` job below.
 

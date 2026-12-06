@@ -209,7 +209,8 @@ only the job log holds the verdict. Every such site has an entry in
 `promote_after_green`, `allowed_consecutive_red`, and an expiry at most 90
 days after its date, moved only by a renewal that says why. `python3
 scripts/lib/soft_job_gate.py --check` (Layer C0) refuses a site with no entry, an entry with no site, a lapsed entry and
-a malformed one. The hosted half belongs to the first move of a round, beside
+a malformed one, and a workflow file over 480,000 bytes (GitHub starts no run of one past
+500 KB, so every verdict of the file is lost at once). The hosted half belongs to the first move of a round, beside
 the previous run's jobs, and to the preflight before a landing:
 
 ```
