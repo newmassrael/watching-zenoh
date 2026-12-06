@@ -384,21 +384,28 @@ fn reading(endpoint: &str) -> Reading<'_> {
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
-        Scheme::Quic | Scheme::QuicDatagram => {
-            return match quic_carriage(&view) {
-                Ok(carriage) => Reading::Ip(
-                    NamedLink::Quic(carriage),
-                    EndpointView {
-                        tail: false,
-                        ..view
-                    },
-                ),
-                Err(refused) => Reading::Read(Err(refused)),
-            }
-        }
+        Scheme::Quic => return quic_reading(view, false),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => return quic_reading(view, true),
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
     Reading::Ip(link, view)
+}
+
+/// The reading of a QUIC endpoint's text, `datagrams` where its scheme names the link of
+/// datagrams alone whatever its `rel` (`Scheme::QuicDatagram`).
+#[cfg(feature = "quic")]
+fn quic_reading(view: EndpointView<'_>, datagrams: bool) -> Reading<'_> {
+    match quic_carriage(&view, datagrams) {
+        Ok(carriage) => Reading::Ip(
+            NamedLink::Quic(carriage),
+            EndpointView {
+                tail: false,
+                ..view
+            },
+        ),
+        Err(refused) => Reading::Read(Err(refused)),
+    }
 }
 
 /// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
@@ -440,9 +447,9 @@ fn socket_addr<const IPV6: bool>(
 /// How a `quic/` endpoint's text asks its link to carry its frames, read off its `?metadata` span
 /// as upstream's QUIC links read it. `rel=0` names upstream's link of QUIC datagrams alone
 /// (`io/zenoh-link/src/lib.rs` @ `#[cfg(all(feature = "transport_quic", feature = "transport_quic_datagram"))]`),
-/// as wz's own `quic-datagram/` scheme does whatever its `rel`, as the session core reads it
-/// (`Proto::QuicDatagram`): a link of datagrams, which reads no stream key, as upstream's does not.
-/// Any other text names the streamed link, its `multistream` and `mixed_rel` keys, each `0`, `1`
+/// as wz's own `quic-datagram/` scheme does whatever its `rel` (`datagrams`), as the session core
+/// reads it (`Proto::QuicDatagram`): a link of datagrams, which reads no stream key, as
+/// upstream's does not. Any other text names the streamed link, its `multistream` and `mixed_rel` keys, each `0`, `1`
 /// or `auto`, read as upstream's streamed link reads them
 /// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`).
 ///
@@ -451,7 +458,7 @@ fn socket_addr<const IPV6: bool>(
 /// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
 /// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
 #[cfg(feature = "quic")]
-fn quic_carriage(view: &EndpointView<'_>) -> Result<QuicCarriage, DialRefused> {
+fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriage, DialRefused> {
     use wz_session_core::locator::{config_span_keys, config_span_value};
     if !view.config.is_empty() {
         return Err(DialRefused::Unsupported);
@@ -468,7 +475,7 @@ fn quic_carriage(view: &EndpointView<'_>) -> Result<QuicCarriage, DialRefused> {
         Some(Ok(0)) => true,
         Some(_) => return Err(DialRefused::BadAddress),
     };
-    if best_effort || view.scheme == Scheme::QuicDatagram {
+    if best_effort || datagrams {
         return quic_datagrams();
     }
     QuicStreams::from_metadata(view.metadata)
