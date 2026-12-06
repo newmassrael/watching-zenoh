@@ -2561,6 +2561,12 @@ struct KeptWaits {
     passes: usize,
     /// The read task's run the passes are of (`CoopEngine::reader_run`): a stop ends them.
     run: usize,
+    /// The row a read team's next pass reaches its faces from, the one after the face the last
+    /// pass claimed: a pass claims one face (`CoopEngine::leaves_to_follower`), and one that
+    /// always began at the first row would leave the faces after it to no read while the first
+    /// ones are owed a turn on and on.
+    #[cfg(all(wz_leaders, feature = "read-team"))]
+    from: usize,
 }
 
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -2577,6 +2583,8 @@ impl KeptWaits {
             resumed: false,
             passes: 0,
             run: 0,
+            #[cfg(all(wz_leaders, feature = "read-team"))]
+            from: 0,
         }
     }
 
@@ -5195,7 +5203,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 walk.read_us = Some(pass.now_us);
             }
-            for face in self.direct.walked() {
+            #[cfg(feature = "read-team")]
+            let from = own.kept.from;
+            #[cfg(feature = "read-team")]
+            let faces = self
+                .direct
+                .walked()
+                .filter(move |face| face.at() >= from)
+                .chain(self.direct.walked().filter(move |face| face.at() < from));
+            #[cfg(not(feature = "read-team"))]
+            let faces = self.direct.walked();
+            for face in faces {
                 let marks = &face.read.marks;
                 #[cfg(feature = "group")]
                 if marks.kind() == RowKind::Group {
@@ -5240,6 +5258,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 if claims.push(claim).is_ok() {
                     own.lent.lend(at);
+                    #[cfg(feature = "read-team")]
+                    {
+                        own.kept.from = at.saturating_add(1);
+                    }
                 } else {
                     own.kept.whole();
                 }
@@ -5290,7 +5312,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         claims: &mut Claims<'s, L, C, Abi>,
     ) {
         let mut whole = false;
-        for &(on, at) in kept.owns.iter() {
+        // A read team's pass claims one face, reached from the row after the last pass's.
+        #[cfg(feature = "read-team")]
+        let (from, mut claimed) = (kept.from, None);
+        #[cfg(feature = "read-team")]
+        let owns = kept
+            .owns
+            .iter()
+            .filter(move |own| own.1 >= from)
+            .chain(kept.owns.iter().filter(move |own| own.1 < from));
+        #[cfg(not(feature = "read-team"))]
+        let owns = kept.owns.iter();
+        for &(on, at) in owns {
             #[cfg(test)]
             self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
             let Some(face) = self
@@ -5323,9 +5356,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             if claims.push(claim).is_ok() {
                 lent.lend(at);
+                #[cfg(feature = "read-team")]
+                {
+                    claimed = Some(at);
+                }
             } else {
                 whole = true;
             }
+        }
+        #[cfg(feature = "read-team")]
+        if let Some(at) = claimed {
+            kept.from = at.saturating_add(1);
         }
         if whole {
             kept.whole();
@@ -5343,7 +5384,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// in the order it came whichever read steps it. The face left unclaimed has its slot let go
     /// of; the session's wake is woken once, so the next pass's wait ends at once for input the
     /// face's link holds already as for input its stack holds (`Self::step_owed`), and with no
-    /// other thread to lead it this read leads it once it has stepped its own.
+    /// other thread to lead it this read leads it once it has stepped its own. The next pass
+    /// reaches the faces from the row after the one claimed (`KeptWaits::from`), so each face
+    /// owed a turn is claimed in turn however many are.
     #[cfg(all(
         wz_leaders,
         feature = "read-team",

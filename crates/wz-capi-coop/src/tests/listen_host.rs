@@ -1873,8 +1873,10 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 /// made them, while the faces of three peers are stepped by the team's two threads and a pass
 /// leaves faces it owes a turn to the thread waiting for the seat. CONTROL: a pass left a face to
 /// the other thread at least once, so the order is read across the hand-overs. Turned red by a
-/// face stepped by two reads at once, or a face left whose input the next pass does not find
-/// (`CoopEngine::leaves_to_follower`'s wake), which stalls or drops the puts behind it.
+/// face stepped by two reads at once, a face left whose input the next pass does not find
+/// (`CoopEngine::leaves_to_follower`'s wake), which stalls or drops the puts behind it, or a pass
+/// that reaches the faces from the first row each time (`KeptWaits::from`): a pass claims one
+/// face, and the third peer's would then be left to no read.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
