@@ -376,7 +376,10 @@ impl LinkLend {
 
     /// Count the claimed batch by where it is written and what it opened with. A build without
     /// windows or chains opens no batch of that kind, and has no count of it.
+    // Out of line where the place's body is this lender's alone: each batch the body opens counts,
+    // and the count inlined at each of them cost more than the call.
     #[cfg(feature = "transport-tx-lend")]
+    #[cfg_attr(not(wz_place_one_body), inline(never))]
     fn count(&mut self) {
         use crate::send_place::BatchKind;
         fn bump(count: &mut u32) {

@@ -1300,17 +1300,24 @@ impl PlaceState {
         if self.len == 0 || self.held() {
             return;
         }
-        let mut offered = self.offer_batch(io);
-        #[cfg(feature = "session-multicast")]
-        if offered == PlaceOffer::Full && self.keeps_refused {
-            self.held = true;
-            self.open = false;
-            return;
-        }
-        while offered == PlaceOffer::Full && may_wait && !io.ended() {
+        // One offer in the loop: a lender whose offer never finds the socket full (a link's) has
+        // the offer inlined here, and the wait compiled out with it.
+        let offered = loop {
+            let offered = self.offer_batch(io);
+            if offered != PlaceOffer::Full {
+                break offered;
+            }
+            #[cfg(feature = "session-multicast")]
+            if self.keeps_refused {
+                self.held = true;
+                self.open = false;
+                return;
+            }
+            if !may_wait || io.ended() {
+                break offered;
+            }
             let _ = io.wait_room(u64::MAX);
-            offered = self.offer_batch(io);
-        }
+        };
         self.settle(io, offered);
     }
 
@@ -1662,6 +1669,18 @@ impl PlaceState {
         false
     }
 
+    /// The batch's bytes from `at` to its end, or none where `at` lies past it.
+    // Out of line: every write into the batch asks for them, and the lender's two answers inlined
+    // at each write cost more than the call.
+    #[inline(never)]
+    fn batch_from<'b, I: Io + ?Sized>(&self, io: &'b mut I, at: usize) -> Option<&'b mut [u8]> {
+        let end = self.batch(io);
+        let bytes = io.bytes();
+        // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
+        let end = core::cmp::min(end, bytes.len());
+        bytes.get_mut(at..end)
+    }
+
     /// Run `write` on the batch from `at` to the batch's end: what it answered and how many
     /// bytes it wrote, or the codec's refusal, [`CodecError::BufferOverflow`] where it did not
     /// fit. Nothing past `at` is counted written until the caller says so.
@@ -1671,11 +1690,7 @@ impl PlaceState {
         at: usize,
         write: impl FnOnce(&mut EncodeBuf<'_>) -> Result<T, CodecError>,
     ) -> Result<(T, usize), CodecError> {
-        let end = self.batch(io);
-        let bytes = io.bytes();
-        // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
-        let end = core::cmp::min(end, bytes.len());
-        let room = bytes.get_mut(at..end).ok_or(CodecError::BufferOverflow)?;
+        let room = self.batch_from(io, at).ok_or(CodecError::BufferOverflow)?;
         // Where the encoders write through `dyn TxBuf`, straight into the batch.
         #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
         {
@@ -1847,6 +1862,9 @@ impl PlaceState {
             feature = "liveliness-token",
         )
     ))]
+    // Out of line: a chain cut for want of room owes it from each of its cuts, none of them a
+    // path a frame that leaves takes.
+    #[inline(never)]
     fn owe_stop<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
