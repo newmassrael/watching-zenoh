@@ -174,9 +174,15 @@ os-host = [
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
-# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`),
-# so it selects neither.
-peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen"]
+# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`)
+# and its answer to the Scouts of the session's scouting group (`scout-answer`), which zenoh's
+# peer gives, so it selects neither.
+peer = [
+    "scout",
+    "wz-capi-core?/peer",
+    "wz-capi-coop?/listen",
+    "wz-capi-coop?/scout-answer",
+]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine
 # dials one, the cooperative engine over the host's datagram links, which a build without it does
 # not link, so it selects neither.
@@ -415,8 +421,10 @@ transport_unixsock-stream = [
     "wz-runtime-posix?/unixsock-stream",
 ]
 # The multilink establishment extension. A session holds one link per peer, which is what
-# upstream does at its default `transport/unicast/max_links` of 1.
-transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
+# upstream does at its default `transport/unicast/max_links` of 1. Each engine runs it, the
+# cooperative one through `wz-capi-coop`'s `transport-multilink`, where a later link to a peer
+# the session holds joins that peer's transport, so it selects neither.
+transport_multilink = ["wz-capi-core?/transport_multilink", "wz-capi-coop?/transport-multilink"]
 # The public-key handshake: a config stating the RSA identity of `transport/auth/pubkey`
 # presents it to the peers the node dials and asks it of the peers the node accepts. As
 # upstream's, the set of peer keys a node built from its config admits is empty, so such a node

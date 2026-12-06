@@ -774,6 +774,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`OpenError::ShmSegment`). Always `None` in a build without `transport-shm`, whose
     /// [`SessionShm`] has no value.
     pub shared_memory: Option<SessionShm>,
+    /// The scouting group the session answers Scouts on (zenoh's `scouting/multicast/listen`),
+    /// `None` for none: a Scout of the group that asks for the session's role is answered with a
+    /// Hello naming its zid, its role and where its ports are reached, once the open returned. The
+    /// open binds and joins the group, and a host that refuses it refuses the open
+    /// (`OpenError::ScoutAnswer`). Always `None` in a build without `scout-answer`, whose
+    /// [`ScoutAnswerAsk`] has no value.
+    pub scout_answer: Option<ScoutAnswerAsk>,
 }
 
 impl CoopConfig {
@@ -816,6 +823,7 @@ impl CoopConfig {
             max_links,
             traffic_policy,
             shared_memory,
+            scout_answer,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -854,6 +862,7 @@ impl CoopConfig {
             max_links,
             traffic_policy,
             shared_memory,
+            scout_answer,
         };
         (config, endpoints, listen)
     }
@@ -1174,6 +1183,18 @@ impl core::fmt::Debug for SessionShm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionShm {}
 
+/// What [`CoopConfig::scout_answer`] holds: the scouting group a session answers Scouts on
+/// (`scout-answer`).
+#[cfg(feature = "scout-answer")]
+pub use crate::scout_answer::ScoutAnswerAsk;
+
+/// What [`CoopConfig::scout_answer`] holds in a build without `scout-answer`: the session
+/// answers no Scout, so the type has no value and the field is `None`, as [`SessionShm`] is
+/// without shared memory.
+#[cfg(not(feature = "scout-answer"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScoutAnswerAsk {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -1393,6 +1414,10 @@ pub enum OpenError {
     /// make the auth segment its links prove their reach through.
     #[cfg(feature = "transport-shm")]
     ShmSegment,
+    /// The config asks the session to answer Scouts ([`CoopConfig::scout_answer`]) and the host
+    /// refused the socket of its scouting group.
+    #[cfg(feature = "scout-answer")]
+    ScoutAnswer,
 }
 
 /// Why the `key-wire-form` a session was opened under cannot be honoured.
@@ -5977,6 +6002,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` for a session that does not gossip.
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
+    /// The sockets the session answers Scouts by (`scout_answer`), read by the session's read
+    /// beside its links: `None` for a session that answers none.
+    #[cfg(feature = "scout-answer")]
+    scout_answer: Option<crate::scout_answer::ScoutAnswer>,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -8167,6 +8196,7 @@ pub(crate) fn read_wait_room(config: &CoopConfig<impl EndpointList>) -> usize {
         .saturating_add(2)
         .saturating_add(config.listen.count())
         .saturating_add(crate::arena::group_rows(groups))
+        .saturating_add(usize::from(config.scout_answer.is_some()))
 }
 
 /// The deadlines a session's runtime holds at once: the entries of its timer table, which only a
@@ -10220,6 +10250,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups = TransportState::<L, C, Abi>::group_inputs(self.engine.groups.joins());
         #[cfg(not(feature = "group"))]
         let groups = core::iter::empty();
+        // The scouting group the session answers on, after its links and groups.
+        #[cfg(feature = "scout-answer")]
+        let groups = groups.chain(
+            self.engine
+                .scout_answer
+                .as_ref()
+                .and_then(crate::scout_answer::ScoutAnswer::input),
+        );
         self.engine.transport.idle_wait(
             room,
             WaitedFaces::beside(&self.session.faces, lent),
@@ -10228,6 +10266,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut now_us,
             beside,
         )
+    }
+
+    /// Answer the Scouts `wait` found on the scouting group the session answers on
+    /// (`scout-answer`), as the session stands now: its role, its zid and the ports it listens on.
+    #[cfg(feature = "scout-answer")]
+    fn answer_scouts(&mut self, wait: &IdleWait) {
+        let engine = &mut self.engine;
+        let Some(answer) = engine.scout_answer.as_mut() else {
+            return;
+        };
+        let whatami = engine.config.whatami;
+        let transport = &engine.transport;
+        answer.answer_found(wait, || {
+            crate::scout_answer::identity(
+                whatami,
+                transport.wire_zid.as_slice(),
+                transport.links.listening(),
+            )
+        });
     }
 
     /// Whether a group took a datagram its next step reads: the input the session holds beside
@@ -10437,6 +10494,109 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if unsettled {
             self.ledger.owe();
         }
+    }
+
+    /// The link of the place at `at` joined the face of another place: the row it joined as, `row`,
+    /// and the names of its ends, `names`, kept in its place, and its arrival held untold where
+    /// the session's faces are watched, a link of a face that stands.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn link_joined(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        row: FaceLinkRow,
+        names: EndNames,
+    ) {
+        let watched = session.faces_watched();
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        if let Some(place) = self.transport.links.place_mut(faces, at) {
+            // The texts are copied as the link joins: its arrival is told by them whenever it is
+            // handed out.
+            place.told.joined = Some(LinkTexts::copied(&row, &names));
+            place.up.names = names;
+            if watched {
+                watchers.came(&mut place.told.links);
+            }
+        }
+    }
+
+    /// The link of the place at `at` that joined the face at `face_at` was lost, for `cause`: its
+    /// departure is held untold as the row it joined as, with the texts copied then. Where the face goes with it, its last
+    /// link (`ends_face`), the face's own link gone before, the face's departure is told by it
+    /// instead, the names of its ends moved to the face's place, and no link's departure is.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn joined_link_lost(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        face_at: usize,
+        ends_face: bool,
+        cause: wz_session_core::link::LinkCause,
+    ) {
+        let watched = session.faces_watched();
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        let Some(place) = self.transport.links.place_mut(faces, at) else {
+            return;
+        };
+        let Some((mut row, texts)) = place.told.joined.take() else {
+            return;
+        };
+        row.cause = cause;
+        if !ends_face {
+            if watched {
+                watchers.went(&mut place.told.links, (row, texts));
+            }
+            return;
+        }
+        let names = core::mem::take(&mut place.up.names);
+        if let Some(face) = self.transport.links.place_mut(faces, face_at) {
+            if let Some(facts) = face.face.up.facts.as_mut() {
+                facts.row = Some(FaceLinkRow {
+                    link: 0,
+                    links: 1,
+                    ..row
+                });
+                face.up.names = names;
+            }
+        }
+    }
+
+    /// The face at `at` lost its own link, for `cause`, and goes on over the links that joined it:
+    /// the link's departure is held untold as the row the face came up with, a link of a face
+    /// that stands.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn own_link_left(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        cause: wz_session_core::link::LinkCause,
+    ) {
+        if !session.faces_watched() {
+            return;
+        }
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        let Some(place) = self.transport.links.place_mut(faces, at) else {
+            return;
+        };
+        let Some(mut row) = place
+            .face
+            .facts(&*place.row)
+            .and_then(UpFacts::standing_row)
+            .copied()
+        else {
+            return;
+        };
+        row.cause = cause;
+        // The texts are copied as the link goes: the face's place may name the link that joined
+        // it by the time the departure is handed out, where that link goes with the face.
+        let told = LinkTexts::copied(&row, &place.up.names);
+        watchers.went(&mut place.told.links, told);
     }
 
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
@@ -10923,7 +11083,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if until == OpenUntil::DialBegun {
             self.unlinked_writes.refused.store(true, Ordering::Relaxed);
         }
-        self.open_links(until)
+        self.open_links(until)?;
+        #[cfg(feature = "scout-answer")]
+        self.begin_answering();
+        Ok(())
+    }
+
+    /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
+    /// its open returned. A reader already waiting is woken, so its next wait names the group.
+    #[cfg(feature = "scout-answer")]
+    fn begin_answering(&self) {
+        if let Some(mut core) = self.live() {
+            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
+                answer.arm();
+            }
+        }
+        #[cfg(feature = "threads")]
+        if let Some(waker) = &self.reader_wake {
+            waker.wake_by_ref();
+        }
     }
 
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
@@ -11021,6 +11199,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
             .transpose()
             .map_err(|_| OpenError::ShmSegment)?;
+        // The socket of the group the session answers Scouts on, bound and joined after every
+        // refusal that costs nothing, as it costs the host's sockets.
+        #[cfg(feature = "scout-answer")]
+        let scout_answer = config
+            .scout_answer
+            .as_ref()
+            .map(|ask| crate::scout_answer::ScoutAnswer::bind(ask).ok_or(OpenError::ScoutAnswer))
+            .transpose()?;
         // The row the engine is reached through, taken before anything is reserved: an open that
         // finds no row, the fixed table full or the heap out of room, reserves nothing.
         #[cfg(any(feature = "engine-rows", test))]
@@ -11451,6 +11637,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
             #[cfg(feature = "gossip")]
             addr_of_mut!((*at).engine.gossip).write(session_gossip);
+            #[cfg(feature = "scout-answer")]
+            addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -11613,6 +11801,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
+                        #[cfg(feature = "scout-answer")]
+                            scout_answer: _,
                     },
                 session:
                     SessionState {
@@ -19683,12 +19873,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()
-            .map_or_else(Vec::new, |core| core.0.standing_faces())
+            .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
     #[cfg(feature = "connectivity")]
     fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.live().and_then(|core| core.0.face_link_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_at(at, &self.direct))
     }
 
     // Without the connectivity plane the engine keeps no row of its faces, and lists none.
@@ -19708,7 +19899,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        self.live().and_then(|core| core.0.face_link_facts_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
     // The number a history starts at is read, and its watcher registered, in the span of the core
@@ -20112,6 +20304,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.seat_refusals.fetch_add(1, Ordering::Relaxed);
         }
         seat
+    }
+
+    /// What the session's answering of Scouts counted (`scout-answer`): `None` for a session that
+    /// answers none, or one that is closed.
+    #[cfg(feature = "scout-answer")]
+    pub fn scout_answers(&self) -> Option<crate::scout_answer::ScoutAnswerCounts> {
+        let core = self.live()?;
+        core.0
+            .engine
+            .scout_answer
+            .as_ref()
+            .map(crate::scout_answer::ScoutAnswer::counts)
     }
 
     /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a
