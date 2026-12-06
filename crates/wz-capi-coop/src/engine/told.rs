@@ -97,6 +97,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where the first change lies: a face's place, or the peer row of a member of a group.
         enum First {
             Face(usize),
+            // The change of one link of a face, held in the place of its own row.
+            #[cfg(wz_face_joins)]
+            Link(usize),
             #[cfg(feature = "group")]
             Member(wz_session_core::face_table::PeerId),
         }
@@ -105,6 +108,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(stamp) = place.told.untold.first() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Face(at)));
+                }
+            }
+            #[cfg(wz_face_joins)]
+            if let Some(stamp) = place.told.links.first() {
+                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
+                    first = Some((stamp, First::Link(at)));
                 }
             }
         }
@@ -138,6 +147,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 // A face taken besides the dial (`listen`) alone departs and keeps its place.
                 #[cfg(feature = "listen")]
+                self.engine.let_go_if_spent(&mut self.session, at);
+                Some((stamp, change))
+            }
+            // A link that joined is told by the row it joined as, or by the row it went as when
+            // its departure is untold too; the face's own link, lost while joined links carry
+            // the face, by the row the face came up with.
+            #[cfg(wz_face_joins)]
+            First::Link(at) => {
+                let place = self.session.faces.place_mut(at)?;
+                let change = match place.told.links.take_first()? {
+                    UntoldChange::Came(went) => went
+                        .or(place.told.joined)
+                        .map(|row| (FaceEventKind::LinkUp, row)),
+                    UntoldChange::Went(row) => Some((FaceEventKind::LinkDown, row)),
+                };
+                let texts = FaceTexts {
+                    names: Some(&place.up.names),
+                    #[cfg(feature = "group")]
+                    groups,
+                };
+                let change = change.map(|(kind, row)| {
+                    let (row, texts) = LinkTexts::copied(&row, &texts);
+                    (kind, row, texts)
+                });
                 self.engine.let_go_if_spent(&mut self.session, at);
                 Some((stamp, change))
             }
@@ -520,6 +553,13 @@ impl SnapshotsOfRows {
     }
 
     fn row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        // A link that joined a face that stands or left it is its row alone: the face's other
+        // rows are no part of the change.
+        #[cfg(wz_face_joins)]
+        if !kind.of_face() {
+            self.sink.tell(kind, &FaceSnapshot::of_link_row(told));
+            return;
+        }
         let whole = self.gathering.lock().row(told);
         // Handed on with the gathering let go of: the watcher may reach back into the session,
         // whose next face's rows would wait on it.

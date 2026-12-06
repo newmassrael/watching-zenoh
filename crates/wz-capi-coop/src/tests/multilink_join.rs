@@ -20,6 +20,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionApi, WireKey};
+use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
@@ -518,5 +519,127 @@ fn a_face_goes_with_the_last_of_its_links() {
             (0, 0),
             "the listener's joined links and faces carried over them"
         );
+    });
+}
+
+/// What a watcher of a session's faces was told: each change's kind and, for each link of the
+/// face it was told with, whether the link is the first, named at either end by the client's end
+/// of it.
+type ToldLinks = Arc<Mutex<Vec<(FaceEventKind, Vec<bool>)>>>;
+
+/// A watcher of `end`'s faces from now on, told what [`ToldLinks`] keeps.
+fn watch_links(end: &HandedSession, first: SocketAddr) -> ToldLinks {
+    let told: ToldLinks = Arc::default();
+    let into = told.clone();
+    let port = format!(":{}", first.port());
+    SessionApi::watch_faces(
+        &**end,
+        FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, face: &FaceSnapshot| {
+            let names = |text: &str| text.ends_with(&port);
+            let links = face
+                .links
+                .iter()
+                .map(|link| names(&link.src) || names(&link.dst))
+                .collect();
+            into.lock().unwrap().push((kind, links));
+        })),
+    )
+    .expect("an open session watches its faces");
+    told
+}
+
+/// A link that joins a face that stands, and then leaves it, is told to the watchers of each end
+/// as a change of that link alone, the face standing: its arrival, then its departure, each with
+/// the joined link and not the face's own. Turned red by a join told to no watcher, or told as
+/// the face (`FaceEventKind::Up`), or with the face's other link, and by a loss of a joined link
+/// told to none.
+#[test]
+fn a_link_that_joins_a_face_and_leaves_it_is_told_as_its_link_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let first = newest_link(&sim, &endpoint);
+        // Both ends' faces up and told before the watch, which is told no face then.
+        sim.turns_to_rest();
+        let told = [watch_links(&listener, first), watch_links(&client, first)];
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        for told in &told {
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(FaceEventKind::LinkUp, vec![false])],
+                "the joined link came, alone"
+            );
+        }
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("each end to lose the joined link", || {
+            listener.joined_links() == 0 && client.joined_links() == 0
+        });
+        sim.turns_to_rest();
+        hold(&listener, &client, (0, 0));
+        for told in &told {
+            assert_eq!(
+                *told.lock().unwrap(),
+                [
+                    (FaceEventKind::LinkUp, vec![false]),
+                    (FaceEventKind::LinkDown, vec![false])
+                ],
+                "the joined link went, the face standing"
+            );
+        }
+    });
+}
+
+/// A face whose own link is lost while a joined link carries it tells its watchers that link
+/// went, the face standing, and goes with the joined link as that link: the face's departure is
+/// told with the link it last held. Turned red by an own link lost and told to no watcher, and by
+/// a departure told with the link the face came up with, which went before.
+#[test]
+fn a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_last() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let first = newest_link(&sim, &endpoint);
+        // Both ends' faces up and told before the watch, which is told no face then.
+        sim.turns_to_rest();
+        let told = [watch_links(&listener, first), watch_links(&client, first)];
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let second = newest_link(&sim, &endpoint);
+        sim.end_stream_at(first);
+        sim.turns_until("each end to lose the first link", || {
+            listener.carried_faces() == 1 && client.carried_faces() == 1
+        });
+        sim.turns_to_rest();
+        for told in &told {
+            assert_eq!(
+                *told.lock().unwrap(),
+                [
+                    (FaceEventKind::LinkUp, vec![false]),
+                    (FaceEventKind::LinkDown, vec![true])
+                ],
+                "the face's own link went, the face standing"
+            );
+        }
+        sim.end_stream_at(second);
+        sim.turns_until("each end to be told its face went", || {
+            told.iter().all(|told| told.lock().unwrap().len() >= 3)
+        });
+        for told in &told {
+            assert_eq!(
+                told.lock().unwrap()[2],
+                (FaceEventKind::Down, vec![false]),
+                "the face went as the joined link, its last"
+            );
+        }
     });
 }
