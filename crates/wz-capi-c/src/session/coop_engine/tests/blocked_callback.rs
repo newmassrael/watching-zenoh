@@ -109,7 +109,7 @@ fn listener(endpoint: &str, lease: Option<LeaseBesideRead>) -> z_owned_session_t
         ("transport/link/tx/batch_size", batch.as_str()),
         ("transport/link/tx/lease", lease_ms.as_str()),
     ]);
-    let session = open_keeping(cfg, lease).expect("the listener opens");
+    let session = open_keeping(cfg, NO_SHM_CLIENTS, lease).expect("the listener opens");
     z_owned_session_t::from_handle(Box::into_raw(Box::new(session)) as Handle)
 }
 

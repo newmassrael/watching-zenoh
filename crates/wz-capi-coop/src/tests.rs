@@ -1529,6 +1529,7 @@ fn client_config() -> CoopConfig {
         lease_beside_read: None,
         pubkey: None,
         max_links: None,
+        traffic_policy: None,
         shared_memory: None,
     }
 }
@@ -5498,6 +5499,18 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// The access control of the session's faces, judging what each face's peer sends and what each
+// link sends.
+#[cfg(feature = "interceptors")]
+mod access_rules;
+// The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
+// and each link.
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "access-quota",
+    feature = "access-qos-overwrite"
+))]
+mod traffic_rules;
 // The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
 #[cfg(feature = "transport-shm")]
 mod shared_memory;
