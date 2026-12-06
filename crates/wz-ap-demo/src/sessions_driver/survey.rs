@@ -58,8 +58,11 @@ pub(crate) use tokio_window::on_tokio;
 
 /// The tokio engine's survey: its scouting window over the runtime's UDP drivers.
 mod tokio_window {
-    use std::net::SocketAddr;
+    use std::net::{IpAddr, SocketAddr};
 
+    use wz::runtime_tokio::link_interfaces::{
+        first_ipv4_of_interface_named, scouting_interface_addresses,
+    };
     use wz::runtime_tokio::runtime_impl::TokioTime;
     use wz::runtime_tokio::scouting_fanout::{
         asks_on_the_wildcard, bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
@@ -107,30 +110,53 @@ mod tokio_window {
         })
     }
 
-    /// The sockets of one window: the Scout leaves by every multicast-capable interface and each
-    /// Hello comes back to the socket its Scout left from, as in zenoh (one unicast socket per
-    /// interface) and in the survey of the C ABI.
+    /// The addresses a window asks by, each an ask socket pinned to it, and whether it asks on
+    /// the family wildcard as well. A document that names `interface` asks by each address it
+    /// names (`lookup` reading a name) and never by the wildcard, as zenoh's scout binds one
+    /// socket for each interface its config names (`zenoh/src/api/scouting.rs` @
+    /// `.filter_map(|iface| Runtime::bind_ucast_port(iface, multicast_ttl).ok())`): an unpinned
+    /// socket leaves by the kernel's choice of interface, where a node heard on the named one
+    /// alone never hears the Scout. One that names none asks by what `walk` finds, and by the
+    /// wildcard where the walk could not be made or found nothing and `wildcard_ask`
+    /// ([`asks_on_the_wildcard`]).
+    fn asked_by(
+        interface: Option<&str>,
+        lookup: impl Fn(&str) -> Option<IpAddr>,
+        walk: impl FnOnce() -> Option<Vec<IpAddr>>,
+        wildcard_ask: bool,
+    ) -> (Vec<IpAddr>, bool) {
+        match interface {
+            Some(text) => (scouting_interface_addresses(text, lookup), false),
+            None => {
+                let walked = walk();
+                let wildcard = asks_on_the_wildcard(walked.as_deref(), wildcard_ask);
+                (walked.unwrap_or_default(), wildcard)
+            }
+        }
+    }
+
+    /// The sockets of one window: the Scout leaves by every multicast-capable interface, or by
+    /// each the document names, and each Hello comes back to the socket its Scout left from, as
+    /// in zenoh (one unicast socket per interface) and in the survey of the C ABI ([`asked_by`]).
     ///
-    /// A build that cannot enumerate interfaces, and a document that names one `interface`, ask
-    /// on one socket pinned as the document says. That socket is never the group socket: a Hello
-    /// is unicast to the asker's source port, and a source port shared with another scouting node
-    /// on the host (the responder binds the group port too) would hand the Hello to whichever
-    /// socket the kernel picks. The group socket only listens.
+    /// A window left with no ask socket asks on one pinned as the document says. That socket is
+    /// never the group socket: a Hello is unicast to the asker's source port, and a source port
+    /// shared with another scouting node on the host (the responder binds the group port too)
+    /// would hand the Hello to whichever socket the kernel picks. The group socket only listens.
     async fn bind_window(
         group: SocketAddr,
         socket: &ScoutSocketArgs,
     ) -> Result<ScoutFanOut, String> {
         let (group_ip, port) = (group.ip(), group.port());
-        let walked = if socket.interface.is_some() {
-            None
-        } else {
-            scout_interface_addresses()
-        };
         // The snapshot of a sessions document's node, which has no `zext` member: every socket of
         // the window is opened under it.
         let policy = crate::args::resolve_policy();
-        let wildcard = asks_on_the_wildcard(walked.as_deref(), policy.scout_wildcard_ask());
-        let locals = walked.unwrap_or_default();
+        let (locals, wildcard) = asked_by(
+            socket.interface.as_deref(),
+            first_ipv4_of_interface_named,
+            scout_interface_addresses,
+            policy.scout_wildcard_ask(),
+        );
         let (mut ask, refused) =
             bind_scout_sockets(group_ip, port, &locals, socket.ttl, &policy, wildcard).await;
         if ask.is_empty() {
@@ -183,6 +209,48 @@ mod tokio_window {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// A document that names `interface` asks by each address it names, a name read by the
+        /// lookup and one that finds nothing left out, and never by the unpinned wildcard,
+        /// whatever the walk would find and whatever the wildcard policy says: the Scout leaves by
+        /// the named interface, where a node heard on it alone answers. The CONTROL is a document
+        /// that names none, which asks by what the walk found, and by the wildcard where the
+        /// build cannot walk. Turned red by a named interface read as a walk the build could not
+        /// make (`asks_on_the_wildcard(None, _)`), which binds one socket the kernel routes.
+        #[test]
+        fn a_named_interface_asks_by_its_addresses_and_never_by_the_wildcard() {
+            let lo = IpAddr::from([127, 0, 0, 1]);
+            let eth = IpAddr::from([192, 0, 2, 7]);
+            let lookup = |name: &str| (name == "eth9").then_some(eth);
+            let walk_finds_eth = || Some(vec![eth]);
+            for wildcard_ask in [false, true] {
+                assert_eq!(
+                    asked_by(Some("127.0.0.1"), lookup, walk_finds_eth, wildcard_ask),
+                    (vec![lo], false),
+                    "an address literal, policy {wildcard_ask}"
+                );
+                assert_eq!(
+                    asked_by(Some("127.0.0.1, eth9"), lookup, || None, wildcard_ask),
+                    (vec![lo, eth], false),
+                    "a list, a name read by the lookup, policy {wildcard_ask}"
+                );
+                assert_eq!(
+                    asked_by(Some("no-such-interface"), lookup, || None, wildcard_ask),
+                    (Vec::new(), false),
+                    "a name that finds nothing asks by nothing, policy {wildcard_ask}"
+                );
+            }
+            assert_eq!(
+                asked_by(None, lookup, walk_finds_eth, false),
+                (vec![eth], false),
+                "CONTROL: none named asks by the walk"
+            );
+            assert_eq!(
+                asked_by(None, lookup, || None, false),
+                (Vec::new(), true),
+                "CONTROL: a build that cannot walk asks by the wildcard"
+            );
+        }
 
         /// A Hello says its zid in zenoh's printed form and its locators joined by `;`, `none`
         /// when it advertised none, and `unknown` for a role no bit names.
