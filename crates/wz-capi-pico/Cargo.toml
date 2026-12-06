@@ -1092,6 +1092,12 @@ link-admission = [
 # session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
 # key, and the library links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
+# `transport-qos`: the engine's QoS transport (`wz-capi-coop`'s feature of the same name), each
+# link offering a conduit for each priority where its session asks for one. The zenoh-pico door
+# states no QoS mode, so its sessions ask for none, and off as zenoh-pico has none; it is here for
+# a build that carries the cooperative runtime's QoS transport beside this library (the `wz`
+# facade's `transport-qos`), whose engine then implements the runtime it runs on.
+transport-qos = ["wz-capi-coop?/transport-qos"]
 # `face-send-places`: each face of a peer its own send place (`wz-capi-coop`'s
 # `face-send-places`): a put to one peer does not wait behind a send to another, a droppable one
 # passes a peer another send holds over, and a declaration holds every peer's place before the
@@ -1396,6 +1402,7 @@ pinning-lock = [
     "interest-future",
     "link-admission",
     "accept-cookie",
+    "transport-qos",
     "face-send-places",
     "concurrent-reads",
     "reassembly-router",

@@ -851,6 +851,9 @@ session-unicast-accept = [
     # the session core's defaults.
     "wz-runtime-coop?/interest-answer",
     "wz-runtime-coop?/accept-cookie",
+    # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
+    # where the runtime does.
+    "wz-capi-pico?/accept-cookie",
 ]
 session-unicast-open = [
     "wz-runtime-tokio?/session-unicast-open",
@@ -1004,6 +1007,8 @@ transport-lowlatency = ["wz-runtime-tokio?/transport-lowlatency"]
 transport-qos = [
     "wz-runtime-tokio?/transport-qos",
     "wz-runtime-coop?/transport-qos",
+    # The zenoh-pico C library's engine implements the cooperative runtime's transport.
+    "wz-capi-pico?/transport-qos",
 ]
 # R311mc — transport-multicast additionally weak-forwards to wz-session-lwip:
 # the MCU multicast drive loop (run_multicast_session) + its observer-staging
@@ -1350,8 +1355,13 @@ transport-multilink = ["wz-runtime-tokio?/transport-multilink"]
 transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # The node's resource snapshot (the sampled snapshot of the observation plane): the hosted
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;
-# on the cooperative runtime, each link's session counts.
-resource-snapshot = ["wz-runtime-tokio?/resource-snapshot", "wz-runtime-coop?/resource-snapshot"]
+# on the cooperative runtime, each link's session counts. The zenoh-pico C library's engine
+# implements the cooperative runtime's faces, so it counts too where the runtime does.
+resource-snapshot = [
+    "wz-runtime-tokio?/resource-snapshot",
+    "wz-runtime-coop?/resource-snapshot",
+    "wz-capi-pico?/resource-snapshot",
+]
 
 # ============================================================
 # Domain aggregates (one per atom namespace, each = union of its atomic set)
