@@ -7865,9 +7865,9 @@ struct GetSend<'a> {
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
     /// Why the last link that did not take the request refused it.
     refused: core::cell::Cell<Option<SendWireError>>,
-    /// The places of the faces whose link took the request: a column noted in place, never
-    /// copied out and back for a bit (`Self::told`).
-    took: core::cell::RefCell<registry::GetColumn>,
+    /// The places of the faces whose link took the request (`Self::told`). A column is a few
+    /// words, so each note copies it out and back: no borrow is held, and none can fail.
+    took: core::cell::Cell<registry::GetColumn>,
     /// Whether the session passes over a face whose link ended under the send
     /// (`Core::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
@@ -7877,7 +7877,7 @@ struct GetSend<'a> {
     ended_now: core::cell::Cell<bool>,
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
-    ended: core::cell::RefCell<registry::GetColumn>,
+    ended: core::cell::Cell<registry::GetColumn>,
     /// Whether the egress gate of the link sent to last refused the request
     /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
     #[cfg(feature = "interceptors")]
@@ -7888,7 +7888,7 @@ struct GetSend<'a> {
     /// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`), so the get
     /// does not wait for it.
     #[cfg(feature = "interceptors")]
-    answered: core::cell::RefCell<registry::GetColumn>,
+    answered: core::cell::Cell<registry::GetColumn>,
     /// The buffer the query's value lies in, which each link whose peer reads it is sent the
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
@@ -7908,13 +7908,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     }
 
     fn told(&self, at: usize, took: bool) {
-        use wz_session_core::get_legs::LegColumn;
         let ended = self.ended_now.replace(false);
         #[cfg(feature = "interceptors")]
         if self.answered_now.replace(false) && took {
-            if let Ok(mut answered) = self.answered.try_borrow_mut() {
-                let _ = answered.owe(at, wz_session_core::get_legs::LegOwes::Final);
-            }
+            note_owed(&self.answered, at);
         }
         let column = if took {
             &self.took
@@ -7923,10 +7920,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         } else {
             return;
         };
-        // No other borrow of a column runs while a face is told, so the note is never lost.
-        if let Ok(mut noted) = column.try_borrow_mut() {
-            let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
-        }
+        note_owed(column, at);
     }
 
     // A leg the plan's write found on no link was decided on a link that ended before the write:
@@ -7937,6 +7931,26 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
     }
+}
+
+/// Note place `at` in the column `column` holds. Nothing runs between the copy out and the copy
+/// back but the note itself, so no other note can be lost under it.
+#[cfg(feature = "query")]
+fn note_owed(column: &core::cell::Cell<registry::GetColumn>, at: usize) {
+    use wz_session_core::get_legs::LegColumn;
+    let mut noted = column.get();
+    let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
+    column.set(noted);
+}
+
+/// Take what place `at` owes in the column `column` holds, which is left without it.
+#[cfg(all(feature = "query", feature = "interceptors"))]
+fn take_owed(column: &core::cell::Cell<registry::GetColumn>, at: usize) -> u16 {
+    use wz_session_core::get_legs::LegColumn;
+    let mut owed = column.get();
+    let taken = owed.take(at);
+    column.set(owed);
+    taken
 }
 
 /// The owned request of `parts` whose value is the descriptor of `buffer`, the buffer the value
@@ -8107,14 +8121,14 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         request: None,
         rid: core::cell::Cell::new(7),
         refused: core::cell::Cell::new(None),
-        took: core::cell::RefCell::new(registry::GetColumn::NONE),
+        took: core::cell::Cell::new(registry::GetColumn::NONE),
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
-        ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        ended: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "interceptors")]
         answered_now: core::cell::Cell::new(false),
         #[cfg(feature = "interceptors")]
-        answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+        answered: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "transport-shm")]
         shm: InShm::default(),
     };
@@ -8126,7 +8140,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
     told(1, true);
     told(2, false);
     told(3, true);
-    let took = send.took.borrow();
+    let took = send.took.get();
     assert!(
         took.owes(1) && took.owes(3),
         "the faces whose links took it"
@@ -8154,26 +8168,75 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             request: None,
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
-            took: core::cell::RefCell::new(registry::GetColumn::NONE),
+            took: core::cell::Cell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            ended: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
-            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+            answered: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
         assert_eq!(
-            send.ended.borrow().owes(2),
+            send.ended.get().owes(2),
             passes_ended,
             "passes over ended links: {passes_ended}"
         );
-        assert!(!send.took.borrow().owes(2), "no link took it");
+        assert!(!send.took.get().owes(2), "no link took it");
         assert!(!send.ended_now.get(), "the note is that face's alone");
     }
+}
+
+/// A face whose link's egress gate refused a get's request is noted once in the answered column
+/// beside the faces whose link took it, and taking its answer leaves the other notes in place:
+/// each note copies the column out and back, so none is lost to another. Turned red by a
+/// `note_owed` that sets a copy it does not put back, or a `take_owed` that clears the column.
+#[cfg(all(test, feature = "query", feature = "std", feature = "interceptors"))]
+#[test]
+fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
+    use crate::tests::PosixLinks;
+    use wz_runtime_posix::PosixClock;
+    use wz_session_core::get_legs::LegColumn;
+    let send = GetSend {
+        keyexpr: "demo/a",
+        abi: (0, Some("demo/a")),
+        request: None,
+        rid: core::cell::Cell::new(7),
+        refused: core::cell::Cell::new(None),
+        took: core::cell::Cell::new(registry::GetColumn::NONE),
+        passes_ended: core::cell::Cell::new(false),
+        ended_now: core::cell::Cell::new(false),
+        ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        answered_now: core::cell::Cell::new(false),
+        answered: core::cell::Cell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "transport-shm")]
+        shm: InShm::default(),
+    };
+    let told =
+        |at, took| <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told(&send, at, took);
+    for at in [1, 2] {
+        send.answered_now.set(true);
+        told(at, true);
+    }
+    // CONTROL: a refusal of the gate on a link that did not take the request is no answer.
+    send.answered_now.set(true);
+    told(3, false);
+    assert!(send.answered.get().owes(1) && send.answered.get().owes(2));
+    assert!(
+        !send.answered.get().owes(3),
+        "CONTROL: not taken, not answered"
+    );
+    assert!(send.took.get().owes(1) && send.took.get().owes(2));
+    assert_eq!(take_owed(&send.answered, 1), 1, "the note is there to take");
+    assert_eq!(take_owed(&send.answered, 1), 0, "and is taken once");
+    assert!(send.answered.get().owes(2), "taking one leaves the other");
+    assert!(
+        send.took.get().owes(1),
+        "the answered column is apart from the took"
+    );
 }
 
 /// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,
@@ -17138,14 +17201,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             request,
             rid: core::cell::Cell::new(0),
             refused: core::cell::Cell::new(None),
-            took: core::cell::RefCell::new(registry::GetColumn::NONE),
+            took: core::cell::Cell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            ended: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
-            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+            answered: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
         };
@@ -17383,7 +17446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A leg its link's egress gate refused is answered now: no Final of it
                         // will come.
                         #[cfg(feature = "interceptors")]
-                        if send.answered.borrow_mut().take(at) > 0 {
+                        if take_owed(&send.answered, at) > 0 {
                             let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
                             self.note_ended_gets(&core.session, ended);
                         }
@@ -17404,7 +17467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A face whose link ended under it is not asked where the session passes
                         // over such a face, as one whose link went before the walk is not: no
                         // refusal.
-                        if !send.ended.borrow().owes(at) {
+                        if !send.ended.get().owes(at) {
                             unsent = Some(unsent_refusal(took.and_then(|_| send.refused.get())));
                         }
                         // A get its forget ended in this hold had no leg go out: no other leg
@@ -17462,7 +17525,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // write reported (`GetSend::told`) the get takes back under the session's lock
         // (`SessionTables::unsent_leg`), told why when no other leg goes out, not ended as one that
         // reached nobody. Where every leg went out no hold is taken.
-        let took = send.took.borrow();
+        let took = send.took.get();
         let mut untaken = registry::GetColumn::NONE;
         // The places that owe are walked by the column's words, not by every place of the build.
         let mut from = 0;
@@ -17474,7 +17537,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = untaken.owe(at, wz_session_core::get_legs::LegOwes::Final);
             }
         }
-        drop(took);
         // The legs a plan's write found refused by their link's egress gate, each answered in the
         // hold after the write, as a Final that came would be.
         #[cfg(feature = "interceptors")]
@@ -17498,7 +17560,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A face whose link ended under the write, which the session passes over, is not asked,
             // as one whose link went before the walk is not: no refusal of its is the get's.
-            let link_ended = send.ended.borrow();
+            let link_ended = send.ended.get();
             let mut refused_by_a_link = false;
             let mut over = false;
             let mut from = 0;
@@ -17508,7 +17570,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tables_mut(&mut core.session.app).unsent_leg(get, at) == Some(LegEnded::Over);
                 refused_by_a_link |= !link_ended.owes(at);
             }
-            drop(link_ended);
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
             }

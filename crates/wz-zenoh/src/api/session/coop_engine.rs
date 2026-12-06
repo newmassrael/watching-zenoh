@@ -269,13 +269,16 @@ impl CoopSession {
             },
             _ => config,
         };
-        let engine = CoopEngine::open_with_key_ids(
+        // The arena in the system's fresh pages: reserved whole here and resident only as the
+        // session writes it (docs/design/coop-open-memory.md).
+        let engine = CoopEngine::open_in(
             session_links,
             host::clock(),
             host::entropy(),
             config,
             policy,
             key_ids,
+            &wz_capi_coop::arena::HostPages,
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);

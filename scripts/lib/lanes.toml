@@ -21,7 +21,7 @@
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
 #
 # cadence: how often hosted CI judges the lane on main. push (the default, left unwritten): every
-# push, by ci.yml. nightly: once a day, by a scheduled run (ci.yml's schedule, mutation.yml), for a
+# push, by ci.yml. nightly: once a day, by a scheduled run (nightly.yml, mutation.yml), for a
 # postsubmit lane whose job-hours no push can afford; its red is printed on the next push run
 # (ci.yml's nightly-verdict job). lanes_gate.py holds it to the jobs that run the lane.
 #

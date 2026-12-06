@@ -29,7 +29,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
 
 /// What makes a script a store reader.
 const STORE_MARKERS: [&str; 3] = ["mnemosyne-cli", "workspace.atomic.json", "inventory_kinds"];
@@ -60,7 +60,6 @@ static RUNS_INSTALLER: LazyLock<Re> =
 static STEP: LazyLock<Re> = LazyLock::new(|| Re::new(r"(?m)^      - name:", pyre::NONE));
 
 const RUNCI: &str = "scripts/run-ci.sh";
-const CIYML: &str = ".github/workflows/ci.yml";
 
 /// Python's `re.split` over a pattern with no group: the pieces between its matches.
 fn split<'t>(pattern: &Re, text: &'t str) -> Vec<&'t str> {
@@ -242,11 +241,15 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
             "store-reader lane gate FAIL: {RUNCI} not found (wrong cwd?)"
         ));
     };
-    let Some(ci_text) = file_text(corpus, CIYML)? else {
-        return fail(format!(
-            "store-reader lane gate FAIL: {CIYML} not found (wrong cwd?)"
-        ));
-    };
+    let mut workflows: Vec<(&str, &str)> = Vec::new();
+    for path in HOSTED_WORKFLOWS {
+        let Some(text) = file_text(corpus, path)? else {
+            return fail(format!(
+                "store-reader lane gate FAIL: {path} not found (wrong cwd?)"
+            ));
+        };
+        workflows.push((path.rsplit('/').next().unwrap_or(path), text));
+    }
     let tree = Tree {
         corpus,
         known: scripts_by_name(corpus),
@@ -289,23 +292,26 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
     for (lane, function) in &lanes {
         lane_reach.insert(lane, tree.reachable(&fns[function])?);
     }
-    // The jobs in ci.yml's order; a later job of one name replaces an earlier one's block.
-    let mut jobs: Vec<(&str, &str)> = Vec::new();
-    for block in split(&CI_JOB, ci_text).into_iter().skip(1) {
-        let name = block.split(':').next().unwrap_or(block);
-        match jobs.iter_mut().find(|(n, _)| *n == name) {
-            Some(job) => job.1 = block,
-            None => jobs.push((name, block)),
+    // The jobs, `<workflow>:<job>`, in the workflows' order; a later job of one name replaces an
+    // earlier one's block.
+    let mut jobs: Vec<(String, &str)> = Vec::new();
+    for (base, text) in &workflows {
+        for block in split(&CI_JOB, *text).into_iter().skip(1) {
+            let name = format!("{base}:{}", block.split(':').next().unwrap_or(block));
+            match jobs.iter_mut().find(|(n, _)| *n == name) {
+                Some(job) => job.1 = block,
+                None => jobs.push((name, block)),
+            }
         }
     }
-    let provisioning: Vec<(&str, &str)> = jobs
+    let provisioning: Vec<(String, &str)> = jobs
         .into_iter()
         .filter(|(_, block)| RUNS_INSTALLER.is_match(block))
         .collect();
     if provisioning.is_empty() {
         return fail(
-            "store-reader lane gate FAIL: no ci.yml job runs install-mnemosyne-cli.sh. Nothing \
-             could satisfy a store read, so this is a provisioning regression rather than a \
+            "store-reader lane gate FAIL: no hosted workflow job runs install-mnemosyne-cli.sh. \
+             Nothing could satisfy a store read, so this is a provisioning regression rather than a \
              clean tree."
                 .to_string(),
         );
@@ -366,7 +372,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
         for lane in owning {
             mapped.push((reader.clone(), lane.to_string()));
             let layer = Re::new(&format!(r"--layer {}\b", pyre::escape(lane)), pyre::NONE);
-            let hosted: Vec<&(&str, &str)> = provisioning
+            let hosted: Vec<&(String, &str)> = provisioning
                 .iter()
                 .filter(|(_, block)| layer.is_match(block))
                 .collect();
@@ -375,7 +381,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
             }
             if hosted.is_empty() {
                 findings.push(format!(
-                    "{reader}: runs in lane {lane}, which no ci.yml job that installs \
+                    "{reader}: runs in lane {lane}, which no hosted workflow job that installs \
                      mnemosyne-cli runs. Hosted CI would reach its store read with no store \
                      reader provisioned -- the R311y743 shape"
                 ));
@@ -387,7 +393,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
                     .any(|step| layer.is_match(step) && REQUIRE_ENV.is_match(step))
             });
             if !armed {
-                let names: Vec<&str> = hosted.iter().map(|(name, _)| *name).collect();
+                let names: Vec<&str> = hosted.iter().map(|(name, _)| name.as_str()).collect();
                 findings.push(format!(
                     "{reader}: lane {lane} runs on provisioning job(s) {} but that step sets no \
                      WZ_*_REQUIRE. A lane that SKIPs where its input IS provisioned is a \
@@ -475,7 +481,9 @@ mod tests {
     fn tree(extra: &[(&str, &str)], ci: &str) -> Corpus {
         let mut files: Vec<(String, String)> = vec![
             (RUNCI.to_string(), RUNCI_TEXT.to_string()),
-            (CIYML.to_string(), ci.to_string()),
+            (HOSTED_WORKFLOWS[0].to_string(), ci.to_string()),
+            (HOSTED_WORKFLOWS[1].to_string(), "jobs: {}\n".to_string()),
+            (HOSTED_WORKFLOWS[2].to_string(), "jobs: {}\n".to_string()),
             (
                 "scripts/lib/store_gate.py".to_string(),
                 "\"\"\"Reads the store.\"\"\"\nimport subprocess\nsubprocess.run([\"mnemosyne-cli\", \"query\"])\n"
@@ -516,7 +524,7 @@ mod tests {
         assert_eq!(
             report.stderr,
             "Layer C0 FAIL: store-reading gate(s) not provisioned:\n    - store_gate.py: lane A5 \
-             runs on provisioning job(s) store but that step sets no WZ_*_REQUIRE. A lane that \
+             runs on provisioning job(s) ci.yml:store but that step sets no WZ_*_REQUIRE. A lane that \
              SKIPs where its input IS provisioned is a provisioning regression wearing a green \
              badge\n"
         );
@@ -526,9 +534,9 @@ mod tests {
     fn store_reader_lane_refuses_a_lane_no_provisioning_job_runs() {
         let ci = CI_TEXT.replace("--layer A5", "--layer A6");
         let report = check(&tree(&[], &ci)).unwrap();
-        assert!(report
-            .stderr
-            .contains("store_gate.py: runs in lane A5, which no ci.yml job that installs"));
+        assert!(report.stderr.contains(
+            "store_gate.py: runs in lane A5, which no hosted workflow job that installs"
+        ));
     }
 
     #[test]
@@ -586,7 +594,7 @@ mod tests {
         let empty = check(&tree(&[], "jobs:\n  ci:\n    steps: []\n")).unwrap();
         assert!(empty
             .stderr
-            .starts_with("store-reader lane gate FAIL: no ci.yml job runs"));
+            .starts_with("store-reader lane gate FAIL: no hosted workflow job runs"));
     }
 
     #[test]
