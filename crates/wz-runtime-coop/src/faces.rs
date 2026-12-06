@@ -4150,8 +4150,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 let left_ms = wake_us.saturating_sub(read_now()).saturating_div(1000);
                 dial_left_ms = Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
             }
-            match face.link().wire() {
-                Some(wire) => match wire.look() {
+            // A face waiting, dialling or standing by brings no input of its own: its time, read
+            // above, is what wakes the read for it.
+            if let Some(wire) = face.link().wire() {
+                match wire.look() {
                     WireLook::HoldsInput => holds = true,
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
@@ -4182,10 +4184,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         }
                         None => own_loop = true,
                     },
-                },
-                // A face waiting, dialling or standing by brings no input of its own: its time,
-                // read above, is what wakes the read for it.
-                None => {}
+                }
             }
         }
         if holds {
