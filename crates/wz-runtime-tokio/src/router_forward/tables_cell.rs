@@ -26,13 +26,13 @@
 //! the readers in.
 
 use super::Tables;
-use crate::counter::Counter;
 use arc_swap::ArcSwap;
 use std::any::Any;
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
+use wz_router_core::counter::Counter;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::tables_hold::{Publish, TablesHold};

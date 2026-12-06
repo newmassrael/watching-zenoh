@@ -22,8 +22,8 @@
 //! removed and inserted again.
 
 use super::*;
-use crate::persistent_map::{AssignedKeyMap, AssignedKeySet, Iter, PersistentSet};
 use std::ops::Index;
+use wz_router_core::persistent_map::{AssignedKeyMap, AssignedKeySet, Iter, PersistentSet};
 
 /// The router's faces by id and by tier. Keyed by the face numbers the accept loop gives out, so
 /// hashed by their own bits: every message a face brings looks its face up here.

@@ -16,13 +16,13 @@ use super::test_session::fixture_session_init_params;
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;
-use crate::Reliability;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::push_build::{build_push_literal, build_push_literal_with_meta};
 use wz_session_core::qos::CongestionControl;
+use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::QosLevel;
 
 /// A link whose queue is full or not as the test says, and that keeps the frames it was given.

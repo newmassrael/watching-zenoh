@@ -224,7 +224,7 @@ impl<'a> SharedCarrier<'a> {
 /// A leg is kept with the memo of the client routes it was read from, and served only while the
 /// tables hold that same memo: every change that can move the leg (a subscriber of the region
 /// declared or withdrawn, a face that leaves) gives the tables another memo
-/// ([`bring_client_routes`](crate::linkstate_routes::bring_client_routes)). The memo is held
+/// ([`bring_client_routes`](wz_router_core::linkstate_routes::bring_client_routes)). The memo is held
 /// weakly, so a leg keeps none of its routes alive, and its address cannot be another memo's
 /// while the leg is kept.
 ///
@@ -410,8 +410,8 @@ mod tests {
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
         let routes = AliasRoutes::<_, TestLocks>::default();
-        let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
-        let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
+        let memo = HeldClientRoutes::indexed(wz_router_core::route_cache::TEST_KEYS);
+        let other = HeldClientRoutes::indexed(wz_router_core::route_cache::TEST_KEYS);
         let first: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
         let second: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
         assert!(

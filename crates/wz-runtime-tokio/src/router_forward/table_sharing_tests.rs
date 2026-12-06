@@ -13,10 +13,10 @@ use super::test_engine::TestLocks;
 use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
-use crate::route_cache::TEST_KEYS;
-use crate::Reliability;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use wz_router_core::route_cache::TEST_KEYS;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+use wz_session_core::reliability::Reliability;
 
 /// The publishers' threads, each a face forwarding Puts without pause.
 const PUBLISHERS: u64 = 8;

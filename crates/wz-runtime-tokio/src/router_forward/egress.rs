@@ -109,10 +109,10 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
-use crate::counter::{Counter, Gauge};
-use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
+use wz_router_core::counter::{Counter, Gauge};
 use wz_router_core::face::FaceId;
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::RouterLocks;
 use wz_router_core::tables_hold::TablesHold;
@@ -450,7 +450,7 @@ impl<L: RouterLocks> Queues<L> {
 /// 3. [`gated`](Self::gated), which no thread holds while it takes a queue: a pass that has to read
 ///    the queues reads them first and takes `gated` after.
 ///
-/// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
+/// The counts are gauges and counters (`Relaxed`, see [`wz_router_core::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
 /// reading a moment old costs one message.
 pub(super) struct Credit<L: RouterEngine> {

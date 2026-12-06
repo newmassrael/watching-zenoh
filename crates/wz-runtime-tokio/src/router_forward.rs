@@ -405,40 +405,42 @@ use crate::accept_loop::FaceForwarder;
 mod test_engine;
 #[cfg(test)]
 mod test_session;
-use crate::client_store;
+#[cfg(test)]
+use test_engine::SessionFaces;
+use wz_node_time::node_clock::ForwardStamp;
+use wz_router_core::client_store;
 #[cfg(feature = "routing-token-tables")]
-use crate::client_store::ClientTokenStore;
-use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
+use wz_router_core::client_store::ClientTokenStore;
+use wz_router_core::face::{FaceId, ReservedFace};
+use wz_router_core::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
+use wz_router_core::hash::RemoteKeyHasher;
+use wz_router_core::interceptor::keyexpr::{
+    declare_queryable_wireexpr, declare_subscriber_wireexpr, resolve_governed_keyexpr,
+};
 #[cfg(feature = "routing-interceptor-hotreload")]
-use crate::interceptor::InterceptorKeyexprCache;
-use crate::interceptor::{
+use wz_router_core::interceptor::InterceptorKeyexprCache;
+use wz_router_core::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
-use crate::linkstate_routes::{
+use wz_router_core::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
     complete_query_directions, compute_push_forward, compute_self_publish_forward,
-    declare_queryable_wireexpr, declare_subscriber_wireexpr, emit_current_interest_replies,
-    is_tree_forward_target, peer_acl_username, peer_whatami_routing, peer_zid_routing,
-    query_candidates, re_advertise_interest_into, resolve_governed_keyexpr, resolve_source_in,
+    emit_current_interest_replies, is_tree_forward_target, peer_acl_username, peer_whatami_routing,
+    peer_zid_routing, query_candidates, re_advertise_interest_into, resolve_source_in,
     resolve_source_zid_in, select_best_matching, stamped, synthesize_drained_fan_finals,
     synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
     QueryCandidate,
 };
 #[cfg(feature = "routing-token-tables")]
-use crate::persistent_map::PersistentSet;
-use crate::persistent_map::{AssignedKeyMap, PersistentMap};
+use wz_router_core::persistent_map::PersistentSet;
+use wz_router_core::persistent_map::{AssignedKeyMap, PersistentMap};
 #[cfg(feature = "router-multicast-faces")]
-use crate::routing_region::is_primary_gateway;
-use crate::routing_region::{
+use wz_router_core::routing_region::is_primary_gateway;
+use wz_router_core::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
-#[cfg(test)]
-use test_engine::SessionFaces;
-use wz_node_time::node_clock::ForwardStamp;
-use wz_router_core::face::{FaceId, ReservedFace};
-use wz_router_core::hash::RemoteKeyHasher;
 use wz_router_core::tick::Tick;
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
@@ -450,9 +452,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::sample::Sample;
 use wz_session_core::sample_kind::SampleKind;
 
-use crate::linkstate_interest::LinkstatepeerInterest;
-use crate::linkstate_pending::{PendingQueries, QueryFan};
 use wz_router_core::face_io::FaceIo;
+use wz_router_core::linkstate_interest::LinkstatepeerInterest;
+use wz_router_core::linkstate_pending::{PendingQueries, QueryFan};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
@@ -516,11 +518,11 @@ mod table_sharing_pair_tests;
 mod table_sharing_tests;
 mod tables;
 mod tables_cell;
-use crate::counter::Counter;
 use crate::sync::PlainLocks;
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
+use wz_router_core::counter::Counter;
 use wz_router_core::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRoutes, QueryRoutes};
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::{LockCell, RouterLocks};
@@ -733,7 +735,7 @@ impl<L: RouterLocks> MeshHat<L> {
     }
 
     /// Before a write moves what the data routes are read from, where this hat keeps what its
-    /// writer routes ([`RouteCache::open_draft`](crate::route_cache::RouteCache::open_draft)).
+    /// writer routes ([`RouteCache::open_draft`](wz_router_core::route_cache::RouteCache::open_draft)).
     fn open_draft_data_routes(&mut self) {
         if self.keeps_draft_routes {
             DataRoutes::open_draft(&mut self.data_routes);
@@ -845,7 +847,7 @@ type ClientSubs = ClientSubStore;
 /// R2911 — the shared [`ClientQablStore`], versioned because the client
 /// leg of the query route is cached against it. The one `QueryableInfo` a
 /// face holds for a keyexpr is the merge of every id on the face naming it
-/// ([`ClientStore::face_value`](crate::client_store::ClientStore::face_value)).
+/// ([`ClientStore::face_value`](wz_router_core::client_store::ClientStore::face_value)).
 /// This is what the pin recomputes when an id leaves
 /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `.reduce(merge_qabl_infos);`).
 /// ⚠ One stated divergence: on REGISTER the pin overwrites the face's info
@@ -2350,7 +2352,7 @@ fn lent_keyexpr<'k>(
 /// It is defined in the crate-private route cores (`linkstate_routes`), beside the graph handle
 /// it reads through.
 #[cfg(feature = "adminspace-router-linkstate")]
-pub use crate::linkstate_routes::LinkstateNetView;
+pub use wz_router_core::net_handle::LinkstateNetView;
 
 /// `resource-snapshot` — a read-only handle over the router's face set that answers what the
 /// faces' receive paths have counted, those that are up and those that have gone, as one reading
@@ -2741,7 +2743,7 @@ where
     /// being the kind of hat that owns the face it came from.
     fn bucket_interests<V: Copy + PartialEq>(
         tables: &Tables<F, L>,
-        store: &crate::future_interest::FutureInterestStore<V>,
+        store: &wz_router_core::future_interest::FutureInterestStore<V>,
     ) -> Vec<(String, wz_admin::adminspace::AdminSources)> {
         use wz_admin::adminspace::AdminSources;
         use wz_session_core::zid_hex::zid_to_zenoh_hex;
@@ -4166,7 +4168,7 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
 
 /// The graph of one mesh region of a router, named by the region and read through the router's
 /// tables when it is asked for: what a view or a node-locator keeps of a graph that is a field
-/// of a hat and so cannot be held on its own ([`crate::linkstate_routes::NetHandle`]).
+/// of a hat and so cannot be held on its own ([`wz_router_core::net_handle::NetHandle`]).
 #[cfg(any(
     feature = "adminspace-router-linkstate",
     all(
@@ -4188,7 +4190,7 @@ pub(crate) struct TablesNet<F: FaceIo, L: RouterEngine> {
         feature = "router-connect-reconcile"
     )
 ))]
-impl<F: FaceIo, L: RouterEngine> crate::linkstate_routes::NetHandle for TablesNet<F, L>
+impl<F: FaceIo, L: RouterEngine> wz_router_core::net_handle::NetHandle for TablesNet<F, L>
 where
     Tables<F, L>: Send + Sync,
 {
@@ -4842,7 +4844,7 @@ router_entry_points! { shared on_tables:
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     ))]
-    fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators;
+    fn node_locators(&self) -> wz_router_core::net_handle::NodeLocators;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn routers_net_view(&self) -> LinkstateNetView;
     #[cfg(feature = "adminspace-router-linkstate")]
@@ -6452,7 +6454,7 @@ impl<
         }) || !L::read(&self.egress_interceptors, |egress_interceptors| {
             egress_interceptors.is_empty()
         });
-        if let Some(notice) = crate::interceptor::group_policy_notice(
+        if let Some(notice) = wz_router_core::interceptor::group_policy_notice(
             !L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
             policy_installed,
             governed,
@@ -6498,8 +6500,10 @@ impl<
         let link = L::read_guard(&self.mcast_link);
         let facts = JudgedFacts::of_message(msg, reliable);
         let ctx = match keyexpr {
-            Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
-            None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
+            Some(keyexpr) => {
+                wz_router_core::interceptor::GroupContext::resolved(&link, keyexpr, L::now)
+            }
+            None => wz_router_core::interceptor::GroupContext::of_facts(&link, &facts, L::now),
         };
         let verdict = chain.admit(&ctx, &facts);
         if !verdict.is_admitted() {
@@ -6648,11 +6652,13 @@ impl<
         let Some(qos) = overwritten else {
             return Some((None, band));
         };
-        let Some(mut owned) = crate::interceptor::qos_overwrite::clone_for_rewrite(message) else {
+        let Some(mut owned) =
+            wz_router_core::interceptor::qos_overwrite::clone_for_rewrite(message)
+        else {
             return Some((None, band));
         };
         stamped(
-            crate::interceptor::qos_overwrite::apply_qos(&mut owned, qos),
+            wz_router_core::interceptor::qos_overwrite::apply_qos(&mut owned, qos),
             "an ingress message rewritten by a QoS rule",
         )
         .ok()?;
@@ -6685,7 +6691,7 @@ impl<
         // The pending table is not taken with the chain held.
         drop(chain);
         let stamp = stamped(
-            crate::interceptor::qos_overwrite::apply_qos(&mut msg, qos),
+            wz_router_core::interceptor::qos_overwrite::apply_qos(&mut msg, qos),
             "an egress message rewritten by a QoS rule",
         );
         if stamp.is_err() {
@@ -7433,7 +7439,7 @@ impl<
             self.interceptor_dropped.bump();
             // Charge the drop to the DESTINATION face's own
             // session on upstream's per-reason counter.
-            crate::linkstate_routes::charge_interceptor_drop(
+            wz_router_core::linkstate_routes::charge_interceptor_drop(
                 &face.runtime.actions,
                 &msg,
                 kind,
@@ -9963,7 +9969,7 @@ impl<
     ///
     /// Every decision at a boundary is a `wz::routing` line naming the message,
     /// the zids the filter was handed and the arm that decided
-    /// ([`CrossVerdict`](crate::routing_region::CrossVerdict)): two gateways that
+    /// ([`CrossVerdict`](wz_router_core::routing_region::CrossVerdict)): two gateways that
     /// both carry one message across (debt item 934) are told apart from an
     /// election only by that arm, and a test's run log holds nothing else that
     /// says which gateways a router saw for a node at that moment.
@@ -9985,7 +9991,7 @@ impl<
             dst_zid,
         }
         .verdict(&self_zid, self);
-        if verdict != crate::routing_region::CrossVerdict::SameSide {
+        if verdict != wz_router_core::routing_region::CrossVerdict::SameSide {
             route_event!(
                 "node {} crossing {} {:?} -> {:?} src={:?} fwd={:?} dst={:?}: {:?}",
                 self_zid,
@@ -12399,9 +12405,9 @@ impl<
         // kind with an empty payload. Upstream hands its admin subscriber the whole
         // body, so delivering only Puts would be a limit of this plane, not a policy.
         let reliability = if reliable {
-            crate::Reliability::Reliable
+            wz_session_core::reliability::Reliability::Reliable
         } else {
-            crate::Reliability::BestEffort
+            wz_session_core::reliability::Reliability::BestEffort
         };
         // The session of the node is a face the message is handed to like any other: the
         // routing is recorded on the stack of an instrumented message before the session reads
@@ -14825,7 +14831,7 @@ where
         feature = "routing-accept",
         feature = "router-connect-reconcile"
     ))]
-    pub fn node_locators(&self) -> crate::session_lifecycle_open::NodeLocators {
+    pub fn node_locators(&self) -> wz_router_core::net_handle::NodeLocators {
         let nets = std::iter::once(NORTH_REGION)
             .chain(
                 self.tables
@@ -14840,10 +14846,10 @@ where
                 Arc::new(TablesNet {
                     tables: Arc::clone(&self.fwd.tables),
                     region,
-                }) as Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync>
+                }) as Arc<dyn wz_router_core::net_handle::NetHandle + Send + Sync>
             })
             .collect();
-        crate::session_lifecycle_open::NodeLocators::new(nets)
+        wz_router_core::net_handle::NodeLocators::new(nets)
     }
 
     /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)
@@ -14874,7 +14880,7 @@ where
                 is_peer_hat(*region, self.tables.node_mode) && hat.mesh().is_some()
             })
             .map(|(region, _)| region);
-        let net: Arc<dyn crate::linkstate_routes::NetHandle + Send + Sync> =
+        let net: Arc<dyn wz_router_core::net_handle::NetHandle + Send + Sync> =
             match first_peers_region {
                 Some(region) => Arc::new(TablesNet {
                     tables: Arc::clone(&self.fwd.tables),
@@ -14913,7 +14919,7 @@ impl<
         if let Some(kind) = verdict.dropped_by() {
             self.interceptor_dropped.bump();
             if let Some(face) = self.tables.faces.get(&id) {
-                crate::linkstate_routes::charge_interceptor_drop(
+                wz_router_core::linkstate_routes::charge_interceptor_drop(
                     &face.runtime.actions,
                     message,
                     kind,
@@ -14934,7 +14940,7 @@ impl<
             self.interceptor_dropped.bump();
             if let Some(message) = record.to_message() {
                 if let Some(face) = self.tables.faces.get(&id) {
-                    crate::linkstate_routes::charge_interceptor_drop(
+                    wz_router_core::linkstate_routes::charge_interceptor_drop(
                         &face.runtime.actions,
                         &message,
                         kind,
@@ -16406,14 +16412,14 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
     }
 }
 
-/// The production [`InterceptorSink`](crate::interceptor::InterceptorSink) impl for
+/// The production [`InterceptorSink`](wz_router_core::interceptor::InterceptorSink) impl for
 /// the router — the typed config SSOT drives the live forwarder through this seam.
 /// Delegates to the
 /// inherent [`set_interceptors`](RouterForwarder::set_interceptors).
-impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::interceptor::InterceptorSink
-    for FaceRouter<F, L, C>
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
+    wz_router_core::interceptor::InterceptorSink for FaceRouter<F, L, C>
 {
-    fn set_interceptors(&self, config: crate::interceptor::InterceptorConfig) {
+    fn set_interceptors(&self, config: wz_router_core::interceptor::InterceptorConfig) {
         self.on_tables().set_interceptors(config)
     }
 }
@@ -16421,7 +16427,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::interceptor
 /// R2634 — the sink a [`WzConfig`](crate::config::WzConfig)'s configured router
 /// link weights are installed onto: the seam the typed config SSOT drives,
 /// decoupled from the concrete forwarder type, exactly as
-/// [`InterceptorSink`](crate::interceptor::InterceptorSink) is for the
+/// [`InterceptorSink`](wz_router_core::interceptor::InterceptorSink) is for the
 /// interceptor slice. `WzConfig::install_router_link_weights` /
 /// `reconfigure_router_link_weights` take `&dyn RouterLinkWeightSink`, so the
 /// config crate composes the config-drive surface against this abstraction
@@ -17010,7 +17016,7 @@ mod tests {
     #[test]
     fn the_mesh_regions_are_the_non_leaf_regions_the_pins_router_builds() {
         let (mesh, leaf): (Vec<Region>, Vec<Region>) =
-            crate::routing_region::auto_regions(WhatAmI::Router)
+            wz_router_core::routing_region::auto_regions(WhatAmI::Router)
                 .into_iter()
                 .partition(|r| !is_leaf(*r, WhatAmI::Router));
         assert_eq!(mesh, [NORTH_REGION, PEERS_REGION]);
@@ -17025,7 +17031,7 @@ mod tests {
     #[test]
     fn every_region_the_pins_router_builds_has_its_hat_in_one_map() {
         let fwd = RouterForwarder::new(zid(0x01));
-        let regions = crate::routing_region::auto_regions(WhatAmI::Router);
+        let regions = wz_router_core::routing_region::auto_regions(WhatAmI::Router);
         assert!(
             !regions.is_empty(),
             "no region derived, so nothing was graded"
@@ -17955,7 +17961,7 @@ mod tests {
         let on = fwd.on_tables();
         assert_eq!(on.tables.node_mode, WhatAmI::Peer);
         let mut built: Vec<Region> = on.tables.hats.regions().collect();
-        let mut want = crate::routing_region::auto_regions(WhatAmI::Peer);
+        let mut want = wz_router_core::routing_region::auto_regions(WhatAmI::Peer);
         assert!(!want.is_empty(), "no region derived, so nothing was graded");
         built.sort_by_key(|r| r.to_string());
         want.sort_by_key(|r| r.to_string());
@@ -18073,7 +18079,7 @@ mod tests {
         {
             let on = fwd.on_tables();
             let mut built: Vec<Region> = on.tables.hats.regions().collect();
-            let mut want = crate::routing_region::regions_of(WhatAmI::Peer, &partition);
+            let mut want = wz_router_core::routing_region::regions_of(WhatAmI::Peer, &partition);
             built.sort_by_key(|r| r.to_string());
             want.sort_by_key(|r| r.to_string());
             assert_eq!(built, want);
@@ -26595,7 +26601,7 @@ mod tests {
         assert_eq!(sink_peer.frame_count(), 1, "delivered to the mesh peer");
         assert_eq!(
             sink_peer.frame_reliability(0),
-            crate::Reliability::BestEffort,
+            wz_session_core::reliability::Reliability::BestEffort,
             "the re-injected Push carries the inbound best-effort channel, not a \
              hard-coded reliable"
         );
@@ -33141,10 +33147,10 @@ mod tests {
     /// A policy denying `admin/**` in `flow`, scoped to `links` (empty = every link).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     fn mcast_deny_admin(
-        flow: crate::interceptor::AclFlow,
+        flow: wz_router_core::interceptor::AclFlow,
         links: Vec<wz_session_core::link::InterceptorLink>,
     ) -> InterceptorConfig {
-        use crate::interceptor::{
+        use wz_router_core::interceptor::{
             AclConfig, AclMessage, AclPolicy, AclRule, Permission, SubjectSelector,
         };
         InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
@@ -33192,7 +33198,7 @@ mod tests {
     fn a_governed_mcast_group_is_not_sent_a_denied_key() {
         let fwd = RouterForwarder::new(zid(0x01));
         fwd.set_interceptors(
-            mcast_deny_admin(crate::interceptor::AclFlow::Egress, Vec::new())
+            mcast_deny_admin(wz_router_core::interceptor::AclFlow::Egress, Vec::new())
                 .with_govern_multicast(true),
         );
         let (tx, mut rx) = group_tap();
@@ -33210,7 +33216,7 @@ mod tests {
     fn an_ungoverned_mcast_group_is_sent_what_the_policy_would_deny() {
         let fwd = RouterForwarder::new(zid(0x01));
         fwd.set_interceptors(mcast_deny_admin(
-            crate::interceptor::AclFlow::Egress,
+            wz_router_core::interceptor::AclFlow::Egress,
             Vec::new(),
         ));
         let (tx, mut rx) = group_tap();
@@ -33227,7 +33233,7 @@ mod tests {
     fn a_governed_mcast_ingress_drops_a_denied_key() {
         let fwd = RouterForwarder::new(zid(0x01));
         fwd.set_interceptors(
-            mcast_deny_admin(crate::interceptor::AclFlow::Ingress, Vec::new())
+            mcast_deny_admin(wz_router_core::interceptor::AclFlow::Ingress, Vec::new())
                 .with_govern_multicast(true),
         );
         let (cb, sink_cb) = face(zid(0xCC), WIRE_CLIENT);
@@ -33254,7 +33260,7 @@ mod tests {
     fn an_ungoverned_mcast_ingress_delivers_what_the_policy_would_deny() {
         let fwd = RouterForwarder::new(zid(0x01));
         fwd.set_interceptors(mcast_deny_admin(
-            crate::interceptor::AclFlow::Ingress,
+            wz_router_core::interceptor::AclFlow::Ingress,
             Vec::new(),
         ));
         let (cb, sink_cb) = face(zid(0xCC), WIRE_CLIENT);
@@ -33293,7 +33299,7 @@ mod tests {
                 fwd.set_mcast_group_link(link);
             }
             fwd.set_interceptors(
-                mcast_deny_admin(crate::interceptor::AclFlow::Egress, vec![protocol])
+                mcast_deny_admin(wz_router_core::interceptor::AclFlow::Egress, vec![protocol])
                     .with_govern_multicast(true),
             );
             let (tx, mut rx) = group_tap();
@@ -34086,7 +34092,7 @@ mod tests {
         assert_eq!(sink_s.frame_count(), 1);
         assert_eq!(
             sink_s.frame_reliability(0),
-            crate::Reliability::BestEffort,
+            wz_session_core::reliability::Reliability::BestEffort,
             "the channel the Put arrived on is the channel it leaves on"
         );
     }

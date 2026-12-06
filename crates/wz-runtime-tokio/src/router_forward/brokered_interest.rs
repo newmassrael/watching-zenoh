@@ -20,7 +20,7 @@
 //!   The pin's third destination, a peer whose initial interest is not finalized, has no wz
 //!   counterpart: wz peers flood declarations rather than exchange an initial interest.
 //! - THE TABLE: one pending entry for each propagated copy, kept in
-//!   [`PendingCurrentInterests`](crate::interest_broker::PendingCurrentInterests), whose
+//!   [`PendingCurrentInterests`](wz_router_core::interest_broker::PendingCurrentInterests), whose
 //!   reference count is the pin's `Arc<CurrentInterest>` made explicit. The client's final is
 //!   sent when the last copy has been answered, has died with its face, or has timed out.
 //! - THE TIMEOUT: `routing.interests.timeout`, 10 s by default. zenoh-pico's CURRENT interest
@@ -43,8 +43,8 @@
 //! router hat propagates by its own rules, which wz's router hats carry separately.
 
 use super::*;
-use crate::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use wz_codecs::interest_body::InterestBodyOwned;
+use wz_router_core::interest_broker::{CurrentInterest, PendingCurrentInterests};
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_session_core::interest_build::{

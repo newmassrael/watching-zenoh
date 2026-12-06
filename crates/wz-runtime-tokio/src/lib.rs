@@ -2651,20 +2651,6 @@ pub(crate) fn interceptor_now() -> core::time::Duration {
 // Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
 pub use wz_router_core::linkstate_interest;
 
-// The client faces' declarations on one plane (subscribers, queryables, liveliness tokens), indexed
-// by key and changed only through methods that record the key they moved, so
-// [`route_cache::RouteCache::bring_to_retiring`] can leave out a route and not the whole cache.
-// Gated on `routing-router-hat`, with the forwarder that holds it.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-pub(crate) use wz_router_core::client_store;
-// A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
-// router's tables shares its stores and a write copies only the path it changes
-// (`docs/router-table-snapshots.md`, phase 6). Gated on `routing-router-hat`, with the forwarder
-// whose tables hold it.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-pub(crate) use wz_router_core::persistent_map;
 // R2908 — `route_cache::RouteCache`: the per-(source, keyexpr) route both
 // mesh forwarders compute once and reuse until a table it was read from
 // changes, upstream's `Routes<T>` on the routing `Resource`. Gated on
@@ -2677,20 +2663,10 @@ pub mod route_cache {
 
     pub use wz_router_core::route_cache::RouteInputs;
 
-    #[cfg(test)]
-    pub(crate) use wz_router_core::route_cache::TEST_KEYS;
-
     /// The route memo of a version of the router's tables, its locks this engine's.
     pub type RouteCache<T, S = wz_routing_graph::Zid> =
         wz_router_core::route_cache::RouteCache<T, S, crate::sync::PlainLocks>;
 }
-
-// The router's witnesses: counts that rise and are read from any thread, each an atomic with
-// `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). Gated on `routing-router-hat`,
-// with the forwarder whose work it counts.
-#[cfg(feature = "routing-router-hat")]
-// Lifted into `wz-router-core` (docs/design/tokio-engine-exit.md, step T1 (b)).
-use wz_router_core::counter;
 
 // FUTURE-mode subscriber-interest store (R311y146) —
 // `future_interest::FutureInterestStore`: which CLIENT faces declared a FUTURE
