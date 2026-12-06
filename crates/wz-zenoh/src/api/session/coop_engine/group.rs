@@ -169,7 +169,9 @@ mod tests {
     /// among its peers: zenoh lists the peers of its unicast transports alone
     /// (`zenoh/src/net/runtime/mod.rs` @ `.block_in_place(self.manager().get_transports_unicast())`),
     /// and a member is one of a multicast transport's. Turned red by links that join no group
-    /// (`joined`), which refuses the open, or by a peer list that counts a group's members.
+    /// (`joined`), or a group table held to fixed rows below zenoh's default
+    /// `transport/multicast/max_sessions` (`grow-with-peers`), either of which refuses the open,
+    /// or by a peer list that counts a group's members.
     #[cfg(feature = "transport_udp")]
     #[test]
     fn two_members_of_a_group_hear_each_others_puts_as_two_peers_over_a_link_do() {
@@ -332,38 +334,6 @@ mod tests {
                 "the second member left by its Close"
             );
             first.close().wait().expect("closes");
-        }
-    }
-
-    #[cfg(feature = "transport_udp")]
-    #[test]
-    fn zz_diag_group_open_forms() {
-        for (n, transport) in [
-            "",
-            "multicast: { max_sessions: 8 },",
-            "link: { tx: { batch_size: 2048 } },",
-            "multicast: { max_sessions: 8 }, link: { tx: { batch_size: 2048 } },",
-            "multicast: { join_interval: 100 },",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let endpoint = format!(
-                "udp/239.255.77.3{n}:{}",
-                wz_runtime_tokio_test_support::free_port()
-            );
-            let config = Config::from_json5(&format!(
-                r#"{{ mode: "peer",
-                      listen: {{ endpoints: ["{endpoint}"] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      transport: {{ {transport} }} }}"#
-            ))
-            .expect("a configuration");
-            let opened = crate::open(config).wait();
-            eprintln!(
-                "ZZDIAG [{transport}]: {:?}",
-                opened.as_ref().map(|_| "opened")
-            );
         }
     }
 }

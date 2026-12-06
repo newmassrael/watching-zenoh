@@ -102,6 +102,13 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
+    # the session's `transport/link/rx/max_message_size` in a buffer grown as its fragments come
+    # (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), and a
+    # group admits members up to its `transport/multicast/max_sessions`, 1000 unless the document
+    # states another, as upstream's multicast transport holds its peers in a map. The fixed rows
+    # of the zenoh-pico preset would refuse that default when a group is joined.
+    "wz-capi-coop/grow-with-peers",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
