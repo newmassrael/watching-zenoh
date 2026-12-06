@@ -228,8 +228,9 @@ fn admin(session: &Session, selector: &str) -> Vec<(String, serde_json::Value)> 
 
 /// The manager's part of the admin space reports its version, each registered volume's path and
 /// body and each hosted storage's config, as the manager stands after the last change: a storage
-/// the document removes is no longer reported. Turned red by a part that answers nothing
-/// (`adminspace_getter`), or one not left again after a change (`host.report()` in the loop).
+/// the document removes is no longer reported. The plugin's record carries its version. Turned red
+/// by a part that answers nothing (`adminspace_getter`), one not left again after a change
+/// (`host.report()` in the loop), or a record with another version (`plugin_version`).
 #[test]
 fn the_admin_space_reports_the_managers_volumes_and_storages() {
     let document = r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#;
@@ -244,17 +245,28 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
         .to_storage_config()
         .to_admin_json();
     let volume = json(&MemoryVolume.admin_status(VERSION));
-    let path = serde_json::Value::from(WZ_STATIC_PLUGIN_PATH);
+    // Upstream's path of a statically linked plugin, its memory backend among them, and the
+    // version upstream's plugins state, their crate's.
+    let path = serde_json::Value::from("__static_lib__");
+    let version = serde_json::Value::from(env!("CARGO_PKG_VERSION"));
     assert_eq!(
         admin(&session, &format!("{part}/**")),
         [
             (format!("{part}/__path__"), path.clone()),
             (format!("{part}/storages/s1"), json(&storage)),
-            (format!("{part}/version"), serde_json::Value::from(VERSION)),
+            (format!("{part}/version"), version.clone()),
             (format!("{part}/volumes/memory"), volume.clone()),
-            (format!("{part}/volumes/memory/__path__"), path),
+            (format!("{part}/volumes/memory/__path__"), path.clone()),
         ]
     );
+    let [(_, record)]: [(String, serde_json::Value); 1] = admin(
+        &session,
+        &format!("@/{}/peer/plugins/{STORAGE_MANAGER_PLUGIN}", session.zid()),
+    )
+    .try_into()
+    .expect("one record");
+    assert_eq!(record["version"], version);
+    assert_eq!(record["path"], path);
 
     session
         .config()

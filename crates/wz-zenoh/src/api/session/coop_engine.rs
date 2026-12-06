@@ -1837,6 +1837,10 @@ mod tests {
         type Asked = Arc<Mutex<Vec<(String, String)>>>;
         struct Volumes(Asked);
         impl crate::internal::plugins::RunningPluginTrait for Volumes {
+            fn plugin_version(&self) -> &'static str {
+                "0.0.1"
+            }
+
             fn config_checker(
                 &self,
                 path: &str,

@@ -80,7 +80,17 @@ impl Response {
 
 /// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
 /// configuration and its part of the admin space; its report arrives with the plugins manager.
+/// Its version is the one method upstream's trait does not have: upstream's plugins manager reads
+/// it off the plugin's type (`Plugin::PLUGIN_VERSION`), and a plugin an application starts here
+/// states it itself.
 pub trait RunningPluginTrait: Send + Sync {
+    /// The plugin's version, which the admin space reports in the plugin's record, as upstream's
+    /// reports a statically linked plugin's
+    /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`).
+    /// Upstream's plugins state the version of their crate
+    /// (`plugins/zenoh-plugin-trait/src/plugin.rs` @ `env!("CARGO_PKG_VERSION")`).
+    fn plugin_version(&self) -> &'static str;
+
     /// Function that will be called when the configuration relevant to the plugin is about to change.
     ///
     /// This function is called with 3 arguments:
@@ -209,8 +219,13 @@ impl PluginsStatus {
                     .as_ref()
                     .map(|query| self.leaves(&name, plugin.as_ref(), query))
                     .unwrap_or_default();
-                AdminPlugin::wz_static(&name, &name, None, AdminPluginState::Started)
-                    .with_status_leaves(leaves)
+                AdminPlugin::wz_static(
+                    &name,
+                    &name,
+                    Some(plugin.plugin_version()),
+                    AdminPluginState::Started,
+                )
+                .with_status_leaves(leaves)
             })
             .collect()
     }
@@ -326,6 +341,10 @@ mod tests {
     }
 
     impl RunningPluginTrait for Checker {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
         fn config_checker(
             &self,
             path: &str,
@@ -342,7 +361,11 @@ mod tests {
     }
 
     struct Silent;
-    impl RunningPluginTrait for Silent {}
+    impl RunningPluginTrait for Silent {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+    }
 
     fn node() -> (Notifier<zenoh_config::ExpandedConfig>, StartedPlugins) {
         let config = Notifier::new(zenoh_config::Config::default().expanded());
@@ -582,7 +605,11 @@ mod tests {
     /// A plugin that says when it is dropped.
     struct Dropped(Arc<std::sync::atomic::AtomicBool>);
 
-    impl RunningPluginTrait for Dropped {}
+    impl RunningPluginTrait for Dropped {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+    }
 
     impl Drop for Dropped {
         fn drop(&mut self) {
@@ -658,6 +685,10 @@ mod tests {
     struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
 
     impl RunningPluginTrait for Reporter {
+        fn plugin_version(&self) -> &'static str {
+            "1.2.3"
+        }
+
         fn adminspace_getter<'a>(
             &'a self,
             key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
@@ -694,6 +725,10 @@ mod tests {
     struct Bailing;
 
     impl RunningPluginTrait for Bailing {
+        fn plugin_version(&self) -> &'static str {
+            "0.0.1"
+        }
+
         fn adminspace_getter<'a>(
             &'a self,
             _key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
@@ -706,9 +741,11 @@ mod tests {
     /// The admin space lists the started plugins and answers each one's part of it with what the
     /// plugin answers: its path, and the leaves below its own key that the query reaches. A
     /// plugin is not asked by a query that does not reach its part, a failing one answers its path
-    /// alone, and a stopped one is not listed. Turned red by an admin space that hosts no plugin
-    /// (`plugins: &[]` in either engine's host), by a leaf replied outside the plugin's key, or by
-    /// a plugin asked for a query of another part.
+    /// alone, and a stopped one is not listed; its record carries the version it states and
+    /// upstream's path of a statically linked plugin. Turned red by an admin space that hosts no
+    /// plugin (`plugins: &[]` in either engine's host), by a leaf replied outside the plugin's
+    /// key, by a plugin asked for a query of another part, by a record with no version
+    /// (`Some(plugin.plugin_version())` in `records`), or by a path other than upstream's.
     #[cfg(wz_engine)]
     #[test]
     fn the_admin_space_answers_each_started_plugin_with_what_it_answers() {
@@ -754,11 +791,11 @@ mod tests {
             [
                 (
                     format!("{status}/bailing/__path__"),
-                    "__static__".to_owned()
+                    "__static_lib__".to_owned()
                 ),
                 (
                     format!("{status}/reporter/__path__"),
-                    "__static__".to_owned()
+                    "__static_lib__".to_owned()
                 ),
                 (
                     format!("{status}/reporter/stores/a"),
@@ -784,8 +821,8 @@ mod tests {
         assert_eq!(
             document["plugins"],
             serde_json::json!({
-                "bailing": { "name": "bailing", "path": "__static__" },
-                "reporter": { "name": "reporter", "path": "__static__" },
+                "bailing": { "name": "bailing", "path": "__static_lib__" },
+                "reporter": { "name": "reporter", "path": "__static_lib__" },
             })
         );
         assert_eq!(
@@ -793,13 +830,23 @@ mod tests {
             asked_before,
             "a query of the root does not reach a plugin's part"
         );
+        // The record of a plugin linked into the program carries the version the plugin states
+        // and upstream's path of a statically linked plugin.
+        let [(_, record)]: [(String, String); 1] = answers(&format!("{root}/plugins/reporter"))
+            .try_into()
+            .expect("one record");
+        let record: serde_json::Value = serde_json::from_str(&record).expect("JSON");
+        assert_eq!(record["id"], "reporter");
+        assert_eq!(record["version"], "1.2.3");
+        assert_eq!(record["path"], "__static_lib__");
+        assert_eq!(record["state"], "Started");
 
         assert!(session.stop_plugin("reporter"));
         assert_eq!(
             answers(&format!("{status}/**")),
             [(
                 format!("{status}/bailing/__path__"),
-                "__static__".to_owned()
+                "__static_lib__".to_owned()
             )]
         );
         session.close().wait().expect("closes");

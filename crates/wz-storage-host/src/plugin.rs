@@ -194,6 +194,13 @@ impl StorageManagerPlugin {
 }
 
 impl RunningPluginTrait for StorageManagerPlugin {
+    /// The version of this crate, as upstream's storage manager states its crate's
+    /// (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
+    /// `const PLUGIN_VERSION: &'static str = plugin_version!();`).
+    fn plugin_version(&self) -> &'static str {
+        VERSION
+    }
+
     /// Apply the difference between the document before and after, in upstream's order, stopping
     /// at the first step that fails and refusing the write (`plugins/zenoh-plugin-storage-manager/src/lib.rs`
     /// @ `fn update`). What was applied before the failure stays applied, as upstream's does: a
