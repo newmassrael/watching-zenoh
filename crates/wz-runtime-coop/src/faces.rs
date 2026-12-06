@@ -2307,6 +2307,11 @@ struct Listening<T> {
     on: Option<WaitOn>,
     /// Whether a wait found the port ready since it last had no connection to give.
     ready: bool,
+    /// Whether the port gives no wait now and is asked only once its own work wakes the session
+    /// (`LinkListener::wake_on_progress`): it answered that it is asked when ready with nothing to
+    /// wait on, as a line a link holds does, and the session gave it its wake, which ends the
+    /// read's wait.
+    asleep: bool,
     /// Where the port stands: as its stack answered when it was kept, and from the step its stack
     /// first answered, for a port whose open was under way then (`LinkListener::opening`).
     state: PortState,
@@ -3192,7 +3197,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 .iter()
                 .any(|listening| match listening.state {
                     PortState::Listening => {
-                        !self.ports_held && (listening.on.is_none() || listening.ready)
+                        !self.ports_held
+                            && ((listening.on.is_none() && !listening.asleep) || listening.ready)
                     }
                     PortState::UnderWay | PortState::Refused => true,
                     PortState::Again(_) => false,
@@ -3367,6 +3373,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             again.endpoint = endpoint;
             again.on = None;
             again.ready = false;
+            again.asleep = false;
             again.state = state;
             if state == PortState::Listening {
                 again.pace = None;
@@ -3380,6 +3387,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 endpoint,
                 on: None,
                 ready: false,
+                asleep: false,
                 state,
                 pace: None,
             })
@@ -3446,6 +3454,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listening.pace = Some(pace);
             listening.on = None;
             listening.ready = false;
+            listening.asleep = false;
             self.moves = self.moves.wrapping_add(1);
         }
     }
@@ -3547,6 +3556,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 PortOpen::Refused(why) => {
                     listening.state = PortState::Refused;
                     listening.on = None;
+                    listening.asleep = false;
                     return Some(Accepted::Refused(listening.row, why));
                 }
             },
@@ -3556,8 +3566,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return Some(Accepted::Idle);
         }
         // A port a wait names is asked only once a wait found it ready: under a stream of input
-        // a step a batch would otherwise ask the stack for a connection that is not there.
-        if listening.on.is_some() && !listening.ready {
+        // a step a batch would otherwise ask the stack for a connection that is not there. One
+        // asleep is asked once a wait gathered after its wake finds it awake.
+        if (listening.on.is_some() && !listening.ready) || listening.asleep {
             return Some(Accepted::Idle);
         }
         let accepted = listening.listener.accept();
@@ -4229,6 +4240,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
+        // A port asked when ready that gives no wait sleeps where the session's wake is waited on
+        // beside the links and the port was given it: its own work wakes the read.
+        #[cfg(feature = "listen")]
+        let wakes_ports = self.port_waker.is_some() && beside.is_some();
+        #[cfg(feature = "listen")]
+        let mut asleep = false;
         #[cfg(feature = "listen")]
         for listening in self.listeners.iter_mut() {
             // A port refused gives nothing to wait on: its time to be listened on again is the
@@ -4249,8 +4266,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             }
             let on = listening.listener.input_wait();
             let was = listening.on;
-            listening.on = on.filter(|_| listening.listener.asked_when_ready());
-            if listening.on.is_none() && was.is_some() {
+            let was_asleep = listening.asleep;
+            let asked = listening.listener.asked_when_ready();
+            listening.on = on.filter(|_| asked);
+            listening.asleep = on.is_none() && asked && wakes_ports;
+            if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep) {
                 self.moves = self.moves.wrapping_add(1);
             }
             match on {
@@ -4264,6 +4284,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         look_again = true;
                     }
                 }
+                None if listening.asleep => asleep = true,
                 None => look_again = true,
             }
         }
@@ -4274,11 +4295,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             Some(left) => u32::try_from(left).map_or(most, |left| left.min(most)),
             None => most,
         };
+        // A sleeping port's wake, waited on beside the links, ends the wait for it.
+        #[cfg(feature = "listen")]
+        let port_sleeps = asleep;
+        #[cfg(not(feature = "listen"))]
+        let port_sleeps = false;
         let ms = match (waits.is_empty(), look_again) {
             // A port that gives no wait is looked at again after a bounded sleep.
             (true, true) if most > 0 => Some(most.min(1)),
             (true, _) => match dial_left_ms {
                 Some(_) if most > 0 => Some(most),
+                _ if port_sleeps && most > 0 => Some(most),
                 _ => None,
             },
             (false, _) if most > 0 => Some(if own_loop || look_again {
@@ -6078,6 +6105,113 @@ mod tests {
                 starts,
                 "a port that came to be asked at every step is a move"
             );
+        }
+    }
+
+    /// A network whose ports give no wait, are asked only when ready, and never hold a connection:
+    /// how often one was asked for a connection.
+    #[cfg(feature = "listen")]
+    struct DormantPorts(Rc<Cell<u32>>);
+
+    #[cfg(feature = "listen")]
+    impl SessionLinks for DormantPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = DormantPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<DormantPort, LinkOpenError> {
+            Ok(DormantPort(self.0.clone()))
+        }
+    }
+
+    /// A port of [`DormantPorts`].
+    #[cfg(feature = "listen")]
+    struct DormantPort(Rc<Cell<u32>>);
+
+    #[cfg(feature = "listen")]
+    impl LinkListener<OwnedHeapLink> for DormantPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            self.0.set(self.0.get() + 1);
+            Ok(None)
+        }
+
+        fn asked_when_ready(&self) -> bool {
+            true
+        }
+    }
+
+    /// A port asked only when ready that gives no wait (a line a link holds) sleeps once the
+    /// session gave it its wake and a read waits on that wake beside the links: it is asked for
+    /// nothing, is no port to ask, and the read waits its whole bound for the wake. CONTROL: given
+    /// no wake, the same port is asked at every look and bounds the read at a look of a
+    /// millisecond. Turned red by a sleeping port that is asked (`accept_at`), counted to ask
+    /// (`ports_to_ask`), or that bounds the wait at a look (`idle_wait`), and by one that sleeps
+    /// with no wake to end its sleep.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_with_nothing_to_wait_on_sleeps_until_its_wake() {
+        for woken in [true, false] {
+            let asked = Rc::new(Cell::new(0));
+            let mut faces: Supervised<DormantPorts> = Supervised::new(
+                DormantPorts(asked.clone()),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            if woken {
+                let tally = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+                faces.links.wake_ports_with(core::task::Waker::from(tally));
+            }
+            let wake = LinkWait::input(WaitOn::Wake(0));
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], Some(wake));
+            let ms = match &wait {
+                IdleWait::Input { on, ms, .. } if *on == [wake] => Some(*ms),
+                _ => None,
+            };
+            faces.waited(wait);
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+            if woken {
+                assert_eq!(ms, Some(10), "the read waits its bound for the wake");
+                assert!(!faces.ports_to_ask(), "a sleeping port is no port to ask");
+                assert_eq!(asked.get(), 0, "and is asked for nothing");
+            } else {
+                assert_eq!(
+                    ms,
+                    Some(1),
+                    "CONTROL: a port with no wake is looked at again"
+                );
+                assert!(faces.ports_to_ask(), "CONTROL: and asked at every look");
+                assert_eq!(asked.get(), 1, "CONTROL: asked");
+            }
         }
     }
 
