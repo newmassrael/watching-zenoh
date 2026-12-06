@@ -588,6 +588,16 @@ mod tests {
         meet_and_carry_over("quic", &material);
     }
 
+    /// The session an open of `config` comes to, or `None` where it has not come to one in ten
+    /// seconds: an open that waits on its dials is a named failure, not a test that never ends.
+    fn opened_within(config: Config) -> Option<zenoh_result::ZResult<crate::Session>> {
+        let (opened, open) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = opened.send(crate::open(config).wait());
+        });
+        open.recv_timeout(Duration::from_secs(10)).ok()
+    }
+
     /// Why an open of `config` is refused, failing the test when it opens.
     fn refusal(config: Config) -> String {
         match crate::open(config).wait() {
@@ -936,8 +946,9 @@ mod tests {
     /// its `scheme` dial is refused, never made of the public roots in its place: it meets no peer,
     /// and a client of the same root is refused as upstream's client is when no endpoint answers;
     /// a peer of the listener's root meets it first (the control). Turned red by a root file read
-    /// at the open (`tls_of` under `tls-material-at-link`), or a dial made without its roots
-    /// (`Material::dials`).
+    /// at the open (`tls_of` under `tls-material-at-link`), a dial made without its roots
+    /// (`Material::dials`), or a peer's open that waits on a dial it does not reach (`engine-coop`
+    /// without `wz-capi-coop/listen-in-background`).
     fn a_dial_whose_root_file_is_not_there_is_refused_and_the_peer_opens(scheme: &str) {
         let material = Material::issued(&format!("{scheme}-no-root"));
         let endpoint = format!(r#""{scheme}/127.0.0.1:{}""#, free_port());
@@ -958,8 +969,8 @@ mod tests {
             r#"root_ca_certificate: "{}""#,
             material.path("no-such-root.pem")
         );
-        let unrooted = crate::open(peer("", &endpoint, &no_root))
-            .wait()
+        let unrooted = opened_within(peer("", &endpoint, &no_root))
+            .expect("its open does not wait on the dial it cannot make")
             .expect("a peer whose root file is not there opens");
         assert!(peers_of(&unrooted).is_empty());
         unrooted.close().wait().expect("closes");

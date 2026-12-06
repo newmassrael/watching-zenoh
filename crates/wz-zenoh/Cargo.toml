@@ -102,6 +102,11 @@ engine-coop = [
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
     "wz-capi-coop/admin-space",
+    # A listen locator the open does not require is tried once and the open goes on, and a peer's
+    # connect endpoints it does not reach are dialled again behind it, as upstream's peer connects
+    # in the background (`zenoh/src/net/runtime/orchestrator.rs` @
+    # `// try to connect in background`); the plan reads the zenoh original's `on`.
+    "wz-capi-coop/listen-in-background",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
