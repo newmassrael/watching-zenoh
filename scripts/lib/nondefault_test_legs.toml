@@ -1076,6 +1076,14 @@
 "wz-capi-coop:tests::direct_runtime:::65bc6508 app-transport" = ""
 "wz-capi-coop:tests::direct_runtime:::65bc6508 group" = ""
 
+# A listening session read turn by turn by a driver of the program's executor (`driven-reader`,
+# `CoopEngine::arm_driven_reader`), whose module only that feature and `listen` compile
+# (`tests::driven_host::`): the arm, the turn and the end and their refusals, a put heard through
+# the turns, and the closes that wait for the driver or, from a callback of a turn, for nothing.
+"wz-capi-coop:tests::driven_host:::969ec4c0" = "wz-capi-coop|hook|tests::driven_host::|"
+"wz-capi-coop:tests::driven_host:::969ec4c0 driven-reader" = ""
+"wz-capi-coop:tests::driven_host:::969ec4c0 listen" = ""
+
 # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
 # listener declared on a key is refused as not built, its sink let go of, while one on an
 # entity's filter is taken. No other row builds without it, so this one runs the refusal.

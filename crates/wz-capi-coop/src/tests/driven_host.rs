@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A listening session read by a driver of the program's executor, turn by turn
+//! (`driven-reader`, `CoopEngine::arm_driven_reader`), over loopback on the wall clock: the doors
+//! that arm, turn and end the run and what each refuses, a put heard through the turns with no read
+//! task of the engine's, and the stop and the close that wait for the driver to end its run, or
+//! for nothing when made from a callback of a turn.
+//!
+//! The driver here is the least an executor's is: a thread that turns, polls what the turn named
+//! for at most the turn's bound, and turns again. The peers are the engine itself in its client
+//! role, each stepped by its read task.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use wz_capi_port::{
+    DriveHandle, DrivenRun, DrivenSession, DrivenTurn, FilterPlane, SessionDrive, StepRefused,
+    SubscriberSink, WireKey,
+};
+use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::sink::SampleRef;
+use wz_session_core::WhatAmI;
+
+use super::{client_config, config_zid, open_with, Engine};
+use crate::{CoopConfig, EngineHold, ProgramTaskRefused};
+
+/// The key the tests' puts are made on, and the listener's subscriber's.
+const KEY: &str = "demo/driven/x";
+
+/// The longest a turn's wait is bounded at, the read task's own bound in these sessions.
+const TURN_MOST_MS: u32 = 100;
+
+/// How long a wait for an event of the sessions may take before the test calls the run stalled:
+/// a guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
+
+/// Wait until `done`, which the step before brought about; past [`STALL`] the run stalled.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let stalled = Instant::now() + STALL;
+    while !done() {
+        assert!(Instant::now() < stalled, "STALL: waiting for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// What a driver saw of its run: the turns that left it a wait, the sockets they named, and
+/// whether it came to end the run.
+#[derive(Default)]
+struct Seen {
+    turns: AtomicUsize,
+    sockets: AtomicUsize,
+    ending: AtomicBool,
+}
+
+/// A driver of `session`'s run `run` on a thread of its own: each turn, then a poll of the
+/// handles it named for at most its bound (a millisecond beside a handle the host cannot name),
+/// until a turn says the run is over, which the driver then ends.
+fn driver(session: EngineHold<Engine>, run: DrivenRun, seen: Arc<Seen>) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut waits = Vec::new();
+        let mut polled: Vec<libc::pollfd> = Vec::new();
+        while let DrivenTurn::Wait { ms } =
+            DrivenSession::turn(&session, run, TURN_MOST_MS, &mut waits)
+        {
+            seen.turns.fetch_add(1, Ordering::SeqCst);
+            polled.clear();
+            let mut ms = ms;
+            for wait in &waits {
+                match *wait {
+                    DriveHandle::Socket { handle, room } => {
+                        seen.sockets.fetch_add(1, Ordering::SeqCst);
+                        polled.push(libc::pollfd {
+                            fd: libc::c_int::try_from(handle).expect("a descriptor"),
+                            events: if room {
+                                libc::POLLIN | libc::POLLOUT
+                            } else {
+                                libc::POLLIN
+                            },
+                            revents: 0,
+                        });
+                    }
+                    DriveHandle::Wake { handle } => polled.push(libc::pollfd {
+                        fd: libc::c_int::try_from(handle).expect("a descriptor"),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    }),
+                    DriveHandle::Unnamed => ms = ms.min(1),
+                }
+            }
+            let count = libc::nfds_t::try_from(polled.len()).expect("a count poll takes");
+            let timeout = libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX);
+            // SAFETY: `polled` holds `count` entries, each a descriptor the session holds open
+            // until the run ends, which it does not before this driver ends it.
+            unsafe { libc::poll(polled.as_mut_ptr(), count, timeout) };
+        }
+        seen.ending.store(true, Ordering::SeqCst);
+        DrivenSession::end(&session, run);
+    })
+}
+
+/// A session that listens on a loopback port the kernel picks and dials nothing, with no read
+/// task, and the endpoint it is bound to.
+fn listening() -> (EngineHold<Engine>, String) {
+    let engine = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa7),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        ..client_config()
+    });
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    (engine, endpoint)
+}
+
+/// A client session that dials `endpoint`, stepped by its read task: the listener must be read
+/// already, its open's handshake answered by the listener's reads.
+fn client(endpoint: &str, id: u8) -> EngineHold<Engine> {
+    let engine = open_with(CoopConfig {
+        endpoints: vec![endpoint.to_owned()],
+        zid: config_zid(id),
+        ..client_config()
+    });
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    engine
+}
+
+/// Declare on `session` a subscriber of [`KEY`] that runs `call` for each sample.
+fn subscribe(session: &Engine, call: impl Fn() + Send + Sync + 'static) {
+    session
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| call()),
+            },
+        )
+        .expect("the session declares the subscriber");
+}
+
+/// Wait until `peer` knows a subscriber across its link on [`KEY`], then put on it once: a write
+/// filter of the peer's on the key opens once the subscriber's declaration has reached it.
+fn put_once_known(peer: &Engine) {
+    let filter = peer
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            KEY,
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some(KEY),
+                aggregate: false,
+            }),
+            false,
+            None,
+        )
+        .expect("the peer declares a write filter")
+        .id;
+    until("the peer to know the listener's subscriber", || {
+        !peer.write_filter_active(filter)
+    });
+    peer.undeclare_write_filter(filter);
+    peer.publish_on_wire_all(
+        KEY,
+        &WireKey::literal(),
+        b"d",
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+    .expect("a put the link carries");
+}
+
+/// The driven read is armed only where no read task serves the session, once, and not on a closed
+/// session. Turned red by an arm that does not look for a read task already there
+/// (`CoopEngine::arm_driven_reader`'s `reader.is_some()`), or one that arms a closed session.
+#[test]
+fn a_driven_read_is_armed_alone_and_never_on_a_closed_session() {
+    let (listener, _endpoint) = listening();
+    SessionDrive::start_read_task(&*listener).expect("the read task starts");
+    assert_eq!(
+        listener.arm_driven_reader(),
+        Err(ProgramTaskRefused::TaskRuns),
+        "armed beside the library's read task"
+    );
+    SessionDrive::stop_read_task(&*listener).expect("stopped from the test's thread");
+    let run = listener
+        .arm_driven_reader()
+        .expect("armed where no read task serves the session");
+    assert_eq!(
+        listener.arm_driven_reader(),
+        Err(ProgramTaskRefused::TaskRuns),
+        "armed twice"
+    );
+    listener.end_driven_reader(run);
+    SessionDrive::close(&*listener);
+    assert_eq!(
+        listener.arm_driven_reader(),
+        Err(ProgramTaskRefused::Closed),
+        "armed on a closed session"
+    );
+}
+
+/// A turn of a run that is not armed steps nothing and empties the handles; a turn of the armed run
+/// names the listener's port and is bounded at most at the bound it was given; a program's step
+/// beside the armed run is refused; a stop from another thread ends the run at the next turn and
+/// returns once the driver ended it, after which a new run is armed under a new number. Turned red
+/// by a turn that does not hold its run to the armed one (`CoopEngine::driven_on`), a turn that
+/// hands over no handle (`CoopEngine::driven_waits`), a step not refused beside a driven read
+/// (`ReadTask::Driven` in `read_task_is_running`), or a stop that moves no run past a driven one.
+#[test]
+fn a_driven_run_is_turned_alone_and_ended_by_a_stop() {
+    let (listener, _endpoint) = listening();
+    let mut waits = vec![DriveHandle::Unnamed];
+    assert_eq!(
+        listener.driven_turn(DrivenRun::of(7), TURN_MOST_MS, &mut waits),
+        DrivenTurn::Stopped,
+        "a turn with no run armed"
+    );
+    assert!(waits.is_empty(), "a refused turn left handles: {waits:?}");
+    let run = listener.arm_driven_reader().expect("armed");
+    let stale = DrivenRun::of(run.get().wrapping_add(1));
+    assert_eq!(
+        listener.driven_turn(stale, TURN_MOST_MS, &mut waits),
+        DrivenTurn::Stopped,
+        "a turn of a run that is not the one armed"
+    );
+    let DrivenTurn::Wait { ms } = listener.driven_turn(run, TURN_MOST_MS, &mut waits) else {
+        panic!("the armed run was refused a turn");
+    };
+    assert!(ms <= TURN_MOST_MS, "a wait of {ms} ms past its bound");
+    assert!(
+        waits
+            .iter()
+            .any(|wait| matches!(wait, DriveHandle::Socket { .. })),
+        "the turn named no socket of the listener's: {waits:?}"
+    );
+    assert_eq!(
+        SessionDrive::step_once(&*listener, 0),
+        Err(StepRefused::ReadTaskRuns),
+        "a program's step beside the driven read"
+    );
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stopper = {
+        let (listener, stopped) = (listener.clone(), stopped.clone());
+        std::thread::spawn(move || {
+            let stop = SessionDrive::stop_read_task(&*listener);
+            stopped.store(true, Ordering::SeqCst);
+            stop
+        })
+    };
+    until("the stop to end the run", || {
+        listener.driven_turn(run, TURN_MOST_MS, &mut waits) == DrivenTurn::Stopped
+    });
+    assert!(
+        !stopped.load(Ordering::SeqCst),
+        "the stop returned before the driver ended the run"
+    );
+    listener.end_driven_reader(run);
+    stopper
+        .join()
+        .expect("the stopper ran")
+        .expect("stopped from a thread that is not the driver's");
+    let again = listener.arm_driven_reader().expect("armed after the stop");
+    assert_ne!(again.get(), run.get(), "a new run under the old number");
+    assert_eq!(
+        listener.driven_turn(run, TURN_MOST_MS, &mut waits),
+        DrivenTurn::Stopped,
+        "a turn of the run the stop ended"
+    );
+    listener.end_driven_reader(again);
+    SessionDrive::close(&*listener);
+}
+
+/// A put from a client is heard through the driver's turns, with no read task of the engine's on
+/// the listener, the turns naming its sockets; a close from the test's thread returns only once
+/// the driver came to end its run. Turned red by a turn that reads nothing
+/// (`CoopEngine::driven_step`), handles a poll never finds ready, or a close that does not wait
+/// for a driven run (`ReadTask::program_run` for `ReadTask::Driven`).
+#[test]
+fn a_put_is_heard_through_the_turns_and_a_close_waits_for_the_driver() {
+    let (listener, endpoint) = listening();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    subscribe(&listener, move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let run = listener.arm_driven_reader().expect("armed");
+    let seen = Arc::new(Seen::default());
+    let driving = driver(listener.clone(), run, seen.clone());
+    let peer = client(&endpoint, 0xc7);
+    put_once_known(&peer);
+    until("the put heard through the turns", || {
+        heard.load(Ordering::SeqCst) > 0
+    });
+    assert!(
+        seen.sockets.load(Ordering::SeqCst) > 0,
+        "the turns named no socket in {} turns",
+        seen.turns.load(Ordering::SeqCst)
+    );
+    SessionDrive::close(&*peer);
+    SessionDrive::close(&*listener);
+    assert!(
+        seen.ending.load(Ordering::SeqCst),
+        "the close returned before the driver came to end its run"
+    );
+    driving.join().expect("the driver ran to its end");
+}
+
+/// A callback of a turn that closes its session waits for nothing: the close is made on the
+/// turn's thread, which the stop knows for the read task's, the turn after it says the run is
+/// over and the driver ends it. Turned red by a driven read that does not name the thread its turn
+/// runs on (`ReadTask::thread_id` for `ReadTask::Driven`), whose close would wait for the very
+/// turn it is made in.
+#[test]
+fn a_close_from_a_callback_of_a_turn_waits_for_nothing() {
+    let (listener, endpoint) = listening();
+    let session = EngineHold::downgrade(&listener);
+    subscribe(&listener, move || {
+        if let Some(engine) = session.upgrade() {
+            SessionDrive::close(&*engine);
+        }
+    });
+    let run = listener.arm_driven_reader().expect("armed");
+    let seen = Arc::new(Seen::default());
+    let driving = driver(listener.clone(), run, seen.clone());
+    let peer = client(&endpoint, 0xc8);
+    put_once_known(&peer);
+    until("the driver to end its run", || {
+        seen.ending.load(Ordering::SeqCst)
+    });
+    assert!(SessionDrive::is_closed(&*listener), "the callback's close");
+    driving.join().expect("the driver ran to its end");
+    SessionDrive::close(&*peer);
+}

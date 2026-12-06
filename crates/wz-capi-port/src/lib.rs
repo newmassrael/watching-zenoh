@@ -116,8 +116,8 @@ pub use declare_request::{
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
-    CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
-    TransmitHoldRefused,
+    CalledFromReadTask, DriveHandle, DrivenRun, DrivenSession, DrivenTurn, ReadTaskStartRefused,
+    SessionClosed, SessionDrive, StepRefused, TransmitHoldRefused,
 };
 pub use engine::{
     EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,

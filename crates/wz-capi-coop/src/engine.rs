@@ -434,6 +434,9 @@ pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 mod lease_task;
+// The read a driver of the program's executor makes, turn by turn, in place of a read task.
+#[cfg(feature = "driven-reader")]
+mod driven;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
 
@@ -5785,6 +5788,12 @@ enum ReadTask {
     Armed { run: usize },
     /// Running on the program's thread `id`.
     Running { run: usize, id: ThreadId },
+    /// Made by a driver of the program's executor, turn by turn ([`CoopEngine::arm_driven_reader`]),
+    /// in the run current when it was armed: a stop waits until the driver ends it. `on` is the
+    /// thread a turn runs on while one runs, so a stop or a close from a callback of the turn is
+    /// told it was made from the read task, as one from the library's thread is.
+    #[cfg(feature = "driven-reader")]
+    Driven { run: usize, on: Option<ThreadId> },
 }
 
 #[cfg(feature = "threads")]
@@ -5794,6 +5803,8 @@ impl ReadTask {
         match self {
             Self::Own { id, .. } | Self::Running { id, .. } => Some(*id),
             Self::Armed { .. } => None,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { on, .. } => *on,
         }
     }
 
@@ -5804,13 +5815,17 @@ impl ReadTask {
         match self {
             Self::Own { team, .. } => team.iter().flatten().any(|(_, id)| *id == here),
             Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { .. } => false,
         }
     }
 
-    /// The run of a task of the program's.
+    /// The run of a task of the program's, a driven one among them.
     fn program_run(&self) -> Option<usize> {
         match self {
             Self::Armed { run } | Self::Running { run, .. } => Some(*run),
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { run, .. } => Some(*run),
             Self::Own { .. } => None,
         }
     }
@@ -19899,6 +19914,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lock(&self.reader).as_ref().is_some_and(|task| match task {
             ReadTask::Own { thread, .. } => !thread.is_finished(),
             ReadTask::Armed { .. } | ReadTask::Running { .. } => true,
+            #[cfg(feature = "driven-reader")]
+            ReadTask::Driven { .. } => true,
         })
     }
 

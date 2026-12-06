@@ -13,6 +13,7 @@
 //! calls as a live session does, and one the program steps does the work in them
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D7).
 
+use alloc::vec::Vec;
 use core::any::Any;
 
 /// A start or a stop of the read task was made from inside one of the session's own callbacks.
@@ -160,6 +161,91 @@ pub trait SessionDrive: Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// A handle the driver of a driven session waits on before the session's next turn
+/// ([`DrivenSession::turn`]): what the session's own read would wait on, by the number the
+/// session's link stack names it by. A host stack's numbers are the host's own (a POSIX stack's
+/// socket and wake are descriptors), so a driver over the host's readiness drives a session over
+/// the host's stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveHandle {
+    /// A socket of the stack's (a POSIX descriptor, a Windows `SOCKET`): waited on for its input,
+    /// and for room on it as well where `room` is set, as a link that owes its stack the rest of a
+    /// frame is.
+    Socket {
+        /// The stack's number for it.
+        handle: usize,
+        /// Whether room on it ends the wait as well as its input.
+        room: bool,
+    },
+    /// The session's wake, which a stop, a close or another thread's word makes ready (a POSIX
+    /// stack's: the read end of its pipe): waited on for its input. The turn after the wait makes
+    /// it quiet again; the driver reads nothing of it.
+    Wake {
+        /// The stack's number for it.
+        handle: usize,
+    },
+    /// A handle no readiness of the host's names (a link of the program's own transport, a Windows
+    /// event): the driver looks again after a millisecond, as the engine's own wait bounds a wait
+    /// beside one.
+    Unnamed,
+}
+
+/// What a turn of a driven session leaves its driver ([`DrivenSession::turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrivenTurn {
+    /// Wait until one of the handles the turn wrote is ready, or `ms` milliseconds have passed
+    /// (`0`: turn again at once), then turn again.
+    Wait {
+        /// The longest the wait takes.
+        ms: u32,
+    },
+    /// The run is over: the session was stopped or closed, or the run was never armed. The driver
+    /// turns no more and ends the run ([`DrivenSession::end`]).
+    Stopped,
+}
+
+/// The run a driver's turns are of: handed out by the engine when it arms its read for a driver,
+/// named by every turn and by the end, so a turn of a run a stop ended steps nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrivenRun(usize);
+
+impl DrivenRun {
+    /// The run numbered `run` by the engine that armed it.
+    pub const fn of(run: usize) -> Self {
+        Self(run)
+    }
+
+    /// The engine's number for the run.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// A session whose read is made by a driver of the program's executor, turn by turn, in place of
+/// a read task of the engine's (docs/design/tokio-engine-exit.md section 2.3, form C): the driver
+/// holds no rule of the protocol. It calls a turn, waits on what the turn named, and calls the
+/// next; it calls the keep-alives' turn beside them on the time each names; and it ends the run
+/// once a turn says it is over, or when the driver itself goes.
+///
+/// A stop or a close of the session made from another thread waits for the driver to end the run,
+/// so the driver ends it on every path, its own drop included.
+pub trait DrivenSession: Send + Sync + 'static {
+    /// Step the session once with no wait, as its read task's pass steps it: read what its links
+    /// hold, keep each lease, dial a lost link again, run what is due and hand what was read to the
+    /// callbacks. Then write into `waits`, emptied first, what its read would wait on next, and
+    /// answer the bound of that wait, at most `most_ms`.
+    fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn;
+
+    /// Send the keep-alives owed now beside the turns, for a session whose config sends them apart
+    /// from its read: the milliseconds until the next are owed. `None` for a session that sends
+    /// them in its turns, or is closed, which owes the driver no further call.
+    fn lease_turn(&self) -> Option<u64>;
+
+    /// The driver ends `run`: a stop or a close waiting for it returns. Ending a run that is not
+    /// the session's (one a stop already replaced) is nothing.
+    fn end(&self, run: DrivenRun);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +334,14 @@ mod tests {
     }
 
     /// A closed session read by a step is the step's closed refusal.
+    /// A run keeps the number its engine armed it with, which its turns and its end name it by.
+    /// Turned red by a run that answers another number than the one it was made of.
+    #[test]
+    fn a_driven_run_is_named_by_the_number_it_was_armed_with() {
+        assert_eq!(DrivenRun::of(7).get(), 7);
+        assert_ne!(DrivenRun::of(7), DrivenRun::of(8));
+    }
+
     #[test]
     fn a_closed_session_is_the_steps_closed_refusal() {
         assert_eq!(StepRefused::from(SessionClosed), StepRefused::Closed);

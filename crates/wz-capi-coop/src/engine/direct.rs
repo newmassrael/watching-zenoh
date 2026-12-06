@@ -9026,6 +9026,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(wait)
     }
 
+    /// What a driven read's driver waits on before its next turn (`driven-reader`): the wait the
+    /// read would make now over every face and port, for at most `most_ms` milliseconds, gathered
+    /// as the read gathers it and handed to `each`, entry by entry, rather than made; the bound of
+    /// that wait. `0` where a link holds input already, so the driver turns again at once, and a
+    /// millisecond where a read beside the driver holds the reader's seat or a group's receive is
+    /// what the read would wait in, which no handle names. `Err` once the session is closed.
+    ///
+    /// The buffer the reader kept across its steady passes goes back to the room before the wait is
+    /// gathered in it, so the next pass gathers its wait whole: what the driver waited on is not
+    /// the kept set's to know.
+    #[cfg(feature = "driven-reader")]
+    pub(super) fn driven_waits(
+        &self,
+        most_ms: u32,
+        mut each: impl FnMut(LinkWait),
+    ) -> Result<u32, SessionClosed> {
+        let Some(mut seat) = self.sit_to_read(0) else {
+            return self.read_nothing().map(|()| most_ms.min(1));
+        };
+        let own: &mut ReaderOwn = &mut seat;
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let mut back = own.kept.set.take();
+        #[cfg(feature = "group")]
+        let mut awaits = None;
+        let rows = WaitedRows {
+            due_us: self.pass_wait_due(NONE_LENT),
+            lent: NONE_LENT,
+        };
+        let gathered = self.link_wait(
+            &mut own.room,
+            rows,
+            most_ms,
+            #[cfg(feature = "group")]
+            &mut awaits,
+            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+            &mut back,
+        );
+        // A kept buffer the gather answered with no take is still the reader's.
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        if back.is_some() {
+            own.kept.set = back;
+        }
+        let Some(gathered) = gathered else {
+            return Err(SessionClosed);
+        };
+        #[cfg(feature = "group")]
+        if awaits.is_some() {
+            own.room.put_back(gathered);
+            return Ok(most_ms.min(1));
+        }
+        let ms = match &gathered {
+            IdleWait::None => 0,
+            IdleWait::Input { on, ms, .. } => {
+                on.iter().copied().for_each(&mut each);
+                *ms
+            }
+            IdleWait::Sleep(ms) => *ms,
+        };
+        own.room.put_back(gathered);
+        Ok(ms)
+    }
+
     /// Whether a face the read may turn holds input its link already took from its stack, as the
     /// face's read last told it (`DirectFace::tell_facts`), read with nothing of the session
     /// held, a face whose row is `lent` to another read's step passed over. A test may have every
