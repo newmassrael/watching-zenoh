@@ -7472,12 +7472,14 @@ struct GetSend<'a> {
     ended: core::cell::RefCell<registry::GetColumn>,
     /// Whether the egress gate of the link sent to last refused the request
     /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
+    #[cfg(feature = "interceptors")]
     answered_now: core::cell::Cell<bool>,
     /// The places of the faces whose link's egress gate refused the request: each leg is held as
     /// one its link took and answered at once, as upstream answers a refused request with its
     /// Final and rejects a refused current Interest
     /// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`), so the get
     /// does not wait for it.
+    #[cfg(feature = "interceptors")]
     answered: core::cell::RefCell<registry::GetColumn>,
     /// The buffer the query's value lies in, which each link whose peer reads it is sent the
     /// descriptor of.
@@ -7500,6 +7502,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     fn told(&self, at: usize, took: bool) {
         use wz_session_core::get_legs::LegColumn;
         let ended = self.ended_now.replace(false);
+        #[cfg(feature = "interceptors")]
         if self.answered_now.replace(false) && took {
             if let Ok(mut answered) = self.answered.try_borrow_mut() {
                 let _ = answered.owe(at, wz_session_core::get_legs::LegOwes::Final);
@@ -7635,6 +7638,7 @@ impl GetSend<'_> {
     fn took(&self, sent: Result<(), SendWireError>) -> bool {
         match sent {
             Ok(()) => true,
+            #[cfg(feature = "interceptors")]
             Err(SendWireError::EgressRefused) => {
                 self.answered_now.set(true);
                 true
@@ -7699,7 +7703,9 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "interceptors")]
         answered_now: core::cell::Cell::new(false),
+        #[cfg(feature = "interceptors")]
         answered: core::cell::RefCell::new(registry::GetColumn::NONE),
         #[cfg(feature = "transport-shm")]
         shm: InShm::default(),
@@ -7744,7 +7750,9 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
+            #[cfg(feature = "interceptors")]
             answered: core::cell::RefCell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
@@ -16148,7 +16156,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
+            #[cfg(feature = "interceptors")]
             answered: core::cell::RefCell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
@@ -16313,6 +16323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let _ = planned.owe(at, wz_session_core::get_legs::LegOwes::Final);
                         // A leg its link's egress gate refused is answered now: no Final of it
                         // will come.
+                        #[cfg(feature = "interceptors")]
                         if send.answered.borrow_mut().take(at) > 0 {
                             let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
                             self.note_ended_gets(&core.session, ended);
@@ -16385,16 +16396,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(took);
         // The legs a plan's write found refused by their link's egress gate, each answered in the
         // hold after the write, as a Final that came would be.
+        #[cfg(feature = "interceptors")]
         let answered = send.answered.replace(registry::GetColumn::NONE);
-        if let (Some(get), false) = (planned_get, untaken.is_empty() && answered.is_empty()) {
+        #[cfg(feature = "interceptors")]
+        let none_answered = answered.is_empty();
+        #[cfg(not(feature = "interceptors"))]
+        let none_answered = true;
+        if let (Some(get), false) = (planned_get, untaken.is_empty() && none_answered) {
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
-            let mut from = 0;
-            while let Some(at) = answered.next_owed(from) {
-                from = at.saturating_add(1);
-                let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
+            #[cfg(feature = "interceptors")]
+            {
+                let mut from = 0;
+                while let Some(at) = answered.next_owed(from) {
+                    from = at.saturating_add(1);
+                    let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
+                }
             }
             // A face whose link ended under the write, which the session passes over, is not asked,
             // as one whose link went before the walk is not: no refusal of its is the get's.
