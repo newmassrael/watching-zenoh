@@ -52,10 +52,6 @@ zenoh-pico preset must answer it too. A peer of upstream's zenoh never sends one
 
 These are open parity debts of the zenoh preset, in the order they will be paid:
 
-- the `@/<zid>/session/**` leg's events: upstream puts each transport and link that comes and
-  deletes each that goes, on the session alone (`zenoh/src/api/admin.rs:193-301`); the leg's
-  queryables are answered (`crates/wz-capi-c/src/session/coop_engine/session_admin.rs`), its
-  events are not published yet;
 - the declarations of a group's members;
 - a peer's querier Interests, which the engine keeps no row of;
 - the aggregated keys that `aggregation/subscribers` and `aggregation/publishers` name.
@@ -72,3 +68,10 @@ and links in upstream's JSON; a link's key is the hash std's `DefaultHasher` giv
 link is told by its ends as the session reports them, this node's end being the group's locator,
 as the zenoh-c ABI's link doors report it; upstream's names its own send socket, so a member's
 link key differs from upstream's.
+
+Where the session's own subscribers are delivered its puts (`local-subscriber`), each transport
+that comes is put under its key and then each of its links, and each that goes is deleted, its
+links first, on the session alone, as upstream's session publishes its transport and link events
+(`zenoh/src/api/admin.rs:193-301`). Upstream tells a lost last link and then its transport
+(`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`), but a transport it closes
+alone (`:154-176`). A face's going here does not say which, so both are told.
