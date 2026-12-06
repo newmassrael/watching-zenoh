@@ -1815,7 +1815,10 @@ impl PlaceState {
                     return Ok(PushOutcome::Refused(error));
                 }
             };
-            if span.first {
+            // The plan, not the span, says whether this write measured the message: only the first
+            // fragment is written while the plan waits on one. Asked of the span, the test the
+            // steps before the write already made would have the write compiled once for each.
+            if plan.awaits_measure() {
                 if len > self.limits.max_reassembly_bytes {
                     self.release(io);
                     return Err(SendWireError::ExceedsReassemblyCap);

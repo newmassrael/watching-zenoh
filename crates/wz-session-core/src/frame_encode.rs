@@ -1234,6 +1234,13 @@ impl FragmentPlan {
         self.len = len;
     }
 
+    /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
+    /// ([`Self::measured_by_first`]) that has not been told the message's length, so the write
+    /// of its next span is the one that measures it.
+    pub fn awaits_measure(&self) -> bool {
+        self.len == usize::MAX
+    }
+
     /// Fragments not yet yielded.
     pub fn remaining_fragments(&self) -> usize {
         if self.done {
@@ -3349,7 +3356,13 @@ mod qos_wire_tests {
                     }
                     assert_eq!(written, Ok(len), "the write answers the whole message");
                     assert_eq!(first, known_first, "the first span of {len} bytes");
+                    assert!(measured.awaits_measure(), "unmeasured past its first span");
+                    assert!(
+                        !known.awaits_measure(),
+                        "a plan of a known length waits on none"
+                    );
                     measured.measure(len);
+                    assert!(!measured.awaits_measure(), "measured once told the length");
                     let rest: Vec<FragmentSpan> =
                         core::iter::from_fn(|| measured.next_span()).collect();
                     let want: Vec<FragmentSpan> =
