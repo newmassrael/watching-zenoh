@@ -1235,6 +1235,10 @@ pub struct OwnQuery<'a> {
     parameters: Option<Cow<'a, [u8]>>,
     rid: crate::wire_id::RequestId,
     qos: QosLevel,
+    /// The stack of the loopback leg (`QueryOptionsOf::ts_stack`): the node's own queryables are
+    /// shown the query as it left the asker, and not the stack it leaves on a link with.
+    #[cfg(feature = "pubsub-ts-stack")]
+    ts_stack: Option<&'a crate::ts_stack::TsStack>,
 }
 
 #[cfg(all(feature = "query-get", feature = "storage-profile"))]
@@ -1263,6 +1267,8 @@ impl<'o> QueryOptionsOf<'o> {
             parameters,
             rid,
             qos: parts.qos,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
         })
     }
 }
@@ -1281,6 +1287,8 @@ impl OwnQuery<'_> {
             attachment: carried.attachment,
             source_info: carried.source_info,
             is_local: true,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack,
             ..crate::query_sink::QueryRef::new(self.rid, self.keyexpr, self.qos)
         }
     }
@@ -1634,5 +1642,27 @@ mod tests {
             pinned.wire_consolidation(),
             "the wire carries the wire reading"
         );
+    }
+
+    /// The session's own queryables are shown the stack the query has for its loopback leg, and
+    /// not the one it leaves on a link with; a query that is not instrumented shows them none.
+    #[cfg(all(feature = "pubsub-ts-stack", feature = "storage-profile"))]
+    #[test]
+    fn the_own_queryables_are_shown_the_stack_of_the_loopback_leg() {
+        use crate::ts_stack::{point, TsStack};
+        let local = TsStack::new(point::SEND);
+        let mut wire = TsStack::new(point::SEND | point::ROUTE);
+        assert!(wire.record(point::ROUTE, alloc::vec![1], false));
+        let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
+        let own = opts.own_query(7, "demo/a").expect("the options carry it");
+        assert_eq!(own.record().ts_stack, Some(&local));
+        assert_eq!(
+            opts.query_parts().ts_stack,
+            Some(&wire),
+            "CONTROL: the leg on a link leaves with the wire stack"
+        );
+        let plain = QueryOptions::get();
+        let own = plain.own_query(7, "demo/a").expect("the options carry it");
+        assert_eq!(own.record().ts_stack, None);
     }
 }

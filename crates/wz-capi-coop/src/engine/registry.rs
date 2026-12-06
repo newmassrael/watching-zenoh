@@ -2203,6 +2203,24 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         )
     }
 
+    /// The stack `reply` is admitted to its get with and handed on with: its own, completed by
+    /// what the get's options state completes it (`QueryOptions::with_reply_arrival`), here,
+    /// ahead of the consolidation that may hold the reply until the get ends, as upstream's node
+    /// records a reply's receive on its arrival. `None` for a reply its get completes nothing of,
+    /// one that carries no stack, and one that names no get.
+    #[cfg(all(feature = "query", feature = "pubsub-ts-stack"))]
+    pub(super) fn arrived_stack(
+        &self,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<wz_session_core::ts_stack::TsStack> {
+        // A reply that carries no stack names no row to look at.
+        if reply.ts_stack.is_none() {
+            return None;
+        }
+        let (_, row) = self.state.app.tables.pending_get(reply.rid)?;
+        row.callback().shown.arrival()?.arrived(reply)
+    }
+
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the
     /// session's own queryables names, as [`Self::admit_reply`] admits a peer's.
     #[cfg(feature = "local-queryable")]

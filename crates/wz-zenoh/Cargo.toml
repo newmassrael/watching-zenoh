@@ -204,6 +204,7 @@ unstable = [
     # The same records and a put's source info on the cooperative engine's session, which reads
     # them where the session core does.
     "wz-session-core?/pubsub-ts-stack",
+    "wz-capi-coop?/pubsub-ts-stack",
     "wz-session-core?/pubsub-source-info",
     # A watch of the session's faces (`transport_events_listener`, `link_events_listener`) on the
     # cooperative engine.

@@ -480,6 +480,7 @@
 "wz-capi-coop:*:7ceb4a1c liveliness-to-self" = ""
 "wz-capi-coop:*:7ceb4a1c local-queryable" = ""
 "wz-capi-coop:*:7ceb4a1c local-subscriber" = ""
+"wz-capi-coop:*:7ceb4a1c pubsub-ts-stack" = ""
 "wz-capi-coop:*:7ceb4a1c query" = ""
 "wz-capi-coop:*:7ceb4a1c queryable" = ""
 "wz-capi-coop:*:7ceb4a1c scout" = ""

@@ -43,6 +43,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "link-peer")]
         let reply = &linked;
+        // Completed before the admission, which holds a reply it holds back with the stack it
+        // was admitted with.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let arrived = held.0.hand().arrived_stack(reply);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let completed = ReplyRef {
+            ts_stack: arrived.as_ref().or(reply.ts_stack),
+            ..*reply
+        };
+        #[cfg(feature = "pubsub-ts-stack")]
+        let reply = &completed;
         let call = held.0.hand().admit_reply(face, reply);
         self.hand_admitted(held, call, reply);
     }
