@@ -2594,6 +2594,9 @@ mod query_glue;
 // The recorder the span tests of either engine share: one subscriber for a test binary.
 #[cfg(all(test, wz_engine))]
 mod span_witness;
+// How either engine stamps a session's publications and the data it receives.
+#[cfg(all(test, wz_engine))]
+mod publication_stamps;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
