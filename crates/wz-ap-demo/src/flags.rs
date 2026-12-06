@@ -95,6 +95,7 @@ pub(crate) const FLAGS: &[Flag] = &[
     value("--connect-retry"),
     value("--connect-scouted"),
     value("--connect-timeout"),
+    switch("--coop-engine").requires("engine-coop", cfg!(feature = "engine-coop")),
     value("--cpu-share"),
     value("--declare-id"),
     value("--declare-token"),
