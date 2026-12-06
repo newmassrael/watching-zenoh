@@ -848,6 +848,31 @@ Tests of q2, through `z_open`:
 - a build without `transport_quic_datagram` refuses a `rel=0` endpoint by its key, and one
   without `transport_quic` refuses `quic/`.
 
+### 3.6 T9, the REST bridge, the storage host and configuration hot reload
+
+Upstream writes the REST plugin and the storage manager over the zenoh API's `Session`
+(`plugins/zenoh-plugin-rest/src/lib.rs` @ `fn app(session: Session) -> Router {`), so these move onto
+`wz-zenoh`'s session on the cooperative engine (T7), not onto the engine's port directly.
+
+What the cooperative engine lacks for them, one item each:
+
+1. the router role (T5): `wz-zenoh`'s cooperative open refuses `mode` = `"router"`;
+2. the admin space, its reading half (`@/<zid>/**` answered by the engine) and its writing half
+   (a put under `@/<zid>/config/**`), which `wz-capi-coop` has neither of;
+3. a binding of `StorageService` that names no engine (the open question of T1), since
+   `RuntimeStorageManager`, `StorageService` and the storage's garbage collector are bound to the
+   tokio `Session` and to `tokio::spawn`;
+4. a change at run time: the policy, the connect list and the router's link weights are the
+   engine's at its open, and nothing replaces them on a session that stands.
+
+The order:
+
+- (a) once `wz-zenoh`'s cooperative session carries a get, `wz-rest` moves onto it (its query,
+  put and delete, and the event stream over a subscriber's callback);
+- (b) once the admin space is the engine's, the bridge's `rest` plugin record moves onto it;
+- (c) once T5 and the storage binding stand, the storage host and the hot reload
+  (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
