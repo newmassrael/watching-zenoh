@@ -965,6 +965,18 @@ where
             _ => self.open_group(endpoint, group),
         }
     }
+
+    fn tells_groups_apart(&self) -> bool {
+        match self {
+            Self::Left(links) => links.tells_groups_apart(),
+            Self::Right(links) => links.tells_groups_apart(),
+            // Either stack may carry a group, so both must tell groups apart.
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.tells_groups_apart() && both.program.tells_groups_apart()
+            }
+        }
+    }
 }
 
 #[cfg(test)]

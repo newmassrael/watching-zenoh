@@ -3,33 +3,26 @@
 
 //! `subscribe`: hold a subscriber on `key`, printing each sample.
 
-use wz::runtime_tokio::session::SubscribeOptions;
+use crate::sessions_driver::port::both_engines;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
-
-pub(crate) static ROLE: RoleDef = RoleDef::played(
+pub(crate) static ROLE: RoleDef = RoleDef::played_by(
     "subscribe",
     &[KeyDef::required("key", KeyKind::Keyexpr)],
-    play,
+    both_engines!(run),
 );
 
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
     let say = ctx.say.clone();
-    let declared =
-        ctx.session
-            .declare_subscriber(key.clone(), SubscribeOptions::default(), move |sample| {
-                say.line(&format!(
-                    "sample key={} kind={:?} bytes={}",
-                    sample.keyexpr,
-                    sample.kind,
-                    sample.payload.len()
-                ));
-            });
+    let declared = ctx.session.subscribe(&key, move |sample| {
+        say.line(&format!(
+            "sample key={} kind={:?} bytes={}",
+            sample.key,
+            sample.kind,
+            sample.payload.len()
+        ));
+    });
     match declared {
         Ok(_held) => {
             ctx.say.line(&format!("declared key={key}"));

@@ -24,6 +24,11 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
+
+// The session's own admin space, `@/<zid>/session/**`, which every session declares where its
+// own gets reach its queryables: it answers those alone.
+#[cfg(all(feature = "queryable", feature = "local-queryable"))]
+mod session_admin;
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
 use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
@@ -940,6 +945,82 @@ fn declare_admin_space(
         .map_err(|_| NotOpened::AdminSpace)
 }
 
+/// Declare the session's own admin space on the session `engine` holds, as zenoh declares it at
+/// every open (`zenoh/src/api/admin.rs:164-191`): its queryable of `@/<zid>/session/**` and its
+/// advanced publisher's, each complete and answering queries of this session alone, over the
+/// faces the session holds as it is asked. Upstream lets a declaration it could not make go
+/// unsaid, and so does this: the session opens without it. Held weakly, as
+/// [`declare_admin_space`] holds it.
+#[cfg(all(feature = "queryable", feature = "local-queryable"))]
+fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
+    use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, SessionApi, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_sink::QueryRef;
+
+    let admin = session_admin::SessionAdmin::new(zid, cfg!(feature = "zenoh-c-shared-memory"));
+    for (advertised, key) in [false, true].into_iter().zip(admin.queryable_keys()) {
+        let session = <EngineHold as EngineHolder>::downgrade(engine);
+        let admin = admin.clone();
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+            // A session that is gone answers nothing.
+            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                let faces = engine.face_snapshots();
+                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    admin.answer(&faces, query.keyexpr, advertised, out);
+                });
+            }
+        });
+        let _ = engine.declare_entity_on_wire(
+            &key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Queryable {
+                history: false,
+                complete: true,
+                allowed_origin: Locality::SessionLocal,
+                sink,
+            },
+        );
+    }
+    // Each transport and link that comes or goes is put or deleted on the session alone, as
+    // upstream's session publishes its transport and link events (`zenoh/src/api/admin.rs:193-301`):
+    // only where the session's own subscribers are delivered its puts.
+    #[cfg(feature = "local-subscriber")]
+    {
+        use wz_session_core::encoding::{packed_no_schema, ID_APPLICATION_JSON};
+        use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+        use wz_session_core::sample::EncodingHint;
+
+        let session = <EngineHold as EngineHolder>::downgrade(engine);
+        let sink = FaceEventSink::of_arc(std::sync::Arc::new(
+            move |event: FaceEventKind, face: &FaceSnapshot| {
+                let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) else {
+                    return;
+                };
+                for (key, body) in admin.told(event, face) {
+                    let options = match body {
+                        Some(_) => PublishOptions::put().with_encoding(EncodingHint {
+                            packed_id: packed_no_schema(ID_APPLICATION_JSON),
+                            schema: None,
+                        }),
+                        None => PublishOptions::del(),
+                    }
+                    .with_locality(Locality::SessionLocal);
+                    let _ = engine.publish_on_wire_all(
+                        &key,
+                        &WireKey::literal(),
+                        body.as_deref().unwrap_or_default().as_bytes(),
+                        &options,
+                    );
+                }
+            },
+        ));
+        // A refused watch leaves the space answered and its events untold, as upstream lets a
+        // listener it could not declare go.
+        let _ = engine.watch_faces(sink);
+    }
+}
+
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
 /// node it finds (`scout`).
@@ -1346,6 +1427,8 @@ fn open_planned(
         );
         declare_admin_space(drive.engine_hold(), space)?;
     }
+    #[cfg(all(feature = "queryable", feature = "local-queryable"))]
+    declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
         #[cfg(feature = "peer")]
         _scouted: scouted,
@@ -4588,6 +4671,183 @@ mod tests {
                 Z_OK
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session answers its own get of `@/<zid>/session/**` with its transport to the peer it
+    /// reached and that transport's link, in upstream's JSON, whatever its config says of the
+    /// admin space; the peer's get of the client's is answered nothing, as the space answers its
+    /// own session alone. Turned red by an open that declares no session space, a transport or a
+    /// link answered under another key or with other fields, or a space another session reads.
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "peer"
+    ))]
+    #[test]
+    fn a_session_answers_its_own_transports_under_its_session_space() {
+        use crate::abi::z_moved_session_t;
+
+        let port = wz_runtime_tokio_test_support::free_port();
+        let endpoint = format!("[\"tcp/127.0.0.1:{port}\"]");
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let space = format!("@/{}/session/**", zid_text(&client));
+            let answered = texts_of_get(&client, &space);
+            assert_eq!(answered.len(), 2, "{answered:?}");
+            assert!(
+                answered[0].starts_with(&format!(
+                    "{{\"zid\":\"{}\",\"whatami\":\"peer\",\"is_qos\":",
+                    zid_text(&peer)
+                )),
+                "{answered:?}"
+            );
+            assert!(
+                answered[1].starts_with("{\"src\":\"tcp/127.0.0.1:")
+                    && answered[1].contains(&format!("\"dst\":\"tcp/127.0.0.1:{port}\""))
+                    && answered[1].contains("\"group\":null,\"mtu\":")
+                    && answered[1].contains("\"is_streamed\":true"),
+                "{answered:?}"
+            );
+            assert!(
+                texts_of_get(&peer, &space).is_empty(),
+                "the client's space answers the peer"
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// What a subscriber of a session's own space heard: each key and whether it was a put.
+    #[cfg(all(
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    type SpaceTold = std::sync::Mutex<Vec<(String, bool)>>;
+
+    #[cfg(all(
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "local-subscriber"
+    ))]
+    unsafe extern "C" fn tell_space(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `SpaceTold` of the test's; the sample is live for the call.
+        unsafe {
+            let told = &*(context as *const SpaceTold);
+            let key = crate::keyexpr::keyexpr_str(crate::sample::z_sample_keyexpr(sample))
+                .unwrap_or_default()
+                .to_owned();
+            let put = crate::sample::z_sample_kind(sample) == crate::abi::Z_SAMPLE_KIND_PUT;
+            told.lock().unwrap().push((key, put));
+        }
+    }
+
+    /// A session's own subscriber of its space is told a transport, and its link, put when a
+    /// client comes and deleted when it goes, under the keys the space answers them by, as
+    /// upstream's session publishes its transport and link events. Turned red by a session that
+    /// tells no change, one told under another key, or a departure told as a put.
+    #[cfg(all(
+        feature = "queryable",
+        feature = "local-queryable",
+        feature = "local-subscriber",
+        feature = "peer"
+    ))]
+    #[test]
+    fn a_session_tells_its_own_space_each_transport_that_comes_and_goes() {
+        use crate::abi::{
+            z_moved_closure_sample_t, z_moved_session_t, z_owned_closure_sample_t,
+            z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let told: &'static SpaceTold = Box::leak(Box::default());
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // the context is 'static.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let space = CString::new(format!("@/{}/session/**", zid_text(&peer))).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, space.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(tell_space),
+                None,
+                (told as *const SpaceTold).cast_mut().cast(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let transport = format!(
+                "@/{}/session/transport/unicast/{}",
+                zid_text(&peer),
+                zid_text(&client)
+            );
+            let link = format!("{transport}/link/");
+            let holds = |put: bool| {
+                let told = told.lock().unwrap();
+                told.iter()
+                    .any(|(key, kind)| *key == transport && *kind == put)
+                    && told
+                        .iter()
+                        .any(|(key, kind)| key.starts_with(&link) && *kind == put)
+            };
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !holds(true) && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(holds(true), "{:?}", told.lock().unwrap());
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !holds(false) && std::time::Instant::now() < stall {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(holds(false), "{:?}", told.lock().unwrap());
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut z_owned_subscriber_t)
+                        .cast::<crate::abi::z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
