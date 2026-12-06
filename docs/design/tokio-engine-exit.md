@@ -998,6 +998,13 @@ lands alone.
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
 | 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
 
+Debts the rows above found and left unassigned:
+
+| debt | where | what it leaves |
+|---|---|---|
+| `quic/` on an image | `quic_link` is built without `session-slot` alone (`crates/wz-runtime-coop/src/lib.rs:219`), `quic` takes `alloc` (`crates/wz-runtime-coop/Cargo.toml:308`), and the connections are quinn-proto's over `std` (`crates/wz-capi-coop/src/quic.rs:11`, `crates/wz-link-quic/Cargo.toml:16`) | an image of the slot profile, and an MCU image, carry no `quic/` link |
+| a `ws/` open that is not asked again | `crates/wz-runtime-coop/src/ws_link/links.rs:626-634`: the dial's own wait loop holds the caller until the server answers | a caller's thread held through a handshake, where a `quic/` open is refused instead (`QuicLinks::open_initiator`) |
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
