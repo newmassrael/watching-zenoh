@@ -150,7 +150,11 @@
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 2 cores",
           "tokio": null,
           "coop": null,
-          "run": null
+          "run": null,
+          "loses": {
+            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
+            "paid_by": "T8"
+          }
         },
         "core-scaling-4-cores": {
           "unit": "messages/s",
@@ -158,7 +162,11 @@
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 4 cores",
           "tokio": null,
           "coop": null,
-          "run": null
+          "run": null,
+          "loses": {
+            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
+            "paid_by": "T8"
+          }
         },
         "core-scaling-8-cores": {
           "unit": "messages/s",
@@ -166,7 +174,11 @@
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 8 cores",
           "tokio": null,
           "coop": null,
-          "run": null
+          "run": null,
+          "loses": {
+            "why": "losing by construction: the cooperative router runs on one engine thread (the intermediate of docs/design/tokio-engine-exit.md section 2.4), so its throughput stays flat as the router side is given more cores, where the tokio engine's runtime spreads over them; paid off by the width of T8's owner, one cooperative engine per core",
+            "paid_by": "T8"
+          }
         },
         "heap-peak": {
           "unit": "KiB",

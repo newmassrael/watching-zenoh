@@ -26,7 +26,15 @@ builds it moves and the cells it is read on.
                                                "source": "<where the cell is defined>",
                                                "tokio": <number or null>,
                                                "coop": <number or null>,
-                                               "run": "<the run both were read in>" | null}}}}}
+                                               "run": "<the run both were read in>" | null,
+                                               "loses": {"why": ..., "paid_by": "<step>"}}}}}}
+
+`loses` is optional: the mark of a cell the cooperative engine is known to lose before or
+after it is read, with why and the step that pays the loss off (decision 5: the router's swap
+waits for T8's thread-per-core router if a cell loses). It is printed with the swap's state, so a
+losing cell is on the table and not only in a reading. It excuses nothing: a build on the
+cooperative engine with a marked cell lost fails as with any lost cell, and a mark on a cell the
+reading holds is stale and fails.
 
 A build is a size case of `capability_cost_gate.py` (its package and features are read there, so a
 case keeps one definition), or a package with its default features. Every size case of the zenoh-c
@@ -64,6 +72,7 @@ turns on activates it. Otherwise it is on the cooperative engine.
     a beside build whose partner is on the cooperative engine      FAIL
     a beside build that is itself on the tokio engine              FAIL
     a beside build in a swap that is READY                         FAIL
+    a cell marked `loses` that the reading holds (a stale mark)    FAIL
     a build that names no size case or no workspace package        FAIL
     a malformed table                                              FAIL
     a swap whose builds are all still on the tokio engine          its state printed: READY (every
@@ -106,6 +115,9 @@ SWAP_KEYS = {"step", "router", "builds", "cells"}
 # A build of a swap: a size case, a package with its defaults, or a size case beside its partner.
 BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"})
 CELL_KEYS = {"unit", "better", "source", "tokio", "coop", "run"}
+# The optional mark of a cell the cooperative engine loses, and the keys it holds.
+LOSES = "loses"
+LOSES_KEYS = {"why", "paid_by"}
 BETTER = ("higher", "lower")
 # The size cases of the zenoh-c ABI, each of which some swap moves.
 ZENOH_C_CASE = "capic-"
@@ -162,8 +174,14 @@ def parse_table(text: str) -> dict:
                             "cell would read as held")
         for cell, row in cells.items():
             where = f"swap {name}, cell {cell}"
-            if not isinstance(row, dict) or set(row) != CELL_KEYS:
-                raise Malformed(f"{where}: its keys are not {sorted(CELL_KEYS)}")
+            if not isinstance(row, dict) or set(row) - {LOSES} != CELL_KEYS:
+                raise Malformed(f"{where}: its keys are not {sorted(CELL_KEYS)}, and {LOSES!r} "
+                                "at most beside them")
+            mark = row.get(LOSES)
+            if LOSES in row and not (isinstance(mark, dict) and set(mark) == LOSES_KEYS
+                                     and all(isinstance(v, str) and v for v in mark.values())):
+                raise Malformed(f"{where}: {LOSES!r} is {{\"why\": ..., \"paid_by\": ...}}, both "
+                                "non-empty strings")
             if row["better"] not in BETTER:
                 raise Malformed(f"{where}: `better` is one of {list(BETTER)}")
             if not all(isinstance(row[k], str) and row[k] for k in ("unit", "source")):
@@ -237,8 +255,16 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
             for cell in lost:
                 fails.append(f"FAIL swap {name}: {', '.join(on_coop)} on the cooperative engine "
                              f"with cell {cell} lost to the tokio engine")
+        marked = {cell: row[LOSES] for cell, row in swap["cells"].items() if LOSES in row}
+        for cell in sorted(marked):
+            if states[cell] == "held":
+                fails.append(f"FAIL swap {name}: cell {cell} is marked as lost to the tokio "
+                             f"engine (paid by {marked[cell]['paid_by']}) and the reading holds "
+                             "it: the mark is stale")
         state = ("LOSING " + ", ".join(lost) if lost
                  else "NOT-MEASURED " + ", ".join(unmeasured) if unmeasured else "READY")
+        state += "".join(f"; marked losing, paid by {paid_by} ({why}): {', '.join(cells)}"
+                         for (paid_by, why), cells in marks_by_payer(marked))
         where = "on the cooperative engine" if on_coop else "on the tokio engine"
         if twins:
             where += f" ({', '.join(twins)})"
@@ -249,6 +275,14 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
             fails.append(f"FAIL {case} is a build of {len(rows)} swaps ({', '.join(rows)}), "
                          "not of one")
     return fails, notes
+
+
+def marks_by_payer(marked: Mapping[str, Mapping]) -> list[tuple[tuple[str, str], list[str]]]:
+    """The marked cells of a swap grouped by the step that pays them off and why, in name order."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for cell in sorted(marked):
+        groups.setdefault((marked[cell]["paid_by"], marked[cell]["why"]), []).append(cell)
+    return sorted(groups.items())
 
 
 def beside_findings(label: str, build: Build, partner: str, plain: set[str],
@@ -322,6 +356,10 @@ def engine_reader(ws: dict[str, tokio_exit_ratchet.Package]) -> tuple[
 def _cell(better: str = "higher", tokio: float | None = None, coop: float | None = None) -> dict:
     return {"unit": "messages/s", "better": better, "source": "docs/x.md section 5",
             "tokio": tokio, "coop": coop, "run": None if tokio is None else "run-1"}
+
+
+def _marked(cell: dict, why: str = "one engine thread", paid_by: str = "T8") -> dict:
+    return dict(cell, loses={"why": why, "paid_by": paid_by})
 
 
 def _table(client_cells: dict, router_cells: dict) -> dict:
@@ -399,6 +437,38 @@ def selftest() -> int:
     expect("the router's build moved without the router's cells fails, the client's swap aside",
            any("swap router: capic-router-node" in f for f in fails)
            and not any("swap client" in f for f in fails))
+
+    # A cell marked as lost, with the step that pays it off.
+    marked = _table({"thr": _marked(_cell()), "rtt": _marked(_cell("lower")), "lat": _cell("lower")},
+                    {"fan-out": _cell()})
+    fails, notes = run(marked)
+    expect("cells marked losing and unmeasured pass on tokio, printed with the state, grouped",
+           fails == [] and any("swap client" in n and "NOT-MEASURED lat, rtt, thr; marked losing, "
+                               "paid by T8 (one engine thread): rtt, thr" in n for n in notes))
+    fails, _ = run(marked, coop={"wz-capi-c:"})
+    expect("a mark excuses no unmeasured cell of a build on the cooperative engine",
+           any("capic-client on the cooperative engine with cell thr not measured" in f
+               for f in fails))
+    marked_lost = _table({"thr": _marked(_cell("higher", 100.0, 50.0), paid_by="T9")},
+                         {"fan-out": _cell()})
+    fails, notes = run(marked_lost)
+    expect("a marked cell the reading loses is reported LOSING with its payer, not failed on tokio",
+           fails == [] and any("LOSING thr; marked losing, paid by T9 (one engine thread): thr" in n
+                               for n in notes))
+    fails, _ = run(marked_lost, coop={"wz-capi-c:"})
+    expect("a mark excuses no lost cell of a build on the cooperative engine",
+           any("cell thr lost to the tokio engine" in f for f in fails))
+    stale = _table({"thr": _marked(_cell("higher", 100.0, 99.0))}, {"fan-out": _cell()})
+    fails, _ = run(stale)
+    expect("a mark on a cell the reading holds is stale and fails, every build still on tokio",
+           any("cell thr is marked as lost to the tokio engine (paid by T8) and the reading holds "
+               "it: the mark is stale" in f for f in fails))
+    two_payers = _table({"thr": _marked(_cell()), "rtt": _marked(_cell("lower"), "other", "T7")},
+                        {"fan-out": _cell()})
+    _, notes = run(two_payers)
+    expect("marks of two payers are printed as two groups",
+           any("paid by T7 (other): rtt; marked losing, paid by T8 (one engine thread): thr" in n
+               for n in notes))
 
     # The cooperative twin of a build that stays on tokio (decision 5).
     fails, notes = run(unmeasured)
@@ -488,6 +558,15 @@ def selftest() -> int:
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["swaps"]["client"]["router"] = True
     expect("two swaps marked router are refused", refused(bad))
+    for mark in ({"why": "x"}, {"why": "", "paid_by": "T8"}, "T8",
+                 {"why": "x", "paid_by": "T8", "when": "later"}):
+        bad = _table({"thr": _cell()}, {"fan-out": _cell()})
+        bad["swaps"]["client"]["cells"]["thr"]["loses"] = mark
+        expect(f"a mark that is not a why and a payer, both named, is refused ({mark!r})",
+               refused(bad))
+    bad = _table({"thr": _cell()}, {"fan-out": _cell()})
+    bad["swaps"]["client"]["cells"]["thr"]["held"] = True
+    expect("a cell key beside the mark is refused", refused(bad))
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["schema"] = "wz-engine-swap-perf/0"
     expect("another schema is refused", refused(bad))
