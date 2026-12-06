@@ -1226,6 +1226,9 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # it): the routing session's own buffer, put or asked with, sent to each face as its
     # descriptor or its bytes as that face negotiated (`tests::router_role::routed_shared_memory::`).
     "wz-capi-coop|hook|router,transport-shm,local-queryable,get-to-peer|tests::router_role::routed_shared_memory::"
+    # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
+    # the ingress rules before it is routed, what the router sends on a face by the egress rules.
+    "wz-capi-coop|hook|router,interceptors|tests::router_role::node_traffic_policy::"
     # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none, and a
     # node's plan that asks its router for what it does not carry yet is refused by name; with
     # `routing-namespace` a namespace is one of those asks.

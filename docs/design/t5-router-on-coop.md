@@ -194,7 +194,14 @@ through `z_open` routes from its first link. A node's plan that asks its router 
 not carry yet is refused by name (the two open rows above). The code of the C ABI that reaches the
 tokio engine's node behind a session handle is built under `wz_tokio_node` (`build.rs`:
 `router-node` on `engine-tokio`), and on the cooperative engine those doors reach the session as
-any session. The size case `capic-router-node-coop` stands beside `capic-router-node` in the
+any session. A node's traffic policy (`access_control`, `downsampling`, `low_pass_filter`,
+`qos/network`) is its router's, both flows (`FaceRouter::set_interceptors`, from
+`CoopEngine::router_of`), as the tokio engine's node installs it on its forwarder: what a face
+reads reaches the router and not the session's receive, so the router's ingress rules judge it
+before it is routed, and the router's egress rules judge what it sends on each face, which the
+node's links then give no gate of their own (`CoopConfig::link_traffic_policy`), so a message
+leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs it. The size
+case `capic-router-node-coop` stands beside `capic-router-node` in the
 router's swap (`deploy/engine_swap_perf.json`, a build marked `beside`, which the swap's cells do
 not judge), under the tokio node's budget as its ceiling until it is read.
 

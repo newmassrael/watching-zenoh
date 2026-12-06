@@ -810,6 +810,21 @@ pub struct CoopConfig<E = Vec<String>> {
     pub scout_answer: Option<ScoutAnswerAsk>,
 }
 
+impl<E> CoopConfig<E> {
+    /// The policy a link of the session judges its own sends by (`egress::gate`): none on a node,
+    /// whose router judges what it sends on each face by the same policy's egress rules, as it
+    /// judges what each face reads by its ingress rules (`FaceRouter::set_interceptors`), so a
+    /// message leaving a node is judged once.
+    #[cfg(feature = "interceptors")]
+    pub(crate) fn link_traffic_policy(&self) -> Option<&SessionTrafficPolicy> {
+        #[cfg(feature = "router")]
+        if self.node.is_some() {
+            return None;
+        }
+        self.traffic_policy.as_ref()
+    }
+}
+
 impl CoopConfig {
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {

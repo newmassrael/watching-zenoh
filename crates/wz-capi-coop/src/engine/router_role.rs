@@ -1044,6 +1044,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(gossip) = &engine.config.gossip {
             router.set_gossip_multihop(gossip.multihop);
         }
+        // The traffic policy of a node is its router's, both flows, as the tokio engine's node
+        // installs it on its forwarder: what a face reads reaches the router and not the
+        // session's receive, so the session's ingress rules never see it, and the links give the
+        // router's sends no gate of their own (`CoopConfig::link_traffic_policy`).
+        #[cfg(feature = "interceptors")]
+        if let Some(policy) = &engine.config.traffic_policy {
+            router.set_interceptors(policy.clone());
+        }
         router
     }
 

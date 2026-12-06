@@ -2373,3 +2373,134 @@ mod routed_shared_memory {
         );
     }
 }
+
+/// The traffic policy of a node (`CoopConfig::traffic_policy` beside `CoopConfig::node`) is its
+/// router's: what a face reads is judged by the policy's ingress rules before the router routes
+/// it, and what the router sends on a face by its egress rules, as the tokio engine's node installs
+/// the policy on its forwarder. A node hub routes B's two puts, on a key a rule names and on one no
+/// rule names, to C and D.
+#[cfg(feature = "interceptors")]
+mod node_traffic_policy {
+    use super::*;
+
+    use wz_router_core::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
+        SubjectSelector, Zid,
+    };
+
+    /// The key a rule names.
+    const SECRET: &str = "lab/secret/a";
+
+    /// The key no rule names, put after [`SECRET`].
+    const OPEN: &str = "lab/open/a";
+
+    /// The node C is, which a rule may name.
+    const C: u8 = 0xc3;
+
+    /// A peer's zid as its Init carries it (`config_zid`): four bytes of `byte`.
+    fn zid(byte: u8) -> Zid {
+        Zid::try_from(vec![byte; 4]).expect("a zid")
+    }
+
+    /// A policy that allows what no rule names and denies, in the direction `flow`, a put on a
+    /// key under `lab/secret/` of a face whose peer `subject` selects.
+    fn denying_secret_puts(subject: SubjectSelector, flow: AclFlow) -> InterceptorConfig {
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject,
+                key_exprs: vec!["lab/secret/**".to_owned()],
+                messages: vec![AclMessage::Put],
+                flow,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        }))
+    }
+
+    /// What C and D heard, C's first, of B's put on [`SECRET`] and then on [`OPEN`] through a
+    /// node hub under `policy`: read once both heard the second, which each link carries after
+    /// the first, and the world rested.
+    fn heard_through_node(seed: u64, policy: Option<InterceptorConfig>) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let node = CoopConfig {
+            whatami: WhatAmI::Router,
+            node: Some(crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            }),
+            traffic_policy: policy,
+            ..hub_config()
+        };
+        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node));
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, C, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        let at_c = hearing(&c, "lab/**");
+        let at_d = hearing(&d, "lab/**");
+        sim.turns_to_rest();
+        put(&b, SECRET, b"secret");
+        put(&b, OPEN, b"open");
+        sim.turns_until("C and D to hear the put on the open key", || {
+            [&at_c, &at_d]
+                .iter()
+                .all(|at| heard(at).iter().any(|got| got == b"open"))
+        });
+        sim.turns_to_rest();
+        [heard(&at_c), heard(&at_d)]
+    }
+
+    /// A put a face reads on a key the node's ingress rules deny is routed to no face, and the put
+    /// after it, on a key no rule names, is routed to both. The CONTROL is the same pair through a
+    /// node that states no policy, which C and D both hear. Turned red by a router given no policy
+    /// (`CoopEngine::router_of`): the face's records reach the router and not the session's
+    /// receive, so nothing else judges them.
+    #[test]
+    fn a_put_the_nodes_ingress_rules_deny_is_routed_to_no_face() {
+        each_seed(|seed| {
+            let both = vec![b"secret".to_vec(), b"open".to_vec()];
+            assert_eq!(
+                heard_through_node(seed, None),
+                [both.clone(), both],
+                "CONTROL: no policy"
+            );
+            let open = vec![b"open".to_vec()];
+            assert_eq!(
+                heard_through_node(
+                    seed,
+                    Some(denying_secret_puts(SubjectSelector::Any, AclFlow::Ingress))
+                ),
+                [open.clone(), open]
+            );
+        });
+    }
+
+    /// A put the router sends on a face whose peer the node's egress rules deny it to leaves
+    /// nothing on that face and reaches the other: a deny naming C keeps B's put on the named key
+    /// from C alone, and the put after it reaches both. Turned red by a router given no policy
+    /// (`CoopEngine::router_of`), since a node's links give the router's sends no gate of their
+    /// own (`CoopConfig::link_traffic_policy`): C hears the named key.
+    #[test]
+    fn a_put_the_nodes_egress_rules_deny_to_one_face_reaches_the_other_alone() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_through_node(
+                    seed,
+                    Some(denying_secret_puts(
+                        SubjectSelector::Zid(zid(C)),
+                        AclFlow::Egress
+                    ))
+                ),
+                [
+                    vec![b"open".to_vec()],
+                    vec![b"secret".to_vec(), b"open".to_vec()]
+                ]
+            );
+        });
+    }
+}
