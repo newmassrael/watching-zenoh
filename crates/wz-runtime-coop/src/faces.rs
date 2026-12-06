@@ -2185,11 +2185,11 @@ fn put_wait(waits: &mut Vec<LinkWait>, wait: LinkWait) -> bool {
     true
 }
 
-/// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`],
-/// [`LinkSupervisor::holds_input`]): each lent to a step of its face under way on another thread,
-/// which gives the row back once its step is done. A wait on such a face's input, or a look at what
-/// its link holds, finds what that step is reading, and ends at once for nothing the waiting thread
-/// may read. A session with one reader lends none ([`NoRowsLent`]), and its wait reads no word.
+/// The rows of a session's face table a read's wait passes over ([`LinkSupervisor::idle_wait`]):
+/// each lent to a step of its face under way on another thread, which gives the row back once its
+/// step is done. A wait on such a face's input, or a look at what its link holds, finds what that
+/// step is reading, and ends at once for nothing the waiting thread may read. A session with one
+/// reader lends none ([`NoRowsLent`]), and its wait reads no word.
 pub trait RowsLent: Copy {
     /// Whether no row is lent.
     fn none(self) -> bool;
@@ -2214,9 +2214,8 @@ impl RowsLent for NoRowsLent {
     }
 }
 
-/// The faces a read's wait is gathered over ([`LinkSupervisor::idle_wait`],
-/// [`LinkSupervisor::holds_input`]): the session's table of faces, each face whose row is lent to a
-/// step on another thread ([`RowsLent`]) passed over.
+/// The faces a read's wait is gathered over ([`LinkSupervisor::idle_wait`]): the session's table of
+/// faces, each face whose row is lent to a step on another thread ([`RowsLent`]) passed over.
 pub struct WaitedFaces<'a, P, R> {
     table: &'a P,
     lent: R,
