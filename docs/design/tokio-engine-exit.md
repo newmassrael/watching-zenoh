@@ -854,6 +854,31 @@ Tests of q2, through `z_open`:
 - a build without `transport_quic_datagram` refuses a `rel=0` endpoint by its key, and one
   without `transport_quic` refuses `quic/`.
 
+### 3.6 T6, what runs on which engine while the tokio-only capabilities wait
+
+The tokio engine's own capabilities, read off the manifest (`wz_config.py`'s
+`tokio_only_features`, the features whose closure turns `engine-tokio` on): `gossip`,
+`multicast-transport`, `router-node`, `transport_quic`, `transport_quic_datagram`. Everything
+else of `wz-capi-c`'s default runs on the cooperative engine
+(`wz_config.py --default-on-engine c coop`). What waits on the five, one line each:
+
+- C1cc builds the drop-in on the cooperative engine for its C consumers and every interop leg
+  (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), but these, which run at
+  the lane's end on the tokio build: the session-roles legs (a router opened), the scouting and
+  gossip legs (a router found, a hub's introductions) and the node-clock leg (a router's clock).
+  They move with `router-node` (T5, or T8) and `gossip`.
+- C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
+  default moves with the router.
+- `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
+  move at the router's swap.
+- `capic-default-lean` holds `gossip`, `multicast-transport`, `transport_quic` and
+  `transport_quic_datagram`: it moves when the last of the four runs on the cooperative engine.
+- `crates/wz-capi-c/src/zenoh_ext.rs` and `fetching.rs` build only with `engine-tokio`
+  (`crates/wz-capi-c/src/lib.rs:248-254`, `:307-313`): a cooperative build exports neither.
+- The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
+  `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
+  `peer` and `interest-answer`), before the case move of T6.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |

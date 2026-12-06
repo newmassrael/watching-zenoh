@@ -6819,6 +6819,172 @@ mod tests {
         }
     }
 
+    /// A chunk of shared memory put through an advanced publisher of a client of the engine reaches
+    /// a peer that reads shared memory as the chunk, which the peer's subscriber is handed as shared
+    /// memory; the peer is opened over the process's client storage, as the put test below opens
+    /// it. The CONTROL is a put of plain bytes through the same publisher, handed as its bytes.
+    /// Turned red by an advanced publisher that sends a chunk as its bytes on this engine
+    /// (`CPlane::publish_shm` reaching no descriptor).
+    #[cfg(all(
+        feature = "advanced",
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_bytes_t, z_owned_closure_sample_t, z_view_keyexpr_t,
+        };
+        use crate::advanced::{
+            ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
+            ze_advanced_publisher_options_t, ze_advanced_publisher_put,
+            ze_declare_advanced_publisher, ze_moved_advanced_publisher_t,
+            ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::shm::*;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        const CHUNK: usize = 32;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static HeardShm = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut storage: z_owned_shm_client_storage_t = std::mem::zeroed();
+            z_ref_shm_client_storage_global(&mut storage);
+            let (code, mut peer) = open_stating_by(
+                &[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ],
+                |session, config| {
+                    z_open_with_custom_shm_clients(
+                        session,
+                        config,
+                        z_shm_client_storage_loan(&storage),
+                    )
+                },
+            );
+            assert_eq!(code, Z_OK, "the peer listens over the storage it was given");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+
+            let key = CString::new("wz/coop/advanced/shm").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_shm),
+                None,
+                (heard as *const HeardShm).cast_mut().cast(),
+            );
+            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(&client),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK
+            );
+            let loaned = ze_advanced_publisher_loan(&publisher);
+            let put = |mut payload: z_owned_bytes_t| {
+                ze_advanced_publisher_put(
+                    loaned,
+                    (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(
+                send_until_heard(&heard.heard, || put(payload_of(16))),
+                "a put of bytes"
+            );
+            assert_eq!(heard.heard.bytes.load(SeqCst), 16);
+            assert!(
+                !heard.in_shm.load(SeqCst),
+                "CONTROL: bytes are handed as bytes"
+            );
+
+            let mut provider = z_owned_shm_provider_t::null_value();
+            assert_eq!(z_shm_provider_default_new(&mut provider, 4096), Z_OK);
+            let chunk = || {
+                let mut alloc: z_buf_layout_alloc_result_t = std::mem::zeroed();
+                z_shm_provider_alloc(&mut alloc, z_shm_provider_loan(&provider), CHUNK);
+                assert_eq!(alloc.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
+                std::ptr::write_bytes(
+                    z_shm_mut_data_mut(z_shm_mut_loan_mut(&mut alloc.buf)),
+                    b'c',
+                    CHUNK,
+                );
+                let mut payload = z_owned_bytes_t::null_value();
+                assert_eq!(
+                    z_bytes_from_shm_mut(
+                        &mut payload,
+                        &mut alloc.buf as *mut z_owned_shm_mut_t as *mut z_moved_shm_mut_t,
+                    ),
+                    Z_OK
+                );
+                payload
+            };
+            // A put of bytes sent before the subscriber was heard may still be on its way: the
+            // chunk is the sample of its length, and nothing sent before it follows it on the link.
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while heard.heard.bytes.load(SeqCst) != CHUNK {
+                assert!(std::time::Instant::now() < stall, "a put of a chunk");
+                assert_eq!(put(chunk()), Z_OK);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(
+                heard.in_shm.load(SeqCst),
+                "the chunk is handed as shared memory"
+            );
+
+            assert_eq!(
+                ze_undeclare_advanced_publisher(
+                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
+                        .cast::<ze_moved_advanced_publisher_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_shm_provider_drop((&mut provider as *mut z_owned_shm_provider_t).cast());
+            z_shm_client_storage_drop((&mut storage as *mut z_owned_shm_client_storage_t).cast());
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A put larger than the session's threshold goes from a client of the engine to a peer that
     /// reads shared memory as a buffer of the client's own provider, which the peer's subscriber
     /// is handed as shared memory; the peer is opened over the process's client storage given
