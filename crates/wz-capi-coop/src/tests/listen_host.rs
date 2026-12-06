@@ -1868,7 +1868,29 @@ fn two_faces_are_processed_in_parallel() {
             inside.load(Ordering::SeqCst) == 1
         });
         put(&peers[1]);
-        until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+        // The second callback begins while the first waits for it, well inside the first's bound
+        // of 10 s: a second face left to a later pass shows here with what each side's reads did.
+        let begun = Instant::now() + Duration::from_secs(5);
+        while most.load(Ordering::SeqCst) < 2 {
+            assert!(
+                Instant::now() < begun,
+                "the second callback had not begun 5 s after its put:\n listener: {}\n first \
+                 peer: {}\n second peer: {}",
+                read_state(&listener),
+                read_state(&peers[0]),
+                read_state(&peers[1])
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        until_reporting(
+            "both puts heard",
+            &[
+                ("listener", &*listener),
+                ("first peer", &*peers[0]),
+                ("second peer", &*peers[1]),
+            ],
+            || heard.load(Ordering::SeqCst) == 2,
+        );
         drop(stopping);
         drop(peers);
     });
