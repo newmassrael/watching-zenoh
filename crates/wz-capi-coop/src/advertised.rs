@@ -37,10 +37,16 @@ impl Advertised {
         } else {
             Vec::new()
         };
+        Self::on(&listening, &local)
+    }
+
+    /// [`Self::of`] on a host whose addresses are `local`, so the reading is testable on any
+    /// host.
+    fn on(listening: &[Locator], local: &[IpAddr]) -> Self {
         let reached = |exclude_loopback: bool| {
             let mut texts: Vec<String> = Vec::new();
-            for locator in &listening {
-                for text in expanded(*locator, &local, exclude_loopback) {
+            for locator in listening {
+                for text in expanded(*locator, local, exclude_loopback) {
                     if !texts.contains(&text) {
                         texts.push(text);
                     }
@@ -89,4 +95,51 @@ fn with_end(locator: Locator, end: SocketAddr) -> Locator {
         return Locator::Quic(wz_runtime_coop::session_drive::QuicLocator { at: end, ..quic });
     }
     locator
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::net::Ipv4Addr;
+    use wz_runtime_coop::session_drive::LinkProto;
+
+    fn tcp(at: &str) -> Locator {
+        Locator::ip(LinkProto::Tcp, at.parse().expect("a socket address"))
+    }
+
+    const LOCAL: [IpAddr; 2] = [
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+    ];
+
+    /// A port bound to an address stands for that address, loopback or not, to a node on this
+    /// host and one beside it. Turned red by an expansion that rewrites a bound address.
+    #[test]
+    fn a_port_bound_to_an_address_stands_for_itself() {
+        let ports = [tcp("127.0.0.1:7447"), tcp("192.0.2.9:7448")];
+        let reached = Advertised::on(&ports, &LOCAL);
+        assert_eq!(reached.remote, ["tcp/127.0.0.1:7447", "tcp/192.0.2.9:7448"]);
+        assert_eq!(reached.local, reached.remote);
+    }
+
+    /// An unspecified port stands for the host's addresses, the loopback ones left out for a node
+    /// beside the host. Turned red by an unspecified text listed as it was bound, or a loopback
+    /// address told to a node that cannot dial it.
+    #[test]
+    fn an_unspecified_port_stands_for_the_hosts_addresses() {
+        let reached = Advertised::on(&[tcp("0.0.0.0:7447")], &LOCAL);
+        assert_eq!(reached.remote, ["tcp/192.0.2.7:7447"]);
+        assert_eq!(reached.local, ["tcp/127.0.0.1:7447", "tcp/192.0.2.7:7447"]);
+    }
+
+    /// A text two ports expand to is listed once. Turned red by a list that appends each port's
+    /// texts whole.
+    #[test]
+    fn a_text_two_ports_expand_to_is_listed_once() {
+        let ports = [tcp("0.0.0.0:7447"), tcp("192.0.2.7:7447")];
+        assert_eq!(
+            Advertised::on(&ports, &LOCAL).remote,
+            ["tcp/192.0.2.7:7447"]
+        );
+    }
 }

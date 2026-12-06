@@ -5693,6 +5693,9 @@ mod key_set;
 #[cfg(feature = "listen")]
 mod link_interest;
 mod link_sets;
+// A publish to all of its faces or none, on a build that carries it out.
+#[cfg(wz_atomic_tx)]
+mod atomic_tx;
 // The listener's tests run in the simulated world, every session handed to it or read on the
 // test's own thread.
 #[cfg(all(

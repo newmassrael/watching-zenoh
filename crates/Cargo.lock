@@ -4002,8 +4002,6 @@ dependencies = [
  "getrandom 0.2.17",
  "tempfile",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
@@ -4500,6 +4498,8 @@ name = "wz-platform"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "tracing",
+ "tracing-subscriber",
  "wz-host-sync",
 ]
 
@@ -4988,6 +4988,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-open-plan",
+ "wz-platform",
  "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
