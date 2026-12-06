@@ -976,6 +976,7 @@ mod tests {
 
     mod auth;
     mod compression;
+    mod gossip;
     #[cfg(feature = "unstable")]
     mod links;
 
