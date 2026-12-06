@@ -168,7 +168,7 @@ type LeaseTurns = LeaseTask;
 /// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
 #[cfg(unix)]
-fn start_turns(drive: &CoopDrive<host::Links, host::Clock>) -> ZResult<LeaseTurns> {
+fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
     let run = drive
         .engine_ref()
         .arm_driven_reader()
@@ -190,7 +190,7 @@ fn start_turns(drive: &CoopDrive<host::Links, host::Clock>) -> ZResult<LeaseTurn
 /// Read the session `drive` holds by a read task of the engine's and send its keep-alives by a
 /// thread beside it: Windows, where the reactor cannot wait on the stack's handles.
 #[cfg(not(unix))]
-fn start_turns(drive: &CoopDrive<host::Links, host::Clock>) -> ZResult<LeaseTurns> {
+fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
     drive
