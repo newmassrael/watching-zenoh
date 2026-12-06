@@ -455,14 +455,16 @@ where the cell was, and dropped where the face goes.
   (`wz_session_core::session_actions::SessionCore`), which a link's making writes beside its
   `LinkState` (`HalvesMaking::write(link, core)`), not `wz-capi-coop`'s engine `Core`. So e2a
   does not wait on U1 S3b (`Core` and `CoreLock` one value), which stays D3-8's.
-- `wz-runtime-coop`: `ActionsCell` holds the actions and the `LinkState`; `PumpPlace::core` is the
-  place in the owner's row the kernel is written in, and a making refused after the write drops the
-  cell, then the kernel (`RowWritten`).
-- `wz-capi-coop`: the face's row (`DirectFace`) holds a room for the kernel (`CoreRoom`) beside
-  the room of the actions (`ActionsRoom`); the parts of the link drop the actions' cell, then the
-  kernel (`PlacedActions`). With one link to a face the kernel is written at the link's placing and
-  dropped with the link's parts, as it is in the cell today.
-- Two places, not one: e2b's join drops the kernel a joining link's handshake ran on while the
+- `wz-runtime-coop`: `ActionsCell` holds the actions and the `LinkState`; `RowSession` holds
+  the cell and, beside it, the kernel, and `PumpPlace::session` is the one place in the owner's row
+  both are written in. A making refused after the write drops the session whole, the cell first
+  (`RowWritten`).
+- `wz-capi-coop`: the face's row (`DirectFace`) holds one room for the session (`RowRoom`); the
+  parts of the link drop it whole (`PlacedActions`), as the cell that held the kernel was dropped.
+  A build whose faces join drops the two halves apart (`RowSession::drop_cell`,
+  `RowSession::drop_kernel`). One place, not two pointers: a build without joins carries one
+  pointer and one drop, as before the kernel moved out of the cell.
+- Two halves, not one value: e2b's join drops the kernel a joining link's handshake ran on while the
   link's cell lives, its actions bound to the face's kernel (`SessionLinkActions::joined`), and
   e2c keeps the face's kernel past the link the face came up on.
 - No branch alive changes `transport/state.rs` or `engine/direct.rs`. D4 changes the session

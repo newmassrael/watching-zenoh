@@ -32,8 +32,8 @@ pub use state::bind_kernel;
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
-    ActionsCell, ActionsCellOf, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace,
-    SessionCoreOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession,
+    RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
 /// The endpoint a dial reached or a link was taken on: one of the session's own to dial or to
