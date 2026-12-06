@@ -94,7 +94,7 @@ impl SessionHandle {
         Some(match self {
             Self::Registry(state) => state.shared.message_reading(),
             #[cfg(wz_tokio_node)]
-            Self::Node(node) => node.forwarder().messages_view().reading(),
+            Self::Node(node) => node.forwarder().message_reading(),
         })
     }
 

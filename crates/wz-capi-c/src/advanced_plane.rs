@@ -543,7 +543,7 @@ impl NodePlane {
 /// A cache queryable the node hosts, retracted when this is dropped.
 #[cfg(wz_tokio_node)]
 pub(crate) struct NodeCacheQueryable {
-    forwarder: Arc<wz_runtime_tokio::router_forward::RouterForwarder>,
+    forwarder: wz_runtime_tokio::router_forward::RouterForwarder,
     id: u64,
 }
 

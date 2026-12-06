@@ -2084,3 +2084,40 @@ fn a_first_sample_held_for_the_history_asks_its_source_from_no_number() {
     state.finish_recovery(request.tag);
     assert_eq!(*delivered.lock().unwrap(), [0xF5, 0xF6]);
 }
+
+/// A queue turned round its places more than once hands its values back in the order they were
+/// put, holds no more than its places, and one of no places holds nothing. Turned red by a place
+/// taken round the ring wrong (`Fifo::around`), which hands a value out of order, loses one or
+/// reaches past the places.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_fifo_turned_round_its_places_keeps_its_order() {
+    let mut items: [Option<u32>; 3] = [None; 3];
+    // SAFETY: the three entries are this queue's alone while it stands.
+    let mut fifo = unsafe { Fifo::over(NonNull::from(&mut items).cast::<Option<u32>>(), 3) };
+    assert!(fifo.push(1) && fifo.push(2) && fifo.push(3));
+    assert!(!fifo.push(4), "a full queue refuses a value");
+    let mut next_out = 1;
+    for value in 4..20 {
+        assert_eq!(fifo.pop(), Some(next_out));
+        next_out += 1;
+        assert!(fifo.push(value), "a place was let go");
+        assert_eq!(
+            fifo.nth_mut(2).copied(),
+            Some(value),
+            "the last value is the third"
+        );
+        assert_eq!(fifo.front(), Some(next_out));
+    }
+    assert_eq!(fifo.nth_mut(3), None, "no value past the length");
+    for expected in next_out..20 {
+        assert_eq!(fifo.pop(), Some(expected));
+    }
+    assert_eq!(fifo.pop(), None, "an empty queue hands nothing");
+
+    // SAFETY: a queue of no places reaches no entry.
+    let mut none = unsafe { Fifo::<u32>::over(NonNull::dangling(), 0) };
+    assert!(!none.push(1), "a queue of no places is full");
+    assert_eq!(none.pop(), None);
+    assert_eq!(none.nth_mut(0), None);
+}
