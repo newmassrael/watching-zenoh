@@ -459,7 +459,11 @@ fn write_answer(
                     wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
                 ),
             }
-            .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
+            // The refusal is the error's source, so a caller that answers through a sink of the engine's
+            // (a storage hosted on this session) hands its kernel the refusal and not a text.
+            .map_err(|refusal| {
+                zerror!(refusal => "the reply to {key} was refused: {refusal}").into()
+            })
         }
     }
 }
