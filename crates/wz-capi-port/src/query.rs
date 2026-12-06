@@ -301,6 +301,12 @@ const UNACCEPTED: u8 = 0xfe;
 /// [`ToldState`]: the engine took the get, which has not ended.
 const ACCEPTED: u8 = 0xfd;
 
+impl Default for ToldState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ToldState {
     /// A get no engine took yet.
     pub const fn new() -> Self {
