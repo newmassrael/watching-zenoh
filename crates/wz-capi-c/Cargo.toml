@@ -546,11 +546,22 @@ transport_compression = ["wz-capi-core?/transport_compression", "wz-capi-coop?/t
 # config that states one of its keys is refused by the key. Each engine runs the method on its
 # links from what the open plan read, so `auth_usrpwd` selects neither.
 auth_usrpwd = ["wz-capi-core?/auth_usrpwd", "wz-capi-coop?/auth-usrpwd"]
-# The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`),
-# compiled and enforced on every face. Off, a config that states one fails the open. The runtime's
-# `access-acl` is named here as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`)
-# names the access control's compile and engine types itself.
-interceptors = ["engine-tokio", "wz-capi-core/interceptors", "wz-runtime-tokio/access-acl"]
+# The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`
+# and the QoS overwrite of `qos/network`), compiled and enforced on every face. Off, a config that
+# states one fails the open. Each engine builds its chains from what the open plan read, so
+# `interceptors` selects neither. The router core's access control and the reader's compile of it
+# are named as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`) names their
+# types itself.
+interceptors = [
+    "wz-capi-core?/interceptors",
+    "wz-capi-coop?/interceptors",
+    "wz-capi-coop?/access-downsampling",
+    "wz-capi-coop?/access-quota",
+    "wz-capi-coop?/access-qos-overwrite",
+    "dep:wz-router-core",
+    "wz-router-core/access-acl",
+    "wz-open-plan/access-acl",
+]
 
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (beside `WZ_CAPI_C_ABI_REVISION` in `abi.rs`).
@@ -596,6 +607,9 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
 # The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`).
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
+# The access control's types, which `wz_capi_c_config_acl_verdicts` judges a config's policy with
+# (`interceptors`), whichever engine the library runs on.
+wz-router-core = { path = "../wz-router-core", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
 # `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and

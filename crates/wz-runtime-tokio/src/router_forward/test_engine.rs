@@ -157,10 +157,12 @@ impl RouterEngine for TestLocks {
     type GroupTx = mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
     type Runtime = super::test_session::TestRuntime;
 
-    const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
+    // No bound of its own, as a host engine stages what its configuration says.
+    const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
 
     fn now() -> Duration {
-        crate::interceptor_now()
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        EPOCH.get_or_init(std::time::Instant::now).elapsed()
     }
 
     #[cfg(feature = "transport-shm")]

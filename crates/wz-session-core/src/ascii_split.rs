@@ -74,6 +74,36 @@ pub fn split<const N: usize>(text: &str, separator: AsciiSep<N>) -> impl Iterato
     })
 }
 
+/// `text` cut at the last `separator` into what lies before it and what lies after it, the
+/// separator in neither; `None` when `text` holds none.
+pub fn rsplit_once<const N: usize>(text: &str, separator: AsciiSep<N>) -> Option<(&str, &str)> {
+    let at = text
+        .as_bytes()
+        .windows(N)
+        .rposition(|window| *window == separator.0)?;
+    let (before, rest) = text.split_at_checked(at)?;
+    Some((before, rest.get(N..)?))
+}
+
+/// The pieces of `text` between its `separator`s, from its end, as `str::rsplit` yields them:
+/// [`split`]'s pieces in the reverse order.
+pub fn rsplit<const N: usize>(text: &str, separator: AsciiSep<N>) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    core::iter::from_fn(move || {
+        let current = rest?;
+        match rsplit_once(current, separator) {
+            Some((before, piece)) => {
+                rest = Some(before);
+                Some(piece)
+            }
+            None => {
+                rest = None;
+                Some(current)
+            }
+        }
+    })
+}
+
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
@@ -104,6 +134,24 @@ mod tests {
         for text in ["a;b;c", "", ";", ";;", "a;", ";a", "a", "é;;ü;"] {
             let ours: Vec<&str> = split(text, SEMI).collect();
             let strs: Vec<&str> = text.split(';').collect();
+            assert_eq!(ours, strs, "{text:?}");
+        }
+    }
+
+    /// A cut from the end is the one `str::rsplit_once` makes, and the pieces from the end the
+    /// ones `str::rsplit` yields, for a separator of one byte and of two. Turned red by a cut at
+    /// the first match, or pieces that drop an empty one or the first.
+    #[test]
+    fn the_cuts_from_the_end_are_the_ones_str_makes() {
+        for text in ["a;b", ";", "a;", ";b", "a;b;c", "", "ab", "é;ü", "ü"] {
+            assert_eq!(rsplit_once(text, SEMI), text.rsplit_once(';'), "{text:?}");
+        }
+        for text in ["1..2", "..", "1...2", "1..2..3", "é..ü", ""] {
+            assert_eq!(rsplit_once(text, DOTS), text.rsplit_once(".."), "{text:?}");
+        }
+        for text in ["a;b;c", "", ";", ";;", "a;", ";a", "a", "é;;ü;"] {
+            let ours: Vec<&str> = rsplit(text, SEMI).collect();
+            let strs: Vec<&str> = text.rsplit(';').collect();
             assert_eq!(ours, strs, "{text:?}");
         }
     }

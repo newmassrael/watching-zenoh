@@ -627,7 +627,9 @@ back with `Probed::NoRoom` and a later offer of the same message passes it in in
   chains keep the open's version and the keyexpr cache's versioning is not reached. A door that
   replaces a policy is a step of its own.
 
-After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`. To read
+After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`: the
+feature names each engine's chains by the weak form, the cooperative one's with its four kinds, and
+`wz_capi_c_config_acl_verdicts` reads the router core's access control. To read
 at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of
 `interceptors_egress`) gives a downsampling rule one instant per face, as upstream's per-transport
 factory does, or one per session; the cooperative engine takes upstream's either way.
