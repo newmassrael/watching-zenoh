@@ -8007,10 +8007,11 @@ mod tests {
     /// The switch doors' statements on this engine, on sessions whose document turns their
     /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
     /// limited to a slot the client has no link at reaches nobody; a put stating a retry is sent;
-    /// the all-or-none form, which this engine does not carry yet, is refused by name
-    /// (`Z_EUNAVAILABLE`) and sends nothing; a get addressed to the peer is answered by it and one
-    /// addressed to a node no face reaches ends with no reply. Turned red by an engine that drops
-    /// a stated set, a retry or a target, or that sends an all-or-none publish it cannot carry.
+    /// the all-or-none form is sent once to the client's one face where the build carries it out
+    /// (`wz_capi_coop::CARRIES_ATOMIC_TX`) and refused by name (`Z_EUNAVAILABLE`), sending
+    /// nothing, where it does not; a get addressed to the peer is answered by it and one addressed
+    /// to a node no face reaches ends with no reply. Turned red by an engine that drops a stated
+    /// set, a retry, a target or an all-or-none publish it carries, or that sends one it cannot.
     #[cfg(all(feature = "peer", feature = "switch-doors"))]
     #[test]
     fn the_switch_doors_statements_are_carried_where_their_policies_are_on() {
@@ -8082,13 +8083,16 @@ mod tests {
             };
             settle();
             let before = heard.samples.load(SeqCst);
+            let carried = wz_capi_coop::CARRIES_ATOMIC_TX;
             for _ in 0..3 {
                 assert_eq!(put_stating(&no_link), Z_OK);
-                assert_eq!(
-                    put_stating(&atomic),
-                    crate::result::Z_EUNAVAILABLE,
-                    "the all-or-none form is refused by name"
-                );
+                if !carried {
+                    assert_eq!(
+                        put_stating(&atomic),
+                        crate::result::Z_EUNAVAILABLE,
+                        "a build that cannot carry the all-or-none form refuses it by name"
+                    );
+                }
             }
             settle();
             assert_eq!(
@@ -8096,6 +8100,26 @@ mod tests {
                 before,
                 "neither a put on no link nor a refused all-or-none one was heard"
             );
+            let before = if carried {
+                assert_eq!(
+                    put_stating(&atomic),
+                    Z_OK,
+                    "a build that carries the all-or-none form sends it"
+                );
+                let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                settle();
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before + 1,
+                    "the all-or-none put reached the client's one face once"
+                );
+                before + 1
+            } else {
+                before
+            };
             let retried = wz_capi_c_publish_ext_t {
                 attempts: 2,
                 delay_ms: 10,
