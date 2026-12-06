@@ -801,9 +801,19 @@ impl<const PN: usize, const FN: usize, P: Storage, G: TableGrowth> PeerRows<PN, 
 
     /// [`Self::slot`], to write.
     fn slot_mut(&mut self, at: usize) -> Option<&mut Option<PeerRow>> {
+        Self::slot_in(&mut self.rows, &mut self.grown, at)
+    }
+
+    /// Row `at` of `rows` and `grown`, the table's two parts, borrowed apart from its chains
+    /// and its count so a chain is written beside its row.
+    fn slot_in<'r>(
+        rows: &'r mut BoundedVec<Option<PeerRow>, PN, P>,
+        grown: &'r mut G::Rows<Option<PeerRow>>,
+        at: usize,
+    ) -> Option<&'r mut Option<PeerRow>> {
         match at.checked_sub(PN) {
-            None => self.rows.get_mut(at),
-            Some(grown) => self.grown.rows_mut().get_mut(grown),
+            None => rows.get_mut(at),
+            Some(grown_at) => grown.rows_mut().get_mut(grown_at),
         }
     }
 }
@@ -874,7 +884,7 @@ impl<const PN: usize, const FN: usize, P: Storage, G: TableGrowth> PeerRows<PN, 
         let at = self.free_row()?;
         let row = u32::try_from(at).ok().filter(|row| *row != NO_PEER)?;
         let chain = self.chains.get_mut(slot)?;
-        let free = self.slot_mut(at)?;
+        let free = Self::slot_in(&mut self.rows, &mut self.grown, at)?;
         self.arrivals = self.arrivals.wrapping_add(1);
         let arrival = self.arrivals;
         *free = Some(PeerRow {
@@ -889,7 +899,7 @@ impl<const PN: usize, const FN: usize, P: Storage, G: TableGrowth> PeerRows<PN, 
             },
         });
         let chain = chain.get_or_insert(PeerChain::of(face));
-        match self.slot_mut(chain.last as usize) {
+        match Self::slot_in(&mut self.rows, &mut self.grown, chain.last as usize) {
             Some(Some(last)) => last.next = row,
             _ => chain.first = row,
         }
@@ -923,7 +933,7 @@ impl<const PN: usize, const FN: usize, P: Storage, G: TableGrowth> PeerRows<PN, 
                 let Some(held) = held_at.as_mut() else {
                     return false;
                 };
-                match self.slot_mut(before as usize) {
+                match Self::slot_in(&mut self.rows, &mut self.grown, before as usize) {
                     Some(Some(prior)) => prior.next = next,
                     _ => held.first = next,
                 }
@@ -931,7 +941,7 @@ impl<const PN: usize, const FN: usize, P: Storage, G: TableGrowth> PeerRows<PN, 
                     held.last = before;
                 }
                 let spent = held.first == NO_PEER;
-                if let Some(freed) = self.slot_mut(walk as usize) {
+                if let Some(freed) = Self::slot_in(&mut self.rows, &mut self.grown, walk as usize) {
                     *freed = None;
                 }
                 if spent {
