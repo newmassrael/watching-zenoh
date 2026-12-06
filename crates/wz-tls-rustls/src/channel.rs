@@ -17,7 +17,7 @@ use core::net::IpAddr;
 
 use rustls::client::UnbufferedClientConnection;
 use rustls::pki_types::{self, ServerName};
-use rustls::server::{ParsedCertificate, UnbufferedServerConnection};
+use rustls::server::UnbufferedServerConnection;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
 use rustls::{ClientConfig, CommonState, ServerConfig};
@@ -25,10 +25,9 @@ use wz_host_sync::in_place::Mutex;
 use wz_runtime_coop::tls_stream::{
     ChannelPolicy, DialName, Refused, Role, SealedChannel, Step, Want, Zid, PUMP_BYTES_MAX,
 };
-use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::trust::{provider, Identity, Roots, RustlsTrust};
+use crate::trust::{provider, zid_of, Identity, Roots, RustlsTrust};
 use crate::verify::AnyServerName;
 use crate::RustlsError;
 
@@ -433,8 +432,7 @@ impl Session {
             .peer_certificates()
             .and_then(|chain| chain.first())
             .ok_or(RustlsError::NoPeer)?;
-        let parsed = ParsedCertificate::try_from(end).map_err(|_| RustlsError::NoPeer)?;
-        Ok(zid_from_spki_der(parsed.subject_public_key_info().as_ref()))
+        zid_of(end).ok_or(RustlsError::NoPeer)
     }
 }
 

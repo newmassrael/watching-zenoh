@@ -2,107 +2,35 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's link over a Unix-domain stream socket on this host (`unixsock-stream/`), as
-//! zenoh's unixsock-stream link makes one, and the stack that opens it beside the links of another.
+//! zenoh's unixsock-stream link makes one: a family of the links over a connected socket
+//! ([`crate::sock_stream_link`]), which frames, places and stacks them.
 //!
 //! A platform supplies a [`UnixsockOpen`]: it connects to a path, listens on one and takes the
-//! connections queued there ([`UnixsockListen`]), each a [`UnixSocket`]. The rest is here,
-//! written once. The batches cross the socket as over any stream, behind their length, through the
-//! stream link ([`StreamFlow`]) over a [`UnixsockStream`].
-//!
-//! A link names its two ends as upstream's does: a dial its own end by a fresh UUID, since a
-//! socket that connects is bound to no path, and the peer's by the path it dialled
-//! (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
+//! connections queued there, each a [`FamilySocket`]. What is the family's own is here: which
+//! locators are its, and how a link names its two ends, as upstream's does. A dial names its own
+//! end by a fresh UUID, since a socket that connects is bound to no path, and the peer's by the
+//! path it dialled (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
 //! `PathBuf::from(format!("{}", Uuid::new_v4()))`); a listener its own end by its path and the
 //! peer's by a fresh UUID (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
 //! `let dst_path = format!("{}", Uuid::new_v4());`).
 
 use alloc::string::String;
-use core::ffi::c_int;
-use core::fmt::Debug;
-use core::marker::PhantomData;
 
-use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::LostCause;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::erased_socket::HoldsSocket;
-use crate::ip_link::{PlacesStream, WrappedShape};
-use crate::link_cells::{CellRc, CountKind, OneTask};
-use crate::session_drive::{
-    LinkListener, ListenerBeside, Locator, OpenedLink, SessionLinks, UnixsockLocator, WaitOn,
+use crate::link_cells::OneTask;
+use crate::session_drive::{Locator, UnixsockLocator};
+use crate::sock_stream_link::{
+    FamilyListen, FamilySocket, SockEnds, SockFamilyOpen, SockStreamLinks,
 };
-use crate::stream_link::{StreamEnds, StreamFlow, StreamSocket};
-
-/// One connected Unix-domain stream socket, as a platform reads and writes it: what a
-/// [`UnixsockStream`] holds. Only the one thread that drives the link touches it.
-pub trait UnixSocket: Sized {
-    /// Why a call failed, as the platform reports it. `Copy`, because a link keeps the last
-    /// failure for the deploy to report.
-    type Error: Copy + Debug;
-
-    /// Whether [`Self::write`] returns without waiting ([`StreamSocket::WRITES_NOW`]).
-    const WRITES_NOW: bool = false;
-
-    /// What a link ended by `error` lost its link for ([`StreamSocket::lost_cause_of`]).
-    fn lost_cause_of(error: &Self::Error) -> LostCause {
-        let _ = error;
-        LostCause::OsError(0)
-    }
-
-    /// Write `bytes` as far as the socket takes them ([`StreamSocket::write`]).
-    fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
-
-    /// Read what is queued into `buf` without blocking ([`StreamSocket::try_read`]).
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Self::Error>;
-
-    /// Block until bytes are queued or `timeout_ms` has passed ([`StreamSocket::wait_readable`]).
-    fn wait_readable(&self, timeout_ms: c_int);
-
-    /// Wait up to `timeout_us` microseconds for room ([`StreamSocket::wait_writable`]).
-    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let _ = timeout_us;
-        (true, 0)
-    }
-
-    /// End the connection both ways ([`StreamSocket::shutdown`]).
-    fn shutdown(&self);
-
-    /// What a thread other than the link's waits on for the socket's input; `None` when the
-    /// platform gives none.
-    fn input_wait(&self) -> Option<WaitOn> {
-        None
-    }
-
-    /// What a thread other than the link's waits on for room: by default the handle
-    /// [`Self::input_wait`] names.
-    fn room_wait(&self) -> Option<WaitOn> {
-        self.input_wait()
-    }
-}
-
-/// The accepting end of a path, as a platform holds it: one listener holds a path.
-pub trait UnixsockListen {
-    /// The socket an accept yields.
-    type Socket: UnixSocket;
-
-    /// The connection waiting on the listener, taken without blocking: `Ok(None)` when none
-    /// waits. [`LinkOpenError::Exhausted`] when the platform had no descriptor to give it,
-    /// [`LinkOpenError::Unsupported`] when the listener itself is broken.
-    fn accept(&self) -> Result<Option<Self::Socket>, LinkOpenError>;
-
-    /// What a thread other than the one that accepts waits on for a connection; `None` when the
-    /// platform gives none.
-    fn input_wait(&self) -> Option<WaitOn> {
-        None
-    }
-}
+use crate::stream_link::SockFamily;
 
 /// How a stack opens the sockets its `unixsock-stream/` links run over: a value the stack holds.
 pub trait UnixsockOpen {
     /// The socket this platform connects.
-    type Socket: UnixSocket;
+    type Socket: FamilySocket;
     /// The listener this platform opens, which yields the same socket.
-    type Listener: UnixsockListen<Socket = Self::Socket>;
+    type Listener: FamilyListen<Socket = Self::Socket>;
 
     /// Connect to the socket at `path`: [`LinkOpenError::Refused`] when no listener takes it,
     /// [`LinkOpenError::Exhausted`] when the platform had no socket to give,
@@ -142,330 +70,60 @@ pub fn unnamed_end(random: [u8; 16]) -> String {
     name
 }
 
-/// A connected socket and the names of its two ends, as the link reports them.
-pub struct UnixsockStream<T> {
-    socket: T,
-    local: String,
-    peer: String,
-}
+/// The Unix-domain stream sockets `O` opens, as a family of the session's links.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Unixsock<O>(pub O);
 
-impl<T: UnixSocket> StreamSocket for UnixsockStream<T> {
-    type Error = T::Error;
+impl<O: UnixsockOpen> SockFamilyOpen for Unixsock<O> {
+    type At = UnixsockLocator;
+    type Socket = O::Socket;
+    type Listener = O::Listener;
 
-    const WRITES_NOW: bool = T::WRITES_NOW;
+    const FAMILY: SockFamily = SockFamily::UnixsockStream;
 
-    fn lost_cause_of(error: &T::Error) -> LostCause {
-        T::lost_cause_of(error)
+    fn at(locator: Locator) -> Option<UnixsockLocator> {
+        locator.as_unixsock_stream()
     }
 
-    fn ends(&self) -> StreamEnds<'_> {
-        StreamEnds::UnixsockStream {
-            local: &self.local,
-            peer: &self.peer,
-        }
+    fn locator(at: UnixsockLocator) -> Locator {
+        Locator::UnixsockStream(at)
     }
 
-    fn write(&self, bytes: &[u8]) -> Result<usize, T::Error> {
-        self.socket.write(bytes)
-    }
-
-    fn wait_readable(&self, timeout_ms: c_int) {
-        self.socket.wait_readable(timeout_ms);
-    }
-
-    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        self.socket.wait_writable(timeout_us)
-    }
-
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, T::Error> {
-        self.socket.try_read(buf)
-    }
-
-    fn shutdown(&self) {
-        self.socket.shutdown();
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.socket.input_wait()
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        self.socket.room_wait()
-    }
-}
-
-/// The link over a socket, as a stack of the heap profile holds it: placed by the stack the
-/// unixsock-stream links wrap as its own stream link ([`PlacesStream`]).
-pub type UnixsockDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
-
-/// The accepting end of a `unixsock-stream/` path: the platform's listener, each connection it
-/// takes made a link of its own, placed by the stack `T` the unixsock-stream links wrap.
-pub struct UnixsockListener<O: UnixsockOpen, T, N: CountKind> {
-    opener: O,
-    at: UnixsockLocator,
-    shape: WrappedShape<N>,
-    listener: O::Listener,
-    placing: PhantomData<fn() -> T>,
-}
-
-impl<O, T, N> LinkListener<T::Pump, N> for UnixsockListener<O, T, N>
-where
-    O: UnixsockOpen,
-    O::Socket: 'static,
-    <N as CountKind>::Flag: HoldsSocket<UnixsockStream<O::Socket>>,
-    T: PlacesStream<N>,
-    N: CountKind,
-{
-    fn local(&self) -> Locator {
-        Locator::UnixsockStream(self.at)
-    }
-
-    fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
-        let Some(socket) = self.listener.accept()? else {
-            return Ok(None);
+    // The link to the listener `at` names: this end named by a fresh UUID, the peer's by the path
+    // (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
+    // `async fn new_link(&self, endpoint: EndPoint) -> ZResult<LinkUnicast> {`).
+    fn connect(&self, at: UnixsockLocator) -> Result<(O::Socket, SockEnds), LinkOpenError> {
+        let path = at.path.as_str();
+        let socket = self.0.connect(path)?;
+        let ends = SockEnds {
+            local: unnamed_end(self.0.random_name()),
+            peer: String::from(path),
         };
-        let stream = UnixsockStream {
-            socket,
-            local: String::from(self.at.path.as_str()),
-            peer: unnamed_end(self.opener.random_name()),
-        };
-        self.shape.link::<_, T>(stream).map(Some)
+        Ok((socket, ends))
     }
 
-    fn input_wait(&self) -> Option<WaitOn> {
-        self.listener.input_wait()
+    // A path has nothing for the platform to choose, so the listener holds it as asked.
+    fn listen(&self, at: UnixsockLocator) -> Result<(O::Listener, UnixsockLocator), LinkOpenError> {
+        Ok((self.0.listen(at.path.as_str())?, at))
+    }
+
+    fn accepted(&self, at: UnixsockLocator, _socket: &O::Socket) -> Option<SockEnds> {
+        Some(SockEnds {
+            local: String::from(at.path.as_str()),
+            peer: unnamed_end(self.0.random_name()),
+        })
     }
 }
 
 /// The links of the stack `S` and unixsock-stream links beside them, over the sockets `O`
 /// opens: a `unixsock-stream/` locator is dialled and listened on here, any other is the
-/// stack's. Unixsock-stream links take their buffers and cells from what the session lends the
-/// stack, and are placed by the stack as its own stream links ([`PlacesStream`]). `N` is how the
-/// sessions they serve count the handles on a link, as `S`'s sessions do.
-pub struct UnixsockLinks<S, O, N: CountKind = OneTask> {
-    links: S,
-    opener: O,
-    shape: WrappedShape<N>,
-}
+/// stack's.
+pub type UnixsockLinks<S, O, N = OneTask> = SockStreamLinks<S, Unixsock<O>, N>;
 
-impl<S, O: UnixsockOpen> UnixsockLinks<S, O> {
+impl<S, O: UnixsockOpen> SockStreamLinks<S, Unixsock<O>> {
     /// The links of `links`, and unixsock-stream links over the sockets `opener` opens.
     pub fn new(links: S, opener: O) -> Self {
-        Self {
-            links,
-            opener,
-            shape: WrappedShape::default(),
-        }
-    }
-}
-
-impl<S, O: UnixsockOpen, N: CountKind> UnixsockLinks<S, O, N> {
-    /// The same links, for sessions that count the handles on a link as `M` does, over `links`,
-    /// the stack's links counted so: asked before a session is opened over them, which is when it
-    /// lends them its cells.
-    pub fn counted_by<M: CountKind, T>(self, links: T) -> UnixsockLinks<T, O, M> {
-        UnixsockLinks {
-            links,
-            opener: self.opener,
-            shape: self.shape.counted_by(),
-        }
-    }
-
-    /// Unixsock-stream links whose owner waits for their input, as the stack's links that are
-    /// told so.
-    #[must_use]
-    pub fn waited_by_owner(mut self) -> Self {
-        self.shape.owner_waits = true;
-        self
-    }
-
-    /// Unixsock-stream links that lend the session `slots` buffers of `bytes` each to encode its
-    /// frames into.
-    #[must_use]
-    pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
-        self.shape.tx_slots = slots;
-        self.shape.tx_capacity = bytes;
-        self
-    }
-}
-
-impl<S, O, N: CountKind> UnixsockLinks<S, O, N>
-where
-    S: PlacesStream<N> + 'static,
-    O: UnixsockOpen,
-    O::Socket: 'static,
-    <N as CountKind>::Flag: HoldsSocket<UnixsockStream<O::Socket>>,
-{
-    /// The link to the listener `at` names, its connection made: this end named by a fresh UUID,
-    /// the peer's by the path (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
-    /// `async fn new_link(&self, endpoint: EndPoint) -> ZResult<LinkUnicast> {`).
-    fn dial(&self, at: UnixsockLocator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        let path = at.path.as_str();
-        let socket = self.opener.connect(path)?;
-        let stream = UnixsockStream {
-            socket,
-            local: unnamed_end(self.opener.random_name()),
-            peer: String::from(path),
-        };
-        self.shape.link::<_, S>(stream)
-    }
-}
-
-impl<S, O, N: CountKind> SessionLinks<N> for UnixsockLinks<S, O, N>
-where
-    S: PlacesStream<N> + 'static,
-    O: UnixsockOpen + Clone + 'static,
-    O::Socket: 'static,
-    O::Listener: 'static,
-    <N as CountKind>::Flag: HoldsSocket<UnixsockStream<O::Socket>>,
-{
-    // A unixsock-stream link is one of the wrapped stack's own stream links, placed by it.
-    type Pump = S::Pump;
-
-    // A connection to a path is made when it is asked for, so the dial is the stack's own form
-    // of a link made at once.
-    type Dial = S::Dial;
-
-    type Group = S::Group;
-
-    type Listener = ListenerBeside<S::Listener, UnixsockListener<O, S, N>>;
-
-    const IPV6: bool = S::IPV6;
-
-    const RESOLVES: bool = S::RESOLVES;
-
-    fn resolve(
-        &self,
-        name: &crate::locator_text::NamedHost<'_>,
-        found: &mut [core::net::SocketAddr],
-    ) -> usize {
-        self.links.resolve(name, found)
-    }
-
-    fn resolves(&self) -> bool {
-        self.links.resolves()
-    }
-
-    type Waits = S::Waits;
-
-    fn waits(&self) -> S::Waits {
-        self.links.waits()
-    }
-
-    fn open_acceptor(&self, port: u16) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        self.links.open_acceptor(port)
-    }
-
-    fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
-        match to.as_unixsock_stream() {
-            Some(at) => self.dial(at),
-            None => self.links.open_initiator(to),
-        }
-    }
-
-    fn lend_buffers(&mut self, tables: N::Buffers) {
-        self.shape.lent = tables;
-        self.links.lend_buffers(tables);
-    }
-
-    // A stack that places its links on the heap has the unixsock-stream links placed there too.
-    const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
-        0 => 0,
-        links => crate::link_cells::larger_cell(
-            links,
-            CellRc::<UnixsockDriver<S::Place, N>>::cell_bytes(),
-        ),
-    };
-
-    fn lend_cells(&mut self, cells: N::Cells) {
-        self.shape.cells = cells;
-        self.links.lend_cells(cells);
-    }
-
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        self.links.dial_in_flight(in_flight);
-    }
-
-    #[cfg(feature = "dial-address-reader")]
-    fn read_dial_addresses(&mut self, reads: bool) {
-        self.links.read_dial_addresses(reads);
-    }
-
-    #[cfg(feature = "dial-address-reader")]
-    fn reads_dial_addresses(&self) -> bool {
-        self.links.reads_dial_addresses()
-    }
-
-    #[cfg(feature = "udp-listen")]
-    fn lend_ports(&mut self, ports: N::Ports) -> Result<(), usize> {
-        self.links.lend_ports(ports)
-    }
-
-    fn lend_groups(&mut self, groups: N::Groups) {
-        self.links.lend_groups(groups);
-    }
-
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
-    }
-
-    fn begin_initiator_for(
-        &self,
-        to: Locator,
-        peer: crate::stream_link::DialPeer<'_>,
-    ) -> Result<Self::Dial, LinkOpenError> {
-        match to.as_unixsock_stream() {
-            Some(at) => self.dial(at).map(S::Dial::from),
-            None => self.links.begin_initiator_for(to, peer),
-        }
-    }
-
-    fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
-        let Some(at) = at.as_unixsock_stream() else {
-            return self.links.open_listener(at).map(ListenerBeside::Stack);
-        };
-        let listener = self.opener.listen(at.path.as_str())?;
-        Ok(ListenerBeside::Own(UnixsockListener {
-            opener: self.opener.clone(),
-            at,
-            shape: self.shape,
-            listener,
-            placing: PhantomData,
-        }))
-    }
-
-    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
-        self.links.open_group(endpoint, group)
-    }
-}
-
-/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
-/// place their own.
-impl<S, O, N> PlacesStream<N> for UnixsockLinks<S, O, N>
-where
-    S: PlacesStream<N> + 'static,
-    O: UnixsockOpen + Clone + 'static,
-    O::Socket: 'static,
-    O::Listener: 'static,
-    <N as CountKind>::Flag: HoldsSocket<UnixsockStream<O::Socket>>,
-    N: CountKind,
-{
-    type Place = S::Place;
-    type Placed = S::Placed;
-
-    fn place(
-        cells: &N::Cells,
-        fits: bool,
-        make: impl FnOnce(
-            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
-        ) -> &mut StreamFlow<S::Place, N::Flag>,
-    ) -> Result<Self::Placed, LinkOpenError> {
-        S::place(cells, fits, make)
-    }
-
-    fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        S::opened(placed)
+        Self::over(links, Unixsock(opener))
     }
 }
 
@@ -478,13 +136,18 @@ mod tests {
     use alloc::rc::Rc;
     use alloc::vec::Vec;
     use core::cell::{Cell, RefCell};
+    use core::ffi::c_int;
     use core::net::{Ipv4Addr, SocketAddr};
 
     use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
 
     use crate::ip_stack::OwnedHeapLink;
-    use crate::session_drive::{Dialled, NoWaits, PendingDial, SessionDatagramLink, UnixsockPath};
+    use crate::session_drive::{
+        Dialled, LinkListener, NoWaits, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks,
+        UnixsockPath,
+    };
+    use crate::sock_stream_link::SockStream;
 
     /// The bytes written one way and not read yet.
     type Queue = Rc<RefCell<VecDeque<u8>>>;
@@ -495,7 +158,7 @@ mod tests {
         write: Queue,
     }
 
-    impl UnixSocket for TestSocket {
+    impl FamilySocket for TestSocket {
         type Error = ();
 
         fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
@@ -535,7 +198,7 @@ mod tests {
 
     struct TestListener(Pending);
 
-    impl UnixsockListen for TestListener {
+    impl FamilyListen for TestListener {
         type Socket = TestSocket;
 
         fn accept(&self) -> Result<Option<TestSocket>, LinkOpenError> {
@@ -605,7 +268,7 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks, UnixsockStream<TestSocket>);
+    crate::ip_link::places_behind_tables!(NoLinks, SockStream<TestSocket>);
 
     fn sock(path: &str) -> Locator {
         Locator::UnixsockStream(UnixsockLocator {

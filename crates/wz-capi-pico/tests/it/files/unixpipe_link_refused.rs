@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(
-    feature = "peer",
-    not(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))
-))]
+#![cfg(all(feature = "peer", not(all(feature = "transport-link-unixpipe", unix))))]
 
 //! A `unixpipe/` endpoint in a cooperative library built without `transport-link-unixpipe`, or
 //! with it on a host that has no named FIFO (Windows), where the feature is inert: no link of the
