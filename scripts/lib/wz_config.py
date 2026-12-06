@@ -84,6 +84,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   arguments of ABI, on the ABI's engine
     --drop-in-features c HEADER   the cargo arguments of the wz-capi-c build a program compiled
                                   against an installed zenoh-c's zenoh_configure.h links
+    --default-on-engine c ENGINE  the cargo arguments of wz-capi-c's default build on ENGINE (tokio,
+                                  the manifest's default, or coop, its features that do not turn
+                                  the tokio engine on, on os-host); with the words of
+                                  --drop-in-features, the drop-in on that engine
     --env pico CONFIG             the WZ_LIMIT_<NAME>=<n> environment of the wz-capi-pico build
                                   that states the numbers a pico config.h states for its value
                                   switches (batch sizes, lease, timeouts), each where it differs
@@ -3232,6 +3236,34 @@ def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     return feats
 
 
+#: The engines of the zenoh-c ABI and the feature of wz-capi-c that names each: a build names one,
+#: and the manifest's default names the tokio one.
+C_ENGINE_FEATURES = {"tokio": "engine-tokio", "coop": BASE_ENGINE_FEATURE}
+
+
+def tokio_only_features(table: dict) -> set[str]:
+    """The features of the zenoh-c ABI's manifest (`table`, its `[features]`) that turn the tokio
+    engine on, that engine's own feature among them: what only the tokio engine runs, which a build on
+    the cooperative engine cannot name (crates/wz-capi-c/src/lib.rs refuses each beside `os-host`).
+    The manifest's `default` is not one: it is a build, not a capability."""
+    tokio = C_ENGINE_FEATURES["tokio"]
+    return {f for f in table if f != "default" and tokio in enabled_features(table, [f])}
+
+
+def default_on_engine(table: dict, engine: str) -> list[str]:
+    """The features of the zenoh-c ABI's default build on `engine`, `table` the manifest's
+    `[features]`: the default as the manifest states it on the tokio engine; on the cooperative
+    engine, its feature first and then every feature of the default that does not turn the tokio
+    engine on, in the manifest's order. Raises PresetError for an engine the ABI has not."""
+    if engine not in C_ENGINE_FEATURES:
+        raise PresetError(f"`{engine}` is no engine of the zenoh-c ABI; one of {', '.join(C_ENGINE_FEATURES)}")
+    default = list(table.get("default", []))
+    if engine == "tokio":
+        return default
+    tokio_only = tokio_only_features(table)
+    return [C_ENGINE_FEATURES["coop"]] + [f for f in default if f not in tokio_only]
+
+
 def coop_features(feats: list[str]) -> list[str]:
     """`feats` (a pico arm's list) on the cooperative engine, the pico ABI's one: the base's engine
     feature (`os-host`) first, then the rest in their order, each once."""
@@ -4942,7 +4974,10 @@ def emit_rust_conformance_items(decl: dict) -> str:
             "/// other ABIs always does.",
             f"pub const POLICY_SELECTION_FEATURES: &[&str] = {rust_word_list(list(POLICY_SELECTION_CAPS))};",
             "/// The variable that forces the rule an allowance the build does not state follows.",
-            f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};"]
+            f"pub const POLICY_DOMAINS_ENV: &str = {rust_word(POLICY_DOMAINS_ENV)};",
+            "/// The feature that puts a zenoh-c build on the cooperative engine; a build without it",
+            "/// runs on the tokio one.",
+            f"pub const C_COOP_ENGINE_FEATURE: &str = {rust_word(C_ENGINE_FEATURES['coop'])};"]
     return "\n".join(out) + "\n"
 
 
@@ -5018,13 +5053,16 @@ def statement_vectors(decl: dict) -> list[dict]:
         add("every limit and policy stated at its default", abi, [], defaults)
         for name in names(abi):
             add(f"{name} alone", abi, [name], {})
-    # The engine and the platform, read from the pico crate's features by the same rule on both
-    # sides (`statement_engine`, `statement_platform`).
+    # The engine and the platform, read from the crates' features by the same rule on both sides
+    # (`statement_engine`, `statement_platform`): the pico crate's platform, and the zenoh-c
+    # crate's engine, the cooperative one where it names its feature and the tokio one otherwise.
     add("the zephyr platform", "pico", ["os-zephyr"], {})
+    add("the cooperative engine", "c", [C_ENGINE_FEATURES["coop"]], {})
     # The session core's statement that it was built for a zenoh preset, which the ABI crate's
     # build script reads beside its own features: the zenoh-c ABI's cooperative engine, and the
     # pico ABI in a graph that holds both; each limit stated over it keeps what is stated.
-    add("a session core built for a zenoh preset", "c", [], {ZENOH_LIMITS_STATED_BY: "1"})
+    add("a session core built for a zenoh preset", "c", [C_ENGINE_FEATURES["coop"]],
+        {ZENOH_LIMITS_STATED_BY: "1"})
     add("a session core built for a zenoh preset, in a graph with the pico ABI", "pico",
         ["os-host"], {ZENOH_LIMITS_STATED_BY: "1"})
     by_id = {lim["id"]: lim for lim in decl["limits"]}
@@ -6732,11 +6770,15 @@ STATEMENT_FORMAT_VERSION = 4
 STATEMENT_PLATFORM_FEATURES = (("os-zephyr", "zephyr"),)
 
 
-def statement_engine(abi: str) -> str:
-    """The engine a build of `abi` runs its sessions on: the pico ABI's one engine, the
-    cooperative one (docs/capi-pico-on-coop-engine.md), whatever its features; the tokio engine for
-    the other ABIs, whose crates have no other."""
-    return "coop" if abi == "pico" else "tokio"
+def statement_engine(abi: str, have: set[str] | frozenset[str] = frozenset()) -> str:
+    """The engine a build of `abi` with the features `have` runs its sessions on: the pico ABI's
+    one engine, the cooperative one (docs/capi-pico-on-coop-engine.md), whatever its features; for
+    the zenoh-c ABI the cooperative one where the build names its feature (`C_ENGINE_FEATURES`,
+    T6 of docs/design/tokio-engine-exit.md) and the tokio one otherwise; the tokio one for the
+    core."""
+    if abi == "pico" or (abi == "c" and C_ENGINE_FEATURES["coop"] in have):
+        return "coop"
+    return "tokio"
 
 
 def statement_platform(abi: str, have: set[str]) -> str:
@@ -6781,7 +6823,7 @@ def conformance_statement(decl: dict, abi: str, features: list[str], limits: dic
         "format_version": STATEMENT_FORMAT_VERSION,
         "catalog_version": decl["catalog_version"],
         "abi": abi,
-        "engine": statement_engine(abi),
+        "engine": statement_engine(abi, have),
         "platform": statement_platform(abi, have),
         "arm": [{"id": switch, "on": switch in have} for switch in arm_switches(decl, abi)],
         "capabilities": [{"id": cid, "supported": cid in have} for cid in decl["order"]
@@ -6806,9 +6848,10 @@ def policy_values(pol: dict) -> list[str]:
 
 def statement_selects(abi: str, have: set[str]) -> bool:
     """Whether a build of `abi` with the features `have` selects a policy after it (the session
-    core's `POLICY_SELECTION_FEATURE`): every build on the tokio engine, whose runtime resolves a
-    document's policies, and a cooperative one with a capability among `POLICY_SELECTION_CAPS`."""
-    return statement_engine(abi) == "tokio" or bool(set(POLICY_SELECTION_CAPS) & have)
+    core's `POLICY_SELECTION_FEATURE`): every build of the zenoh-c ABI and the core, whose sessions
+    open from a zenoh document on either engine (the open plan, which takes the session core's
+    defaults), and a pico build with a capability among `POLICY_SELECTION_CAPS`."""
+    return abi != "pico" or bool(set(POLICY_SELECTION_CAPS) & have)
 
 
 def unstated_policy_value(pol: dict, abi: str, features: list[str], env: dict[str, str]) -> str:
@@ -8064,8 +8107,18 @@ def cmd_selftest() -> int:
                                      upstream, {})["engine"] == "coop"
            and on_zephyr["engine"] == "coop" and on_zephyr["platform"] == "zephyr"
            and on_zephyr["digest"] != on_coop["digest"]
-           and conformance_statement(decl, "c", ["os-host", "os-zephyr"], defaults,
-                                     upstream, {})["engine"] == "tokio")
+           and conformance_statement(decl, "c", ["os-zephyr"], defaults,
+                                     upstream, {})["platform"] == "host")
+    c_coop = env_statement(decl, "c", ["os-host"], {}, {})
+    c_tokio = env_statement(decl, "c", [], {}, {})
+    c_router = env_statement(decl, "c", ["engine-tokio", "router-node"], {}, {})
+    expect("a zenoh-c build states the engine its features put it on: the cooperative one with "
+           "os-host, the tokio one without, a router's among them, and the engine alone moves "
+           "the digest and no policy",
+           c_coop["engine"] == "coop" and c_tokio["engine"] == "tokio"
+           and c_router["engine"] == "tokio"
+           and c_coop["digest"] != c_tokio["digest"]
+           and c_coop["policies"] == c_tokio["policies"])
     # The zenoh-c drop-in (decision C15, step 15c): the arm its header selects is in the statement
     # and in the digest, and nothing else of the header is read.
     c_arm = arm_switches(decl, "c")
@@ -8181,6 +8234,8 @@ def cmd_selftest() -> int:
                    for abi, case, twin in twins + carried_twins))
     expect("the zephyr platform states a build of its own",
            by_case[("pico", "nothing stated")] != by_case[("pico", "the zephyr platform")])
+    expect("the zenoh-c ABI's cooperative engine states a build of its own",
+           by_case[("c", "nothing stated")] != by_case[("c", "the cooperative engine")])
     expect("a statement's digest does not count the catalogue's defaults beside the values",
            statement_digest({**stated, "limits": [{**x, "default": 0} for x in stated["limits"]]})
            == stated["digest"])
@@ -8242,6 +8297,28 @@ def cmd_selftest() -> int:
            check_manifest(decl, "c", c_good, names_only) == []
            and check_manifest(decl, "c", nofwd, names_only)
            == ["c: `query` does not forward wz-capi-core/query"])
+    toy = {"default": ["engine-tokio", "a", "b", "c"], "engine-tokio": [], "os-host": [],
+           "a": [], "b": ["engine-tokio"], "c": ["b"], "d": ["dep:x", "x?/engine-tokio"]}
+    expect("a feature that turns the tokio engine on, itself or through another, is tokio's alone, and "
+           "one that names only a dependency's feature of that name is not",
+           tokio_only_features(toy) == {"engine-tokio", "b", "c"})
+    expect("the default on the cooperative engine is os-host and the default's features the tokio "
+           "engine does not hold, in order; on the tokio engine it is the default as stated",
+           default_on_engine(toy, "coop") == ["os-host", "a"]
+           and default_on_engine(toy, "tokio") == ["engine-tokio", "a", "b", "c"])
+    try:
+        default_on_engine(toy, "async-std")
+        refused_engine = False
+    except PresetError:
+        refused_engine = True
+    expect("an engine the zenoh-c ABI has not is refused", refused_engine)
+    c_coop = default_on_engine(c_good, "coop")
+    expect("the zenoh-c ABI's default on the cooperative engine names os-host first, nothing that "
+           "turns the tokio engine on, and the default's roles beside it",
+           c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
+           and {"peer", "query", "queryable", "liveliness"} <= set(c_coop)
+           and "engine-tokio" in enabled_features(c_good, ["router-node"])
+           and "router-node" not in c_coop)
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
@@ -10712,6 +10789,7 @@ def main() -> int:
     ap.add_argument("--resolve-features", action="store_true")
     ap.add_argument("--env", action="store_true")
     ap.add_argument("--drop-in-features", action="store_true")
+    ap.add_argument("--default-on-engine", action="store_true")
     ap.add_argument("--original-features", action="store_true")
     ap.add_argument("--original-env", action="store_true")
     ap.add_argument("--resolve-env", action="store_true")
@@ -10729,7 +10807,7 @@ def main() -> int:
     w = args.words
     modes = (args.check, args.selftest, args.write, args.emit, args.features, args.check_presets,
              args.check_equivalence, args.resolve_build, args.resolve_features, args.env,
-             args.drop_in_features, args.original_features, args.original_env, args.resolve_env,
+             args.drop_in_features, args.default_on_engine, args.original_features, args.original_env, args.resolve_env,
              args.resolve_conformance_statement, args.original_conformance_statement,
              args.conformance_statement, args.bench_engine, args.print_preset_features,
              args.build_cargo_args, args.bench_cargo_args, args.bench_config_h, args.pico_config_h)
@@ -10831,6 +10909,15 @@ def main() -> int:
         # zenoh-c calls, rather than keeping a copy of it.
         decl = load_decl()
         print(drop_in_features(decl, pathlib.Path(w[1]).read_text(encoding="utf-8")))
+        return 0
+    elif args.default_on_engine:
+        if len(w) != 2 or w[0] != "c":
+            return usage()
+        try:
+            print(cargo_args_of(default_on_engine(manifest_features(MANIFESTS["c"]), w[1])))
+        except PresetError as e:
+            print(f"wz-config: {e}", file=sys.stderr)
+            return 1
         return 0
     elif args.original_features:
         if len(w) != 1 or w[0] not in BASE_ABI:

@@ -142,7 +142,7 @@ impl Config {
     }
 }
 
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 impl Config {
     /// The policies an open of the configuration runs under: the build defaults, then the profile
     /// the open's caller names or else the one the `zext` member names, then the member's
@@ -209,7 +209,7 @@ impl Config {
 /// The upstream implementation this API stands in for: a session it opens starts from that
 /// implementation's own behaviour where the build and the configuration state nothing
 /// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) const STANDS_IN_FOR: wz_session_core::policy::Original =
     wz_session_core::policy::Original::Zenoh;
 
@@ -289,7 +289,7 @@ pub(crate) struct ExtStatements {
     /// The profile the open's caller names.
     profile: Option<String>,
     /// The policies the open's caller states, by the build's table.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     policies: wz_session_core::policy_document::PolicySet,
 }
 
@@ -353,7 +353,7 @@ impl ExtStatements {
 
     /// Each `zext` member, gathered in its order as the members of a document of its own, which is
     /// what the reader of the member reads.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn tree(&self) -> wz_session_core::json5::Json5Value {
         wz_session_core::json5::Json5Value::Object(
             self.member
@@ -374,7 +374,7 @@ impl ExtStatements {
 
     /// The member over the snapshot a session of this API opens from, zenoh's own behaviour
     /// where the build states none ([`STANDS_IN_FOR`]), then the open's own layer.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn resolve(&self) -> ZResult<wz_session_core::policy_document::Resolved> {
         use wz_session_core::{
             policy::SessionPolicy,
@@ -443,7 +443,7 @@ pub(crate) enum Stated {
 
 impl Stated {
     /// The same value as the tree wz's own JSON5 reader makes.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     fn to_json5(&self) -> wz_session_core::json5::Json5Value {
         use wz_session_core::json5::Json5Value;
         match self {

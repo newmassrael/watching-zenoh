@@ -70,12 +70,31 @@ fn describe(dir: &Path) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// The engine the build runs its sessions on, one a build (docs/zenoh-api-on-the-engine.md, D5):
+/// `wz_engine` where it selects either, and `wz_engine_coop` where the cooperative engine is the
+/// one. A build that selects both runs the tokio engine, the default, so the cooperative arm is
+/// compiled only where nothing else claims the session; a build of every feature then builds what
+/// the default does.
+fn select_engine() {
+    println!("cargo:rustc-check-cfg=cfg(wz_engine)");
+    println!("cargo:rustc-check-cfg=cfg(wz_engine_coop)");
+    let tokio = env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_some();
+    let coop = env::var_os("CARGO_FEATURE_ENGINE_COOP").is_some();
+    if tokio || coop {
+        println!("cargo:rustc-cfg=wz_engine");
+    }
+    if coop && !tokio {
+        println!("cargo:rustc-cfg=wz_engine_coop");
+    }
+}
+
 fn main() {
     let manifest = env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let manifest = Path::new(&manifest);
     let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed={SOURCE_COMMIT}");
+    select_engine();
 
     if let Some(given) = env::var_os(SOURCE_COMMIT) {
         let given = given.into_string().unwrap_or_else(|raw| {

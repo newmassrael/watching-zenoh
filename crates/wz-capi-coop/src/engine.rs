@@ -416,6 +416,11 @@ use transport::TransportState;
 mod lease_turn;
 #[cfg(feature = "lease-beside-read")]
 pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
+// The thread an ABI runs those turns on, where the host has `std`'s threads.
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+mod lease_task;
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+pub use lease_task::LeaseTask;
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
 /// the job's row and let go of with the row, after the job's last run: a build without columns

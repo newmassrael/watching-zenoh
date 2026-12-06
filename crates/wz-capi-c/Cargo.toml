@@ -335,6 +335,10 @@ advanced = [
     # The order of a sample's number and its time this door's publisher hands, the time first.
     "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
+    # A chunk of the shared-memory arm put through an advanced publisher (`ShmChunk`, which a
+    # provider's buffer implements in `wz-shm-host`), on the arm alone. The tokio engine's runtime
+    # turns it on for its own build; the cooperative engine has no such runtime, so the door does.
+    "wz-shm-host?/advanced-publisher",
 ]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
 # its declaration, which asks every source it has met each period, a get of it out or not asked
