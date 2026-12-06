@@ -185,7 +185,10 @@ impl<R, const N: usize> RowStore for OnceRows<R, N> {
     type Row = R;
     type Bound = HeldRows;
 
-    #[inline(always)]
+    // Out of line: a row made at its place's first use is read through its bound and its made
+    // mark, and every read of a face's row by its place (the supervisor's walks through the
+    // session's record, the engine's sends and reads) reaches it here rather than carrying both.
+    #[inline(never)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
     }
@@ -213,7 +216,10 @@ impl<R, const N: usize> RowStore for crate::once_rows::LentOnceRows<R, N> {
     type Row = R;
     type Bound = HeldRows;
 
-    #[inline(always)]
+    // Out of line: a row made at its place's first use is read through its bound and its made
+    // mark, and every read of a face's row by its place (the supervisor's walks through the
+    // session's record, the engine's sends and reads) reaches it here rather than carrying both.
+    #[inline(never)]
     fn row(&self, at: usize) -> Option<&R> {
         self.get(at)
     }

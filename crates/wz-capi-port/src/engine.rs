@@ -730,15 +730,15 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// for a query, one to the session's own queryables where its options admit them; for the
     /// liveliness tokens, each leg ended by its peer's DeclFinal, its timeout or the loss of its
     /// link, and its replies token declarations under the token's key, a get its timeout ended told
-    /// as it says. `callback` is the get's one [`ReplyCallback`], which every leg hands its replies
-    /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
-    /// issue returned, or within this call for a get that reached nobody or was refused; a get is
-    /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `token`, when the
-    /// get can be cancelled, is what cancels it: the engine registers the get's fan on it before
-    /// the get's first leg is asked, keeps the fan with the get's own record, and lets it go after
-    /// the callback, so the token's cancel returns once the callback is dropped. A token whose
-    /// cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
+    /// as it says. `callback` is the get's one [`crate::ReplyCallback`], which every leg hands its
+    /// replies to: the engine drops it once, when the get is over, which is once its last leg ended
+    /// and its issue returned, or within this call for a get that reached nobody or was refused; a
+    /// get is over exactly when its callback is dropped. An engine that holds a callback per leg (a
+    /// query asked of each face apart) counts its legs itself, as what holds the one. `token`, when
+    /// the get can be cancelled, is what cancels it: the engine registers the get's fan on it
+    /// before the get's first leg is asked, keeps the fan with the get's own record, and lets it go
+    /// after the callback, so the token's cancel returns once the callback is dropped. A token
+    /// whose cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
     ///
     /// The number of legs issued, `0` for a get that reached nobody (its destination admits
     /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
@@ -778,20 +778,20 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     }
 
     /// Whether this engine tells each get's callback how its get ended
-    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
-    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
-    /// drop of its callback.
+    /// ([`crate::ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it
+    /// retires the get. The provided answer is no, for an engine that keeps no end of a get apart
+    /// from the drop of its callback.
     fn tells_get_ends(&self) -> bool {
         false
     }
 
-    /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
-    /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
-    /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
-    /// undeclaration does; without, a call that runs ends them as it ends, for an owner that
-    /// cancels from inside one of its own calls, which holds what another call of them waits for.
-    /// A walk of the session's pending gets, made at an owner's undeclaration, which is rare. The
-    /// provided answer ends none: an engine that finds no get by its owner lets each run to its
+    /// End every get `owner` asked ([`crate::ReplyCallback::of_owner`]) that is still in flight, as
+    /// a cancellation of each does: no reply of it is handed after, and each ends once, its
+    /// callback let go of with the tag it kept. With `wait`, returns only once no call of them
+    /// runs, as an undeclaration does; without, a call that runs ends them as it ends, for an owner
+    /// that cancels from inside one of its own calls, which holds what another call of them waits
+    /// for. A walk of the session's pending gets, made at an owner's undeclaration, which is rare.
+    /// The provided answer ends none: an engine that finds no get by its owner lets each run to its
     /// end, which its owner reads closing.
     fn cancel_gets_of(&self, owner: crate::GetsOwner, wait: bool) {
         let _ = (owner, wait);
@@ -896,12 +896,12 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
     /// `life` for each of its own reaches of the place (the row, each side row that carries the
     /// column where its form walks side rows at dispatch (`SubscriberSink::Column`), each get and
-    /// each job the column owns, by owner, as [`ReplyCallback::owner`] and [`crate::Tick::owner`]
-    /// name it), each hold let go of where the engine lets that reach go, and the last runs the
-    /// let-go once, with no lock of the engine held: at once, or once no delivery of the engine in
-    /// flight can reach the place where the engine keeps that list ([`SessionApi::defer_let_go`]). A
-    /// refusal takes no hold: the place stays its caller's. The provided answer holds none: an
-    /// engine without columns refuses it with [`Refusal::NotBuilt`].
+    /// each job the column owns, by owner, as [`crate::ReplyCallback::owner`] and
+    /// [`crate::Tick::owner`] name it), each hold let go of where the engine lets that reach go,
+    /// and the last runs the let-go once, with no lock of the engine held: at once, or once no
+    /// delivery of the engine in flight can reach the place where the engine keeps that list
+    /// ([`SessionApi::defer_let_go`]). A refusal takes no hold: the place stays its caller's. The
+    /// provided answer holds none: an engine without columns refuses it with [`Refusal::NotBuilt`].
     ///
     /// # Safety
     /// `life` lies in the place the column names, stands, unmoved, until its let-go has run, and is

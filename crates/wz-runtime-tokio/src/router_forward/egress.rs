@@ -196,7 +196,7 @@ impl<L: RouterLocks> Drop for GatedGuard<'_, L> {
 /// The defaults are four batches for a face (the link's own queue is two) and sixty-four
 /// mebibytes for the router, which is two hundred and fifty-six faces each at its own budget.
 /// They bound memory and are not tuned to a measured load; a host sized for more or less sets
-/// its own ([`RouterForwarder::with_egress_budget`]).
+/// its own ([`FaceRouter::with_egress_budget`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EgressBudget {
     /// The bytes one destination face may hold.
@@ -570,7 +570,7 @@ impl<L: RouterEngine> Credit<L> {
     }
 }
 
-/// A read-only handle on what the router holds back (see [`RouterForwarder::egress_view`]).
+/// A read-only handle on what the router holds back (see [`FaceRouter::egress_view`]).
 #[derive(Clone)]
 pub struct EgressView<L: RouterEngine = crate::sync::PlainLocks>(Arc<Credit<L>>);
 

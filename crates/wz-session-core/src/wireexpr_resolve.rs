@@ -394,10 +394,9 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
     fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
         match self.0 {
             OwnSpaceRepr::Handle(_) => None,
-            OwnSpaceRepr::Table(table) => table
-                .iter()
-                .find(|(_, row)| row.id() == id)
-                .map(|(_, row)| row.key()),
+            OwnSpaceRepr::Table(table) => {
+                crate::session_tables::keyexpr_row_by_id::<P>(table, id).map(|(_, row)| row.key())
+            }
         }
     }
 }
