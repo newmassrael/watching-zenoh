@@ -1013,10 +1013,19 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
+    # A build of that engine without `transport_vsock` refuses a `vsock/` endpoint by its scheme.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
     "wz-capi-c|hook|-default,os-host,rx-callback-offload|offload"
+    # Its `unixpipe/` links on that engine (`transport_unixpipe`): a put across a FIFO pair, the
+    # request FIFO's mode, and the scheme door listing the scheme. No other leg builds it so.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|unixpipe"
+    # Its `serial/` links on that engine (`transport_serial`): a listener on a pseudo-terminal and
+    # one refused on what is no terminal, and the scheme door listing the scheme.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_serial|serial"
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
     # zenoh-ext's publication cache and querying subscriber on the cooperative engine: a session
     # whose clock stamps nothing is refused a cache (with `timestamping`, beside its control, a
     # session that stamps), and a stamping peer's cached history reaches a client's querying
@@ -1200,6 +1209,9 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # The host's serial links as every ABI composes them (`serial-host`): two sessions across a
     # wire of two pty pairs, and a pin pair refused. No other row builds the feature.
     "wz-capi-coop|hook|serial-host,listen,query,queryable|tests::host_serial::"
+    # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
+    # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
+    "wz-capi-coop|hook|unixpipe-host,listen,query,queryable|tests::host_unixpipe::"
     # The default build less `key-matching-listener`, as the pico C ABI builds the engine: a matching
     # listener declared on a key is refused as not built, its sink let go of, while one on an
     # entity's filter is taken. No other row builds without it, so this one runs the refusal.
@@ -1760,6 +1772,10 @@ tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate
     # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
     # refused, the name drawn.
     "wz-runtime-posix|hook|unixsock-stream|unixsock::"
+    # The cooperative engine's vsock links (`vsock`): the locator read with the kernel's names and
+    # written in numbers, a dial and a listener naming their ends by their addresses, the refusals.
+    # The host's sockets need the kernel's loopback transport and run in `bx vsock-loopback`.
+    "wz-runtime-coop|hook|vsock|vsock"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
@@ -3816,9 +3832,6 @@ wz-session-core/query-reply-err|"
     # `declarations-synced-event` and `remote-declaration-watch` join for the declaration
     # listener's synced event and the peer it names (`session::tests`, three tests); the census
     # of the hosted run of d7dc86a826 named all three unclaimed.
-    # `tls-identity-make` joins for the TLS identity a node makes at its first start
-    # (`tls_identity::tests`, six tests), which no other feature builds; the census of the hosted
-    # run of c91572906a named all six unclaimed.
     "wz-runtime-tokio|lane|\
         access-acl,\
         access-acl-multicast,\
@@ -3889,7 +3902,6 @@ wz-session-core/query-reply-err|"
         storage-replication,\
         switchboard,\
         time-hlc,\
-        tls-identity-make,\
         transport-compression,\
         transport-fragmentation,\
         transport-link-quic,\

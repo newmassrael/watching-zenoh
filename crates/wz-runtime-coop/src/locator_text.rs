@@ -28,6 +28,8 @@
 
 use core::net::SocketAddr;
 
+#[cfg(feature = "vsock")]
+use crate::session_drive::VsockLocator;
 use crate::session_drive::{LinkProto, Locator};
 #[cfg(feature = "serial")]
 use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
@@ -387,6 +389,8 @@ fn reading(endpoint: &str) -> Reading<'_> {
         Scheme::Unixpipe => return Reading::Read(unixpipe_endpoint(endpoint)),
         #[cfg(feature = "unixsock-stream")]
         Scheme::UnixsockStream => return Reading::Read(unixsock_endpoint(&view)),
+        #[cfg(feature = "vsock")]
+        Scheme::Vsock => return Reading::Read(vsock_endpoint(&view)),
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
@@ -610,6 +614,55 @@ fn unixsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
     }
     let path = UnixsockPath::new(view.address).ok_or(DialRefused::BadAddress)?;
     Ok(Locator::UnixsockStream(UnixsockLocator { path }))
+}
+
+/// A `vsock/` endpoint's text read into its locator: `<cid>:<port>`, cut at its one `:`, each a
+/// number or one of the kernel's names for one, the names in any case and `-1` the same as the
+/// wildcard, as upstream's link reads the address
+/// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
+/// `pub fn get_vsock_addr(address: Address<'_>) -> ZResult<VsockAddr> {`). An address of any
+/// other shape is [`DialRefused::BadAddress`]; a `?` or `#` part is [`DialRefused::Unsupported`],
+/// as on every IP scheme here. A listener reads the same text: a port of `VMADDR_PORT_ANY` is the
+/// kernel's to choose.
+#[cfg(feature = "vsock")]
+fn vsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
+    use wz_session_core::locator::{
+        VMADDR_CID_ANY, VMADDR_CID_HOST, VMADDR_CID_HYPERVISOR, VMADDR_CID_LOCAL, VMADDR_PORT_ANY,
+    };
+    if view.tail {
+        return Err(DialRefused::Unsupported);
+    }
+    let (cid, port) = view
+        .address
+        .split_once(':')
+        .ok_or(DialRefused::BadAddress)?;
+    let number = |text: &str, names: &[(&str, u32)]| {
+        names
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(text))
+            .map(|(_, value)| *value)
+            .or_else(|| text.parse::<u32>().ok())
+    };
+    let cid = number(
+        cid,
+        &[
+            ("VMADDR_CID_HYPERVISOR", VMADDR_CID_HYPERVISOR),
+            ("VMADDR_CID_HOST", VMADDR_CID_HOST),
+            ("VMADDR_CID_LOCAL", VMADDR_CID_LOCAL),
+            ("VMADDR_CID_ANY", VMADDR_CID_ANY),
+            ("-1", VMADDR_CID_ANY),
+        ],
+    )
+    .ok_or(DialRefused::BadAddress)?;
+    let port = number(
+        port,
+        &[
+            ("VMADDR_PORT_ANY", VMADDR_PORT_ANY),
+            ("-1", VMADDR_PORT_ANY),
+        ],
+    )
+    .ok_or(DialRefused::BadAddress)?;
+    Ok(Locator::Vsock(VsockLocator { cid, port }))
 }
 
 #[cfg(test)]
@@ -1631,6 +1684,58 @@ mod tests {
         std::assert!(parse_locator(&longest).is_ok());
         let past = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN + 1));
         std::assert_eq!(parse_locator(&past), Err(DialRefused::BadAddress));
+    }
+
+    /// A vsock text is read as upstream reads it: numbers, the kernel's names in any case and
+    /// `-1` for a wildcard, written back as numbers, to dial and to listen on alike. Turned red by
+    /// a reader that takes a name in one case alone, or writes a name where the number goes.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_text_is_read_with_the_kernels_names_and_written_as_numbers() {
+        for (text, written) in [
+            ("vsock/3:7447", "vsock/3:7447"),
+            ("vsock/VMADDR_CID_LOCAL:7447", "vsock/1:7447"),
+            ("vsock/vmaddr_cid_host:1", "vsock/2:1"),
+            ("vsock/VMADDR_CID_HYPERVISOR:0", "vsock/0:0"),
+            (
+                "vsock/VMADDR_CID_ANY:VMADDR_PORT_ANY",
+                "vsock/4294967295:4294967295",
+            ),
+            ("vsock/-1:-1", "vsock/4294967295:4294967295"),
+        ] {
+            let read = parse_locator(text).expect("a dialable vsock locator");
+            std::assert_eq!(read.text().finish(), Ok(written), "{text}");
+            std::assert_eq!(read.as_ip(), None, "{text}");
+            std::assert_eq!(parse_listen_locator(text), Ok(read), "{text}");
+        }
+    }
+
+    /// A vsock text this engine opens no link from is refused for good, with the reason: an
+    /// address that is not two parts about one `:`, or a part that is neither a number nor a
+    /// name, is a bad address; a metadata or config part one no link here reads. Turned red by a
+    /// reader that cuts at the last `:` and takes the rest as the context.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_text_of_another_shape_is_refused() {
+        for (text, refused) in [
+            ("vsock/", DialRefused::BadAddress),
+            ("vsock/3", DialRefused::BadAddress),
+            ("vsock/3:4:5", DialRefused::BadAddress),
+            ("vsock/three:4", DialRefused::BadAddress),
+            ("vsock/3:-2", DialRefused::BadAddress),
+            ("vsock/3:4294967296", DialRefused::BadAddress),
+            ("vsock/3:7447?prio=1", DialRefused::Unsupported),
+            ("vsock/3:7447#x=1", DialRefused::Unsupported),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(refused), "{text}");
+        }
+    }
+
+    /// A build without vsock links refuses a vsock text as a scheme it does not carry.
+    #[cfg(not(feature = "vsock"))]
+    #[test]
+    fn a_build_without_vsock_links_refuses_a_vsock_text() {
+        std::assert_eq!(parse_locator("vsock/3:7447"), Err(DialRefused::Unsupported));
     }
 
     /// A build without unixsock-stream links refuses a unixsock-stream text as a scheme it does
