@@ -8493,7 +8493,8 @@ layer_c1ay_cargo_test_router_hat() {
     # 349 -> 364 (2026-11-22, measured by guarded_count_gate.py on a build host): the router fan-out changes of this day added fifteen tests this filter selects and left the count.
     # 364 -> 368 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 368 -> 369 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
-    _runci_guarded_test "C1AY router_forward 369" 369 \
+    # 369 -> 368: the inert arm of the typed config (`wzconfig_reconfigure_is_inert_without_config_mutate_runtime`) is graded with the config, in `config::forwarder_tests`, which this filter does not select.
+    _runci_guarded_test "C1AY router_forward 368" 368 \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib router_forward --quiet || return 1
     # R2348 — a NEW arm, and it exists because without it this round's central
     # tests would have been compiled out while the lane stayed green. The router
@@ -8520,7 +8521,8 @@ layer_c1ay_cargo_test_router_hat() {
     # 352 -> 367 (2026-11-22, measured by guarded_count_gate.py on a build host): the router fan-out changes of this day added fifteen tests this filter selects and left the count.
     # 367 -> 371 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 371 -> 372 (2026-11-26, printed by guarded_count_gate.py --range 2435165c4..108afaa0d): the router's undeclared-extension test (a_forwarded_push_carries_only_the_extensions_a_push_declares).
-    _runci_guarded_test "C1AY router_forward hotreload 372" 372 \
+    # 372 -> 371: the inert arm of the typed config (`wzconfig_reconfigure_is_inert_without_config_mutate_runtime`) is graded with the config, in `config::forwarder_tests`, which this filter does not select.
+    _runci_guarded_test "C1AY router_forward hotreload 371" 371 \
         cargo test -p wz-runtime-tokio --features routing-router-hat,routing-interceptor-hotreload,access-acl --lib router_forward --quiet || return 1
     # R311y464 — 171 -> 173: y463 added token_current_future_interest_replies_with_a
     # _client_token and token_current_future_interest_matches_a_wildcard_target, both
