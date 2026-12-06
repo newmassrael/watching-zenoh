@@ -171,10 +171,10 @@ pub(super) struct GroupSlot<
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
-    /// The UDP port the plan states, kept as the plan is: 0 where the row holds no plan or its
-    /// group is of another kind, and 0 asks the host for a port of its own, which no row shares.
-    /// Kept beside the plan so the open's check of each group against the earlier ones
-    /// (`GroupTable::shares_port`) reads one word of a row, not its plan.
+    /// The UDP port the plan states, kept when the open checks the group against the earlier ones
+    /// (`GroupTable::keep_port`), so each later group's check reads one word of the row, not its
+    /// plan: 0 where the row holds no plan, its group is of another kind, or it was not checked,
+    /// and 0 asks the host for a port of its own, which no row shares.
     #[cfg(feature = "multicast-beside-unicast")]
     port: Cell<u16>,
 }
@@ -493,23 +493,30 @@ impl<
     /// opened from.
     pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
         if let Some(slot) = self.row(row) {
-            #[cfg(feature = "multicast-beside-unicast")]
-            slot.port
-                .set(plan.locator().udp().map_or(0, |group| group.group().port()));
             // SAFETY: as in `Self::plan`: the table is borrowed unique.
             unsafe { *slot.plan.get() = Some(plan) };
         }
     }
 
-    /// The first earlier row whose group's UDP port the plan of the group of `row` states again:
-    /// two groups on one port, which links that do not read where each datagram was sent cannot
-    /// tell apart. Port 0 asks the host for a port of its own, so it is shared with no row. Each
-    /// row's port is the one kept with its plan (`Self::set_plan`).
+    /// Keep the UDP port the plan of the group of `row` states, and name the first earlier row
+    /// that kept the same: two groups on one port, which links that do not read where each
+    /// datagram was sent cannot tell apart. Port 0 asks the host for a port of its own, so it is
+    /// shared with no row. The open asks it of each group in the config's order, so each earlier
+    /// row's port is kept, 0 for one whose plan was refused. Out of the open's body.
     #[cfg(feature = "multicast-beside-unicast")]
-    pub(super) fn shares_port(&self, row: usize) -> Option<usize> {
-        let (stated, earlier) = self.rows.get(..=row)?.split_last()?;
-        let stated = Some(stated.port.get()).filter(|port| *port != 0)?;
-        earlier.iter().position(|slot| slot.port.get() == stated)
+    #[inline(never)]
+    pub(super) fn keep_port(&self, row: usize) -> Option<usize> {
+        let (slot, earlier) = self.rows.get(..=row)?.split_last()?;
+        // SAFETY: as in `Self::plan`: the plan is written only with the table borrowed unique.
+        let port = unsafe { &*slot.plan.get() }
+            .as_ref()
+            .and_then(|plan| plan.locator().udp())
+            .map_or(0, |group| group.group().port());
+        slot.port.set(port);
+        if port == 0 {
+            return None;
+        }
+        earlier.iter().position(|slot| slot.port.get() == port)
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.

@@ -8709,7 +8709,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return Ok(());
             }
             groups
-                .shares_port(at)
+                .keep_port(at)
                 .map_or(Ok(()), |with| Err(Refusal::GroupsNotToldApart { with }))
         });
         planned
