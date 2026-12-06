@@ -10582,6 +10582,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ))
     }
 
+    /// A hold of no face's place, for legs that tell nothing (`Legs::untold`): what the
+    /// program's undeclaration on a session a step ended holds of the faces, which sends nothing
+    /// through it. Where the dial role's face is the only one it holds no wire, so it lends no
+    /// link by itself.
+    pub(super) fn unheld_tx(&self) -> LinkTxOf<'_, C, L> {
+        FaceTx {
+            #[cfg(wz_face_places)]
+            held: Held::Deciding,
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            wire: None,
+            #[cfg(wz_one_send_place)]
+            every: PhantomData,
+            #[cfg(all(wz_one_send_place, feature = "group"))]
+            groups: self,
+        }
+    }
+
     /// The hold of every face a holder of the session's lock sends through outside a publish's
     /// leg, where the faces share one send place: the send of the publishes kept for the session's
     /// other faces (`CoopEngine::send_handed_now`), each face's link lent by a try of its place.
