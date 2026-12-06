@@ -16,7 +16,7 @@
 
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::WireKey;
@@ -48,12 +48,26 @@ fn linked(
     (listener, client, endpoint)
 }
 
-/// `from` puts `text` on `lab/rig` until `heard` holds it: the subscriber's declaration reaches
+/// The host the client dials from (`transport_mode::dialler`).
+const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// Where the client's newest link to the listener of `endpoint` is dialled from: the end of it
+/// a test cuts (`Sim::end_stream_at`).
+fn newest_link(sim: &Sim, endpoint: &str) -> SocketAddr {
+    let to: SocketAddr = endpoint
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a stream endpoint");
+    sim.dialled_from(CLIENT_HOST, to)
+        .expect("the client dialled the listener")
+}
+
+/// `from` puts `text` on `key` until `heard` holds it: the subscriber's declaration reaches
 /// `from` over the face as the puts go.
-fn put_until_heard(sim: &Sim, from: &HandedSession, heard: &Heard, text: &'static [u8]) {
+fn put_until_heard(sim: &Sim, from: &HandedSession, key: &str, heard: &Heard, text: &'static [u8]) {
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     sim.turns_until("the put to be heard", || {
-        let _ = from.publish_on_wire_all("lab/rig", &WireKey::literal(), text, &remote);
+        let _ = from.publish_on_wire_all(key, &WireKey::literal(), text, &remote);
         heard.lock().unwrap().iter().any(|(_, got)| got == text)
     });
 }
@@ -86,7 +100,7 @@ fn a_second_link_joins_the_face_where_both_ends_hold_more_links() {
         });
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
-        put_until_heard(&sim, &client, &heard, b"over-two-links");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-two-links");
     });
 }
 
@@ -109,7 +123,7 @@ fn a_second_link_is_refused_where_one_end_holds_one_link() {
                 .expect("the second dial reaches the port");
             sim.turns_to_rest();
             hold(&listener, &client, (0, 0));
-            put_until_heard(&sim, &client, &heard, b"over-the-one");
+            put_until_heard(&sim, &client, "lab/rig", &heard, b"over-the-one");
         }
     });
 }
@@ -140,7 +154,7 @@ fn a_link_with_another_key_of_the_peers_zid_is_refused() {
         sim.turns_to_rest();
         assert_eq!(other.faces_up(), 0, "the other session's faces");
         hold(&listener, &client, (0, 0));
-        put_until_heard(&sim, &client, &heard, b"from-the-first");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"from-the-first");
     });
 }
 
@@ -164,7 +178,7 @@ fn a_taken_link_past_the_count_is_refused() {
         });
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
-        put_until_heard(&sim, &client, &heard, b"over-two-of-three");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-two-of-three");
     });
 }
 
@@ -187,6 +201,59 @@ fn a_dialled_link_past_the_count_joins() {
         });
         sim.turns_to_rest();
         hold(&listener, &client, (2, 2));
-        put_until_heard(&sim, &client, &heard, b"over-three-links");
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"over-three-links");
+    });
+}
+
+/// A second link joined, both ends; then the first link of the two is lost, and each end's face
+/// goes on over the second: the listener and the client, the face's own links ended at each.
+fn lose_the_first_of_two(sim: &Sim) -> (HandedSession, HandedSession, String) {
+    let (listener, client, endpoint) = linked(sim, holding(2), holding(2));
+    let first = newest_link(sim, &endpoint);
+    client
+        .attach_face(&endpoint)
+        .expect("the second dial reaches the port");
+    sim.turns_until("the second link to join at both ends", || {
+        listener.joined_links() == 1 && client.joined_links() == 1
+    });
+    sim.end_stream_at(first);
+    sim.turns_until("each end to lose the first link", || {
+        listener.carried_faces() == 1 && client.carried_faces() == 1
+    });
+    (listener, client, endpoint)
+}
+
+/// A face whose first link is lost while a second joined it goes on over the second at both ends:
+/// neither end's face goes, and the puts go both ways. Turned red by a loss that takes the face and
+/// closes the links that joined it, as a face with one link goes.
+#[test]
+fn a_face_goes_on_over_a_joined_link_when_its_first_is_lost() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _) = lose_the_first_of_two(&sim);
+        let heard = hear(&listener, "lab/**");
+        let back = hear(&client, "back/**");
+        sim.turns_to_rest();
+        hold(&listener, &client, (1, 1));
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"after-the-first");
+        put_until_heard(&sim, &listener, "back/rig", &back, b"back-after-the-first");
+    });
+}
+
+/// A face goes with the last of its links: the first lost and then the one that joined, the
+/// listener holds no face, and no row goes on over a joined link. Turned red by a face left
+/// standing over no link once its last joined link went.
+#[test]
+fn a_face_goes_with_the_last_of_its_links() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, endpoint) = lose_the_first_of_two(&sim);
+        sim.end_stream_at(newest_link(&sim, &endpoint));
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+        assert_eq!(
+            (listener.joined_links(), listener.carried_faces()),
+            (0, 0),
+            "the listener's joined links and faces carried over them"
+        );
     });
 }

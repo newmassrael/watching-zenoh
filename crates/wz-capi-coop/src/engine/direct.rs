@@ -3179,6 +3179,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.kernel_holds.store(1, Ordering::Release);
             face.kernel_of
                 .store(core::ptr::null_mut(), Ordering::Release);
+            face.carried.store(false, Ordering::Release);
         }
         Self {
             actions: face.actions.place(),
@@ -3793,6 +3794,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// it against the session's `max_links`.
     #[cfg(wz_face_joins)]
     joined_taken: AtomicBool,
+    /// Whether the face this row holds lost its own link and goes on over the links of the rows
+    /// that joined it (`Self::carry_over`): its pump went, and its actions stay for its sends,
+    /// which their kernel routes on the joined links.
+    #[cfg(wz_face_joins)]
+    carried: AtomicBool,
     /// The number of the last take of a publish that found the face's link up
     /// (`CoopEngine::mark_faces_up`), and zero from the moment the face's place is given a link:
     /// a publish sends its leg to the face only while this is its own take's number or a later
@@ -3842,6 +3848,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// Whether this row's link joined the face of another row.
     fn joined(&self) -> bool {
         !self.kernel_of.load(Ordering::Acquire).is_null()
+    }
+
+    /// Where the pump of this row's own link ended, not asked to, while links of other rows hold
+    /// the face's kernel: the link leaves the kernel's links, its pump goes, and the face goes on
+    /// over the joined links, as upstream's transport goes on while a link of it is left
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if guard.is_empty() {`). The
+    /// face's actions stay where they lie, for its sends. Under the session's lock and the row's
+    /// read slot, as every reach of a link's values is.
+    fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) {
+        if !self.end.ended.load(Ordering::Acquire)
+            || self.end.asked.load(Ordering::Acquire)
+            || self.joined()
+            || self.kernel_holds.load(Ordering::Acquire) <= 1
+        {
+            return;
+        }
+        if let Some(records) = records_of(slot) {
+            records.actions.del_link(&records.actions.link);
+        }
+        self.drop_pump(slot);
+        self.carried.store(true, Ordering::Release);
+        self.end.ended.store(false, Ordering::Release);
     }
 
     /// Let go of one hold of the kernel in this row: the last drops it.
@@ -4107,6 +4135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 addr_of_mut!((*at).kernel_holds).write(AtomicUsize::new(0));
                 addr_of_mut!((*at).kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
                 addr_of_mut!((*at).joined_taken).write(AtomicBool::new(false));
+                addr_of_mut!((*at).carried).write(AtomicBool::new(false));
             }
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
@@ -4661,6 +4690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(records) = records_of(self.slot) {
                 records.actions.del_link(&records.actions.link);
             }
+            let face_row = self.face.kernel_row();
             self.half
                 .transport
                 .links
@@ -4671,6 +4701,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "threads")]
                 self.placing.as_mut(),
             );
+            // The last link of a face that lost its own goes, and the face with it: its look reads
+            // its link ended.
+            if face_row.kernel_holds.load(Ordering::Acquire) == 1
+                && face_row.carried.swap(false, Ordering::AcqRel)
+            {
+                face_row.end.ended.store(true, Ordering::Release);
+                self.engine.arm_life(face_row, self.half.now_us());
+            }
             return;
         }
         #[cfg(wz_face_joins)]
@@ -4920,7 +4958,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     && row.joined_taken.load(Ordering::Acquire)
             })
             .count();
-        joined.saturating_add(usize::from(face_actions.link_accepted()))
+        // A face that goes on over joined links holds no link of its own.
+        let own = face_actions.link_accepted() && !face_row.carried.load(Ordering::Acquire);
+        joined.saturating_add(usize::from(own))
     }
 }
 
@@ -4931,6 +4971,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     pub(crate) fn joined_links(&self) -> usize {
         self.direct.walked().filter(|row| row.joined()).count()
+    }
+
+    /// How many faces go on over joined links, their own lost.
+    pub(crate) fn carried_faces(&self) -> usize {
+        self.direct
+            .walked()
+            .filter(|row| row.carried.load(Ordering::Acquire))
+            .count()
     }
 }
 
@@ -7855,7 +7903,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The read's last step of the link, made with nothing of the session held, may have ended
         // its session: the face no longer stands from here on. Read off the read's own handle on
         // the link's actions, so the look lends nothing of the face's send place.
-        core.end_closed_facts(face.at(), established_of(slot), end_cause_of(slot));
+        // A face whose link ended while links of other rows joined it goes on over them.
+        #[cfg(wz_face_joins)]
+        face.carry_over(slot);
+        #[cfg(wz_face_joins)]
+        let established = established_of(slot) || face.carried.load(Ordering::Acquire);
+        #[cfg(not(wz_face_joins))]
+        let established = established_of(slot);
+        core.end_closed_facts(face.at(), established, end_cause_of(slot));
         if let Some(wait) = wait {
             self.tell_found(core, wait);
         }
