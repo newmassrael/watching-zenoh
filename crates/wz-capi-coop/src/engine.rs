@@ -6116,6 +6116,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`CoopEngine::router_turn`).
     #[cfg(feature = "router")]
     router_tick_us: u64,
+    /// What the router answered for the keys of the session's write filters, which they read in
+    /// place of the faces' peers once the router speaks for the session (`Core::peers`): `None`
+    /// until a router is made.
+    #[cfg(feature = "router")]
+    routed_matches: Option<alloc::sync::Arc<router_role::RoutedMatches>>,
     /// The sockets the session answers Scouts by (`scout_answer`), read by the session's read
     /// beside its links: `None` for a session that answers none.
     #[cfg(feature = "scout-answer")]
@@ -8628,6 +8633,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
+        // The faces' peers declare to the router once it speaks for the session, and the router
+        // answers for them.
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.engine.routed_matches.as_deref() {
+            return Peers::of(&self.session).routed(routed);
+        }
         #[cfg(feature = "publish-target")]
         {
             Peers::of(&self.session).naming(&self.session.faces)
@@ -11844,6 +11855,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.gossip).write(session_gossip);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_tick_us).write(u64::MAX);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             addr_of_mut!((*at).engine.config).write(config);
@@ -12012,6 +12025,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             gossip: _,
                         #[cfg(feature = "router")]
                             router_tick_us: _,
+                        #[cfg(feature = "router")]
+                            routed_matches: _,
                         #[cfg(feature = "scout-answer")]
                             scout_answer: _,
                     },
@@ -15927,7 +15942,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
         #[cfg(feature = "router")]
         let hosted = match unmade.as_ref() {
-            Some(RowOrder::Subscriber { origin, .. }) => Some(*origin),
+            Some(RowOrder::Subscriber { origin, .. }) => {
+                Some((*origin, router_role::HostAs::Subscriber))
+            }
+            #[cfg(feature = "queryable")]
+            Some(RowOrder::Queryable {
+                origin, complete, ..
+            }) => Some((
+                *origin,
+                router_role::HostAs::Queryable {
+                    complete: *complete,
+                },
+            )),
+            // A token and a liveliness subscriber take no origin: the router holds each.
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Token { .. }) => Some((Locality::Any, router_role::HostAs::Token)),
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::LivelinessSubscriber { history, .. }) => Some((
+                Locality::Any,
+                router_role::HostAs::Liveliness {
+                    history: *history,
+                    heard: Default::default(),
+                },
+            )),
             _ => None,
         };
         let declared = self.planned_whole(|core, legs| {
@@ -16112,8 +16149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Declined::ExceedsCapacity);
         }
         #[cfg(feature = "router")]
-        if let (Some(origin), Some(row)) = (hosted, made) {
-            self.host_in_router(row, keyexpr, origin);
+        if let (Some((origin, kind)), Some(row)) = (hosted, made) {
+            self.host_in_router(row, keyexpr, origin, kind);
         }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
@@ -16716,6 +16753,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
         let mut planned_get = None;
+        // The request id of the get's leg on the router, once held: in the router role the router
+        // asks the faces for the session (`EngineHalf::speaks_on_faces`), once the lock is let go.
+        #[cfg(feature = "router")]
+        let routed = core::cell::Cell::new(None);
         let decided = self.planned_with(Some(&send), |core, legs| {
             // The tables' row of the get is what bounds the gets of its kind pending
             // (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), whatever room the
@@ -16838,6 +16879,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // hold where none is held, so the issue takes no hold of its own to end it. The session's
             // own queryables' leg was held first, and keeps the get standing until its Final.
             let links_last = !asks_groups;
+            #[cfg(feature = "router")]
+            if remote && self.router().is_some() {
+                // A query's leg carries the get's own request id, a snapshot's the Interest id its
+                // row names, as a face's do.
+                let rid = match asked_for.opts {
+                    Some(_) => LegRid::OfGet,
+                    #[cfg(feature = "liveliness-get")]
+                    None => LegRid::Snapshot,
+                    // A build that asks for no snapshot has options for every get.
+                    #[cfg(not(feature = "liveliness-get"))]
+                    None => LegRid::OfGet,
+                };
+                // The faces' legs are none in the router role: this leg is the get's last where
+                // no group is asked after it.
+                match self.hold_leg(
+                    Dispatch::over(&mut core.session),
+                    &mut core.engine.ledger,
+                    &mut ask,
+                    LegEntry {
+                        face: registry::ROUTER_FACE,
+                        rid,
+                        owes: wz_session_core::get_legs::LegOwes::Final,
+                        last: links_last,
+                    },
+                ) {
+                    LegHeld::Held { rid, get, .. } => routed.set(Some((rid, get))),
+                    LegHeld::Refused { table_full, row } => {
+                        unheld = unheld.saturating_add(usize::from(table_full));
+                        unbegun = Some(row);
+                        return;
+                    }
+                    LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
+                        refused = true;
+                        self.end_asker_in(core, &mut *ask.get, ended, true);
+                        return;
+                    }
+                }
+            }
             let mut asked = None;
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
@@ -16957,6 +17036,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if decided.is_none() {
             return issued_so_far(issued);
+        }
+        #[cfg(feature = "router")]
+        if let Some((rid, get)) = routed.get() {
+            let asked = match asked_for.opts {
+                Some(opts) => self.route_get(rid, keyexpr, opts, ended),
+                #[cfg(feature = "liveliness-get")]
+                None => self.route_snapshot(get, keyexpr, ended),
+                #[cfg(not(feature = "liveliness-get"))]
+                None => false,
+            };
+            #[cfg(not(feature = "liveliness-get"))]
+            let _ = get;
+            if asked {
+                issued = issued.saturating_add(1);
+            }
         }
         // The write's report: each face whose link took its leg is a leg issued; each other a plan's
         // write reported (`GetSend::told`) the get takes back under the session's lock
@@ -17529,6 +17623,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         release: query::Release,
         replies: bool,
     ) {
+        #[cfg(feature = "router")]
+        if generation == router_role::ROUTED_QUERY {
+            self.release_routed(rid, release);
+            return;
+        }
         // Let go of the hold under the session's lock, the place the query came by read before,
         // as the last hold takes the row with it; or, with `keep`, leaves it leaving until the
         // link took the Final (`FinalHolds::keeping_finals`).
@@ -18823,10 +18922,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !counts(plane) {
             return None;
         }
+        // The other nodes declare to the router once it speaks for the session: asked of it
+        // before the session is held, as its tables are never taken under the session's lock.
+        #[cfg(feature = "router")]
+        let routed = locality
+            .allows_remote()
+            .then(|| self.routed_matching(plane_of(plane), keyexpr))
+            .flatten();
         let guard = self.live()?;
         let core = &guard.0;
         let own = counts_own(plane, locality.allows_local(), &core.engine.policy)
             && tables(&core.session.app).local_matches(plane_of(plane), keyexpr);
+        #[cfg(feature = "router")]
+        if let Some(remote) = routed {
+            return Some(own || remote);
+        }
         Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
     }
 
