@@ -413,11 +413,6 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.holds_input())
     }
 
-    #[cfg(feature = "udp-listen")]
-    fn holds_port_source(&self) -> bool {
-        on_side!(EitherPump, self, link => link.holds_port_source())
-    }
-
     fn holds_whole_unit(&self) -> bool {
         on_side!(EitherPump, self, link => link.holds_whole_unit())
     }
@@ -633,6 +628,10 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.accept_may_start_work())
     }
 
     #[cfg(feature = "secure-stream")]

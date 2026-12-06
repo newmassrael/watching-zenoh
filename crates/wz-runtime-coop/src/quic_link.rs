@@ -202,6 +202,11 @@ where
         self.listener.asked_when_ready()
     }
 
+    // An accept steps the endpoint, which begins the handshakes of the connections it read.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         self.listener.wake_on_progress(waker);
     }

@@ -446,6 +446,11 @@ where
         self.idle() && self.has_room() && stream_asked_when_ready(&*self.listener)
     }
 
+    // An accept begins the handshake of the connection it took.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
     // The listener's wait is the port's while no request is under way (`Self::input_wait`).
     #[cfg(feature = "secure-stream")]
     fn waits_for_room(&self) -> bool {

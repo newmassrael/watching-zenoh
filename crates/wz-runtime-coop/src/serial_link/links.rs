@@ -682,6 +682,11 @@ where
         }
     }
 
+    // An accept begins the answer to the `INIT` it read, and hands a link the line.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
+
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(&self.home, |home| {
             home.waker = Some(waker.clone());
