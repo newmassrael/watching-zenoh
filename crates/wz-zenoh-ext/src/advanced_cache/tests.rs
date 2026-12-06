@@ -6,10 +6,7 @@
 
 use wz_ext_pubsub::advanced_cache as host;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
-use zenoh::{
-    internal::traits::QoSBuilderTrait,
-    qos::{CongestionControl, Priority},
-};
+use zenoh::qos::{CongestionControl, Priority};
 
 use super::{CacheConfig, RepliesConfig};
 

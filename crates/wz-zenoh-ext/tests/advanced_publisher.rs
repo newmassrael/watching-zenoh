@@ -170,7 +170,8 @@ fn a_detectable_publisher_holds_its_token_until_it_goes() {
 
 #[test]
 fn a_timestamped_cache_on_a_node_that_does_not_stamp_is_refused() {
-    let session = peer(None, None, false);
+    // A session of the cooperative engine opens with an endpoint, so a lone one listens.
+    let session = peer(Some(0), None, false);
     let error = session
         .declare_publisher("zext/refused")
         .cache(CacheConfig::default())
@@ -193,7 +194,7 @@ fn a_timestamped_cache_on_a_node_that_does_not_stamp_is_refused() {
 
 #[test]
 fn a_cache_of_no_sample_and_a_closed_session_are_refused() {
-    let session = peer(None, None, true);
+    let session = peer(Some(0), None, true);
     let error = session
         .declare_publisher("zext/zero")
         .cache(CacheConfig::default().max_samples(0))
