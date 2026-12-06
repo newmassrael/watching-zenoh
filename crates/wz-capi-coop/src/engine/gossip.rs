@@ -206,6 +206,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         for Outbound { face, oam } in sends {
+            // The router speaks for the session on its faces (`EngineHalf::speaks_on_faces`),
+            // its own gossip among it: the session's lists are not sent.
+            #[cfg(feature = "router")]
+            if self.router().is_some() {
+                continue;
+            }
             let message = NetworkMessage::Oam(oam);
             let send = |actions: &LinkActions<C, SinkOf<L>>| {
                 actions

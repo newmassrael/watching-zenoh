@@ -10,7 +10,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, FilterPlane, FilteredPut, FilteredWrite, SubscriberSink, WireKey};
+use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -61,33 +62,53 @@ fn client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
     )
 }
 
+/// Each payload a subscriber heard, in the order it was handed.
+type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
 /// What `session` hears on `key`, each payload in the order it was handed.
-fn hearing(session: &IpEngine, key: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
+fn hearing(session: &IpEngine, key: &str) -> Heard {
+    hearing_from(session, key, Locality::Any).0
+}
+
+/// What `session` hears on `key` by a subscriber that takes what `origin` admits, with the row
+/// that subscriber is declared in.
+fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, EntityRow) {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = heard.clone();
-    session
+    let row = session
         .declare_entity_on_wire(
             key,
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
+                allowed_origin: origin,
                 sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
-        .expect("the session declares the subscriber");
-    heard
+        .expect("the session declares the subscriber")
+        .id;
+    (heard, row)
+}
+
+/// What `heard` holds now.
+fn heard(heard: &Heard) -> Vec<Vec<u8>> {
+    heard.lock().unwrap().clone()
 }
 
 /// `from` puts `payload` on `key` to its links.
 fn put(from: &IpEngine, key: &str, payload: &[u8]) {
+    put_to(from, key, payload, Locality::Remote);
+}
+
+/// `from` puts `payload` on `key` to what `to` admits.
+fn put_to(from: &IpEngine, key: &str, payload: &[u8], to: Locality) {
     from.publish_on_wire_all(
         key,
         &WireKey::literal(),
         payload,
-        &PublishOptions::put().with_locality(Locality::Remote),
+        &PublishOptions::put().with_locality(to),
     )
     .expect("a put the links carry");
 }
@@ -126,6 +147,179 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
             heard.lock().unwrap().as_slice(),
             [b"routed".to_vec()],
             "C hears the routed put once"
+        );
+    });
+}
+
+/// A put a face sends reaches the routing session's own subscribers through the router: one the
+/// session declared before the router was made and one it declared after each hear B's put once,
+/// and one that takes the session's own puts alone is not hosted and hears nothing. Once the later
+/// one is undeclared, the router hosts it no more and the next put reaches the earlier one alone.
+/// That C hears each put is the control that the router routed it. Turned red by a router made
+/// without the subscribers the session holds (`CoopEngine::host_session_subscribers` in
+/// `CoopEngine::route_faces`), a declaration the router is not told of
+/// (`CoopEngine::host_in_router` in `CoopEngine::declare_row`), a hand-out of what the router
+/// handed that never runs (`CoopEngine::hand_routed` in `CoopEngine::carry_router`), a session
+/// subscriber hosted whatever its origin, or an undeclaration the router keeps hosting
+/// (`CoopEngine::unhost_in_router` in `CoopEngine::undeclare_row`).
+#[test]
+fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let (early, _) = hearing_from(&hub, KEY, Locality::Any);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let (late, late_row) = hearing_from(&hub, KEY, Locality::Remote);
+        let (own_only, _) = hearing_from(&hub, KEY, Locality::SessionLocal);
+        let at_c = hearing(&c, KEY);
+        assert_eq!(
+            hub.router_hosted_subscribers(),
+            Some(2),
+            "the router hosts the two subscribers that hear other nodes"
+        );
+        sim.turns_to_rest();
+        put(&b, KEY, b"routed");
+        sim.turns_until("the hub's subscribers and C to hear B's put", || {
+            !heard(&early).is_empty() && !heard(&late).is_empty() && !heard(&at_c).is_empty()
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"routed".to_vec()],
+            "CONTROL: C hears B's put"
+        );
+        assert_eq!(
+            heard(&early),
+            [b"routed".to_vec()],
+            "a subscriber declared before the router hears it once"
+        );
+        assert_eq!(
+            heard(&late),
+            [b"routed".to_vec()],
+            "a subscriber declared after the router hears it once"
+        );
+        assert!(
+            heard(&own_only).is_empty(),
+            "a subscriber of the session's own puts hears no face's"
+        );
+        assert_eq!(
+            hub.undeclare_entity(late_row),
+            wz_capi_port::Retraction::Retracted
+        );
+        assert_eq!(
+            hub.router_hosted_subscribers(),
+            Some(1),
+            "the router lets go of the undeclared subscriber"
+        );
+        sim.turns_to_rest();
+        put(&b, KEY, b"after");
+        sim.turns_until("the earlier subscriber to hear B's next put", || {
+            heard(&early).len() == 2
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&late),
+            [b"routed".to_vec()],
+            "an undeclared subscriber hears nothing more"
+        );
+    });
+}
+
+/// The routing session's own put reaches a face through the router, and is not handed back to the
+/// session: C, which declared the key, hears the hub's put once, and the hub's subscriber of what
+/// other nodes put hears nothing of it. Turned red by a put the router is not handed
+/// (`CoopEngine::route_own_put` in `CoopEngine::put_on_links`: C hears nothing), or one the
+/// router hands back to the session's subscribers as well as to the faces (`Locality::Remote`
+/// gone from both `CoopEngine::route_own_put` and `CoopEngine::host_in_router`).
+#[test]
+fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let at_c = hearing(&c, KEY);
+        let (at_hub, _) = hearing_from(&hub, KEY, Locality::Remote);
+        sim.turns_to_rest();
+        put_to(&hub, KEY, b"own", Locality::Any);
+        sim.turns_until("C to hear the hub's put", || !heard(&at_c).is_empty());
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"own".to_vec()],
+            "C hears the hub's put once"
+        );
+        assert!(
+            heard(&at_hub).is_empty(),
+            "the hub's subscriber of other nodes' puts hears nothing of its own session's"
+        );
+    });
+}
+
+/// A write of the routing session's publisher goes to the router whatever the session's own reading
+/// of its filter says, as what the faces' peers declare reaches the router and not the session; a
+/// write that brings nothing of its own is answered as the general publish's. That the session's
+/// filter reads nothing matching (C declared its key after the router was made) is the control.
+/// Turned red by a filter that holds the write back on the session's reading
+/// (`CoopEngine::holds_back_in`: C hears nothing), or a plain write sent the plain way, which the
+/// router is never handed (`CoopEngine::put_on_links`).
+#[test]
+fn a_routing_sessions_filtered_write_goes_to_the_router() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+        let at_c = hearing(&c, KEY);
+        let filter = hub
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY,
+                &WireKey::literal(),
+                Some(InterestAsk {
+                    mapping_id: 0,
+                    suffix: Some(KEY),
+                    aggregate: false,
+                }),
+                false,
+                None,
+            )
+            .expect("the hub declares the filter")
+            .id;
+        sim.turns_to_rest();
+        assert!(
+            hub.write_filter_active(filter),
+            "CONTROL: the session's own reading of its filter matches nothing"
+        );
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        assert_eq!(
+            hub.put_plain_filtered(filter, b"plain", &params),
+            FilteredPut::NotPlain,
+            "a plain write is the general publish's"
+        );
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        assert!(
+            matches!(
+                hub.publish_filtered(filter, b"filtered", FilteredWrite::Options(&options)),
+                FilteredPut::Sent(Ok(_))
+            ),
+            "the write is sent"
+        );
+        sim.turns_until("C to hear the hub's write", || !heard(&at_c).is_empty());
+        sim.turns_to_rest();
+        assert_eq!(
+            heard(&at_c),
+            [b"filtered".to_vec()],
+            "C hears the write once"
         );
     });
 }

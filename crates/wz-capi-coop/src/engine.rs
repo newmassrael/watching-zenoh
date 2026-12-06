@@ -9128,6 +9128,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !remote {
             return None;
         }
+        // The router asks the faces for the session (`EngineHalf::speaks_on_faces`).
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return None;
+        }
         self.session
             .faces
             .placed()
@@ -13873,6 +13878,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
     fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
+        // The router sends the session's puts to its faces from the options it is handed
+        // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
+        // the tokio engine answers one.
+        #[cfg(feature = "router")]
+        if matches!(put.by, PutBy::Plain { .. }) && self.router().is_some() {
+            return FilteredPut::NotPlain;
+        }
         // This engine reserves no frame, offers one without waiting only where the build and the
         // arm carry a retry out and the session's policy admits one, and honours a set of links
         // only where the build keeps sets and the session's policy admits one, so a publish that
@@ -13947,6 +13959,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
+        // The faces' leg of a put the router speaks for the session on, which no face's leg above
+        // sent (`Self::put_on_faces`).
+        #[cfg(feature = "router")]
+        if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
+            if let Err(error) = self.route_own_put(keyexpr, put.payload, opts) {
+                return FilteredPut::Sent(Err(error));
+            }
+        }
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
         // addressed to one node is that node's alone, and no subscriber of the session's.
@@ -14582,6 +14602,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session's groups are rows the take reaches whatever its faces' state.
         #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
         let faces_awake = self.direct.any_awake();
+        // The router sends the put to the faces once it speaks for the session on them
+        // (`Self::route_own_put`): no face's leg is built here.
+        #[cfg(feature = "router")]
+        let faces_awake = faces_awake && self.router().is_none();
         #[cfg(feature = "group")]
         let reaches_rows = faces_awake || self.joins_groups;
         #[cfg(not(feature = "group"))]
@@ -15691,6 +15715,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
         let mut own_token: Option<u64> = None;
+        // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
+        #[cfg(feature = "router")]
+        let hosted = match unmade.as_ref() {
+            Some(RowOrder::Subscriber { origin, .. }) => Some(*origin),
+            _ => None,
+        };
         let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
@@ -15872,6 +15902,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.undeclare_row(row);
             return Err(Declined::ExceedsCapacity);
         }
+        #[cfg(feature = "router")]
+        if let (Some(origin), Some(row)) = (hosted, made) {
+            self.host_in_router(row, keyexpr, origin);
+        }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
@@ -15952,6 +15986,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        // The router hands the row nothing more once it no longer hosts it.
+        #[cfg(feature = "router")]
+        self.unhost_in_router(row);
         let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
@@ -17849,6 +17886,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held reads with nothing taken (`Self::dropped_filter`). A filter the session does
     /// not hold holds nothing back.
     fn holds_back_in(core: &Core<L, C, Abi>, published: Published<'_>, id: FilterId) -> bool {
+        // What the faces' peers declare reaches the router and not the session once the router
+        // speaks for it (`EngineHalf::speaks_on_faces`): the router routes each write by its own
+        // tables, and the filter holds nothing back.
+        #[cfg(feature = "router")]
+        if !core.engine.speaks_on_faces() {
+            return false;
+        }
         core.publish_verdicts(published);
         row_of(id)
             .and_then(|filter| published.verdicts.holds_back(filter))
