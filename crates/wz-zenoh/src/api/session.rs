@@ -2598,6 +2598,9 @@ mod coop_engine;
 mod port_glue;
 #[cfg(wz_engine)]
 mod query_glue;
+// The recorder the span tests of either engine share: one subscriber for a test binary.
+#[cfg(all(test, wz_engine))]
+mod span_witness;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -5791,12 +5794,10 @@ impl Closee for WeakSession {
         // runtime with the caller's span carried (`zenoh/src/api/builders/close.rs` @
         // `ZRuntime::Net.block_in_place(self.into_future())`): the thread the close is moved to
         // here enters that span again, so the engine's close happens in it as upstream's does.
-        #[cfg(feature = "engine-tokio")]
-        let close = {
-            let caller = wz_capi_core::caller_span::CallerSpan::current();
-            move || caller.in_scope(close)
-        };
-        let _ = ZRuntime::Net.spawn_blocking(close).await;
+        let caller = wz_platform::caller_span::CallerSpan::current();
+        let _ = ZRuntime::Net
+            .spawn_blocking(move || caller.in_scope(close))
+            .await;
     }
 }
 
@@ -7538,131 +7539,6 @@ mod tests {
         assert_eq!(dialler.info().peers_zid().wait().count(), 0);
     }
 
-    /// One thing the engine recorded for a node of the span test: an upstream `demux` span it
-    /// opened or the `close session` event, the node's `zid`, and the names of the spans it was
-    /// opened or emitted in, innermost first.
-    struct Seen {
-        what: &'static str,
-        zid: String,
-        within: Vec<&'static str>,
-    }
-
-    type Recorded = std::sync::Arc<std::sync::Mutex<Vec<Seen>>>;
-
-    /// The ids of the nodes the span test opens start with this; the recorder keeps what those
-    /// nodes record alone, so the other tests of the process, which open spans of their own once a
-    /// subscriber is installed, neither grow it nor read into it.
-    const SPAN_TEST_IDS: &str = "5ba7c";
-
-    /// What `close session` is recorded as.
-    const CLOSE_SESSION: &str = "close session";
-
-    /// Records the `demux` spans and the `close session` events of the span test's nodes.
-    struct Recorder(Recorded);
-
-    impl Recorder {
-        fn keep(&self, what: &'static str, fields: Fields, within: Vec<&'static str>) {
-            if fields.zid.starts_with(SPAN_TEST_IDS) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Seen {
-                        what,
-                        zid: fields.zid,
-                        within,
-                    });
-            }
-        }
-    }
-
-    impl<S> tracing_subscriber::layer::Layer<S> for Recorder
-    where
-        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    {
-        fn on_new_span(
-            &self,
-            attrs: &tracing::span::Attributes<'_>,
-            id: &tracing::span::Id,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if attrs.metadata().name() != "demux" {
-                return;
-            }
-            let mut fields = Fields::default();
-            attrs.record(&mut fields);
-            let within = ctx
-                .span(id)
-                .map(|span| span.scope().skip(1).map(|outer| outer.name()).collect())
-                .unwrap_or_default();
-            self.keep("demux", fields, within);
-        }
-
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            if fields.message != CLOSE_SESSION {
-                return;
-            }
-            let within = ctx
-                .event_scope(event)
-                .map(|scope| scope.map(|span| span.name()).collect())
-                .unwrap_or_default();
-            self.keep(CLOSE_SESSION, fields, within);
-        }
-    }
-
-    /// The `zid` and the message of a span or an event, as they print.
-    #[derive(Default)]
-    struct Fields {
-        zid: String,
-        message: String,
-    }
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            match field.name() {
-                "zid" => self.zid = format!("{value:?}"),
-                "message" => self.message = format!("{value:?}"),
-                _ => {}
-            }
-        }
-    }
-
-    /// The recorder, installed for the process the first time it is asked for: the spans are
-    /// opened on the engine's threads, which a subscriber set on the test's own thread would not
-    /// reach. A process whose global subscriber is someone else's cannot answer.
-    fn installed_recorder() -> Recorded {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        static RECORDED: std::sync::OnceLock<Recorded> = std::sync::OnceLock::new();
-        RECORDED
-            .get_or_init(|| {
-                let recorded = Recorded::default();
-                tracing::subscriber::set_global_default(
-                    tracing_subscriber::registry().with(Recorder(recorded.clone())),
-                )
-                .expect("no other global subscriber in this test binary");
-                recorded
-            })
-            .clone()
-    }
-
-    /// For each thing `what` the node `zid` recorded, whether a span named `span` was among those
-    /// it was recorded in.
-    fn recorded_within(recorded: &Recorded, what: &str, zid: &str, span: &str) -> Vec<bool> {
-        recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|seen| seen.what == what && seen.zid == zid)
-            .map(|seen| seen.within.contains(&span))
-            .collect()
-    }
-
     /// `tracing-instrument` carries the span an open is called in onto everything the session
     /// then does on the network: the threads of its drive and its faces, and the tasks those
     /// spawn. A peer opened inside `opener` dials a peer that holds a subscriber, and is told of
@@ -7676,6 +7552,8 @@ mod tests {
     /// feature is on.
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
+        use super::span_witness::{installed_recorder, recorded_within, CLOSE_SESSION};
+
         let recorded = installed_recorder();
         let port = unautoselected_port();
         let listener = open(

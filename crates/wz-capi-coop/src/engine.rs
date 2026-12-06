@@ -19724,10 +19724,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.join_owed();
     }
 
-    /// The session's [`SessionDrive::start_read_task`].
+    /// The session's [`SessionDrive::start_read_task`]: each thread of the task runs in the tracing
+    /// span current where the task is started, as the session's work does wherever it crosses.
     #[cfg(feature = "threads")]
     pub fn start_read_task(&self) -> Result<(), ReadTaskStartRefused> {
-        self.start_reader(|body| os::spawn(move || body.run()))
+        self.start_reader(|body| {
+            let caller = wz_platform::caller_span::CallerSpan::current();
+            os::spawn(move || caller.in_scope(|| body.run()))
+        })
     }
 
     /// The session's [`SessionDrive::start_read_task`].

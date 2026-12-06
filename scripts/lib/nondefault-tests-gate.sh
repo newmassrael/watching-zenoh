@@ -939,6 +939,10 @@ files::decl_watch_doors::"
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
     # identity and end, the condition variable's wake and the mutex's try.
     "wz-platform|hook|os-sys|os::sys::tests::"
+    # The span of the code that opens or closes a session, carried across the threads and onto the
+    # tasks either engine does that work on (`caller_span::`, built with `tracing-instrument`): a
+    # task polled and a closure run on another thread after the span was left both find it current.
+    "wz-platform|hook|tracing-instrument|caller_span::"
     # The host's locks themselves with `std` (`wz-host-sync`'s `std`): the typed forms are
     # `std`'s where `std`'s lock lies in its own bytes and the in-place ones elsewhere, and either
     # way a lock whose holder panicked reads as poisoned (`tests::` and `in_place::tests::`, the
@@ -1151,16 +1155,13 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # The node that refuses a time base the program supplies by name (`open_plan::`, its test built
     # with `router-node` and `time-base`): the same module path, one feature added to the row above.
     "wz-capi-core|hook|router-node,scout,time-base|open_plan::"
-    # The span of the code that opens a session, carried onto the engine's tasks and threads
-    # (`caller_span`, built with `tracing-instrument`), and the copy a session promotes a large
-    # payload into (`session_defaults`, whose copy test is built with `transport-shm`). No leg
-    # named either feature, so the census named one test of each unclaimed. The two rows share
-    # one feature set so they share one build; each filter is its module path.
-    "wz-capi-core|hook|tracing-instrument,transport-shm|caller_span::"
-    "wz-capi-core|hook|tracing-instrument,transport-shm|session_defaults::"
+    # The copy a session promotes a large payload into (`session_defaults`, whose copy test is
+    # built with `transport-shm`). No leg named the feature, so the census named its test
+    # unclaimed; the filter is the module path.
+    "wz-capi-core|hook|transport-shm|session_defaults::"
     # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
     # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
-    "wz-capi-core|hook|tracing-instrument,transport-shm|faces::shm_owner_release_tests::"
+    "wz-capi-core|hook|transport-shm|faces::shm_owner_release_tests::"
     # The establishment's challenge and the handoff counters of the process's shared memory
     # (`wz-shm-host`'s `shm_auth_segment`, `session-extshm`): a segment reopened by its id, a chunk
     # valid until its peer acknowledges it, a band of counters leased and given back; and the
@@ -4185,6 +4186,14 @@ wz-session-core/query-reply-err|"
     "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_face_"
     # Where the session's ports are reached, a port named 0 among them, and its transports.
     "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_port_"
+    # The span an open and a close are called in, carried onto the engine's threads and the
+    # facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the
+    # cooperative engine without the feature, the control, in the build of the two rows above, and
+    # with it; and on the tokio engine with it, where its test and the faces' (`tests::`) both
+    # name `_opened_in_a_span_`. The default build runs the tokio engine's control.
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::span_witness::"
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable,tracing-instrument|api::session::span_witness::"
+    "zenoh|hook|tracing-instrument|_opened_in_a_span_"
     # ── a router's relayed Push, written once from the bytes it came as ──
     #
     # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the

@@ -806,28 +806,32 @@ pub(super) fn start_scout(
     let loopback = policy.multicast_loopback();
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped = std::sync::Arc::clone(&stop);
+    // In the span of the code that asked for the scout, as upstream's scout task is spawned in it.
+    let caller = wz_platform::caller_span::CallerSpan::current();
     let thread = std::thread::Builder::new()
         .name("wz-scout".to_owned())
         .spawn(move || {
-            let sockets = wz_capi_coop::scout::AskSockets {
-                interface: plan.interface.as_deref(),
-                ttl: plan.ttl,
-                loopback,
-            };
-            let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
-            wz_capi_coop::scout::survey_until::<host::Multicast, _>(
-                &host::clock(),
-                ask,
-                sockets,
-                &mut buffer,
-                |hello| {
-                    if let Some(hello) = hello_of(hello) {
-                        callback.call(hello);
-                    }
-                    true
-                },
-                &|| stopped.load(std::sync::atomic::Ordering::Acquire),
-            );
+            caller.in_scope(|| {
+                let sockets = wz_capi_coop::scout::AskSockets {
+                    interface: plan.interface.as_deref(),
+                    ttl: plan.ttl,
+                    loopback,
+                };
+                let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+                wz_capi_coop::scout::survey_until::<host::Multicast, _>(
+                    &host::clock(),
+                    ask,
+                    sockets,
+                    &mut buffer,
+                    |hello| {
+                        if let Some(hello) = hello_of(hello) {
+                            callback.call(hello);
+                        }
+                        true
+                    },
+                    &|| stopped.load(std::sync::atomic::Ordering::Acquire),
+                );
+            })
         })
         .map_err(|error| zerror!("the scout cannot be started: {error}"))?;
     Ok(Box::new(ScoutThread {
