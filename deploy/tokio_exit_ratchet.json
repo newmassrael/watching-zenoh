@@ -111,7 +111,6 @@
         "atomic-publish",
         "default",
         "engine-tokio",
-        "link-restriction",
         "open-policies",
         "shared-key-ids",
         "targeted-query"

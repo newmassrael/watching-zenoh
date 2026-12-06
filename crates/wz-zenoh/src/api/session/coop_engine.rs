@@ -819,6 +819,77 @@ mod tests {
         subscriber.undeclare().wait().expect("undeclares");
     }
 
+    /// The answer to a call that stated what the policy `policy` governs: taken when the build's
+    /// policy is on, and refused in the policy's own words when it is off.
+    #[cfg(feature = "link-restriction")]
+    fn assert_policy_decides<T>(
+        on: bool,
+        policy: &str,
+        what: &str,
+        result: zenoh_result::ZResult<T>,
+    ) {
+        match result {
+            Ok(_) => assert!(on, "{what}: a build without {policy} took what it states"),
+            Err(error) => {
+                assert!(!on, "{what}: refused with {policy} on: {error}");
+                let text = error.to_string();
+                assert!(
+                    text.contains(&format!("policy {policy} is off")),
+                    "{what}: {text}"
+                );
+            }
+        }
+    }
+
+    /// A set of links stated on each entity and operation the engine carries is taken where the
+    /// build's `entity-link-restriction` is on and refused in the policy's words where it is off,
+    /// as on the tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// link sets, which refuses every set; and where it is off, by a set that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "link-restriction")]
+    #[test]
+    fn a_set_of_links_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().entity_link_restriction();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "entity-link-restriction", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let links = crate::sample::LinkRestriction::only([1, 3]).expect("two slots");
+        decides(
+            "subscriber",
+            session
+                .declare_subscriber("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait()
+                .map(drop),
+        );
+        decides(
+            "queryable",
+            session
+                .declare_queryable("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait()
+                .map(drop),
+        );
+        decides(
+            "put",
+            session.put("lab/links", "v").allowed_links(links).wait(),
+        );
+        decides(
+            "get",
+            session
+                .get("lab/links")
+                .allowed_links(links)
+                .callback(|_| {})
+                .wait(),
+        );
+    }
+
     /// A session's own put reaches its own subscriber, as upstream's does, and one that takes
     /// samples from other sessions only is not handed it.
     #[test]
