@@ -215,6 +215,9 @@ struct Peers {
     declared_by: Cell<Option<u8>>,
     written: Cell<u64>,
     asked: Cell<u32>,
+    /// What a matching status reads of the peers where it reads them by a rule of its own
+    /// (`PeerDeclarations::declares_matching`); `None` reads them as `declares` does.
+    matching: Cell<Option<bool>>,
 }
 
 impl PeerDeclarations for Peers {
@@ -228,6 +231,16 @@ impl PeerDeclarations for Peers {
         self.declared_by
             .get()
             .is_some_and(|by| crate::peer_target::names_node(node, &[by]))
+    }
+
+    fn declares_matching(&self, plane: Plane, key: &str) -> bool {
+        match self.matching.get() {
+            Some(matching) => {
+                self.asked.set(self.asked.get() + 1);
+                matching
+            }
+            None => self.declares(plane, key),
+        }
     }
 
     fn written(&self) -> u64 {
@@ -7099,6 +7112,49 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
             .is_ok(),
         "the row it gave back takes the next"
     );
+}
+
+/// A listener on a key reads the peers as a matching status does and an entity's filter as what
+/// lets its writes through, so where the two rules answer apart each reads its own: a querier's
+/// filter still lets its gets through to a peer whose queryable meets the key, while a listener
+/// on the same key counts that queryable as no match. Turned red by a key listener's verdict read
+/// by the entity's rule, or an entity's filter read by the matching status's.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_key_listener_reads_the_peers_by_the_matching_rule_and_an_entity_by_its_own() {
+    let mut tables = Tables::new();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    peers.matching.set(Some(false));
+    let querier = Plane::Queryables {
+        complete_required: false,
+    };
+    let listener = tables
+        .declare_matching_listener_on(querier, "q/**", false, 1)
+        .unwrap();
+    let listeners = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let entitys = tables
+        .declare_write_filter(querier, "q/**", false)
+        .unwrap()
+        .handle;
+    assert_eq!(
+        tables.write_filter_open(entitys, &peers),
+        Some(true),
+        "the entity's filter lets its gets through"
+    );
+    assert_eq!(
+        tables.write_filter_open(listeners, &peers),
+        Some(false),
+        "the listener counts no match"
+    );
+    // CONTROL: where the two rules agree, both read the peers alike.
+    peers.matching.set(None);
+    peers.written.set(peers.written.get() + 1);
+    assert_eq!(tables.write_filter_open(listeners, &peers), Some(true));
 }
 
 /// A matching listener declared on a key for the session's own entities alone asks the peers

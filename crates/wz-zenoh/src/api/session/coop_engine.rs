@@ -254,6 +254,9 @@ impl CoopSession {
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them, as the tokio engine's does.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
+            // Upstream's status of a querier counts a peer's queryable whose key includes its
+            // own, as its routing tables count a remote queryable.
+            remote_queryables_by_inclusion: true,
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.

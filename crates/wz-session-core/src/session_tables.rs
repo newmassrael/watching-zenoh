@@ -769,6 +769,16 @@ pub trait PeerDeclarations {
     /// that node, or where the faces' peers said nothing of who they are.
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
+    /// [`Self::declares`] as a matching status reads it, and a listener declared on a key: an
+    /// engine may count a peer's queryable there only where its key includes the querier's, as
+    /// zenoh's routing tables count a remote queryable for a querier's status
+    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), while what
+    /// lets a get through, an entity's own filter, still counts one whose key meets it. The
+    /// provided answer is [`Self::declares`]'s, one rule for both.
+    fn declares_matching(&self, plane: Plane, key: &str) -> bool {
+        self.declares(plane, key)
+    }
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -5663,15 +5673,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A listener on a key reads what zenoh's matching status reads: the session's own
         // entities whatever their origin, and the peers' only where it counts them.
         #[cfg(feature = "key-matching-listener")]
-        let (local, asks_peers) = match row.owner {
+        let (local, asks_peers, listens) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
                 row.count_local && self.local_matches(row.plane, key),
                 counted,
+                true,
             ),
-            FilterOwner::Entity => (entity_local(self), true),
+            FilterOwner::Entity => (entity_local(self), true, false),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers) = (entity_local(self), true);
+        let (local, asks_peers, listens) = (entity_local(self), true, false);
         if local {
             return true;
         }
@@ -5684,6 +5695,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ => {
                 let verdict = match &node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
+                    None if listens => peers.declares_matching(row.plane, key),
                     None => peers.declares(row.plane, key),
                 };
                 row.verdict.set(Some((written, verdict)));

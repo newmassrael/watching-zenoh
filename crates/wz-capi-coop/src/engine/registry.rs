@@ -1267,6 +1267,10 @@ pub(super) struct Peers<'a> {
     /// ([`Self::routed`]).
     #[cfg(feature = "router")]
     routed: Option<&'a super::router_role::RoutedMatches>,
+    /// Whether a matching status counts a peer's queryable only where its key includes the
+    /// querier's ([`Self::counting_inclusion`]).
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    inclusion: bool,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1285,9 +1289,20 @@ impl<'a> Peers<'a> {
             nodes: None,
             #[cfg(feature = "router")]
             routed: None,
+            #[cfg(any(feature = "query", feature = "queryable"))]
+            inclusion: false,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
         }
+    }
+
+    /// These peers as a matching status reads them where `inclusion` holds
+    /// (`CoopConfig::remote_queryables_by_inclusion`): a peer's queryable counts for a querier
+    /// only where its key includes the querier's, and what lets a get through still counts one
+    /// whose key meets it.
+    #[cfg(any(feature = "query", feature = "queryable"))]
+    pub(super) fn counting_inclusion(self, inclusion: bool) -> Self {
+        Self { inclusion, ..self }
     }
 
     /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
@@ -1341,6 +1356,26 @@ impl PeerDeclarations for Peers<'_> {
         // No face is any node's where the engine reads no node.
         let _ = (plane, key, node);
         false
+    }
+
+    fn declares_matching(&self, plane: Plane, key: &str) -> bool {
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        if let (true, Plane::Queryables { complete_required }) = (self.inclusion, plane) {
+            #[cfg(test)]
+            self.looks.set(self.looks.get() + 1);
+            let mut declared = false;
+            self.faces.each(&mut |_, face| {
+                declared = declared
+                    || face.peer.remote_queryables().has_matching_at(
+                        key,
+                        wz_session_core::locality::Locality::Any,
+                        complete_required,
+                        true,
+                    );
+            });
+            return declared;
+        }
+        self.declares(plane, key)
     }
 
     fn written(&self) -> u64 {

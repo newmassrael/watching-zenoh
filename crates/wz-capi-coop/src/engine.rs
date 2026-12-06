@@ -719,6 +719,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// its peers alone, and always in a build without `liveliness-to-self`, whose
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
+    /// Whether a querier's matching status, and a listener declared on a key of queryables, count
+    /// a queryable a peer declared only where its key includes the querier's, as zenoh's routing
+    /// tables count a remote queryable for it (`zenoh/src/net/routing/hat/broker/queries.rs` @
+    /// `ke.includes(key_expr)`); `false` counts one whose key meets the querier's, as
+    /// zenoh-pico's write filter does. A get is let through by the meet either way. The ABI states
+    /// it, the dialect of the API the session is opened through.
+    pub remote_queryables_by_inclusion: bool,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
     /// carries from its making: what the session originates goes out under it and what a peer
     /// sends outside it is dropped, the keys the program reads and writes left bare, as
@@ -837,6 +844,7 @@ impl CoopConfig {
             initial_interest,
             reply_keys,
             liveliness_to_self,
+            remote_queryables_by_inclusion,
             namespace,
             gossip,
             transport_mode,
@@ -876,6 +884,7 @@ impl CoopConfig {
             initial_interest,
             reply_keys,
             liveliness_to_self,
+            remote_queryables_by_inclusion,
             namespace,
             gossip,
             transport_mode,
@@ -8759,13 +8768,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
         if let Some(routed) = self.engine.routed_matches.as_deref() {
             return Peers::of(&self.session).routed(routed);
         }
+        let peers = Peers::of(&self.session);
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        let peers = peers.counting_inclusion(self.engine.config.remote_queryables_by_inclusion);
         #[cfg(feature = "publish-target")]
         {
-            Peers::of(&self.session).naming(&self.session.faces)
+            peers.naming(&self.session.faces)
         }
         #[cfg(not(feature = "publish-target"))]
         {
-            Peers::of(&self.session)
+            peers
         }
     }
 
@@ -19282,7 +19294,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(remote) = routed {
             return Some(own || remote);
         }
-        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+        Some(
+            own || (locality.allows_remote()
+                && core.peers().declares_matching(plane_of(plane), keyexpr)),
+        )
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].

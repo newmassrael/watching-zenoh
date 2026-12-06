@@ -95,6 +95,7 @@ fn base_config() -> CoopConfig {
         initial_interest: false,
         reply_keys: Default::default(),
         liveliness_to_self: None,
+        remote_queryables_by_inclusion: false,
         namespace: None,
         gossip: None,
         transport_mode: None,
