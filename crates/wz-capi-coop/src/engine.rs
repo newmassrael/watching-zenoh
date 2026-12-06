@@ -10455,8 +10455,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             faces, watchers, ..
         } = &mut *session;
         if let Some(place) = self.transport.links.place_mut(faces, at) {
+            // The texts are copied as the link joins: its arrival is told by them whenever it is
+            // handed out.
+            place.told.joined = Some(LinkTexts::copied(&row, &names));
             place.up.names = names;
-            place.told.joined = Some(row);
             if watched {
                 watchers.came(&mut place.told.links);
             }
@@ -10464,7 +10466,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The link of the place at `at` that joined the face at `face_at` was lost, for `cause`: its
-    /// departure is held untold as the row it joined as. Where the face goes with it, its last
+    /// departure is held untold as the row it joined as, with the texts copied then. Where the face goes with it, its last
     /// link (`ends_face`), the face's own link gone before, the face's departure is told by it
     /// instead, the names of its ends moved to the face's place, and no link's departure is.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
@@ -10483,13 +10485,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(place) = self.transport.links.place_mut(faces, at) else {
             return;
         };
-        let Some(mut row) = place.told.joined.take() else {
+        let Some((mut row, texts)) = place.told.joined.take() else {
             return;
         };
         row.cause = cause;
         if !ends_face {
             if watched {
-                watchers.went(&mut place.told.links, row);
+                watchers.went(&mut place.told.links, (row, texts));
             }
             return;
         }
@@ -10534,7 +10536,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         row.cause = cause;
-        watchers.went(&mut place.told.links, row);
+        // The texts are copied as the link goes: the face's place may name the link that joined
+        // it by the time the departure is handed out, where that link goes with the face.
+        let told = LinkTexts::copied(&row, &place.up.names);
+        watchers.went(&mut place.told.links, told);
     }
 
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,

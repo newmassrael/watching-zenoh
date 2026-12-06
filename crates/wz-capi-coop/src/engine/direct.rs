@@ -4750,7 +4750,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         #[cfg(wz_face_joins)]
-        self.end_joined_links();
+        self.end_joined_links(state);
         if let Some(id) = self.face.face_id(state) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
@@ -4989,20 +4989,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Where the face's own link is lost while links of other rows joined the face: its link
     /// leaves the kernel's links before its cell goes, and the joined links are closed, the face
-    /// going with the link it came up on.
-    fn end_joined_links(&mut self) {
+    /// going with the link it came up on. Each joined link's departure is held untold here, before
+    /// the face's: upstream's transport tells each link it removes, and only after the last that
+    /// the transport closed (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `callback.del_link(link);`).
+    fn end_joined_links(&mut self, state: &mut SessionState<FaceRec<C, L, Abi>, Abi>) {
         if self.face.kernel_holds.load(Ordering::Acquire) <= 1 {
             return;
         }
+        #[cfg(feature = "connectivity")]
+        let cause = end_cause_of(self.slot);
+        #[cfg(not(feature = "connectivity"))]
+        let _ = state;
         if let Some(records) = records_of(self.slot) {
             records.actions.del_link(&records.actions.link);
         }
         let face = self.face;
-        self.engine
+        let engine = self.engine;
+        for row in engine
             .direct
             .walked()
             .filter(|row| !core::ptr::eq(*row, face) && core::ptr::eq(row.kernel_row(), face))
-            .for_each(|row| LinkEnd::abort(&row.end_handle()));
+        {
+            // The link's loss, after, finds its departure told and tells nothing.
+            #[cfg(feature = "connectivity")]
+            self.half
+                .joined_link_lost(state, row.at(), face.at(), false, cause);
+            LinkEnd::abort(&row.end_handle());
+        }
     }
 
     /// How many links of the face whose row is `face_row` and whose actions are `face_actions`
