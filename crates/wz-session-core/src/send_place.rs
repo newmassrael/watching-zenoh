@@ -1589,6 +1589,9 @@ impl PlaceState {
 
     /// Let the lender's bytes go where the batch they were claimed for holds nothing written: a
     /// write into the empty batch was refused.
+    // Out of line: every refusal of a push or a chain lets the bytes go, and a lender's giving
+    // back inlined at each of them cost more than the call.
+    #[inline(never)]
     fn release<I: Io + ?Sized>(&mut self, io: &mut I) {
         if self.claimed && self.len == 0 && !self.held() {
             io.release();
@@ -1720,13 +1723,13 @@ impl PlaceState {
             self.limits.sn_mask,
             ext_qos,
         );
-        let mut first = true;
         while let Some(span) = plan.next_span() {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
-            // there; a link whose writer went takes no more of it. The first is the message's.
-            if first {
+            // there; a link whose writer went takes no more of it. The first is the message's. The
+            // span says which it is, so the first's steps are not compiled twice over.
+            if span.first {
                 if self.claimed {
                     io.reopened(BatchFor {
                         priority: lane.priority,
@@ -1780,7 +1783,7 @@ impl PlaceState {
                     return Ok(PushOutcome::Refused(error));
                 }
             };
-            if first {
+            if span.first {
                 if len > self.limits.max_reassembly_bytes {
                     self.release(io);
                     return Err(SendWireError::ExceedsReassemblyCap);
@@ -1791,7 +1794,6 @@ impl PlaceState {
                     return answer;
                 }
                 plan.measure(len);
-                first = false;
             }
             io.began();
             let _ = sns.mint(lane.priority, lane.reliable);
