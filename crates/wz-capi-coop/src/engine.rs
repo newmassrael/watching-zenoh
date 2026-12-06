@@ -5508,6 +5508,13 @@ fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Optio
     }
 }
 
+/// What an undeclaration of an entity hands back (`Core::take_entity`): the row the tables took
+/// out, where they hand it back rather than retire it, and the join of its calls in flight.
+type TakenEntity<Abi> = (
+    Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
+    Option<Joined>,
+);
+
 /// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,
 /// as its asker's cancellation or the session's close ends it, its callback told which (`end`):
 /// marked cancelled, so no call of it hands anything from here (`get::GetShown`), retired, what it
@@ -6321,8 +6328,8 @@ struct UpFacts {
     /// The role the link's peer announced, as the wire numbers it.
     whatami: Option<u8>,
     /// The region bound the link's peer announced on its Open, which places it for the gossip of
-    /// the session (`gossip`).
-    #[cfg(feature = "gossip")]
+    /// the session (`gossip`) and in the region the admin space reports it in (`admin-space`).
+    #[cfg(any(feature = "gossip", feature = "admin-space"))]
     remote_bound: Option<wz_session_core::extbound::Bound>,
     /// Whether the link's peer and this session meet as the peer hat's two north-bound peers
     /// (`SessionLinkActions::meets_remote_as_peer_hat`), `None` for a peer whose role never
@@ -6380,7 +6387,7 @@ impl UpFacts {
         Self {
             peer: peer.zid,
             whatami: peer.whatami,
-            #[cfg(feature = "gossip")]
+            #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: actions.meets_as_peer_hat(&peer),
@@ -9137,6 +9144,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !remote {
             return None;
         }
+        // The router asks the faces for the session (`EngineHalf::speaks_on_faces`).
+        #[cfg(feature = "router")]
+        if !self.engine.speaks_on_faces() {
+            return None;
+        }
         self.session
             .faces
             .placed()
@@ -9299,10 +9311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: DeclaredRow,
         joins: bool,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Option<(
-        Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
-        Option<Joined>,
-    )> {
+    ) -> Option<TakenEntity<Abi>> {
         let joined = joins
             .then(|| join_latch(tables(&self.session.app).join_entity(row)))
             .flatten();
@@ -12531,6 +12540,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The entities the session's admin space lists, each with the nodes it is sourced from, this
+    /// node named `own_zid_hex`: none once the session is closed.
+    #[cfg(feature = "admin-space")]
+    pub(crate) fn admin_declarations(
+        &self,
+        own_zid_hex: &str,
+    ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+        self.live()
+            .map_or_else(Vec::new, |core| core.0.admin_declarations(own_zid_hex))
+    }
+
+    /// The faces the session stands on (`wz_capi_port::SessionApi::face_snapshots`), each face of
+    /// a link beside the region this node places its peer in, as upstream's admin space reports
+    /// it (`wz_session_core::extbound::admin_region`): read off this node's role, the peer's and
+    /// the bound the peer announced as its link came up. A member of a group is beside `None`.
+    #[cfg(feature = "admin-space")]
+    pub(crate) fn admin_faces(&self) -> Vec<(FaceSnapshot, Option<String>)> {
+        self.live().map_or_else(Vec::new, |core| {
+            let mode = core.0.engine.config.whatami;
+            core.0
+                .standing_faces_with(&self.direct, move |facts| {
+                    wz_session_core::extbound::admin_region(
+                        mode,
+                        facts.whatami.and_then(wz_session_core::WhatAmI::from_wire),
+                        facts.remote_bound,
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// Whether a write (a put, a delete, a get) made now is refused because the session holds no
     /// transport, in a session opened with [`OpenUntil::DialBegun`]: such a write is counted
     /// ([`Self::take_writes_not_sent`]) and the caller answers it as zenoh-pico answers a write
@@ -13882,6 +13922,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the doors' three entries send through this one body.
     #[inline(never)]
     fn put_on_links(&self, put: &PutOn<'_>) -> FilteredPut {
+        // The router sends the session's puts to its faces from the options it is handed
+        // (`Self::route_own_put`), so a plain put is sent the general way, as the router node of
+        // the tokio engine answers one.
+        #[cfg(feature = "router")]
+        if matches!(put.by, PutBy::Plain { .. }) && self.router().is_some() {
+            return FilteredPut::NotPlain;
+        }
         // This engine reserves no frame, offers one without waiting only where the build and the
         // arm carry a retry out and the session's policy admits one, and honours a set of links
         // only where the build keeps sets and the session's policy admits one, so a publish that
@@ -13957,6 +14004,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(sent) => sent,
             Err(error) => return FilteredPut::Sent(Err(error)),
         };
+        // The faces' leg of a put the router speaks for the session on, which no face's leg above
+        // sent (`Self::put_on_faces`).
+        #[cfg(feature = "router")]
+        if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
+            if let Err(error) = self.route_own_put(keyexpr, put.payload, opts) {
+                return FilteredPut::Sent(Err(error));
+            }
+        }
         // The session's own subscribers after the link, and nothing local when the link refused
         // it; a plain put one of them wants was answered `NotPlain` for the general publish. A put
         // addressed to one node is that node's alone, and no subscriber of the session's.
@@ -14607,6 +14662,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session's groups are rows the take reaches whatever its faces' state.
         #[cfg(not(all(feature = "group", not(feature = "multicast-beside-unicast"))))]
         let faces_awake = self.direct.any_awake();
+        // The router sends the put to the faces once it speaks for the session on them
+        // (`Self::route_own_put`): no face's leg is built here.
+        #[cfg(feature = "router")]
+        let faces_awake = faces_awake && self.router().is_none();
         #[cfg(feature = "group")]
         let reaches_rows = faces_awake || self.joins_groups;
         #[cfg(not(feature = "group"))]
@@ -15842,6 +15901,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
         let mut own_token: Option<u64> = None;
+        // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
+        #[cfg(feature = "router")]
+        let hosted = match unmade.as_ref() {
+            Some(RowOrder::Subscriber { origin, .. }) => Some(*origin),
+            _ => None,
+        };
         let declared = self.planned_whole(|core, legs| {
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
@@ -16023,6 +16088,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.undeclare_row(row);
             return Err(Declined::ExceedsCapacity);
         }
+        #[cfg(feature = "router")]
+        if let (Some(origin), Some(row)) = (hosted, made) {
+            self.host_in_router(row, keyexpr, origin);
+        }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
             self.hand_own_token(LivelinessSample {
@@ -16103,6 +16172,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        // The router hands the row nothing more once it no longer hosts it.
+        #[cfg(feature = "router")]
+        self.unhost_in_router(row);
         let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
@@ -18000,6 +18072,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session held reads with nothing taken (`Self::dropped_filter`). A filter the session does
     /// not hold holds nothing back.
     fn holds_back_in(core: &Core<L, C, Abi>, published: Published<'_>, id: FilterId) -> bool {
+        // What the faces' peers declare reaches the router and not the session once the router
+        // speaks for it (`EngineHalf::speaks_on_faces`): the router routes each write by its own
+        // tables, and the filter holds nothing back.
+        #[cfg(feature = "router")]
+        if !core.engine.speaks_on_faces() {
+            return false;
+        }
         core.publish_verdicts(published);
         row_of(id)
             .and_then(|filter| published.verdicts.holds_back(filter))
@@ -18874,6 +18953,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::defer_let_go`].
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is deferred once: its function
+    /// runs now where no delivery is in flight, and otherwise where the last one returns, on
+    /// whichever thread that is.
     // The session's own list, run where the last delivery in flight returns.
     pub unsafe fn defer_let_go(
         &self,
@@ -19139,6 +19223,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::keep_abi_value`].
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// since the engine runs `drop` on it at its teardown; `drop` drops that value where it lies,
+    /// and nothing reaches the value once the engine went.
     // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
     pub unsafe fn keep_abi_value(
         &self,
@@ -19154,6 +19243,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::key_of_loan`].
+    ///
+    /// # Safety
+    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`]
+    /// answered of an entity of this engine that still stands; the key answered is that row's, read
+    /// while it stands.
     pub unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
@@ -20098,6 +20192,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()
             .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
+    }
+
+    // The graph a peer holds is its gossip's, the one region a session of this engine is in.
+    #[cfg(feature = "gossip")]
+    fn linkstate_regions(&self) -> Vec<(String, String)> {
+        self.live()
+            .and_then(|core| {
+                core.0
+                    .engine
+                    .gossip
+                    .as_ref()
+                    .map(|gossip| vec![(String::from("north"), gossip.graph_text())])
+            })
+            .unwrap_or_default()
+    }
+
+    // Read as a Hello names them to a node beside this host, upstream's one list for both.
+    #[cfg(all(feature = "admin-space", feature = "listen"))]
+    fn listen_locators(&self) -> Vec<String> {
+        self.live().map_or_else(Vec::new, |core| {
+            crate::advertised::Advertised::of(core.0.engine.transport.links.listening()).remote
+        })
     }
 
     #[cfg(feature = "connectivity")]
@@ -21149,7 +21265,7 @@ mod up_facts_tests {
         let facts = UpFacts {
             peer: None,
             whatami: None,
-            #[cfg(feature = "gossip")]
+            #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
             #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: None,

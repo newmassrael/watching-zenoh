@@ -92,23 +92,16 @@ pub use wz_capi_pico as capi_pico;
 // named in wz's own terms; the crates themselves carry upstream's package names and nothing
 // wz-only (C10), which is why the door lives here and not in them. Each member joins this module
 // with its slice.
-#[cfg(feature = "api-compat-rust")]
+// `zenoh-engine-coop` carries the session crate alone, on the cooperative engine.
+#[cfg(any(feature = "api-compat-rust", feature = "zenoh-engine-coop"))]
 pub mod zenoh_family {
     pub use zenoh;
-    pub use zenoh_buffers;
-    pub use zenoh_codec;
-    pub use zenoh_collections;
-    pub use zenoh_config;
-    pub use zenoh_core;
-    pub use zenoh_keyexpr;
-    pub use zenoh_macros;
-    pub use zenoh_protocol;
-    pub use zenoh_result;
-    pub use zenoh_runtime;
-    pub use zenoh_shm;
-    pub use zenoh_sync;
-    pub use zenoh_task;
-    pub use zenoh_util;
+    #[cfg(feature = "api-compat-rust")]
+    pub use {
+        zenoh_buffers, zenoh_codec, zenoh_collections, zenoh_config, zenoh_core, zenoh_keyexpr,
+        zenoh_macros, zenoh_protocol, zenoh_result, zenoh_runtime, zenoh_shm, zenoh_sync,
+        zenoh_task, zenoh_util,
+    };
 }
 
 // §5.27 — THE TWO C ABIs ARE MUTUALLY EXCLUSIVE, and this is where that is

@@ -305,8 +305,20 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # peers its declarations again; it is a forward of the tokio runtime's unicast
                 # transport, whose own row is where its surface is probed.
                 "transport-unicast",
+                # `zenoh-engine-coop` opens `zenoh_family` with the session crate alone, on the
+                # cooperative engine: the subtree is `zenoh`'s, whose row is where it is probed.
+                "zenoh-engine-coop",
             }
         ),
+    ),
+    # The demo's application machine on a zenoh session: `session` gates `pub mod session`
+    # (`attach`, `Attached`), the subscribers that hand each sample to the machine.
+    "wz-ap-demo-app": (
+        "the demo's application crate, consumed by the demo binary alone: `session` gates the "
+        "module that rides the machine on a session of the `zenoh` crate, whose own row is where "
+        "the session's surface is probed, and `tests/switchboard_on_session.rs`, a leg of the "
+        "non-default tests gate, runs it",
+        frozenset({"session"}),
     ),
     # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
     # `publish_shm_aliased_all`, the model's shared-memory publish, which exists only where
@@ -553,9 +565,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "(`ScoutAnswerAsk` is an empty enum of the same name without it, so "
         "`CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico "
         "preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own "
-        "`tests::scout_answer` runs against the engine's own scout over loopback",
+        "`tests::scout_answer` runs against the engine's own scout over loopback; "
+        "`admin-space` gates `admin_space` (`AdminSpace`, `COMPLETE`), the runtime admin space "
+        "a session answers on `@/<zid>/<whatami>/**`, off by default as upstream's is, which the "
+        "zenoh-c ABI's cooperative session declares at its open where its config enables it, and "
+        "which the crate's own `admin_space` tests and the C ABI crate's admin space tests run "
+        "between a peer and a client over loopback",
         frozenset(
             {
+                "admin-space",
                 "advanced-cache",
                 "app-transport",
                 "auth-pubkey",
@@ -2202,6 +2220,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # `fixed-memory`, gates `pub mod fixed` and its re-export behind
     # `all(feature = .., lwip_real_build)`, a compound the derivation reads.
     "wz-mcu-session-acceptor": frozenset({"fixed-memory"}),
+    # `wz-ap-demo-app` joins with its OFF_AXIS row: `session` gates a crate-root `pub mod`, the
+    # simple shape this axis names.
+    "wz-ap-demo-app": frozenset({"session"}),
     "wz-mcu-multicast-e2e": frozenset({"fixed-memory"}),
     "wz": frozenset(
         {
@@ -2221,6 +2242,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
             # compound, which the second clause reads off the site.
             "transport-unicast",
+            # `zenoh-engine-coop` joins with its OFF_AXIS row: its one site is
+            # `zenoh_family`, behind `any(api-compat-rust, zenoh-engine-coop)`, a compound.
+            "zenoh-engine-coop",
         }
     ),
 }
