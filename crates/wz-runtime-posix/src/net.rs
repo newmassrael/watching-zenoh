@@ -1056,6 +1056,20 @@ mod tests {
         const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
     }
 
+    /// The host's waits tell they make ready sets, and make the kernel's set with no session.
+    /// Turned red by a host that tells a set it cannot make, which would leave a session's faces
+    /// with no owner and its read task its seat alone, or one that makes a set it does not tell,
+    /// which leaves its read task a team of leaders.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    #[test]
+    fn the_hosts_waits_make_the_ready_sets_they_tell() {
+        assert!(PosixWaits.makes_ready_sets(), "the host tells a set");
+        assert!(PosixWaits.ready_set().is_some(), "the kernel's set made");
+    }
+
     /// The host's resolver answers `localhost` with its loopback addresses, each at the port the
     /// name is dialled at, and the answer is cut at the room it is given; an answer given no room
     /// is none. Turned red by an address answered at the wrong port or past the room, or by a
