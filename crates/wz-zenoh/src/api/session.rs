@@ -2600,9 +2600,7 @@ mod query_glue;
 mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
-    use super::port_glue::{
-        attachment_bytes, encoding_hint_of, encoding_of_parts, publish_options,
-    };
+    use super::port_glue::{attachment_bytes, publish_options};
     #[cfg(feature = "shared-memory")]
     use super::query_glue::shm_buffer_of;
     use super::query_glue::{asked_of, reply_callback, Asked};
@@ -2623,7 +2621,7 @@ mod tokio_engine {
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
     use wz_capi_core::runtime::{
         qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-        reply_sink::{ReplyKind, ReplyRef},
+        reply_sink::ReplyRef,
         session::InterestForm,
     };
     use wz_capi_port::MatchingSink;
