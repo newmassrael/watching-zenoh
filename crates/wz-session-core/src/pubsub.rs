@@ -3440,10 +3440,12 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
     }
 
     /// The keys of the subscriber interests this peer asked that the side keeps a row of, one per
-    /// interest, in no stated order, until the interest's `Final`: a FUTURE one, and a CURRENT
-    /// one too, whose aggregate is declared by its row's id. One asked with no key is kept under
-    /// `**`. What upstream's admin space lists as the peer's publishers is the FUTURE ones it
-    /// keeps per face (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`).
+    /// interest, in no stated order, until the interest's `Final`. One asked with no key is kept
+    /// under `**`. A linked peer's is kept only where it asks the FUTURE subscribers
+    /// (`SubscriberPeer::take_link_interest`), which makes these keys what upstream's admin space
+    /// lists as the peer's publishers (`zenoh/src/net/routing/hat/peer/pubsub.rs` @
+    /// `fn sourced_publishers`); a registry's answer keeps a CURRENT-only one's row too, for the
+    /// id its aggregate is declared by.
     #[cfg(feature = "interest-future")]
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn interest_keys(self) -> impl Iterator<Item = &'v str> + 'v {
