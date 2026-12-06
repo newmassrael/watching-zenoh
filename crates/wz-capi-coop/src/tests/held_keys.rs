@@ -731,6 +731,53 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
     });
 }
 
+/// A hold kept apart as its parts, the row and the count's address, is the same hold again: it
+/// names the declaration's id, read back at the count, and its row, and giving it back retracts the
+/// declaration as the hold would have; a hold that names no count holds nothing and names no id.
+/// Turned red by an id read at another place than the count's facts, or by parts that let the hold
+/// go (the declaration retracted before the hold made again is given back).
+#[test]
+fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let other = engine
+            .acquire_keyexpr("demo/parts/other")
+            .expect("room for a declaration");
+        let program = engine
+            .acquire_keyexpr("demo/parts")
+            .expect("room for a declaration");
+        let (id, row, at) = (program.mapping_id(), program.row(), program.row_address());
+        assert_ne!(at, 0, "CONTROL: the engine places its holds");
+        let (kept_row, head) = program.into_parts();
+        assert_eq!((kept_row, head), (row, at));
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            2,
+            "parts kept apart let nothing go"
+        );
+        // SAFETY: the parts are the hold's, made a hold again once, on an engine that stands.
+        let again = unsafe { KeyHold::from_parts(kept_row, head) };
+        assert_eq!(again.mapping_id(), id, "the id is read back at the count");
+        assert_eq!(again.row(), row);
+        again.release(&*engine);
+        assert!(
+            engine
+                .keyexpr_declarations()
+                .iter()
+                .all(|(_, key)| key != "demo/parts"),
+            "giving it back retracted the declaration"
+        );
+        // SAFETY: a hold that names no count reads nothing.
+        let none = unsafe { KeyHold::from_parts(None, 0) };
+        assert_eq!((none.mapping_id(), none.row()), (0, None));
+        none.outlived_its_session();
+        other.release(&*engine);
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+    });
+}
+
 /// A copy of a hold made after the close takes no count: the close retracted the count where the
 /// row lies, so the copy holds nothing and names no row, and the holder's own going gives nothing
 /// back, each judged by the row's word with no reach of the session. Turned red by a close that

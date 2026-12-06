@@ -89,7 +89,6 @@ tokio_only!(
     "peer",
     "interest-answer",
     "interest-future",
-    "group",
     "gossip",
     "multicast-transport",
     "router-node",

@@ -10,9 +10,13 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{CoopDrive, CoopEngine, OpenError};
+use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -211,9 +215,75 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// zenoh-pico's socket timeout run with.
 const READ_WAIT_MS: u32 = 100;
 
+/// The thread that sends a session's keep-alives beside its read (`CoopEngine::lease_turn`), as
+/// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
+/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message:
+/// TransportMessage = KeepAlive.into();`): a callback that blocks past the lease leaves the peers
+/// hearing the session. It ends when it is stopped, or when the session it turns is closed.
+struct LeaseTask {
+    /// Whether the task is to end, and the condition its wait between turns is woken on.
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LeaseTask {
+    /// Start the turns of the keep-alives of `engine`'s session, or `None` where the host gives
+    /// no thread.
+    fn start(engine: EngineHold) -> Option<Self> {
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let told = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("wz-lease".to_owned())
+            .spawn(move || {
+                let (stopped, woken) = &*told;
+                // A refused turn is a closed session, which owes no keep-alive any more.
+                while let Ok(turn) = engine.lease_turn() {
+                    let wait = Duration::from_millis(turn.next_in_ms.max(1));
+                    let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
+                    let (held, _) = woken
+                        .wait_timeout_while(held, wait, |stopped| !*stopped)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if *held {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            stop,
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
+    /// returns. Stopping a stopped task is nothing.
+    fn stop(&self) {
+        let (stopped, woken) = &*self.stop;
+        *stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        woken.notify_all();
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for LeaseTask {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
 pub(crate) struct SessionHandle {
+    /// The session's keep-alives, sent beside its read; stopped before the drive, which is
+    /// dropped after it, closes the session. `None` for a session whose read sends them.
+    lease: Option<LeaseTask>,
     drive: CoopDrive<Links, SessionClock>,
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration: the QoS `qos/publication` gives each key.
@@ -229,8 +299,12 @@ pub(crate) struct SessionHandle {
 }
 
 impl SessionHandle {
-    /// Stop the session's read task and close its links. Closing a closed session is no error.
+    /// Stop the session's keep-alives and its read task and close its links. Closing a closed
+    /// session is no error.
     pub(crate) fn close(&self) {
+        if let Some(lease) = &self.lease {
+            lease.stop();
+        }
         self.drive.close();
     }
 
@@ -457,6 +531,8 @@ enum NotOpened {
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
     #[cfg(feature = "scout")]
     NoneFound,
+    /// The thread that sends the session's keep-alives beside its read did not start.
+    LeaseTask,
 }
 
 impl NotOpened {
@@ -485,7 +561,8 @@ impl NotOpened {
                 | OpenError::NoEngineRow
                 | OpenError::HeapRefused,
             )
-            | Self::ReadTask => Z_ENETWORK,
+            | Self::ReadTask
+            | Self::LeaseTask => Z_ENETWORK,
             #[cfg(feature = "scout")]
             Self::NoneFound => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
@@ -499,6 +576,15 @@ impl NotOpened {
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
 /// node it finds (`scout`).
 fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
+    open_keeping(cfg, Some(LeaseBesideRead))
+}
+
+/// [`open_config`] with the keep-alives sent where `lease` says: beside the read, as zenoh-c's
+/// are, or by the read, as zenoh-pico's are, which a test opens to read the difference.
+fn open_keeping(
+    cfg: Box<ConfigState>,
+    lease: Option<LeaseBesideRead>,
+) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     #[cfg(feature = "scout")]
@@ -560,6 +646,7 @@ fn open_planned(plan: OpenPlan, keeps: ConfigKeeps) -> Result<SessionHandle, Not
         #[cfg(not(feature = "liveliness-get"))]
         liveliness_to_self: None,
         clock_moves,
+        lease_beside_read: lease,
     };
     let PlannedOpen {
         config,
@@ -592,7 +679,12 @@ fn open_planned(plan: OpenPlan, keeps: ConfigKeeps) -> Result<SessionHandle, Not
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+    // The keep-alives start with the read, beside it, where the session sends them there.
+    let lease = lease
+        .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
+        .transpose()?;
     Ok(SessionHandle {
+        lease,
         drive,
         defaults,
         #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
@@ -605,6 +697,9 @@ fn open_planned(plan: OpenPlan, keeps: ConfigKeeps) -> Result<SessionHandle, Not
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
+
+    // A callback that blocks past the lease, against the keep-alives beside the read.
+    mod blocked_callback;
 
     use wz_open_plan::open_plan::EngineBuild;
 
@@ -3415,6 +3510,114 @@ mod tests {
     /// sessions that could not be established, `Z_ENETWORK`, and the CONTROL, the right password,
     /// opens. Turned red by an open that leaves the document's dictionary or credential out of the
     /// engine's config (the CONTROL is refused, or every client is admitted).
+    /// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
+    /// joined through `wz_capi_c_group_join` to one group as two members, each come to see both
+    /// in its view: the client's join reaches the peer's event subscriber, and the peer, which
+    /// joined first, is learned by the client from its keep-alive and the get of its record. A
+    /// wildcard group id is refused, `Z_EINVAL`, before anything is declared. Turned red by a
+    /// host whose entities reach no face (neither view grows), whose unknown member is never asked
+    /// for its record or whose keep-alive never runs (the client's view stays at one), or by a
+    /// join that maps the id's refusal to another code.
+    #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn two_sessions_joined_to_one_group_see_each_other() {
+        use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
+        use crate::group::{
+            wz_capi_c_group_drop, wz_capi_c_group_join, wz_capi_c_group_loan, wz_capi_c_group_size,
+            wz_capi_c_group_wait_for_view_size, wz_capi_c_internal_member_check,
+            wz_capi_c_member_new, wz_capi_c_member_options_default, wz_capi_c_member_options_t,
+            wz_capi_c_moved_group_t, wz_capi_c_moved_member_t, wz_capi_c_owned_group_t,
+            wz_capi_c_owned_member_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::result::Z_EINVAL;
+
+        // SAFETY: every value is a local of the test's, handed on by move.
+        unsafe fn member(mid: &str) -> wz_capi_c_owned_member_t {
+            unsafe {
+                let text = CString::new(mid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut opts: wz_capi_c_member_options_t = std::mem::zeroed();
+                wz_capi_c_member_options_default(&mut opts);
+                // A lease of one second, so the peer's keep-alive reaches the client within half
+                // of it.
+                opts.lease_ms = 1_000;
+                opts.refresh_ratio = 0.5;
+                let mut out: wz_capi_c_owned_member_t = std::mem::zeroed();
+                assert_eq!(
+                    wz_capi_c_member_new(&mut out, z_view_keyexpr_loan(&ke), &mut opts),
+                    Z_OK
+                );
+                out
+            }
+        }
+        // SAFETY: as `member`'s.
+        unsafe fn join(
+            session: &z_owned_session_t,
+            gid: &str,
+            mid: &str,
+        ) -> (ZResult, wz_capi_c_owned_group_t) {
+            unsafe {
+                let mut who = member(mid);
+                let text = CString::new(gid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut out: wz_capi_c_owned_group_t = std::mem::zeroed();
+                let code = wz_capi_c_group_join(
+                    &mut out,
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&ke),
+                    (&mut who as *mut wz_capi_c_owned_member_t).cast::<wz_capi_c_moved_member_t>(),
+                );
+                assert!(
+                    !wz_capi_c_internal_member_check(&who),
+                    "the join consumes the member on every path"
+                );
+                (code, out)
+            }
+        }
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every session and group is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let (code, _) = join(&peer, "demo/*", "a");
+            assert_eq!(code, Z_EINVAL, "a wildcard group id");
+            let (code, mut at_peer) = join(&peer, "demo/group", "a");
+            assert_eq!(code, Z_OK, "the peer joins");
+            let (code, mut at_client) = join(&client, "demo/group", "b");
+            assert_eq!(code, Z_OK, "the client joins");
+            for (joined, what) in [(&at_peer, "the peer"), (&at_client, "the client")] {
+                let loaned = wz_capi_c_group_loan(joined);
+                assert!(
+                    wz_capi_c_group_wait_for_view_size(loaned, 2, 10_000),
+                    "{what} sees both members"
+                );
+                assert_eq!(wz_capi_c_group_size(loaned), 2, "{what}");
+            }
+            for group in [&mut at_client, &mut at_peer] {
+                wz_capi_c_group_drop(
+                    (group as *mut wz_capi_c_owned_group_t).cast::<wz_capi_c_moved_group_t>(),
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     #[cfg(feature = "auth_usrpwd")]
     #[test]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {

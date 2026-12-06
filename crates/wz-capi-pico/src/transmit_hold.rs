@@ -100,11 +100,7 @@ mod tests {
     /// A build with the test doors and without the engine's hold exports the door, and a take and
     /// a let go on an open session are both refused as a hold the engine does not keep. Turned
     /// red by a door that takes a hold, or answers another code, where the engine keeps none.
-    #[cfg(all(
-        not(feature = "transmit-hold"),
-        not(feature = "engine-tokio"),
-        feature = "peer"
-    ))]
+    #[cfg(all(not(feature = "transmit-hold"), feature = "peer"))]
     #[test]
     fn without_the_engines_hold_the_door_answers_unsupported() {
         use crate::abi::z_owned_config_t;

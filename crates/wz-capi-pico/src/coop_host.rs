@@ -157,7 +157,7 @@ mod posix_host {
     pub(crate) type Datagram = wz_runtime_posix::net::PosixUdpSocket;
 
     /// The socket a scouting window asks each interface by and a group is joined on.
-    #[cfg(all(feature = "scout", not(feature = "engine-tokio")))]
+    #[cfg(feature = "scout")]
     pub(crate) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 }
 
@@ -257,7 +257,7 @@ mod windows_host {
     pub(crate) type Datagram = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// The socket a scouting window asks each interface by and a group is joined on.
-    #[cfg(all(feature = "scout", not(feature = "engine-tokio")))]
+    #[cfg(feature = "scout")]
     pub(crate) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 }
 
@@ -279,11 +279,7 @@ compile_error!(
      sockets there and a module of its own in src/coop_host.rs"
 );
 
-#[cfg(all(
-    feature = "os-zephyr",
-    not(feature = "os-host"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 mod zephyr_host {
     /// The kernel's tick rate as the image's build states it (`CONFIG_SYS_CLOCK_TICKS_PER_SEC`,
     /// handed to cargo by `deploy/zephyr-common/wz_zephyr_board.cmake`), so the clock is the
@@ -342,11 +338,7 @@ mod zephyr_host {
 pub(crate) use posix_host::*;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows_host::*;
-#[cfg(all(
-    feature = "os-zephyr",
-    not(feature = "os-host"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "os-zephyr", not(feature = "os-host")))]
 pub(crate) use zephyr_host::*;
 
 /// Scouting over one datagram socket of the host (`scout-mcu`), as zenoh-pico scouts where its

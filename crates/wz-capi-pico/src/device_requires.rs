@@ -85,7 +85,6 @@ fn refused(why: OpenRefused) -> Refused {
              config is handed none"
         }
         #[cfg(any(
-            feature = "engine-tokio",
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "transport-link-quic"
@@ -111,13 +110,11 @@ fn refused(why: OpenRefused) -> Refused {
         }
         #[cfg(not(feature = "multicast-transport"))]
         OpenRefused::Group => "a group is a transport this build does not have",
-        #[cfg(not(feature = "engine-tokio"))]
         OpenRefused::Endpoint(_) => {
             "pico's reading of an endpoint refuses it, and the open \
              has no other endpoint to go on with"
         }
         OpenRefused::Listens => "it states more than one locator to listen on",
-        #[cfg(not(feature = "engine-tokio"))]
         OpenRefused::Persistence(_) => {
             "a value of its connect or listen timeout or of whether \
              it fails on a locator it cannot open is not one pico's reading takes"
@@ -152,7 +149,6 @@ enum Role {
     Dial {
         // Read by the cooperative engine's reading alone: the tokio engine's runtime hands every
         // host a dial names to its resolver, the policy's off, whatever the policy says.
-        #[cfg(not(feature = "engine-tokio"))]
         reads_addresses: bool,
     },
     /// A unicast endpoint listened on.
@@ -170,7 +166,6 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let reads_files = !tls_files_named(cfg, &reading.open).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
-        #[cfg(not(feature = "engine-tokio"))]
         reads_addresses: reading.policy.dial_address_reader(),
     };
     let OpenConfig {
@@ -199,13 +194,10 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let dials = dials.into_iter().flatten();
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
-    #[cfg(not(feature = "engine-tokio"))]
     let (dial_must_succeed, bind_must_succeed) = reading.persistence.must_succeed(
         group.is_some() || listened.is_some(),
         dials.clone().next().is_some(),
     );
-    #[cfg(feature = "engine-tokio")]
-    let (dial_must_succeed, bind_must_succeed) = (true, true);
     let mut requirement = RequirementReader::new(OpenTerms {
         dial_must_succeed,
         bind_must_succeed,
@@ -227,14 +219,6 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     Ok(requirement.requirement().to_json())
 }
 
-/// The tokio engine's runtime reads every endpoint with the grammar of every scheme the tree
-/// knows, and a scheme it does not carry fails the link it opens and not the reading, so the door
-/// reads with that grammar and refuses nothing here.
-#[cfg(feature = "engine-tokio")]
-fn read(endpoint: &str, _role: Role) -> Result<EndpointReading, Refused> {
-    Ok(wz_session_core::facilities::read_any_endpoint(endpoint))
-}
-
 /// The cooperative engine's reading of one endpoint, which pico's reading already admitted
 /// (`read_open`): a unicast endpoint is the text that reading keeps (`engine_text`,
 /// the one the engine is handed), read by the engine's own grammar (`locator_text`), which
@@ -247,7 +231,6 @@ fn read(endpoint: &str, _role: Role) -> Result<EndpointReading, Refused> {
 /// dial hands the resolver too (under the policy off, as zenoh-pico hands every host to
 /// `getaddrinfo`) asks for no name resolution, whichever reading handed it on
 /// (`NamedHost::is_name`). A group is read by the grammar its host joiner reads it with.
-#[cfg(not(feature = "engine-tokio"))]
 fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     use wz_capi_coop::locator_text::{dial_reader, parse_listen_locator, DialTarget};
     use wz_capi_coop::{LinkProto, LocatorKind};
@@ -291,19 +274,16 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
 
 /// The host's links as the engine reads them (`ComposedLinks::Closed`), whose network the door
 /// asks of a name.
-#[cfg(not(feature = "engine-tokio"))]
 type HostLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Closed;
 
 /// Whether the build's network answers a host name with its addresses (`SessionLinks::RESOLVES`):
 /// a host's (`getaddrinfo`), and not an image's whose platform has no resolver.
-#[cfg(not(feature = "engine-tokio"))]
 fn resolves<L: wz_capi_coop::CoopLinks>() -> bool {
     L::RESOLVES
 }
 
 /// The open's refusal of an endpoint the engine's reading refused `why`: the code `z_open`
 /// answers a link it could not open with, and the reason, in the reading's terms.
-#[cfg(not(feature = "engine-tokio"))]
 fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refused {
     use wz_session_core::transport_refusal::DialRefused;
     let reason = match why {
@@ -323,7 +303,7 @@ fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refu
 /// A group as the cooperative engine reads it before its host joiner is asked
 /// (`wz_session_core::group_locator::parse_group_locator`): a UDP multicast group, a group over
 /// raw Ethernet where the build joins one (`raweth-transport`), or a group the open cannot join.
-#[cfg(all(not(feature = "engine-tokio"), feature = "multicast-transport"))]
+#[cfg(feature = "multicast-transport")]
 fn read_group(endpoint: &str) -> Result<EndpointReading, Refused> {
     use wz_session_core::facilities::Endpoint;
     use wz_session_core::locator::Proto;
@@ -343,7 +323,7 @@ fn read_group(endpoint: &str) -> Result<EndpointReading, Refused> {
 
 /// A build without the multicast transport has no group to read; the open's reading (`read_open`)
 /// refused one with this code before.
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
+#[cfg(not(feature = "multicast-transport"))]
 fn read_group(_endpoint: &str) -> Result<EndpointReading, Refused> {
     Err((
         crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
@@ -528,7 +508,6 @@ mod tests {
     /// address by zenoh's grammar and no name, and is refused. Turned red by a door that reads a
     /// name apart from the open, that reads by another policy than the session's, or that answers
     /// a refusal of a name with the words of another.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn the_door_reads_a_dial_as_the_open_reads_it() {
         use wz_session_core::facilities::Endpoint;
@@ -603,7 +582,7 @@ mod tests {
     /// asks for the link-layer socket and no IP multicast; a build without the raweth transport
     /// has no link for the scheme. Turned red by a raweth group read as a UDP one, or by a build
     /// without the transport that takes it.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_listened_raweth_group_requires_the_raw_socket_or_is_unknown() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
@@ -624,7 +603,7 @@ mod tests {
     }
 
     /// A listen endpoint the cooperative engine reads is answered with its socket.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_listener_on_an_address_requires_its_socket() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
@@ -641,17 +620,7 @@ mod tests {
 /// The links' cases are the cooperative engine's, whose open reads each endpoint before it opens
 /// one; a refusal of the reading is either engine's, the tokio engine's where it reads TLS
 /// material.
-#[cfg(all(
-    test,
-    any(
-        not(feature = "engine-tokio"),
-        all(
-            feature = "app-transport",
-            feature = "config-document",
-            any(feature = "transport-link-tls", feature = "transport-link-quic")
-        )
-    )
-))]
+#[cfg(test)]
 mod against_the_open {
     use super::zext_config_get_device_requires;
     use crate::abi::{z_owned_config_t, z_owned_string_t};
@@ -711,14 +680,12 @@ mod against_the_open {
     }
 
     /// The code the door answers for a config holding `entries`.
-    #[cfg(not(feature = "engine-tokio"))]
     fn door(entries: &[(u8, &str)]) -> ZResult {
         // SAFETY: the config is made here and handed to the door, which lets go of it.
         unsafe { door_of(config(entries)) }
     }
 
     /// The code `z_open` answers for a config holding `entries`.
-    #[cfg(not(feature = "engine-tokio"))]
     fn open(entries: &[(u8, &str)]) -> ZResult {
         // SAFETY: the config is made here and handed to the open, which consumes it.
         unsafe { open_of(config(entries)) }
@@ -731,7 +698,6 @@ mod against_the_open {
     /// library's resolver reads it: the open hands it on, and what the network answers comes after
     /// the door (`a_name_the_reader_hands_on_is_the_resolvers_to_judge`). Turned red by a door
     /// that reads a dial by another policy than the open's.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_dial_the_open_refuses_is_refused_with_its_code() {
         for endpoint in ["vsock/2:7447", "udp/127.0.0.1:0", "tcp/127.0.0.1:7447#tout"] {
@@ -760,7 +726,7 @@ mod against_the_open {
 
     /// A config holding `entries` under the session's `policy` at `value`, or `None` where the
     /// build's domain holds no such value.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "config-policy"))]
+    #[cfg(feature = "config-policy")]
     fn config_under(entries: &[(u8, &str)], policy: &str, value: &str) -> Option<z_owned_config_t> {
         let (policy, value) = (
             CString::new(policy).expect("no NUL"),
@@ -786,7 +752,6 @@ mod against_the_open {
 
     /// A refusal's reason is the door's one opening and then what refused, the opening once.
     /// Turned red by a reason written without its opening, or with it twice.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_refusals_reason_is_the_opening_and_then_what_refused() {
         use crate::bytes::{z_string_data, z_string_len, z_string_loan};
@@ -817,7 +782,6 @@ mod against_the_open {
     /// A dial the open refuses beside one it takes is passed over, as the open passes it over, so
     /// the door answers the config; with every dial refused it answers the code of the last the
     /// open tries. Turned red by a door that refuses the first dial it cannot read.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_dial_the_open_refuses_beside_one_it_takes_is_passed_over() {
         let beside = [
@@ -841,7 +805,6 @@ mod against_the_open {
     /// it), as zenoh-pico hands its host to `getaddrinfo` unread. What `z_open` answers then is
     /// the host resolver's answer, after the door, so it is not compared. Turned red by a door
     /// that judges the bytes of a name the resolver judges.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_name_the_reader_hands_on_is_the_resolvers_to_judge() {
         assert_eq!(door(&[(Z_CONFIG_CONNECT_KEY, "tcp/router_1:7447")]), Z_OK);
@@ -854,7 +817,7 @@ mod against_the_open {
     }
 
     /// A listener the open opens is answered, and one it refuses is refused with its code.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
@@ -870,7 +833,6 @@ mod against_the_open {
     /// A stated id pico's reader cannot take is refused by the door as `z_open` refuses it, before
     /// anything is dialled. Turned red by a door that reads the config apart from the open, which
     /// reads no id.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_stated_id_the_open_refuses_is_refused_with_its_code() {
         let entries = [

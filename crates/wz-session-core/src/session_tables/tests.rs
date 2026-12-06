@@ -9844,7 +9844,7 @@ fn found_in(tables: &Tables, handle: KeyexprHandle) -> FoundDeclaration<'_> {
         .expect("a declaration that stands");
     FoundDeclaration {
         handle,
-        count: &row.head.count,
+        count: row.head.count(),
     }
 }
 
@@ -10688,4 +10688,41 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     assert!(none.kept_write_filter(filter.handle).is_none());
     assert!(none.kept_matching_listener(listener).is_none());
     assert!(none.kept_pending_get(get.handle).is_none());
+}
+
+/// A holder that keeps a declaration's count reads its facts at the count's address with no lock:
+/// the id the wire names the declaration by and the links it was told to, the count first among
+/// them, as the declaration answered them. Turned red by a head whose facts do not begin at its
+/// count (a field put before them), which reads another field as the id.
+#[test]
+fn a_declarations_facts_are_read_at_its_counts_address() {
+    let mut tables = Tables::new();
+    let first = tables.declare_keyexpr("demo/facts/first").unwrap();
+    let second = tables
+        .declare_keyexpr_on(
+            "demo/facts/second",
+            crate::link_restriction::RowLinks::ANY,
+            true,
+            |_| true,
+        )
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    for declared in [&first, &second] {
+        let row = tables.keyexprs().get(declared.handle).unwrap();
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()) as usize,
+            declared.count,
+            "the declaration names its count where the row keeps it"
+        );
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()).cast::<u8>(),
+            core::ptr::from_ref(row.head().facts()).cast::<u8>(),
+            "the count is the first of the facts"
+        );
+        // SAFETY: the count is a row's, standing for the read.
+        let facts = unsafe { row.head().count().facts() };
+        assert_eq!(facts.id(), declared.id);
+        assert!(facts.links() == row.links());
+        assert_eq!(facts.count().holds(), 1);
+    }
 }

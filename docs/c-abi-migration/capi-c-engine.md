@@ -377,7 +377,7 @@ Each a single command from the tree's root:
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib a_face_handle_reaches_its_session_with_the_registry_held` (E6a, one test)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-core --lib dispatch_wake_tests` (E6a: the wake tests, the two under steady traffic driving through the handle's bodies)
 - `cargo test --manifest-path crates/Cargo.toml -p wz-capi-c` (E6a: every dialled and accepted face through `FaceHandle`, the close's drain window among them)
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --features engine-tokio --test it teardown_drain` (E6a: the dial role lets its handle go before `face_down`; the file is `engine-tokio` and `peer`)
+- the `teardown_drain` tests of the pico crate's `it` target, on that crate's tokio engine, which it no longer has (E6a: the dial role lets its handle go before `face_down`; the file was that engine's and `peer`'s)
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-core --all-targets -- -D warnings`, and the nondefault-features gate's sets of `wz-capi-core` (without `peer`, without `gossip`, with `interceptors`: `FaceHandle` is in every build, `HeldFace` with `peer`)
 - `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-tokio --all-targets -- -D warnings` (the `explicit_auto_deref` of `b93468d22e`, and E6b (1))
 - `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-tokio --lib frame_offer` (E6b (1), one test)

@@ -64,13 +64,10 @@ use crate::result::{
 };
 #[cfg(feature = "multi-thread")]
 use crate::sync::Z_ERR_SYSTEM_GENERIC;
-#[cfg(feature = "engine-tokio")]
-use wz_capi_core::drive::{open_blocking, DialPhase, OpenStance};
 use wz_capi_port::BatchStep;
 #[cfg(feature = "multi-thread")]
 use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(
-    feature = "engine-tokio",
     feature = "tls-mbedtls",
     feature = "transport-link-tls",
     feature = "transport-link-quic"
@@ -177,19 +174,11 @@ pub(crate) fn group_endpoint<'a>(
 /// over a unicast locator pico's reading refuses ([`opens`]), so a group after one is the
 /// session's transport, as pico's walk goes on to it (`vendor/zenoh-pico/src/net/session.c` @
 /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`). The tokio engine's runtime passes over none.
-#[cfg(any(
-    not(feature = "engine-tokio"),
-    not(feature = "multicast-transport"),
-    feature = "device-requires"
-))]
 pub(crate) fn opened_group<'a>(
     listen: Option<&'a str>,
     connect: crate::config::KeyValues<'a>,
 ) -> Option<&'a str> {
-    #[cfg(not(feature = "engine-tokio"))]
     let opened = |endpoint: &&str| is_group_endpoint(endpoint) || opens(endpoint);
-    #[cfg(feature = "engine-tokio")]
-    let opened = |_: &&str| true;
     group_endpoint(listen.filter(opened), connect.iter().find(opened))
 }
 
@@ -250,91 +239,6 @@ fn pico_link_rx(policy: &SessionPolicy, limits: &SessionLimits) -> LinkRxConf {
     }
 }
 
-/// The most gets a session of this ABI on the tokio engine holds pending, as the door's places
-/// bounded them before the engine held them: a library whose objects lie in the pools
-/// (`object-pool`) holds the session's limits within the build's values, the number its pool of
-/// gets was laid out by, and refuses a get past it as zenoh-pico refuses one it has no room to
-/// register; a library whose objects are the heap's holds as many as the heap does.
-#[cfg(feature = "engine-tokio")]
-fn pico_pending_gets(limits: &SessionLimits) -> wz_capi_core::pending_gets::PendingGetBounds {
-    if cfg!(feature = "object-pool") {
-        wz_capi_core::pending_gets::PendingGetBounds::of_limits(limits)
-    } else {
-        wz_capi_core::pending_gets::PendingGetBounds::UNBOUNDED
-    }
-}
-
-#[cfg(all(test, feature = "engine-tokio"))]
-mod pending_gets_tests {
-    use super::*;
-
-    /// A library whose objects are the heap's bounds no pending get, so a session asks more gets
-    /// at once than the pool of gets of a library of the pools held; one of the pools holds the
-    /// session's limits within the build's values. Turned red by a heap library given a bound, or a
-    /// library of the pools given none.
-    #[test]
-    fn the_heap_library_bounds_no_pending_get_and_the_pools_library_its_limits() {
-        let limits = SessionLimits::defaults();
-        let bounds = pico_pending_gets(&limits);
-        if cfg!(feature = "object-pool") {
-            assert_eq!(
-                bounds,
-                wz_capi_core::pending_gets::PendingGetBounds::of_limits(&limits)
-            );
-            assert!(bounds.queries.is_some(), "the pools hold a bound");
-        } else {
-            assert_eq!(
-                bounds,
-                wz_capi_core::pending_gets::PendingGetBounds::UNBOUNDED
-            );
-        }
-    }
-}
-
-/// How long a listening session of this ABI gives an inbound link, pico's
-/// `Z_TRANSPORT_ACCEPT_TIMEOUT` as the open's snapshot `limits` holds it
-/// (`PICO_ACCEPT_TIMEOUT_MS`). pico bounds no count of pending accepts (it accepts one link at a
-/// time on its read task), so the count is upstream's rather than none: a bound pico never
-/// refused on is no worse than zenoh's.
-#[cfg(feature = "engine-tokio")]
-fn pico_accept(limits: &SessionLimits) -> wz_capi_core::runtime::accept_bounds::AcceptBounds {
-    wz_capi_core::runtime::accept_bounds::AcceptBounds {
-        timeout_ms: limits.pico_accept_timeout_ms() as u64,
-        pending: wz_capi_core::runtime::config::ACCEPT_PENDING,
-    }
-}
-
-/// How the tokio engine's open of this ABI dials. One attempt, as pico's `z_open` makes; a lost
-/// client session is opened again every 1000 ms, as pico re-opens it by default
-/// (`Z_FEATURE_AUTO_RECONNECT`, `vendor/zenoh-pico/src/net/session.c` @
-/// `return _z_fut_fn_result_wake_up_after(1000);`).
-///
-/// Each open of an endpoint, its dial and its handshake, is held to pico's
-/// `Z_TRANSPORT_CONNECT_TIMEOUT` as the open's snapshot `limits` holds it
-/// (`PICO_CONNECT_TIMEOUT_MS`), and the session machine holds the
-/// handshake to the same bound, as the cooperative engine's open does: pico gives both receives of
-/// its handshake one deadline that long (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_CONNECT_TIMEOUT);`), where zenoh's
-/// `transport/unicast/open_timeout` would hold it to zenoh's ten seconds whatever the snapshot
-/// states.
-///
-/// pico's `Z_CONFIG_SOCKET_TIMEOUT` has nothing to bound on this engine, so it is not read here.
-/// Upstream it is how long a blocking receive, and the read task's wait on its sockets, lasts
-/// before the task looks again (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-/// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`): a polling period, not a
-/// deadline. This engine's read task is woken by its link's input and never polls, and its
-/// `zp_read` processes nothing, so no wait of it corresponds.
-#[cfg(feature = "engine-tokio")]
-fn pico_dial_phase(limits: &SessionLimits) -> DialPhase {
-    DialPhase {
-        redial: Some(wz_capi_core::runtime::retry_period::RetryPolicy::constant(
-            1000,
-        )),
-        open_timeout: core::time::Duration::from_millis(limits.pico_connect_timeout_ms() as u64),
-        ..DialPhase::ONCE
-    }
-}
-
 /// The lease a session of this ABI advertises, unicast in its InitSyn and in a group's Join, on
 /// either engine: pico's `Z_TRANSPORT_LEASE` as the open's snapshot `limits` holds it
 /// (`PICO_LEASE_MS`).
@@ -354,7 +258,6 @@ fn pico_keep_alive(limits: &SessionLimits) -> KeepAliveConf {
 /// How long one read step of the cooperative engine waits on its links, in milliseconds: pico's
 /// `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot `limits` holds it
 /// (`PICO_SOCKET_TIMEOUT_MS`), whose domain ends at `u32::MAX`, what the wait holds.
-#[cfg(not(feature = "engine-tokio"))]
 fn pico_socket_timeout(limits: &SessionLimits) -> u32 {
     u32::try_from(limits.pico_socket_timeout_ms()).unwrap_or(u32::MAX)
 }
@@ -366,7 +269,6 @@ fn pico_socket_timeout(limits: &SessionLimits) -> u32 {
 /// (`PICO_CONNECT_TIMEOUT_MS`), one deadline over both of its receives, so the session machine
 /// holds the handshake to the bound the open holds the endpoint to and to no shorter one. The
 /// other windows are the machine's own.
-#[cfg(not(feature = "engine-tokio"))]
 fn pico_session_timeouts(
     limits: &SessionLimits,
 ) -> wz_session_core::session_timeouts::SessionTimeouts {
@@ -609,23 +511,12 @@ fn memory_basis(
     )
 }
 
-/// The session as the handle holds it. The tokio engine boxes its session out of line so that the
-/// session's drop glue stays in that engine's crate, and hands out its engine beside it
-/// (`SessionState::into_drive`); the cooperative engine hands one of its engine's holders, which
-/// the handle keeps by value, so its open makes no box for it, and it is the engine's own type
-/// over the links of the build ([`PicoLinks`]).
-#[cfg(feature = "engine-tokio")]
-pub(crate) type HeldDrive = wz_capi_core::CoreDrive;
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) type HeldDrive = wz_capi_coop::CoopDrive<PicoLinks, SessionClockOf, Callbacks>;
 
 /// The callbacks a session's rows hold of the program: this ABI's own set on the cooperative
 /// engine (`crate::callbacks`), the one set that engine is built with in this library, and the
 /// port's on the tokio engine, whose engine is the port's object.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) type Callbacks = crate::callbacks::PicoCallbacks;
-#[cfg(feature = "engine-tokio")]
-pub(crate) type Callbacks = wz_capi_port::PortCallbacks;
 
 /// A subscriber's callback as a row of the session holds it.
 pub(crate) type Sample = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
@@ -657,49 +548,38 @@ pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
 
 /// The clock a cooperative session runs on: the program's time base where the build takes one,
 /// which may also be the host's (`crate::time_base::SessionClock`), else the host's.
-#[cfg(all(not(feature = "engine-tokio"), feature = "time-base"))]
+#[cfg(feature = "time-base")]
 pub(crate) type SessionClockOf = crate::time_base::SessionClock;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "time-base")))]
+#[cfg(not(feature = "time-base"))]
 pub(crate) type SessionClockOf = crate::coop_host::Clock;
 
 /// The host's links, over a secure channel where the build has one.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "tls-mbedtls", feature = "transport-link-tls")
-))]
+#[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
 type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::WithTls<
     wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
 >;
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "tls-mbedtls", feature = "transport-link-tls"))
-))]
+#[cfg(not(any(feature = "tls-mbedtls", feature = "transport-link-tls")))]
 type SecuredLinks = crate::coop_host::Links;
 
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
 /// `reth/` groups beside them where the build has the raweth transport (`raweth-transport`).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "multicast-transport",
-    not(feature = "raweth-transport")
-))]
+#[cfg(all(feature = "multicast-transport", not(feature = "raweth-transport")))]
 type HostGroupJoiner = wz_capi_coop::host_group::HostGroups<crate::coop_host::Multicast>;
-#[cfg(all(not(feature = "engine-tokio"), feature = "raweth-transport"))]
+#[cfg(feature = "raweth-transport")]
 type HostGroupJoiner =
     crate::coop_host::WithRaweth<wz_capi_coop::host_group::HostGroups<crate::coop_host::Multicast>>;
 
 /// The links a cooperative session opens over the host's sockets, as [`open_on_coop`] composes
 /// them: the host's, over a secure channel and joining groups where the build does either.
-#[cfg(all(not(feature = "engine-tokio"), feature = "multicast-transport"))]
+#[cfg(feature = "multicast-transport")]
 type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<HostGroupJoiner>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
+#[cfg(not(feature = "multicast-transport"))]
 type SocketLinks = SecuredLinks;
 
 /// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
 /// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
 /// [`HostLinks`]) as its stream variant (a `ws/`, `serial/` or `unixpipe/` link), with no
 /// table between a read and its link ([`open_on_coop`]).
-#[cfg(not(feature = "engine-tokio"))]
 type ReadSocketLinks =
     <<SocketLinks as wz_capi_coop::ComposedLinks>::Closed as wz_capi_coop::ComposedLinks>::PlacedIn<
         BuildPlace,
@@ -709,58 +589,54 @@ type ReadSocketLinks =
 /// sockets' and the streams the stacks wrapping them place ([`WrappedPlace`]), and with
 /// `app-transport` the program's transport's beside them, so a stream link and a datagram link
 /// are each one body whichever stack opened it.
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+#[cfg(feature = "app-transport")]
 type BuildPlace = wz_capi_coop::OneOf<WrappedPlace, wz_capi_coop::app_link::AppSockets>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
+#[cfg(not(feature = "app-transport"))]
 type BuildPlace = WrappedPlace;
 
 /// The place of the host's sockets ([`SocketLinks`]), and of the line a `serial/` link holds
 /// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
 /// stream, which that place holds already.
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-serial"))]
+#[cfg(feature = "transport-link-serial")]
 type TtyPlace = wz_capi_coop::OneOf<
     <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
     crate::coop_host::SerialStream,
 >;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-serial")))]
+#[cfg(not(feature = "transport-link-serial"))]
 type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
 #[cfg(all(
-    not(feature = "engine-tokio"),
     feature = "transport-link-unixpipe",
     any(target_os = "linux", target_os = "android")
 ))]
 type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))
-))]
+#[cfg(not(all(
+    feature = "transport-link-unixpipe",
+    any(target_os = "linux", target_os = "android")
+)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
 /// links ([`HostLinks`]): every stream the stacks wrapping the host's sockets place.
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-quic"))]
+#[cfg(feature = "transport-link-quic")]
 type WrappedPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-quic")))]
+#[cfg(not(feature = "transport-link-quic"))]
 type WrappedPlace = PipePlace;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-ws"))]
+#[cfg(feature = "transport-link-ws")]
 type NetLinks = crate::coop_host::WithWs<ReadSocketLinks>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-ws")))]
+#[cfg(not(feature = "transport-link-ws"))]
 type NetLinks = ReadSocketLinks;
 
 /// The links a cooperative session opens over the host's network and lines: its network's, and
 /// its ttys' beside them where the build has serial links (`transport-link-serial`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-serial"))]
+#[cfg(feature = "transport-link-serial")]
 type TtyLinks = crate::coop_host::WithSerial<NetLinks>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-serial")))]
+#[cfg(not(feature = "transport-link-serial"))]
 type TtyLinks = NetLinks;
 
 /// The links a cooperative session opens over the host's sockets, ttys and FIFOs: its sockets'
@@ -769,26 +645,22 @@ type TtyLinks = NetLinks;
 /// with no named FIFO (Windows) the feature is inert, so the fallback is negated with the feature
 /// AND its hosts together.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     feature = "transport-link-unixpipe",
     any(target_os = "linux", target_os = "android")
 ))]
 type PipeLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))
-))]
+#[cfg(not(all(
+    feature = "transport-link-unixpipe",
+    any(target_os = "linux", target_os = "android")
+)))]
 type PipeLinks = TtyLinks;
 
 /// The links a cooperative session opens over the host: [`PipeLinks`], and its QUIC connections
 /// over its UDP sockets beside them where the build has QUIC links (`transport-link-quic`,
 /// `coop_host::WithQuic`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-quic"))]
+#[cfg(feature = "transport-link-quic")]
 pub(crate) type HostLinks = crate::coop_host::WithQuic<PipeLinks>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-quic")))]
+#[cfg(not(feature = "transport-link-quic"))]
 pub(crate) type HostLinks = PipeLinks;
 
 /// The links a cooperative session opens over: the host's, or with `app-transport` whichever of
@@ -797,12 +669,12 @@ pub(crate) type HostLinks = PipeLinks;
 /// The program's transport as a cooperative session's links: counted as the engine's sessions
 /// count a link's parts, and each held by one owner, its session's sink, as the engine's form holds
 /// a link, and as the host's links beside them are.
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+#[cfg(feature = "app-transport")]
 pub(crate) type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, BuildPlace>;
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+#[cfg(feature = "app-transport")]
 pub(crate) type PicoLinks = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
+#[cfg(not(feature = "app-transport"))]
 pub(crate) type PicoLinks = HostLinks;
 
 /// What a C session handle points at: the engine's session, behind the port, and what this ABI
@@ -818,7 +690,7 @@ pub(crate) struct PicoSessionHandle {
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
 }
 
@@ -832,14 +704,14 @@ impl PicoSessionHandle {
             ext,
             #[cfg(feature = "session-memory")]
             memory: crate::session_memory::MemoryBasis::default(),
-            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            #[cfg(feature = "multi-thread")]
             drive_thread: None,
         }
     }
 
     /// The handle of a session the application drives on `drive_thread`, or the library when
     /// `None`.
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     fn with_drive_thread(mut self, drive_thread: Option<crate::drive_mode::DriveThread>) -> Self {
         self.drive_thread = drive_thread;
         self
@@ -942,19 +814,10 @@ pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle
 /// last gives the place back (`give_back_session_place`), so no closure takes memory of its own.
 pub(crate) struct SessionTail {
     open: crate::ffi::OpenClosures,
-    #[cfg(not(feature = "engine-tokio"))]
     arena: core::mem::ManuallyDrop<EngineHold>,
 }
 
 impl SessionTail {
-    /// What stays beside a handle of the tokio engine in its place: no closure counted yet.
-    #[cfg(feature = "engine-tokio")]
-    fn unheld() -> Self {
-        Self {
-            open: crate::ffi::OpenClosures::default(),
-        }
-    }
-
     /// What stays beside a handle of the cooperative engine in its place, made at `at`: no
     /// closure counted yet, and `arena`, the hold on the engine whose arena the place lies in. The
     /// count's lock is made where it stays, as a kernel's is.
@@ -962,7 +825,6 @@ impl SessionTail {
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for it and holds none, and the tail is not
     /// moved from it.
-    #[cfg(not(feature = "engine-tokio"))]
     unsafe fn write_at(at: core::ptr::NonNull<Self>, arena: EngineHold) {
         let at = at.as_ptr();
         // SAFETY: the caller's: each field is written once through a pointer to it.
@@ -1038,7 +900,6 @@ unsafe fn let_go_session_hold(place: *mut c_void) {
 /// # Safety
 /// `place` is a [`SessionPlace`] whose handle was taken out and in which no closure is counted;
 /// called once.
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
     let place = place.cast::<SessionPlace>();
     // The count of open closures owns nothing; the hold on the engine is what is let go of.
@@ -1048,19 +909,6 @@ unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
     drop(core::mem::ManuallyDrop::into_inner(arena));
 }
 
-/// Give back the session's object slot once neither the handle nor a closure counted in the
-/// session is left, dropping what stays beside the handle.
-///
-/// # Safety
-/// As the cooperative engine's twin; the place is the slot `z_open` filled.
-#[cfg(feature = "engine-tokio")]
-unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
-    // SAFETY: the caller's: the slot holds a `SessionPlace` whose handle is taken out, and it is
-    // let go of once.
-    unsafe { crate::object_slot::release(place.cast::<SessionPlace>().as_ptr()) };
-}
-
-#[cfg(not(feature = "engine-tokio"))]
 const _: () = assert!(
     SessionPlace::LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
     "the handle's place starts where a span of the arena does"
@@ -1101,36 +949,17 @@ crate::abi::impl_type_facts!(
     Some(release_handle as unsafe fn(*mut c_void))
 );
 
-/// The engine a session's client surface goes through: the port's [`SessionApi`], so the
-/// modules that publish, subscribe, hold key expressions, watch for matches and filter writes
-/// name no engine (`docs/capi-pico-on-coop-engine.md`, decision D1).
-///
-/// [`SessionApi`]: wz_capi_port::SessionApi
-#[cfg(feature = "engine-tokio")]
-pub(crate) type Engine = wz_capi_port::PortEngine;
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, Callbacks>;
 
-/// A count of the session's engine: what an entity whose object lies in the session's arena holds,
-/// so the arena stands while the object does, and what reaches the engine as `&Engine` by
-/// `Deref`. The one name every module holds the engine by, whichever engine the build runs.
-#[cfg(feature = "engine-tokio")]
-pub(crate) type EngineHold = alloc::sync::Arc<Engine>;
 /// The cooperative engine lies in its session's arena, counted there by its holders.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
-/// A reach of the session's engine that keeps nothing of it standing: what a holder that must not
-/// keep the session open holds (a key expression the program keeps, a query kept past its
-/// callback), and `upgrade`s to an [`EngineHold`] for the length of a use, while it can.
-#[cfg(feature = "engine-tokio")]
-pub(crate) type EngineHandle = alloc::sync::Weak<Engine>;
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
 /// there (`advanced` and `admin-space` bring `queryable`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "queryable"))]
+#[cfg(feature = "queryable")]
 pub(crate) type EngineHandle = wz_capi_coop::EngineHandle<Engine>;
 
 /// The engine behind a session handle as the session holds it, for the length of one call: a door
@@ -1179,9 +1008,6 @@ pub unsafe extern "C" fn z_open(
             Ok(request) => request,
             Err(code) => return code,
         };
-        #[cfg(feature = "engine-tokio")]
-        return open_on_tokio(zs, request);
-        #[cfg(not(feature = "engine-tokio"))]
         return open_on_coop(zs, request, None);
     })
 }
@@ -1190,7 +1016,6 @@ pub unsafe extern "C" fn z_open(
 /// (`zext_open`): the declarations each link's first replay then carries, and their
 /// undoing when the open fails after them. The cooperative engine's alone: the tokio engine opens
 /// no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path of the C library goes).
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) trait BeforeLinks {
     /// Declare into `session`, made and not yet linked; anything but `Z_OK` has undone what it
     /// declared.
@@ -1232,7 +1057,7 @@ pub(crate) unsafe fn requested(
 ///
 /// # Safety
 /// As [`z_open`]'s for `zs`; `request` is [`requested`]'s of the same `zs`.
-#[cfg(all(feature = "open-declared", not(feature = "engine-tokio")))]
+#[cfg(feature = "open-declared")]
 pub(crate) unsafe fn open_before_links(
     zs: *mut z_owned_session_t,
     request: OpenRequest,
@@ -1312,14 +1137,12 @@ pub(crate) struct OpenReading<'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: OpenConfig<'cfg>,
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
-    #[cfg(not(feature = "engine-tokio"))]
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
     zid: Option<SessionZid>,
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
     /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(
-        feature = "engine-tokio",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
         feature = "transport-link-quic"
@@ -1360,7 +1183,6 @@ pub(crate) enum OpenRefused {
     /// A TLS key whose material cannot be read or decoded
     /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(
-        feature = "engine-tokio",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
         feature = "transport-link-quic"
@@ -1390,13 +1212,11 @@ pub(crate) enum OpenRefused {
     /// A unicast endpoint pico's reading of its scheme refuses (`crate::endpoint::checked_endpoint`)
     /// where pico's open fails on it ([`judged_endpoints`]), or a listener passed over with no
     /// endpoint left to connect to.
-    #[cfg(not(feature = "engine-tokio"))]
     Endpoint(ZResult),
     /// More than one listen locator ([`OpenConfig::listens`]).
     Listens,
     /// A value of the keys of how pico's open goes on past an endpoint it could not open that
     /// pico's reading refuses ([`open_persistence`]).
-    #[cfg(not(feature = "engine-tokio"))]
     Persistence(ZResult),
     /// A table of entity link sets (`zext_config_set_entity_links`, or `zext/entity-links` of the
     /// config's document) on a session whose `entity-link-restriction` is off, which would limit
@@ -1425,7 +1245,6 @@ impl OpenRefused {
             | Self::Resolution(code)
             | Self::KeyIds(code)
             | Self::KeySet(code) => code,
-            #[cfg(not(feature = "engine-tokio"))]
             Self::Persistence(code) => code,
             Self::Listens => crate::result::Z_ERR_CONFIG_LOCATOR_INVALID,
             #[cfg(feature = "app-transport")]
@@ -1433,7 +1252,6 @@ impl OpenRefused {
             #[cfg(feature = "link-settings")]
             Self::LinkSettings(code) => code,
             #[cfg(any(
-                feature = "engine-tokio",
                 feature = "tls-mbedtls",
                 feature = "transport-link-tls",
                 feature = "transport-link-quic"
@@ -1446,7 +1264,6 @@ impl OpenRefused {
             Self::Role => crate::result::Z_EINVAL,
             #[cfg(not(feature = "multicast-transport"))]
             Self::Group => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            #[cfg(not(feature = "engine-tokio"))]
             Self::Endpoint(code) => code,
             #[cfg(feature = "entity-link-table")]
             Self::EntityLinks => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
@@ -1470,10 +1287,6 @@ fn key_set_refused(states_key_set: bool, policy: &SessionPolicy) -> Option<ZResu
         return Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     if closed && !cfg!(feature = "key-set-closed") {
-        return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
-    }
-    #[cfg(feature = "engine-tokio")]
-    if states_key_set || policy.key_set() != opening_policy().key_set() {
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     None
@@ -1526,7 +1339,6 @@ pub(crate) fn read_open<'cfg>(
     // or trust-free session: a caller that asked for TLS and silently got
     // something else is the one outcome worse than a failed z_open.
     #[cfg(any(
-        feature = "engine-tokio",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
         feature = "transport-link-quic"
@@ -1593,7 +1405,6 @@ pub(crate) fn read_open<'cfg>(
     // cooperative engine is handed is judged where the config holds it, the listener first, as
     // pico's link of the scheme reads it. What is dialled beside a group is no unicast endpoint:
     // the group is the session's one transport.
-    #[cfg(any(not(feature = "multicast-transport"), not(feature = "engine-tokio")))]
     let group = opened_group(open.listen, open.connect);
     #[cfg(not(feature = "multicast-transport"))]
     if group.is_some() {
@@ -1609,17 +1420,13 @@ pub(crate) fn read_open<'cfg>(
     // counted, as pico reads it.
     // The tokio engine's runtime opens every endpoint it is handed as it reads it, and reads none
     // of these keys.
-    #[cfg(not(feature = "engine-tokio"))]
     let persistence = open_persistence(cfg, open.dial_whatami).map_err(OpenRefused::Persistence)?;
-    #[cfg(not(feature = "engine-tokio"))]
     judged_endpoints(&open, &persistence, group).map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
-        #[cfg(not(feature = "engine-tokio"))]
         persistence,
         zid,
         #[cfg(any(
-            feature = "engine-tokio",
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "transport-link-quic"
@@ -1655,9 +1462,9 @@ unsafe fn open_request(
     let start_read_task = options.is_null() || (*options).auto_start_read_task;
     // A session the application drives starts no read task, whatever the options say: the
     // default options, which start it, are the ones a NULL hands the open.
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     let drive = cfg.drive;
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     let start_read_task = start_read_task && drive == crate::drive_mode::Drive::Library;
     #[cfg(not(feature = "multi-thread"))]
     let start_read_task = {
@@ -1673,11 +1480,9 @@ unsafe fn open_request(
     let mut stated = crate::config_limits::Stated::OPENING;
     let OpenReading {
         open,
-        #[cfg(not(feature = "engine-tokio"))]
         persistence,
         zid,
         #[cfg(any(
-            feature = "engine-tokio",
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "transport-link-quic"
@@ -1691,13 +1496,9 @@ unsafe fn open_request(
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
-    // The tokio engine opens no link apart from the session's: its reading refused any statement
-    // (`crate::link_settings::admit_at_open`).
-    #[cfg(all(feature = "link-settings", feature = "engine-tokio"))]
-    debug_assert!(link_settings.is_empty());
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     if drive == crate::drive_mode::Drive::Application
         && open.connect.is_empty()
         && open.listen.is_none()
@@ -1716,10 +1517,8 @@ unsafe fn open_request(
         app_transport.filter(|_| stacks != crate::link_settings::SessionStacks::System);
     // The process pools are one region the open reserves nothing of; an open that states more of
     // a held value than it holds is refused here, by name and counted, before it takes anything.
-    #[cfg(wz_process_pools)]
     crate::process_pool::admit_open(&stated.held)
         .map_err(crate::process_pool::OpenRefusal::code)?;
-    #[cfg(not(feature = "engine-tokio"))]
     let key_ids = crate::key_ids::coop_key_ids(
         #[cfg(feature = "shared-key-ids")]
         key_ids,
@@ -1738,9 +1537,6 @@ unsafe fn open_request(
     // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let scouted: ScoutedLocators = match (open.connect.is_empty(), open.listen) {
-        #[cfg(feature = "engine-tokio")]
-        (true, None) => crate::scout::locators_by_scout(cfg, &policy, &stated.limits)?,
-        #[cfg(not(feature = "engine-tokio"))]
         (true, None) => Some(crate::scout::locators_by_scout(
             cfg,
             &policy,
@@ -1757,60 +1553,21 @@ unsafe fn open_request(
     let dial_whatami = open.dial_whatami;
     #[cfg(feature = "entity-link-table")]
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
-    #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+    #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
-    // The tokio engine holds the texts it dials and listens on as its own, a `tls/` endpoint's
-    // config left out, as its material was read off it with the session's.
-    #[cfg(feature = "engine-tokio")]
-    let listen = open
-        .listen
-        .map(|endpoint| String::from(crate::tls_config::engine_endpoint(endpoint)));
-    #[cfg(feature = "engine-tokio")]
-    let connect: Vec<String> = if open.connect.is_empty() {
-        scouted
-    } else {
-        open.connect
-            .iter()
-            .map(|endpoint| String::from(crate::tls_config::engine_endpoint(endpoint)))
-            .collect()
-    };
-    // A config carrying BOTH connect and listen is pico's dual-role listen-and-dial peer:
-    // `_z_locators_by_config` refuses the pair only in a build without unicast peers and
-    // otherwise forces the mode to peer for any listen config and goes on
-    // (`vendor/zenoh-pico/src/net/session.c` @ `static z_result_t _z_locators_by_config(`).
-    // The core runs it (a listener bound before the dial, an accept loop beside the dial
-    // face), so it is not refused. Until R3090 it was, with `Z_EINVAL`, and the comment
-    // called it a follow-up. Its role is a peer's: `open_config` reads a listen config so.
-    // On the tokio engine the handle's place is taken before anything opens, so a full pool
-    // refuses the open and the open leaves nothing behind. The cooperative engine's arena holds
-    // it, reserved with the rest of the session before anything is bound or dialled.
-    #[cfg(feature = "engine-tokio")]
-    let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Session) else {
-        return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
-    };
     Ok(OpenRequest {
-        #[cfg(feature = "engine-tokio")]
-        slot,
-        #[cfg(feature = "engine-tokio")]
-        connect,
-        #[cfg(feature = "engine-tokio")]
-        listen,
-        #[cfg(not(feature = "engine-tokio"))]
         config: placed,
-        #[cfg(not(feature = "engine-tokio"))]
         scouted,
-        #[cfg(not(feature = "engine-tokio"))]
         persistence: persistence.engine(),
         dial_whatami,
         zid,
         owned_address,
         start_read_task,
-        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        #[cfg(feature = "multi-thread")]
         drive,
         #[cfg(feature = "admin-space")]
         start_admin_space,
         #[cfg(any(
-            feature = "engine-tokio",
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
             feature = "transport-link-quic"
@@ -1819,21 +1576,16 @@ unsafe fn open_request(
         snapshots: OpenSnapshots::resolved(policy, stated.limits),
         #[cfg(feature = "app-transport")]
         app_transport,
-        #[cfg(all(
-            feature = "app-transport",
-            feature = "link-settings",
-            not(feature = "engine-tokio")
-        ))]
+        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-        #[cfg(any(not(feature = "engine-tokio"), feature = "shared-key-ids"))]
         key_ids,
         #[cfg(feature = "time-base")]
         time_base,
         #[cfg(feature = "entity-link-table")]
         entity_links,
-        #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+        #[cfg(feature = "key-set-closed")]
         key_set,
-        #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
+        #[cfg(feature = "link-settings")]
         link_settings,
         #[cfg(feature = "gossip")]
         gossip,
@@ -1989,7 +1741,6 @@ mod zid_tests {
 /// `-1` without end), and whether it fails when one is not opened by then
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t _z_open_locators(_z_session_rc_t *zn, const _z_string_svec_t *listen_locators,`).
-#[cfg(not(feature = "engine-tokio"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OpenPersistence {
     pub(crate) listen_timeout_ms: i32,
@@ -1998,7 +1749,7 @@ pub(crate) struct OpenPersistence {
     pub(crate) connect_exit_on_failure: bool,
 }
 
-#[cfg(all(not(feature = "engine-tokio"), feature = "device-requires"))]
+#[cfg(feature = "device-requires")]
 impl OpenPersistence {
     /// Whether an open that listens (`listens`) and dials (`dials`) under these fails when it
     /// reaches none of the locators it dials, and when it cannot listen: told to, or where the
@@ -2012,7 +1763,6 @@ impl OpenPersistence {
     }
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl OpenPersistence {
     /// The cooperative engine's reading of these: each timeout a retry, `0` once and `-1`
     /// without end, each flag whether the open fails.
@@ -2031,7 +1781,6 @@ impl OpenPersistence {
 
 /// The retry a timeout of pico's open stands for: `0` once, a positive one for that many
 /// milliseconds, `-1` (the only negative one the reading admits) without end.
-#[cfg(not(feature = "engine-tokio"))]
 fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
     match u64::try_from(timeout_ms) {
         Ok(0) => wz_capi_coop::OpenRetry::Once,
@@ -2048,7 +1797,6 @@ fn open_retry(timeout_ms: i32) -> wz_capi_coop::OpenRetry {
 /// state is its default, which a client's connect flag is `true` of and a peer's `false`
 /// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
 /// `#define Z_CONFIG_CONNECT_EXIT_ON_FAILURE_CLIENT_DEFAULT "true"`).
-#[cfg(not(feature = "engine-tokio"))]
 fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersistence, ZResult> {
     #[cfg(feature = "unstable-api")]
     let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
@@ -2086,7 +1834,6 @@ fn open_persistence(cfg: &ConfigState, whatami: WhatAmI) -> Result<OpenPersisten
 /// (`vendor/zenoh-pico/src/utils/string.c` @ `bool _z_str_parse_i32(const char *s, int32_t *out) {`),
 /// and at least `-1` (`vendor/zenoh-pico/src/net/session.c` @
 /// `return (timeout_ms >= -1) ? _Z_RES_OK : _Z_ERR_CONFIG_INVALID_VALUE;`).
-#[cfg(not(feature = "engine-tokio"))]
 fn open_timeout(stated: Option<&str>) -> Result<i32, ZResult> {
     match stated.map_or(Some(0), |text| text.parse::<i32>().ok()) {
         Some(ms) if ms >= -1 => Ok(ms),
@@ -2097,7 +1844,6 @@ fn open_timeout(stated: Option<&str>) -> Result<i32, ZResult> {
 /// A flag of the open as pico reads it: none stated is `default`, and a stated one is `true` or
 /// `false` exactly (`vendor/zenoh-pico/src/utils/string.c` @
 /// `bool _z_str_parse_bool(const char *s, bool *out) {`).
-#[cfg(not(feature = "engine-tokio"))]
 fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
     match stated {
         None => Ok(default),
@@ -2112,22 +1858,14 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// not open for a reason no retry changes failed and goes on to the next
 /// (`vendor/zenoh-pico/src/net/session.c` @ `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
 /// The tokio engine's runtime reads every endpoint, and passes over none here.
-#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
 fn opens(endpoint: &&str) -> bool {
-    #[cfg(not(feature = "engine-tokio"))]
     {
         crate::endpoint::checked_endpoint(endpoint).is_ok()
-    }
-    #[cfg(feature = "engine-tokio")]
-    {
-        let _ = endpoint;
-        true
     }
 }
 
 /// The connect locators of `connect` an open dials, in its order: those pico's open opens a link
 /// to ([`opens`]).
-#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
 pub(crate) fn dialled_endpoints<'a>(
     connect: crate::config::KeyValues<'a>,
 ) -> impl Iterator<Item = &'a str> + Clone + 'a {
@@ -2137,7 +1875,6 @@ pub(crate) fn dialled_endpoints<'a>(
 /// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
 /// pico's open passes it over ([`opens`]), which an open that is not told to fail on it does
 /// ([`judged_endpoints`]).
-#[cfg(any(not(feature = "engine-tokio"), feature = "device-requires"))]
 pub(crate) fn listened_endpoint(listen: Option<&str>) -> Option<&str> {
     listen.filter(|endpoint| is_group_endpoint(endpoint) || opens(endpoint))
 }
@@ -2164,7 +1901,6 @@ pub(crate) fn listened_endpoint(listen: Option<&str>) -> Option<&str> {
 /// adds the rest as peers and fails on the last such one; this reading, which opens nothing,
 /// answers the first. A group the open joins (`group`, [`opened_group`]) is its one transport,
 /// and only a listen locator passed over before it is judged.
-#[cfg(not(feature = "engine-tokio"))]
 fn judged_endpoints(
     open: &OpenConfig<'_>,
     persistence: &OpenPersistence,
@@ -2250,7 +1986,7 @@ fn endpoint_keys(cfg: &ConfigState) -> (crate::config::KeyValues<'_>, Option<&st
     )
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod open_persistence_tests {
     use super::{
         dialled_endpoints, judged_endpoints, open_config, open_flag, open_persistence,
@@ -2604,10 +2340,7 @@ mod key_set_refused_tests {
             Some(Z_ERR_CONFIG_INVALID_VALUE)
         );
         assert_eq!(key_set_refused(false, &open), None);
-        if cfg!(all(
-            feature = "key-set-closed",
-            not(feature = "engine-tokio")
-        )) {
+        if cfg!(feature = "key-set-closed") {
             assert_eq!(key_set_refused(true, &closed), None);
             assert_eq!(key_set_refused(false, &closed), None);
         } else {
@@ -2874,21 +2607,12 @@ mod read_open_tests {
     }
 }
 
-/// The node a scout found for a config that names none: the tokio engine dials texts of its own;
-/// the cooperative engine reads the node's row where the scout's window keeps it, held until the
-/// engine has written its rows (`crate::scout::FirstHello`). A cooperative build without a scout
-/// finds none, so its open carries nothing to let go on each of its exits.
-#[cfg(feature = "engine-tokio")]
-type ScoutedLocators = Vec<String>;
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "scout", feature = "scout-mcu")
-))]
+#[cfg(any(feature = "scout", feature = "scout-mcu"))]
 type ScoutedLocators = Option<crate::scout::FirstHello>;
-#[cfg(not(any(feature = "scout", feature = "scout-mcu", feature = "engine-tokio")))]
+#[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
 type ScoutedLocators = Option<core::convert::Infallible>;
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod scouted_locators_tests {
     /// A cooperative build without a scout opens on no scouted list: none is held in the open's
     /// request, and none is let go on any of its exits. One that scouts holds the list it found.
@@ -2906,17 +2630,11 @@ mod scouted_locators_tests {
 /// states either, so both are the build's own ([`opening_policy`], [`opening_limits`]): carried as
 /// nothing, and read where the open hands the engine the numbers it takes from them, which are then
 /// constants of the build and not values written into the request and read back.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-))]
+#[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
 #[derive(Clone, Copy)]
 struct OpenSnapshots;
 
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(any(feature = "config-policy", feature = "config-limits"))
-))]
+#[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
 impl OpenSnapshots {
     /// The snapshots [`resolve_open`] composed, which no config of this build moves off the
     /// build's own: what the open reads is those.
@@ -2935,22 +2653,14 @@ impl OpenSnapshots {
 
 /// See the region build's twin: a build whose config may state a policy or a limit carries what
 /// [`resolve_open`] composed.
-#[cfg(any(
-    feature = "engine-tokio",
-    feature = "config-policy",
-    feature = "config-limits"
-))]
+#[cfg(any(feature = "config-policy", feature = "config-limits"))]
 #[derive(Clone, Copy)]
 struct OpenSnapshots {
     policy: SessionPolicy,
     limits: SessionLimits,
 }
 
-#[cfg(any(
-    feature = "engine-tokio",
-    feature = "config-policy",
-    feature = "config-limits"
-))]
+#[cfg(any(feature = "config-policy", feature = "config-limits"))]
 impl OpenSnapshots {
     fn resolved(policy: SessionPolicy, limits: SessionLimits) -> Self {
         Self { policy, limits }
@@ -2974,10 +2684,7 @@ mod open_snapshot_tests {
     /// mode. Turned red by a source of a policy or a limit added to such a build's open without the
     /// cfg of `OpenSnapshots` (the composed value then differs from the build's), or by
     /// `OpenSnapshots::policy` or `limits` answering another value than the opening ones.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        not(any(feature = "config-policy", feature = "config-limits"))
-    ))]
+    #[cfg(not(any(feature = "config-policy", feature = "config-limits")))]
     #[test]
     fn a_region_build_opens_under_the_snapshots_its_config_resolves_to() {
         use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_MODE_KEY};
@@ -3001,11 +2708,7 @@ mod open_snapshot_tests {
 
     /// A build whose config may state its snapshots opens under what it was handed, not the
     /// build's opening values. Turned red by `OpenSnapshots` reading the build's constants there.
-    #[cfg(any(
-        feature = "engine-tokio",
-        feature = "config-policy",
-        feature = "config-limits"
-    ))]
+    #[cfg(any(feature = "config-policy", feature = "config-limits"))]
     #[test]
     fn a_build_that_states_snapshots_opens_under_what_it_stated() {
         use super::SessionPolicy;
@@ -3029,23 +2732,12 @@ mod open_snapshot_tests {
 
 /// What `z_open` read off the C config and its options, for the engine that opens it.
 pub(crate) struct OpenRequest {
-    /// The place the session's handle is installed in, taken before anything is opened.
-    #[cfg(feature = "engine-tokio")]
-    slot: crate::object_slot::Slot<SessionPlace>,
-    /// The locators dialled and the one listened on, as the tokio engine holds them.
-    #[cfg(feature = "engine-tokio")]
-    connect: Vec<String>,
-    #[cfg(feature = "engine-tokio")]
-    listen: Option<String>,
     /// The moved config, whose texts the cooperative engine's open writes into its rows, its
     /// place given back once they are written, before anything is dialled or bound.
-    #[cfg(not(feature = "engine-tokio"))]
     config: crate::object_slot::Placed<ConfigState>,
     /// The locators of the node a scout found, for a config that names none.
-    #[cfg(not(feature = "engine-tokio"))]
     scouted: ScoutedLocators,
     /// How the cooperative engine's open goes on past an endpoint it does not open at once.
-    #[cfg(not(feature = "engine-tokio"))]
     persistence: wz_capi_coop::OpenPersistence,
     dial_whatami: WhatAmI,
     /// The id the config names for the session, as an INIT carries it, `None` for one the
@@ -3056,13 +2748,10 @@ pub(crate) struct OpenRequest {
     /// none.
     owned_address: Option<[u8; 4]>,
     // The cooperative engine's single-threaded arm starts no read task: the program steps it.
-    #[cfg_attr(
-        all(not(feature = "engine-tokio"), not(feature = "multi-thread")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(feature = "multi-thread"), allow(dead_code))]
     start_read_task: bool,
     /// How the session is driven (`zext_config_set_drive`).
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     drive: crate::drive_mode::Drive,
     #[cfg(feature = "admin-space")]
     start_admin_space: bool,
@@ -3070,7 +2759,6 @@ pub(crate) struct OpenRequest {
     /// the tokio engine builds rustls configs from it, the cooperative engine the Mbed TLS
     /// channel's dial and listen.
     #[cfg(any(
-        feature = "engine-tokio",
         feature = "tls-mbedtls",
         feature = "transport-link-tls",
         feature = "transport-link-quic"
@@ -3087,19 +2775,11 @@ pub(crate) struct OpenRequest {
     /// Whether the session's links ride both stacks, the system's sockets beside the program's
     /// transport (`crate::link_settings::SessionStacks::Both`): it opens over both, each link on
     /// the one its endpoint states.
-    #[cfg(all(
-        feature = "app-transport",
-        feature = "link-settings",
-        not(feature = "engine-tokio")
-    ))]
+    #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     both_stacks: bool,
     /// The key ids every node of the deployment shares that the config states, and the endpoints
     /// whose key-wire form it states apart, as the engine the session opens on takes them.
-    #[cfg(not(feature = "engine-tokio"))]
     key_ids: wz_capi_coop::OpenKeyIds,
-    /// See the cooperative engine's twin.
-    #[cfg(all(feature = "engine-tokio", feature = "shared-key-ids"))]
-    key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
     /// The time base the program supplies, when the config names one: the session's clock.
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
@@ -3109,11 +2789,11 @@ pub(crate) struct OpenRequest {
     entity_links: crate::link_table::LinkTable,
     /// The closed key set the config states, which the engine holds before its open installs
     /// the session's gate.
-    #[cfg(all(feature = "key-set-closed", not(feature = "engine-tokio")))]
+    #[cfg(feature = "key-set-closed")]
     key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// What each link states apart from the session's, which the cooperative engine reads where
     /// it makes each link (`crate::link_settings`).
-    #[cfg(all(feature = "link-settings", not(feature = "engine-tokio")))]
+    #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
     /// How the session gossips, which the cooperative engine runs.
     #[cfg(feature = "gossip")]
@@ -3130,345 +2810,11 @@ pub(crate) struct OpenRequest {
 /// session answers a peer alike whichever engine the build opens it on.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
-/// Open `request` on the tokio engine and install the session in `zs`.
-///
-/// # Safety
-/// `zs` is a valid, null-initialised `z_owned_session_t`.
-#[cfg(feature = "engine-tokio")]
-unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZResult {
-    let OpenRequest {
-        slot,
-        connect,
-        listen,
-        dial_whatami,
-        zid,
-        owned_address,
-        start_read_task,
-        #[cfg(feature = "admin-space")]
-        start_admin_space,
-        tls,
-        snapshots,
-        #[cfg(feature = "app-transport")]
-        app_transport,
-        #[cfg(feature = "shared-key-ids")]
-        key_ids,
-        #[cfg(feature = "time-base")]
-        time_base,
-        #[cfg(feature = "entity-link-table")]
-        entity_links,
-    } = request;
-    let (policy, limits) = (snapshots.policy(), snapshots.limits());
-    let (tx_queue, sn_resolution) = pico_link_policy(&policy, &limits);
-    let link_rx = pico_link_rx(&policy, &limits);
-    #[cfg(feature = "session-memory")]
-    let memory = memory_basis(
-        listen.as_deref(),
-        !connect.is_empty(),
-        0,
-        &tx_queue,
-        &link_rx,
-        &limits,
-    );
-    // This ABI stays on one attempt: the retry the zenoh-c open gained reads
-    // zenoh's `connect/retry` and `connect/timeout_ms`, which are zenoh-c
-    // config keys, and this shim resolves pico's numeric keys instead.
-    // pico's transmit model, not zenoh's: a pico put writes on the
-    // caller's thread and a full socket slows it rather than dropping it
-    // (see `TxQueueConf::pico_of_snapshot`). zenoh's 1 ms drop wait here discarded the
-    // tail of a burst that `teardown_drain` puts before `z_close`.
-    let session_mode = if listen.is_some() {
-        WhatAmI::Peer
-    } else {
-        dial_whatami
-    };
-    // The locator pico's one transport is opened on, which its admin space
-    // reports as the transport's link: the listen locator when there is one,
-    // the connect locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
-    // `// First, try to open the optional listen locator.`).
-    #[cfg(feature = "admin-space")]
-    let transport_endpoint = listen.clone().or_else(|| connect.first().cloned());
-    // Open-debt item 913 — the locator pico opens its one transport on, when it names a group
-    // (`group_endpoint`), is joined as that transport, a client's connect locator too, and a
-    // connect locator beside a listened group opens nothing: pico adds a
-    // peer to a unicast transport only (`vendor/zenoh-pico/src/transport/manager.c` @
-    // `z_result_t _z_new_peer(`, whose other transports fall through). A build without
-    // the multicast transport has no link for it, and the open's reading (`read_open`) refused it
-    // as pico's does.
-    let group =
-        group_endpoint(listen.as_deref(), connect.first().map(String::as_str)).map(String::from);
-    #[cfg(not(feature = "multicast-transport"))]
-    debug_assert!(group.is_none());
-    #[cfg(feature = "multicast-transport")]
-    let (listen, connect, groups) = match group {
-        Some(endpoint) => (
-            None,
-            Vec::new(),
-            vec![wz_capi_port::group::GroupJoin {
-                endpoint,
-                profile: pico_group(sn_resolution, &limits),
-                is_shm: false,
-                declarations: group_declarations(&policy),
-            }],
-        ),
-        None => (listen, connect, Vec::new()),
-    };
-    #[cfg(not(feature = "multicast-transport"))]
-    let groups = Vec::new();
-    match open_blocking(
-        connect.into_iter().collect(),
-        // pico's config carries ONE listen locator, so the set is that one or none.
-        listen.into_iter().collect(),
-        tls,
-        dial_whatami,
-        // R2948 — pico re-opens a lost client session by default; its handshake bound is
-        // pico's (`pico_dial_phase`).
-        pico_dial_phase(&limits),
-        OpenStance {
-            tx_queue,
-            // pico's batch size and lease are build switches of its, not config keys
-            // (`BATCH_UNICAST_SIZE`, `Z_TRANSPORT_LEASE`): its InitSyn carries
-            // `Z_BATCH_UNICAST_SIZE` (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
-            // `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`), 2048 by default and not
-            // zenoh's 65535, so this advertises the numbers the open's snapshot holds for them.
-            batch_size: pico_unicast_batch(&limits),
-            lease_ms: pico_lease_ms(&limits),
-            keep_alive: pico_keep_alive(&limits),
-            sn_resolution,
-            link_rx,
-            accept: pico_accept(&limits),
-            // pico negotiates no transport capability on unicast: its InitSyn
-            // carries the patch ext and nothing else
-            // (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
-            // `z_result_t _z_init_encode(`), so a drop-in for it offers none.
-            offer: wz_capi_core::runtime::session_open::SessionOffer::universal(),
-            // The id pico's `Z_CONFIG_SESSION_ZID_KEY` names, or one the session mints
-            // (the zenoh-c ABI reads its `id` key into the same place). `pico_uuid_wire` built
-            // the bytes, so they are always an id.
-            zid: zid
-                .as_deref()
-                .and_then(wz_capi_core::drive::ConfiguredZid::from_wire),
-            start_read_task,
-            // pico has no `timestamping` config key, and its advanced publisher
-            // never consults this session's clock (its block stamps from the
-            // device's, `crate::advanced_block`). The shipped map is what every
-            // session of this registry was given before the field existed.
-            timestamping: wz_capi_core::runtime::node_clock::TimestampingEnabled::default(),
-            // pico has no client storage: its sessions read shared memory through the
-            // default reader, as every session did before the field existed.
-            shm_clients: wz_capi_core::faces::no_shm_clients(),
-            // Without the local switches pico runs a callback only from its background
-            // executor, so a delivery the session makes to itself is staged and run there,
-            // never inside the call. With them, a session's own put, get and reply reach
-            // its own subscribers, queryables and reply callbacks INSIDE the call, on the
-            // calling thread (`vendor/zenoh-pico/src/session/loopback.c` @
-            // `_z_session_deliver_push_locally`, which hands the message to
-            // `_z_handle_network_message` before returning), as zenoh-c's does.
-            #[cfg(not(any(feature = "local-subscriber", feature = "local-queryable")))]
-            local_delivery: wz_capi_core::runtime::session::LocalDeliveryDrain::DriveTask,
-            #[cfg(any(feature = "local-subscriber", feature = "local-queryable"))]
-            local_delivery: wz_capi_core::runtime::session::LocalDeliveryDrain::Caller,
-            // zenoh-pico tells a liveliness subscriber only of the tokens of its peers
-            // (`vendor/zenoh-pico/src/net/liveliness.c` @
-            // `_z_keyexpr_intmap_iterator_make(&zn->_remote_tokens)`).
-            liveliness_to_self: false,
-            // The plan is zenoh's scouting node, which keeps looking and answers Scouts.
-            // pico's open looks once, before the open (`connect` above), and its session
-            // answers no Scout.
-            #[cfg(feature = "scout")]
-            scouting: None,
-            // zenoh-pico ends its push to every peer link it adds as a PEER, accepted or
-            // opened, with that Final (`_z_interest_push_declarations_to_peer`), and none in
-            // client mode; the rule the flag turns on only sends from a peer to a peer, which
-            // is the pair a zenoh peer's open waits on. R3093 -- it was `false`, and a zenoh
-            // peer that dialled this ABI's listener waited out `scouting/delay`.
-            initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
-            // zenoh-pico reads which reply keys a query accepts by its bare `_anyke` alone, and
-            // judges each token of a liveliness get against its key.
-            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
-            pending_gets: pico_pending_gets(&limits),
-            // zenoh-pico has no gossip: its peers are introduced by scouting alone.
-            gossip: None,
-            // Its one listener's bind failing has always failed the open, at the first attempt.
-            listen_phase: wz_capi_core::drive::ListenPhase::SHIPPED,
-            // pico's callbacks all run on the session's one read task, and a program
-            // written for it shares state between them without a lock.
-            face_drive: wz_capi_core::drive::FaceDrive::Serial,
-            // pico's config carries no `transport/auth` keys this ABI reads, so its node
-            // authenticates nobody, as it always has.
-            auth: None,
-            // And no `access_control`, `low_pass_filter` or `downsampling` keys either: its
-            // node states no traffic policy, as it never has.
-            policy: wz_capi_core::node_policy::NodePolicy::default(),
-            namespace: None,
-            // And no `gateway` key: a pico session has no south to keep apart.
-            gateway_south: wz_session_core::region_partition::SouthPartition::Auto,
-            // The group its listen endpoint names, when it names one.
-            groups,
-            // pico's config has no `qos/publication` and no `transport/shared_memory` keys, so
-            // its session applies nothing above its links.
-            // And the key ids every node shares, when the config states them (`crate::key_ids`).
-            // And the node's own address the config states, which heads a zid the session
-            // derives.
-            session_defaults: wz_capi_core::session_defaults::SessionDefaults {
-                #[cfg(feature = "shared-key-ids")]
-                key_ids,
-                owned_address,
-                ..Default::default()
-            },
-            // The time base the program supplies, when the config names one
-            // (`crate::time_base`), which the session's clock is made over.
-            #[cfg(feature = "time-base")]
-            time_base,
-            session_policy: policy,
-            session_limits: limits,
-            // The gate the session's `outbound-key-canon` policy states, which its doors read
-            // too (`PicoSessionExt::key_gate`): off, as zenoh-pico sends the text its key holds.
-            key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy),
-            // pico's configuration states no limit of a node, so a node its open runs holds the
-            // build's.
-            runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
-            #[cfg(feature = "app-transport")]
-            app_transport,
-        },
-    ) {
-        Ok(state) => {
-            // R2962 — this session's own role, for the write filters its
-            // publishers and queriers create: a client asks its peers
-            // differently from a peer (see `crate::write_filter`), and a
-            // `listen` config is a peer whatever `Z_CONFIG_MODE_KEY` says.
-            // Kept beside the engine's session in the handle (decision D7). It
-            // carries the session's connectivity listeners too
-            // (`crate::connectivity`), and watches the engine's faces for them
-            // from here on.
-            let zid = state.zid();
-            let drive = state.into_drive();
-            #[cfg(feature = "connectivity")]
-            let ext = crate::session_ext::PicoSessionExt::new(
-                session_mode,
-                &zid,
-                policy,
-                limits,
-                drive.engine_hold(),
-            );
-            #[cfg(not(feature = "connectivity"))]
-            let ext = crate::session_ext::PicoSessionExt::new(session_mode, &zid, policy, limits);
-            // A heap with no room for the session's own state is pico's out of memory, the
-            // engine's session closed first.
-            let Some(ext) = ext else {
-                drive.close();
-                return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-            };
-            #[cfg(feature = "entity-link-table")]
-            let ext = ext.with_entity_links(entity_links);
-            // The session's own clock, which pico always gives, was refused: the bound
-            // `UHLC_MAX_DELTA_MS` states is one it does not honour. The open fails as it does for
-            // a stated value the build refuses, after the engine's session is closed.
-            #[cfg(any(feature = "advanced", feature = "clock-source"))]
-            if ext.clock_refused().is_some() {
-                drop(ext);
-                drive.close();
-                return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
-            }
-            // The engine would not tell the connectivity plane its faces.
-            #[cfg(feature = "connectivity")]
-            if let Some(refused) = ext.face_watch_refused() {
-                drop(ext);
-                drive.close();
-                return crate::refusal::refusal_code(refused, crate::refusal::Door::Session);
-            }
-            #[cfg(feature = "admin-space")]
-            let ext = ext.with_transport_endpoint(transport_endpoint);
-            let handle = PicoSessionHandle::new(drive, ext);
-            #[cfg(feature = "session-memory")]
-            let handle = handle.with_memory(memory);
-            let beside = SessionTail::unheld();
-            *zs = z_owned_session_t {
-                _val: slot.fill(SessionPlace::holding(handle, beside)) as *mut c_void,
-                _cnt: core::ptr::null_mut(),
-            };
-            #[cfg(feature = "admin-space")]
-            if start_admin_space {
-                let code = crate::admin_space::zp_start_admin_space(z_session_loan_mut(zs));
-                if code != Z_OK {
-                    z_session_drop(z_session_move(zs));
-                    return code;
-                }
-            }
-            Z_OK
-        }
-        // The core reports a neutral failure, which `open_failure` maps onto zenoh-pico's code:
-        // the other ABI's `int8_t` gives the same reason another value.
-        Err(why) => open_failure(&why),
-    }
-}
-
-/// The code a `z_open` of the tokio engine answers for why it opened no session, as zenoh-pico's
-/// open answers the same reason. The core names the reason without a code
-/// (`wz_capi_core::drive::OpenError`), since the other C ABI gives the same reason another value.
-#[cfg(feature = "engine-tokio")]
-fn open_failure(why: &wz_capi_core::drive::OpenError) -> ZResult {
-    use crate::result::{
-        Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN, Z_ERR_GENERIC,
-        Z_ERR_MESSAGE_UNEXPECTED, Z_ERR_TRANSPORT_OPEN_FAILED, Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
-        Z_ERR_TRANSPORT_RX_FAILED,
-    };
-    use wz_capi_core::drive::{HandshakeFailure, OpenError};
-    match why {
-        OpenError::DriveFailed => Z_ERR_GENERIC,
-        OpenError::LinkFailed => Z_ERR_TRANSPORT_OPEN_FAILED,
-        OpenError::SchemeUnknown => Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-        OpenError::HandshakeFailed(HandshakeFailure::Unexpected) => Z_ERR_MESSAGE_UNEXPECTED,
-        OpenError::HandshakeFailed(HandshakeFailure::LinkLost) => Z_ERR_TRANSPORT_RX_FAILED,
-        OpenError::HandshakeFailed(HandshakeFailure::TimedOut) => {
-            Z_ERR_TRANSPORT_RX_DURATION_EXPIRED
-        }
-        // The node's clock was refused for the bound `UHLC_MAX_DELTA_MS` states: a stated value
-        // the open cannot honour, answered as a refused policy statement is.
-        OpenError::ClockRefused(_) => Z_ERR_CONFIG_INVALID_VALUE,
-    }
-}
-
-#[cfg(all(test, feature = "engine-tokio"))]
-mod open_failure_tests {
-    use super::open_failure;
-    use crate::result::{Z_ERR_GENERIC, Z_ERR_TRANSPORT_OPEN_FAILED};
-
-    /// An open that failed answers zenoh-pico's code for its reason: a link that did not open
-    /// (the control, whose code was always pico's), and a handshake the far end answered out of
-    /// step, lost or left unanswered, each with the code pico's open gives it rather than the
-    /// generic one. Turned red by a handshake's reason mapped onto another code in
-    /// `open_failure`.
-    #[test]
-    fn an_open_that_failed_answers_the_code_pico_gives_its_reason() {
-        use wz_capi_core::drive::{HandshakeFailure, OpenError};
-        assert_eq!(
-            open_failure(&OpenError::LinkFailed),
-            Z_ERR_TRANSPORT_OPEN_FAILED
-        );
-        assert_eq!(open_failure(&OpenError::DriveFailed), Z_ERR_GENERIC);
-        for (failure, code) in [
-            (HandshakeFailure::Unexpected, -117),
-            (HandshakeFailure::LinkLost, -99),
-            (HandshakeFailure::TimedOut, -120),
-        ] {
-            assert_eq!(
-                open_failure(&OpenError::HandshakeFailed(failure)),
-                code,
-                "{failure:?}"
-            );
-        }
-    }
-}
-
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
 /// session on one (`time_base`), so an open the program has not reported up is given up when the
 /// program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses the slot of the sleep the
 /// opens wait on, which the open sets aside in the time base.
-#[cfg(all(
-    feature = "app-transport",
-    feature = "time-base",
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "app-transport", feature = "time-base"))]
 fn app_links_on(
     links: AppLinks,
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
@@ -3481,11 +2827,7 @@ fn app_links_on(
 }
 
 /// `links` as they are: a session on the host's clock waits the wall clock's bound.
-#[cfg(all(
-    feature = "app-transport",
-    not(feature = "time-base"),
-    not(feature = "engine-tokio")
-))]
+#[cfg(all(feature = "app-transport", not(feature = "time-base")))]
 fn app_links_on<T>(links: AppLinks, _time_base: Option<&T>) -> Result<AppLinks, ZResult> {
     Ok(links)
 }
@@ -3505,7 +2847,6 @@ fn app_links_on<T>(links: AppLinks, _time_base: Option<&T>) -> Result<AppLinks, 
 /// `ret = _z_transport_peer_unicast_add(&zt->_transport._unicast, &tp_param, socket, true, &peer);`).
 /// A session that listens and dials nothing gives every one to the links it accepts; its dial face
 /// holds no peer.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) const fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> usize {
     match admitted {
         None => 0,
@@ -3526,7 +2867,6 @@ pub(crate) const fn faces_besides_dial(admitted: Option<usize>, dials: bool) -> 
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `_z_string_svec_copy(locators, &hello->_locators, true);`), and a session holds one face for a
 /// node, so pico's peer adding the others to the node it opened to holds no other peer either.
-#[cfg(not(feature = "engine-tokio"))]
 fn dial_set(whatami: WhatAmI, stated: bool) -> wz_capi_coop::DialSet {
     #[cfg(feature = "peer")]
     if stated && whatami == WhatAmI::Peer {
@@ -3542,7 +2882,7 @@ fn dial_set(whatami: WhatAmI, stated: bool) -> wz_capi_coop::DialSet {
 /// the first, within the faces its limits admit (`MAX_FACES`). pico bounds the peers it dials by
 /// nothing but its config; a region here holds at most `MAX_STATIC_CONNECT` endpoints to dial, and
 /// the open refuses more.
-#[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(feature = "peer")]
 const fn dialled_peer_faces(
     limits: &SessionLimits,
 ) -> Result<usize, wz_capi_coop::arena::ArenaRefused> {
@@ -3560,7 +2900,6 @@ const fn dialled_peer_faces(
 /// listens on nothing and dials `dials` endpoints, each a peer of its own,
 /// [`dialled_peer_faces`]; none for any other. Refused as the arena refuses limits that admit no
 /// face.
-#[cfg(not(feature = "engine-tokio"))]
 fn faces_beside_dial_role(
     listens: usize,
     dials: usize,
@@ -3580,7 +2919,7 @@ fn faces_beside_dial_role(
     Ok(faces_besides_dial(None, dials > 0))
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod faces_besides_dial_tests {
     use super::faces_besides_dial;
 
@@ -3611,7 +2950,7 @@ mod faces_besides_dial_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod dial_set_tests {
     use super::{dial_set, faces_beside_dial_role, SessionLimits, WhatAmI};
     use wz_capi_coop::DialSet;
@@ -3678,7 +3017,6 @@ mod dial_set_tests {
 /// config states no endpoint to connect to (a scout runs only for a config that states none). Each
 /// is read as pico's link of its scheme reads it (`crate::endpoint::engine_text`, judged at
 /// `open_request`) by the engine as it writes it.
-#[cfg(not(feature = "engine-tokio"))]
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
@@ -3702,7 +3040,6 @@ fn unicast_endpoints<'a>(
 /// dialled: as many as the region holds a row for (`REGION_DIALS`). The open counts every one
 /// stated, so a config that states more is refused by the engine under `MAX_STATIC_CONNECT`
 /// before any text is written.
-#[cfg(not(feature = "engine-tokio"))]
 fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
     views: &'v mut [&'a str; REGION_DIALS],
@@ -3720,10 +3057,7 @@ fn stated_dials<'v, 'a>(
 /// locators a scout found passes over one it cannot open, and when every one is so the open fails
 /// with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
 /// `return last_non_retryable_ret;`).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "scout", feature = "scout-mcu")
-))]
+#[cfg(any(feature = "scout", feature = "scout-mcu"))]
 fn dialled_found<'v, 'a>(
     views: &'v mut [&'a str],
     written: usize,
@@ -3749,11 +3083,7 @@ fn dialled_found<'v, 'a>(
     }
 }
 
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    any(feature = "scout", feature = "scout-mcu")
-))]
+#[cfg(all(test, any(feature = "scout", feature = "scout-mcu")))]
 mod dialled_found_tests {
     use super::dialled_found;
     use crate::endpoint::checked_endpoint;
@@ -3785,7 +3115,7 @@ mod dialled_found_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod unicast_endpoint_tests {
     use super::{stated_dials, unicast_endpoints, REGION_DIALS};
     use wz_capi_coop::open_source::EndpointTextList;
@@ -3875,14 +3205,13 @@ mod unicast_endpoint_tests {
 /// region the build lays out when it is compiled holds a text row for, so a session of the
 /// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
 /// open by that limit.
-#[cfg(not(feature = "engine-tokio"))]
 const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
 /// under `policy`, as `open_on_coop` makes the config of a session that listens on nothing and
 /// joins no group, a client's and a peer's alike.
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -3898,22 +3227,14 @@ const fn dial_role_shape(
 /// each a peer of its own: one where its region dials more than one endpoint. A region that dials
 /// one holds no face besides the dial role's for such a peer, and its shape is the dial role's,
 /// which an open asks first; a second region of it would be laid out and never taken.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    any(wz_preset_regions, test)
-))]
+#[cfg(all(feature = "peer", any(wz_preset_regions, test)))]
 const DIALLED_PEER_SHAPES: usize = if REGION_DIALS > 1 { 1 } else { 0 };
 
 /// The shape of a peer's session that listens on nothing and dials several endpoints, each a peer
 /// of its own ([`dial_set`]): one that dials at most the endpoints its region holds, admitting a
 /// face for each besides the first that its limits admit ([`dialled_peer_faces`]), under `policy`.
 /// None where the build holds no such shape ([`DIALLED_PEER_SHAPES`]).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    any(wz_preset_regions, test)
-))]
+#[cfg(all(feature = "peer", any(wz_preset_regions, test)))]
 const fn dialled_peer_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -3936,11 +3257,7 @@ const fn dialled_peer_shape(
 /// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
 /// build holds. A build whose shapes number other than `N` is refused where it is compiled: its
 /// regions are laid out by this list when it is.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    feature = "peer",
-    any(wz_preset_regions, test)
-))]
+#[cfg(all(feature = "peer", any(wz_preset_regions, test)))]
 const fn listed_shapes<const N: usize>(
     first: Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>,
     listed: &[Option<Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>>],
@@ -3979,7 +3296,7 @@ const fn listed_shapes<const N: usize>(
     shapes
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod listed_shapes_tests {
     use super::{listed_shapes, SessionPolicy};
     use wz_capi_coop::arena::{ArenaRefused, PlanShape};
@@ -4024,11 +3341,7 @@ mod listed_shapes_tests {
 /// as `open_on_coop` makes its config: the faces its limits admit, the one it dials among them
 /// (`faces_besides_dial`), and the handshakes they admit at once, under `policy`. Refused as the
 /// open refuses limits that admit no face or handshake.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(wz_preset_regions, test),
-    feature = "peer"
-))]
+#[cfg(all(any(wz_preset_regions, test), feature = "peer"))]
 const fn listener_shape(
     limits: &SessionLimits,
     dials: bool,
@@ -4052,11 +3365,7 @@ const fn listener_shape(
 }
 
 /// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(wz_preset_regions, test),
-    feature = "udp-listen"
-))]
+#[cfg(all(any(wz_preset_regions, test), feature = "udp-listen"))]
 const fn udp_listener_shape(
     limits: &SessionLimits,
     dials: bool,
@@ -4071,11 +3380,7 @@ const fn udp_listener_shape(
 /// The shape of a session that joins the group its listen endpoint names, as `open_on_coop` makes
 /// its config: no endpoint dialled or listened on, no face besides the group's, and the group's
 /// batch pico's Join advertises (`pico_multicast_batch`), under `policy`.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(wz_preset_regions, test),
-    feature = "multicast-transport"
-))]
+#[cfg(all(any(wz_preset_regions, test), feature = "multicast-transport"))]
 const fn group_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -4093,11 +3398,7 @@ const fn group_shape(
 /// ([`DIALLED_PEER_SHAPES`]), a stream listener that dials and one that does
 /// not; with `udp-listen`, the same two on `udp/`; with
 /// `multicast-transport`, a group's member. A client build opens the dial role's alone.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(wz_preset_regions, test),
-    not(feature = "peer")
-))]
+#[cfg(all(any(wz_preset_regions, test), not(feature = "peer")))]
 const fn preset_shapes(
     limits: &SessionLimits,
     policy: &SessionPolicy,
@@ -4106,7 +3407,6 @@ const fn preset_shapes(
 }
 /// See the shapes of a client build.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     any(wz_preset_regions, test),
     feature = "peer",
     not(feature = "udp-listen"),
@@ -4128,7 +3428,6 @@ const fn preset_shapes(
 }
 /// See the shapes of a client build.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     any(wz_preset_regions, test),
     feature = "udp-listen",
     not(feature = "multicast-transport")
@@ -4151,7 +3450,6 @@ const fn preset_shapes(
 }
 /// See the shapes of a client build.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     any(wz_preset_regions, test),
     not(feature = "udp-listen"),
     feature = "multicast-transport"
@@ -4173,7 +3471,6 @@ const fn preset_shapes(
 }
 /// See the shapes of a client build.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     any(wz_preset_regions, test),
     feature = "udp-listen",
     feature = "multicast-transport"
@@ -4197,7 +3494,7 @@ const fn preset_shapes(
 }
 
 /// How many shapes of session the build opens ([`preset_shapes`]).
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).len();
 
 /// How many layouts of each shape the build's regions hold: one for each value of
@@ -4209,20 +3506,19 @@ const BUILD_SHAPES: usize = preset_shapes(&opening_limits(), &opening_policy()).
 const PRESET_LAYOUTS: usize = wz_capi_coop::arena::HELD_PUBLISH_DROP_LAYOUTS;
 /// See the twin of a build whose config may select a policy and states no limit.
 #[cfg(all(
-    not(feature = "engine-tokio"),
     any(wz_preset_regions, test),
     any(not(feature = "config-policy"), not(wz_preset_regions))
 ))]
 const PRESET_LAYOUTS: usize = 1;
 
 /// How many regions the build lays out: each shape in each of its layouts ([`preset_layouts`]).
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const PRESET_SHAPES: usize = BUILD_SHAPES.saturating_mul(PRESET_LAYOUTS);
 
 /// The shapes the build's regions are laid out for under `limits`: every shape the build opens
 /// under the opening policy first, then the same shapes under each other layout the build holds
 /// (`PRESET_LAYOUTS`).
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const fn preset_layouts(
     limits: &SessionLimits,
 ) -> [Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES] {
@@ -4238,7 +3534,7 @@ const fn preset_layouts(
 /// `opening_policy`), held once for them all. An array of their number, which the open is made
 /// for (`wz_capi_coop::arena::RegionSet`): a client build's one shape is admitted by one
 /// comparison and no list is walked.
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 type PresetRegions = wz_capi_coop::arena::OpenRegions<
     [Result<wz_capi_coop::arena::ShapeRegion, wz_capi_coop::arena::ArenaRefused>; PRESET_SHAPES],
 >;
@@ -4248,7 +3544,7 @@ type PresetRegions = wz_capi_coop::arena::OpenRegions<
 /// (`crate::object_slot::held_places`), so an open by one lays out no row. A build whose config
 /// states no limit opens every session by them; one whose config may lays every session out from
 /// its config at the open (`preset_plan`), and its tests hold that walk to them.
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
     let limits = opening_limits();
     Engine::open_regions_over::<S, PRESET_SHAPES>(
@@ -4259,7 +3555,7 @@ const fn preset_over<S: wz_capi_coop::CoopLinks>() -> PresetRegions {
 }
 
 /// The build's regions over the host's links.
-#[cfg(all(not(feature = "engine-tokio"), any(wz_preset_regions, test)))]
+#[cfg(any(wz_preset_regions, test))]
 const PRESET: PresetRegions = preset_over::<HostLinks>();
 
 /// The build's regions over the program's transport, whose links' cells are its own and not the
@@ -4313,7 +3609,7 @@ static PRESET_APP_REGIONS: PresetRegions = PRESET_APP;
 #[cfg(wz_preset_regions)]
 type OpenBy = PresetRegions;
 /// See the regions of a build whose config states no limit.
-#[cfg(all(not(feature = "engine-tokio"), not(wz_preset_regions)))]
+#[cfg(not(wz_preset_regions))]
 type OpenBy = wz_capi_coop::arena::NoRegions;
 
 /// The build's regions over both stacks where an open refers to them.
@@ -4327,7 +3623,6 @@ static PRESET_BOTH_REGIONS: PresetRegions = PRESET_BOTH;
 /// Where every session of the build is opened from, which is the build's and no config's: the
 /// memory its arena is reserved of, and where its rows come from over each stack of links the
 /// build opens on. The open reads it and decides none of it.
-#[cfg(not(feature = "engine-tokio"))]
 struct PresetOpen {
     memory: &'static dyn wz_capi_coop::arena::ArenaMemory,
     /// Over the host's links.
@@ -4340,7 +3635,6 @@ struct PresetOpen {
     both: wz_capi_coop::arena::PlanFrom<OpenBy>,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl PresetOpen {
     /// The storage of an open over the host's links.
     fn over_host(&self) -> wz_capi_coop::arena::OpenStorage<OpenBy> {
@@ -4370,7 +3664,6 @@ impl PresetOpen {
 }
 
 /// The build's open, read by every session's (`open_on_coop`).
-#[cfg(not(feature = "engine-tokio"))]
 static PRESET_OPEN: PresetOpen = PresetOpen {
     memory: PRESET_MEMORY,
     #[cfg(wz_preset_regions)]
@@ -4398,15 +3691,12 @@ static PRESET_OPEN: PresetOpen = PresetOpen {
 /// A host's session arena is the system's fresh pages, zero as handed, so the open writes no row
 /// it does not use and a page no row uses is never resident; the process pools' region is
 /// reserved from the same memory (`crate::process_pool`).
-#[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+#[cfg(all(feature = "os-host", any(unix, windows)))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory = &crate::os::HostPages;
 
 /// An image's session arena is its heap's, written where a row must read empty, and so is its
 /// process pools' region.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    not(all(feature = "os-host", any(unix, windows)))
-))]
+#[cfg(not(all(feature = "os-host", any(unix, windows))))]
 pub(crate) const PRESET_MEMORY: &dyn wz_capi_coop::arena::ArenaMemory =
     &wz_capi_coop::arena::AllocatorMemory;
 
@@ -4423,14 +3713,14 @@ const fn preset_plan(regions: &'static PresetRegions) -> wz_capi_coop::arena::Pl
 /// chose, whose cells the open reads off them. A config makes one plan, by one path, whatever it
 /// states: a limit stated lower lays out a smaller arena, and the preset's config the region the
 /// build would have laid out for it (`preset_region_tests`).
-#[cfg(all(not(feature = "engine-tokio"), not(wz_preset_regions)))]
+#[cfg(not(wz_preset_regions))]
 const fn preset_plan() -> wz_capi_coop::arena::PlanFrom<OpenBy> {
     wz_capi_coop::arena::PlanFrom::config(
         const { &crate::object_slot::held_places(SessionPlace::LAYOUT) },
     )
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod preset_open_tests {
     use super::{OpenBy, PRESET_OPEN};
     use wz_capi_coop::arena::PlanFrom;
@@ -4541,7 +3831,7 @@ mod preset_open_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod preset_region_tests {
     use super::{
         opening_limits, opening_policy, preset_layouts, preset_shapes, PRESET, PRESET_LAYOUTS,
@@ -4871,10 +4161,7 @@ mod preset_region_tests {
 /// stamps whatever the role, as a pico session's timestamps come from its own zid, under the build's
 /// runtime limits, since a pico session holds its limits alone; where it holds none, no clock, and
 /// a sample takes the system clock's time ordered by the session's last time given.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "advanced", feature = "clock-source")
-))]
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
 fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClockAsk> {
     crate::session_ext::holds_node_clock(policy).then_some(wz_capi_coop::NodeClockAsk {
         enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
@@ -4884,7 +4171,6 @@ fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClock
     })
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn open_on_coop(
     zs: *mut z_owned_session_t,
     request: OpenRequest,
@@ -5260,6 +4546,10 @@ unsafe fn open_on_coop(
                 compression: None,
                 // zenoh-pico authenticates no peer.
                 usrpwd: None,
+                // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
+                // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
+                // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
+                lease_beside_read: None,
                 pubkey: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
@@ -5406,10 +4696,7 @@ unsafe fn open_on_coop(
 ///
 /// # Safety
 /// The session `before` declared into is still live.
-#[cfg(all(
-    not(feature = "engine-tokio"),
-    any(feature = "multi-thread", feature = "admin-space")
-))]
+#[cfg(any(feature = "multi-thread", feature = "admin-space"))]
 unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
     if let Some(hooks) = before.as_mut() {
         hooks.undo();
@@ -5424,7 +4711,6 @@ unsafe fn undo_before(before: &mut Option<&mut dyn BeforeLinks>) {
 /// (`vendor/zenoh-pico/src/api/api.c` @ `(_z_session_t *)z_malloc(sizeof(_z_session_t));`).
 /// Either way the engine
 /// bound and dialled nothing, and reserved no place for the handle, which its arena holds.
-#[cfg(not(feature = "engine-tokio"))]
 fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
     use wz_capi_coop::arena::ArenaRefused;
     use wz_capi_coop::OpenError;
@@ -5464,11 +4750,7 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
 }
 
 /// The node clock the cooperative engine's open asks for, read from the session's policy.
-#[cfg(all(
-    test,
-    not(feature = "engine-tokio"),
-    any(feature = "advanced", feature = "clock-source")
-))]
+#[cfg(all(test, any(feature = "advanced", feature = "clock-source")))]
 mod coop_node_clock_ask_tests {
     use super::coop_node_clock_ask;
     use crate::session_ext::holds_node_clock;
@@ -5507,7 +4789,7 @@ mod coop_node_clock_ask_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod coop_open_refusal_tests {
     use super::coop_open_refusal;
     use crate::result::{
@@ -5696,7 +4978,7 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         };
         // A session the application drives is closed on its drive thread alone, where its links
         // are called.
-        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        #[cfg(feature = "multi-thread")]
         if let Some(code) = handle
             .drive_thread
             .as_ref()
@@ -5795,7 +5077,6 @@ pub unsafe extern "C" fn zp_start_read_task(
 ) -> ZResult {
     guarded(|| match session_handle(zs) {
         // No thread of the library drives a session the application drives.
-        #[cfg(not(feature = "engine-tokio"))]
         Some(handle) if handle.drive_thread.is_some() => crate::result::ZEXT_ERR_APP_DRIVEN,
         Some(handle) => read_task_start_code(handle.drive.start_read_task()),
         None => Z_ERR_NULL,
@@ -6802,11 +6083,6 @@ mod build_numbers {
                 let memory = basis.report();
                 let queue = memory_row(&memory, c"link transmit queues");
                 assert_eq!(queue.entry_bytes, value);
-                // One link: every priority's queue on the tokio engine, its one slot on the
-                // cooperative engine, which also reads into a buffer of the stated batch.
-                #[cfg(feature = "engine-tokio")]
-                assert_eq!(queue.count, Some(tx_queue.sizes.iter().sum::<usize>()));
-                #[cfg(not(feature = "engine-tokio"))]
                 {
                     assert_eq!(queue.count, Some(wz_capi_coop::arena::LINK_TX_SLOTS));
                     let receive = memory_row(&memory, c"link receive buffers");
@@ -6838,11 +6114,6 @@ mod build_numbers {
                 )
                 .report();
                 let reassembly = memory_row(&memory, c"link reassembly");
-                // Two for the dial's link on the tokio engine; the session's one pool on the
-                // cooperative engine.
-                #[cfg(feature = "engine-tokio")]
-                let chains = 2;
-                #[cfg(not(feature = "engine-tokio"))]
                 let chains =
                     wz_capi_coop::arena::link_buffers(1, pico_unicast_batch(&limits), &limits)
                         .expect("the snapshot's batch")
@@ -6937,7 +6208,6 @@ mod build_numbers {
 
     /// `PICO_SOCKET_TIMEOUT_MS` with nothing stated: a read step of the cooperative engine waits
     /// the build's time on its links.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn pico_socket_timeout_ms_with_nothing_stated_holds_the_builds_value() {
         assert_eq!(
@@ -6948,7 +6218,6 @@ mod build_numbers {
 
     /// `PICO_SOCKET_TIMEOUT_MS` stated: a read step of the cooperative engine waits the stated
     /// time.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn pico_socket_timeout_ms_stated_is_the_wait_of_a_read_step() {
         let value = another(caps::PICO_SOCKET_TIMEOUT_MS);
@@ -6966,12 +6235,6 @@ mod build_numbers {
     fn pico_connect_timeout_ms_with_nothing_stated_holds_the_builds_value() {
         let limits = SessionLimits::defaults();
         let build = caps::PICO_CONNECT_TIMEOUT_MS as u64;
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(
-            pico_dial_phase(&limits).open_timeout,
-            core::time::Duration::from_millis(build)
-        );
-        #[cfg(not(feature = "engine-tokio"))]
         assert_eq!(pico_session_timeouts(&limits).opening_ms, build);
     }
 
@@ -6983,12 +6246,6 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_connect_timeout_ms(value),
             |limits| {
-                #[cfg(feature = "engine-tokio")]
-                assert_eq!(
-                    pico_dial_phase(&limits).open_timeout,
-                    core::time::Duration::from_millis(value as u64)
-                );
-                #[cfg(not(feature = "engine-tokio"))]
                 assert_eq!(pico_session_timeouts(&limits).opening_ms, value as u64);
             },
         );
@@ -7000,9 +6257,6 @@ mod build_numbers {
     fn pico_accept_timeout_ms_with_nothing_stated_holds_the_builds_value() {
         let limits = SessionLimits::defaults();
         let build = caps::PICO_ACCEPT_TIMEOUT_MS as u64;
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(pico_accept(&limits).timeout_ms, build);
-        #[cfg(not(feature = "engine-tokio"))]
         assert_eq!(
             pico_session_timeouts(&limits).accepting_inactivity_ms,
             build
@@ -7017,16 +6271,6 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_accept_timeout_ms(value),
             |limits| {
-                #[cfg(feature = "engine-tokio")]
-                {
-                    let accept = pico_accept(&limits);
-                    assert_eq!(accept.timeout_ms, value as u64);
-                    assert_eq!(
-                        accept.pending,
-                        wz_capi_core::runtime::config::ACCEPT_PENDING
-                    );
-                }
-                #[cfg(not(feature = "engine-tokio"))]
                 assert_eq!(
                     pico_session_timeouts(&limits).accepting_inactivity_ms,
                     value as u64
@@ -7170,30 +6414,6 @@ mod build_numbers {
                 "the policy moves the rules alone"
             );
         }
-    }
-
-    /// The tokio engine's open holds each open of an endpoint, and its handshake, to the bound the
-    /// snapshot states for pico's `Z_TRANSPORT_CONNECT_TIMEOUT`, as the cooperative engine's open
-    /// does, and not to zenoh's `transport/unicast/open_timeout`; it re-opens a lost session every
-    /// second, and is otherwise the one attempt every open here makes.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_tokio_open_is_held_to_the_connect_timeout_the_snapshot_states() {
-        let phase = pico_dial_phase(&SessionLimits::defaults());
-        assert_eq!(
-            phase.redial,
-            Some(wz_capi_core::runtime::retry_period::RetryPolicy::constant(
-                1000
-            ))
-        );
-        assert_eq!(
-            DialPhase {
-                redial: DialPhase::ONCE.redial,
-                open_timeout: DialPhase::ONCE.open_timeout,
-                ..phase
-            },
-            DialPhase::ONCE
-        );
     }
 
     /// The keepalive of this ABI divides the ADOPTED lease by the factor the snapshot states for
@@ -7351,14 +6571,14 @@ mod read_task_start_codes {
 /// A session that listens on a port of the loopback the system picks, opened from a config as a
 /// program opens one: it opens with no peer, so a test of the cooperative engine needs no other
 /// node. Its owner lets go of it with `z_session_drop`.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn listening_on_loopback() -> z_owned_session_t {
     listening_on_loopback_with(|_| {})
 }
 
 /// [`listening_on_loopback`] from a config `amend` wrote to before the open, as a program states
 /// what its session opens under, its limits among them.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn listening_on_loopback_with(
     amend: impl FnOnce(*mut crate::abi::z_loaned_config_t),
 ) -> z_owned_session_t {
@@ -7388,7 +6608,6 @@ pub(crate) fn listening_on_loopback_with(
 
 #[cfg(all(
     test,
-    not(feature = "engine-tokio"),
     feature = "peer",
     feature = "queryable",
     feature = "unstable-api"
@@ -7483,7 +6702,7 @@ mod row_entity_id_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod session_place_tests {
     use super::*;
 
@@ -7773,7 +6992,7 @@ mod open_session_handle_tests {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod static_dispatch_tests {
     use core::any::TypeId;
 
@@ -7819,7 +7038,7 @@ mod static_dispatch_tests {
 }
 
 /// The place the links of the build hold their sockets in, measured on the target the test runs.
-#[cfg(all(test, not(feature = "engine-tokio")))]
+#[cfg(test)]
 mod socket_place_tests {
     use super::*;
     use core::mem::{align_of, size_of};
