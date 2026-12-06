@@ -18,6 +18,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xaa21fdb1164921b3;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn keyexpr_dsl_matches(p: &[u8], ps: u32, pe: u32, t: &[u8], ts: u32, te: u32) -> bool {
     if pe > p.len() as u32 {
         return false;

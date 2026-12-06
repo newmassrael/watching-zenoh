@@ -4,6 +4,7 @@
 //! A forwarder's machines read the snapshot its creator handed [`RouterForwarder::for_node`], not
 //! the build: each test selects every value the build's domain allows and observes it.
 
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use wz_session_core::link_admission::judge_second_link_by;
 use wz_session_core::policy::{LinkTieOrder, SessionPolicy};
@@ -17,7 +18,7 @@ fn router(self_zid: &[u8], policy: &SessionPolicy) -> RouterForwarder {
     RouterForwarder::for_node(
         WhatAmI::Router,
         Zid::from_slice(self_zid),
-        crate::node_clock::TimestampingEnabled::default(),
+        wz_node_time::node_clock::TimestampingEnabled::default(),
         policy,
         &wz_session_core::limits::RuntimeLimits::BUILD,
     )
@@ -51,7 +52,7 @@ fn a_second_link_is_judged_by_the_tie_order_of_the_snapshot() {
         }
         let fwd = router(LOCAL, &policy);
         assert_eq!(
-            FaceForwarder::judge_second_link(&fwd, true, false, REMOTE),
+            SessionFaces::judge_second_link(&fwd, true, false, REMOTE),
             Some(judge_second_link_by(order, true, false, LOCAL, REMOTE)),
             "{order:?}"
         );
@@ -64,7 +65,7 @@ fn a_second_link_is_judged_by_the_tie_order_of_the_snapshot() {
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_forwarder_stamps_by_the_clock_quality_of_the_snapshot() {
-    use crate::node_clock::DataStamp;
+    use wz_node_time::node_clock::DataStamp;
     use wz_session_core::policy::ClockQualityStamping;
     let mut built = 0;
     for value in [
@@ -101,7 +102,7 @@ fn a_forwarders_clock_is_bounded_by_the_runtime_limits_it_is_handed() {
         RouterForwarder::for_node(
             WhatAmI::Router,
             Zid::from_slice(LOCAL),
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &SessionPolicy::defaults(),
             limits,
         )

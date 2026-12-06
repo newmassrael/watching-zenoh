@@ -359,6 +359,9 @@ pub trait RowLatch: Default {
 
     /// Whether the row is retired, calls of it still running or not.
     fn retired(&self) -> bool;
+
+    /// Whether a call of the row runs.
+    fn running(&self) -> bool;
 }
 
 impl RowLatch for CallLatch {
@@ -399,6 +402,11 @@ impl RowLatch for CallLatch {
     fn retired(&self) -> bool {
         CallLatch::retired(self)
     }
+
+    #[inline]
+    fn running(&self) -> bool {
+        CallLatch::running(self)
+    }
 }
 
 impl RowLatch for LocalLatch {
@@ -437,6 +445,11 @@ impl RowLatch for LocalLatch {
     #[inline]
     fn retired(&self) -> bool {
         LocalLatch::retired(self)
+    }
+
+    #[inline]
+    fn running(&self) -> bool {
+        self.0.running()
     }
 }
 
@@ -510,6 +523,13 @@ pub trait RowCallback {
     fn join(&self) -> Option<&CallLatch> {
         None
     }
+
+    /// Whether a call of the row runs now, read with the tables held: what a kind whose calls are
+    /// never to overlap reads before it begins one (a matching listener's, told each status in
+    /// turn). `false` for a callback no call of which outlives the tables' hold.
+    fn running(&self) -> bool {
+        false
+    }
 }
 
 /// What a C closure's `drop` is.
@@ -576,7 +596,8 @@ impl RowCallback for core::convert::Infallible {
 
 /// The callback of a row of the session's one table of entities, its kind the variant: a
 /// subscriber's, handed samples; a liveliness subscriber's, handed a peer's tokens; the session's
-/// own liveliness token, which calls nothing; or a queryable's, asked queries. zenoh-pico keeps
+/// own liveliness token, which calls nothing; a queryable's, asked queries; or a matching
+/// listener's, told whether its write filter matches. zenoh-pico keeps
 /// both subscriber kinds as one subscription row told apart by its kind
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`),
@@ -584,7 +605,13 @@ impl RowCallback for core::convert::Infallible {
 /// type [`core::convert::Infallible`]: the variant takes no room and every arm that reads it is
 /// left out of the build.
 #[derive(Debug)]
-pub enum Listener<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+pub enum Listener<
+    S,
+    L,
+    T = core::convert::Infallible,
+    Q = core::convert::Infallible,
+    M = core::convert::Infallible,
+> {
     /// A subscriber's.
     Samples(S),
     /// A liveliness subscriber's.
@@ -593,6 +620,8 @@ pub enum Listener<S, L, T = core::convert::Infallible, Q = core::convert::Infall
     Token(T),
     /// A queryable's.
     Queries(Q),
+    /// A matching listener's.
+    Matching(M),
 }
 
 /// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
@@ -606,9 +635,11 @@ pub enum ListenerKind {
     Token,
     /// A queryable.
     Queries,
+    /// A matching listener.
+    Matching,
 }
 
-impl<S, L, T, Q> Listener<S, L, T, Q> {
+impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
     /// The row's kind.
     pub fn kind(&self) -> ListenerKind {
         match self {
@@ -616,6 +647,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
             Self::Tokens(_) => ListenerKind::Tokens,
             Self::Token(_) => ListenerKind::Token,
             Self::Queries(_) => ListenerKind::Queries,
+            Self::Matching(_) => ListenerKind::Matching,
         }
     }
 
@@ -623,7 +655,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn samples(&self) -> Option<&S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -631,7 +663,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn tokens(&self) -> Option<&L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -639,7 +671,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn queries(&self) -> Option<&Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
         }
     }
 
@@ -647,7 +679,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn samples_mut(&mut self) -> Option<&mut S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -655,7 +687,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn tokens_mut(&mut self) -> Option<&mut L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -663,7 +695,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn queries_mut(&mut self) -> Option<&mut Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
         }
     }
 
@@ -671,7 +703,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_samples(self) -> Option<S> {
         match self {
             Self::Samples(callback) => Some(callback),
-            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -680,7 +712,7 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_tokens(self) -> Option<L> {
         match self {
             Self::Tokens(callback) => Some(callback),
-            Self::Samples(_) | Self::Token(_) | Self::Queries(_) => None,
+            Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
         }
     }
 
@@ -688,13 +720,35 @@ impl<S, L, T, Q> Listener<S, L, T, Q> {
     pub fn into_queries(self) -> Option<Q> {
         match self {
             Self::Queries(callback) => Some(callback),
-            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) => None,
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+        }
+    }
+
+    /// The matching listener's callback; `None` for a row of another kind.
+    pub fn matching(&self) -> Option<&M> {
+        match self {
+            Self::Matching(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+        }
+    }
+
+    /// The matching listener's callback, the row let go of; `None` for a row of another kind.
+    pub fn into_matching(self) -> Option<M> {
+        match self {
+            Self::Matching(callback) => Some(callback),
+            Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
         }
     }
 }
 
 /// A call begun on a row of the one table of entities ([`Listener`]), of the row's kind.
-pub enum ListenerCall<S, L, T = core::convert::Infallible, Q = core::convert::Infallible> {
+pub enum ListenerCall<
+    S,
+    L,
+    T = core::convert::Infallible,
+    Q = core::convert::Infallible,
+    M = core::convert::Infallible,
+> {
     /// A call of a subscriber's callback.
     Samples(S),
     /// A call of a liveliness subscriber's callback.
@@ -703,17 +757,20 @@ pub enum ListenerCall<S, L, T = core::convert::Infallible, Q = core::convert::In
     Token(T),
     /// A call of a queryable's callback.
     Queries(Q),
+    /// A call of a matching listener's callback.
+    Matching(M),
 }
 
-impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
-    for Listener<S, L, T, Q>
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback> RowCallback
+    for Listener<S, L, T, Q, M>
 {
-    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call>;
+    type Call = ListenerCall<S::Call, L::Call, T::Call, Q::Call, M::Call>;
 
     const READS_ROW_IN_PLACE: bool = S::READS_ROW_IN_PLACE
         || L::READS_ROW_IN_PLACE
         || T::READS_ROW_IN_PLACE
-        || Q::READS_ROW_IN_PLACE;
+        || Q::READS_ROW_IN_PLACE
+        || M::READS_ROW_IN_PLACE;
 
     fn begin(&self) -> Option<Self::Call> {
         match self {
@@ -721,6 +778,7 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.begin().map(ListenerCall::Tokens),
             Self::Token(callback) => callback.begin().map(ListenerCall::Token),
             Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
+            Self::Matching(callback) => callback.begin().map(ListenerCall::Matching),
         }
     }
 
@@ -734,6 +792,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             ListenerCall::Token(call) => unsafe { T::end(call) },
             // SAFETY: as above.
             ListenerCall::Queries(call) => unsafe { Q::end(call) },
+            // SAFETY: as above.
+            ListenerCall::Matching(call) => unsafe { M::end(call) },
         }
     }
 
@@ -743,6 +803,7 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.retire(),
             Self::Token(callback) => callback.retire(),
             Self::Queries(callback) => callback.retire(),
+            Self::Matching(callback) => callback.retire(),
         }
     }
 
@@ -752,6 +813,7 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.drained(),
             Self::Token(callback) => callback.drained(),
             Self::Queries(callback) => callback.drained(),
+            Self::Matching(callback) => callback.drained(),
         }
     }
 
@@ -761,20 +823,30 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.join(),
             Self::Token(callback) => callback.join(),
             Self::Queries(callback) => callback.join(),
+            Self::Matching(callback) => callback.join(),
+        }
+    }
+
+    fn running(&self) -> bool {
+        match self {
+            Self::Samples(callback) => callback.running(),
+            Self::Tokens(callback) => callback.running(),
+            Self::Token(callback) => callback.running(),
+            Self::Queries(callback) => callback.running(),
+            Self::Matching(callback) => callback.running(),
         }
     }
 }
 
-impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> Listener<S, L, T, Q> {
+impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallback>
+    Listener<S, L, T, Q, M>
+{
     /// Begin a call of the row as a row of `kind`: `None` for a row of another kind and for one
     /// no call begins on. A caller whose kind is known where it is compiled, a word of the one
     /// table of entities naming its table, carries that kind's begin alone, where
     /// [`RowCallback::begin`] carries every kind's.
     #[inline]
-    pub fn begin_of(
-        &self,
-        kind: ListenerKind,
-    ) -> Option<ListenerCall<S::Call, L::Call, T::Call, Q::Call>> {
+    pub fn begin_of(&self, kind: ListenerKind) -> Option<<Self as RowCallback>::Call> {
         match (kind, self) {
             (ListenerKind::Samples, Self::Samples(callback)) => {
                 callback.begin().map(ListenerCall::Samples)
@@ -787,6 +859,9 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> Listener<S,
             }
             (ListenerKind::Queries, Self::Queries(callback)) => {
                 callback.begin().map(ListenerCall::Queries)
+            }
+            (ListenerKind::Matching, Self::Matching(callback)) => {
+                callback.begin().map(ListenerCall::Matching)
             }
             _ => None,
         }
@@ -869,6 +944,10 @@ impl<Call: Copy> RowCallback for CClosure<Call> {
 
     fn drained(&self) -> bool {
         self.latch.drained()
+    }
+
+    fn running(&self) -> bool {
+        self.latch.running()
     }
 }
 
@@ -966,6 +1045,10 @@ impl<F> RowCallback for ArcCallback<F> {
 
     fn drained(&self) -> bool {
         self.0.latch.drained()
+    }
+
+    fn running(&self) -> bool {
+        self.0.latch.running()
     }
 }
 

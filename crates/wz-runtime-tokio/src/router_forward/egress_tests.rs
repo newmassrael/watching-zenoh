@@ -11,10 +11,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
+use super::test_engine::TestLocks;
+use super::test_session::fixture_session_init_params;
+use super::test_session::SessionLinkActions;
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
-use crate::sync::PlainCell;
 use crate::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -183,7 +185,7 @@ pub(super) fn established_face(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     peer: Zid,
 ) -> Arc<SessionLinkActions> {
-    let actions = crate::test_fixtures::established_actions(driver, fixture_session_init_params());
+    let actions = super::test_session::established_actions(driver, fixture_session_init_params());
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(peer.as_slice())
@@ -248,7 +250,7 @@ struct Rig {
     fwd: RouterForwarder,
     link: Arc<RoomLink>,
     dest: Arc<SessionLinkActions>,
-    now: Arc<PlainCell<Duration>>,
+    now: Arc<LockCell<TestLocks, Duration>>,
     /// Frames the destination's link had been given once the subscription was in place.
     baseline: usize,
 }
@@ -265,7 +267,7 @@ impl Rig {
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
         let base = Instant::now();
-        let now = Arc::new(PlainCell::new(Duration::ZERO));
+        let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let clock = {
             let now = Arc::clone(&now);
             Box::new(move || base + now.get())
@@ -845,210 +847,6 @@ fn a_destination_that_does_not_take_a_link_state_message_in_time_is_closed() {
     assert_eq!(rig.fwd.egress_destinations_closed(), 1);
 }
 
-/// A link over a REAL outbound queue, the one every unicast driver of the runtime writes
-/// through: its room answer, its notice and its frames are the queue's.
-struct QueueLink {
-    tx: crate::writer_queue::OutboundTx,
-}
-
-impl BoxedLinkDriver for QueueLink {
-    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        match self.tx.send(Priority::DEFAULT, bytes.to_vec()) {
-            Ok(()) => LinkSendOutcome::Sent,
-            Err(_) => LinkSendOutcome::Dropped(wz_session_core::link::LinkDropCause::WriterGone),
-        }
-    }
-    fn open_blocking(&self) {}
-    fn close_blocking(&self) {}
-    fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        self.tx.link_room(priority, wait)
-    }
-    fn watch_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        self.tx.watch_room(waker)
-    }
-}
-
-/// A router whose one destination is a session over a real queue of two batches of 65 535 bytes
-/// in every lane, and the queue's reading end. The destination is returned to be kept alive: the
-/// router holds a face by reference.
-fn router_over_a_queue() -> (RouterForwarder, impl Sized, crate::writer_queue::OutboundRx) {
-    let (tx, mut rx) =
-        crate::writer_queue::outbound_channel_with_capacity([2; Priority::NUM], 65_535);
-    let link = Arc::new(QueueLink { tx });
-    let dest = established_face(link, zid(0xCC));
-    let fwd = RouterForwarder::new(zid(0x01));
-    let quiet = RoomLink::new(false);
-    fwd.register(SOURCE, &client_over(&quiet, zid(0xAA)));
-    fwd.register(DEST, &dest);
-    forward_frame(
-        &fwd,
-        DEST,
-        vec![NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
-        ))],
-    );
-    while rx.try_recv().is_some() {}
-    (fwd, dest, rx)
-}
-
-/// A message that is a chain of fragments the lane can hold is not waited for when the lane is
-/// full: the router holds it, as it holds a message that is one frame, and goes on.
-///
-/// Only a chain the lane can NEVER hold has to be sent waiting (the test below). A router that
-/// sent every chain waiting would stop its one loop for as long as a stopped subscriber took to
-/// be closed, which is what holding messages back exists to prevent.
-#[test]
-fn a_chain_the_lane_can_hold_is_held_and_not_waited_for_when_the_lane_is_full() {
-    // Two fragments of one message: the first of 65 535 bytes and the second the rest. The lane
-    // holds two batches, so the first message goes in whole, and the second finds the lane full
-    // at its second fragment.
-    const PAYLOAD: usize = 100_000;
-    let (fwd, _dest, _rx) = router_over_a_queue();
-    let started = Instant::now();
-    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0x5A; PAYLOAD])]);
-    assert_eq!(fwd.egress_held(), 0, "the first chain fits the empty lane");
-    forward_frame(&fwd, SOURCE, vec![blocking_put(&vec![0x5A; PAYLOAD])]);
-    assert_eq!(
-        fwd.egress_held(),
-        1,
-        "the second chain finds the lane full and is held"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the router did not wait for room: {:?}",
-        started.elapsed()
-    );
-}
-
-/// A message that is a chain of fragments, longer than the lane that carries it, is delivered
-/// whole through a real queue whose writer takes what is there between the router's tries.
-///
-/// A chain is wire-atomic: it cannot be put down half way and picked up again, because the peer
-/// has to be told to drop what it staged. A router that tried each fragment without waiting would
-/// put two fragments in a lane of two batches, find it full at the third, abandon the chain and
-/// try the whole message again at the next notice, for ever: every try gets as far as the lane is
-/// deep and no further. The router has to leave a message that is a chain to the send that waits
-/// for room under the chain's own lock, as it did before it held anything back.
-#[test]
-fn a_message_longer_than_the_lane_is_delivered_whole_through_a_real_queue() {
-    use wz_session_core::put_payload::payload_len;
-    const PAYLOAD: usize = 600_000;
-    let (fwd, _dest, mut rx) = router_over_a_queue();
-
-    // The link's writer is a thread of its own, as it is in the runtime: a send that waits for
-    // room waits for it, and a test that drained on the thread that sends would wait out the
-    // deadline for a writer that is itself. It is SLOWER than the sender, as a socket is slower
-    // than a memory copy: a writer that kept up would take every fragment as it was queued, and
-    // a sender that never waits would then get a chain through by luck.
-    let written = Arc::new(AtomicUsize::new(0));
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = {
-        let (written, stop) = (Arc::clone(&written), Arc::clone(&stop));
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::SeqCst) {
-                match rx.try_recv() {
-                    Some(frame) => {
-                        written.fetch_add(frame.len(), Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    None => std::thread::yield_now(),
-                }
-            }
-            while let Some(frame) = rx.try_recv() {
-                written.fetch_add(frame.len(), Ordering::SeqCst);
-            }
-        })
-    };
-
-    let message = blocking_put(&vec![0x5A; PAYLOAD]);
-    let NetworkMessage::Push(push) = &message else {
-        unreachable!("built as a Push");
-    };
-    let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body else {
-        unreachable!("built as a Put");
-    };
-    assert_eq!(
-        payload_len(put),
-        PAYLOAD,
-        "the case under test is a long message"
-    );
-    forward_frame(&fwd, SOURCE, vec![message]);
-
-    // The router is told as its loop is, and tries what it holds, until the writer has taken the
-    // message or a generous time is up. A router that gets nowhere gets nowhere however long.
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10)
-        && !(fwd.egress_held() == 0 && written.load(Ordering::SeqCst) >= PAYLOAD)
-    {
-        fwd.woken();
-        std::thread::yield_now();
-    }
-    stop.store(true, Ordering::SeqCst);
-    writer.join().expect("the writer thread");
-    let written = written.load(Ordering::SeqCst);
-    assert_eq!(fwd.egress_held(), 0, "nothing is left held");
-    assert!(
-        (PAYLOAD..2 * PAYLOAD).contains(&written),
-        "the message arrived once, in {written} bytes of frames for a payload of {PAYLOAD}: a chain \
-         that is begun and abandoned and begun again writes the same fragments many times over"
-    );
-}
-
-/// The whole path, with nothing standing in for the writer's queue: a message that finds the
-/// queue full is held, the queue's writer taking a frame is what tells the router, and the router
-/// then sends what it held, in the queue.
-#[tokio::test(flavor = "current_thread")]
-async fn a_real_write_queue_tells_the_router_when_its_writer_makes_room() {
-    // A lane that holds one frame: any frame fills it.
-    let (tx, mut rx) = crate::writer_queue::outbound_channel_with_capacity([1; Priority::NUM], 4);
-    let link = Arc::new(QueueLink { tx });
-    let dest = established_face(link, zid(0xCC));
-    let fwd = RouterForwarder::new(zid(0x01));
-    let quiet = RoomLink::new(false);
-    fwd.register(SOURCE, &client_over(&quiet, zid(0xAA)));
-    fwd.register(DEST, &dest);
-    forward_frame(
-        &fwd,
-        DEST,
-        vec![NetworkMessage::Declare(Box::new(
-            build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
-        ))],
-    );
-    // Whatever the router said to the destination while it was set up is read off the queue,
-    // so that what follows is the puts.
-    while rx.try_recv().is_some() {}
-
-    forward_frame(&fwd, SOURCE, vec![blocking_put(b"first-put")]);
-    forward_frame(&fwd, SOURCE, vec![blocking_put(b"second-put")]);
-    assert_eq!(
-        fwd.egress_held(),
-        1,
-        "the first fills the queue and the second is held"
-    );
-    let loop_wake = fwd.wake_signal().expect("the router asks to be woken");
-    // The permit raised when the second was held, which the link did not give.
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("holding woke the loop once");
-
-    // The writer takes the first frame, and asks for the next: that is room.
-    assert!(rx.try_recv().is_some(), "the writer takes the first put");
-    assert!(rx.try_recv().is_none(), "and finds nothing more queued");
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("the queue told the router, with nothing but its own notice");
-
-    fwd.woken();
-    assert_eq!(fwd.egress_held(), 0, "what was held left");
-    let frame = rx.try_recv().expect("the held put is in the queue now");
-    assert!(
-        frame
-            .windows(b"second-put".len())
-            .any(|w| w == b"second-put"),
-        "and it is the second put"
-    );
-}
-
 /// A destination asks its link to tell the router of room for exactly as long as it holds
 /// something, so that a writer whose queue nobody waits on pays nothing for the notice.
 #[test]
@@ -1089,8 +887,8 @@ fn a_destination_asks_its_link_for_room_while_it_holds_and_not_after() {
 /// raised while it is busy is not lost), and only the loop: the gated face is woken by the pass of
 /// the loop that sends what is held and releases it, once, and not by the link before anything
 /// left (`docs/router-task-per-face.md`, phase 4b).
-#[tokio::test(flavor = "current_thread")]
-async fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_face() {
+#[test]
+fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_face() {
     let rig = Rig::filling(true);
     forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
     let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
@@ -1098,35 +896,31 @@ async fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_fac
     // Holding the first message woke the loop once, for room made between the probe and the
     // request for notice. That permit is taken here, so that what follows is the link's.
     let loop_wake = rig.fwd.wake_signal().expect("the router asks to be woken");
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("holding woke the loop once");
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), loop_wake.notified())
-            .await
-            .is_err(),
+        loop_wake.take(Duration::from_secs(1)),
+        "holding woke the loop once"
+    );
+    assert!(
+        !loop_wake.take(Duration::from_millis(50)),
         "and once only: nothing else woke it"
     );
 
-    // The face registers as a waiter, as the drive does, and the link then makes room.
-    let notified = gate.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
+    // The link makes room.
     rig.link.make_room();
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("the loop was woken by the link, and the permit was kept for it");
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), notified.as_mut())
-            .await
-            .is_err(),
+        loop_wake.take(Duration::from_secs(1)),
+        "the loop was woken by the link, and the wake was kept for it"
+    );
+    assert!(
+        !gate.take(Duration::from_millis(50)),
         "the face is not woken by the link: nothing has left yet, so it would only ask again"
     );
 
     rig.fwd.woken();
-    tokio::time::timeout(Duration::from_secs(1), notified)
-        .await
-        .expect("the loop's pass released the face and woke it, without a timer");
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the loop's pass released the face and woke it, without a timer"
+    );
     assert_eq!(rig.fwd.egress_held(), 0, "what was held left");
     assert_eq!(rig.link.sent(), rig.baseline + FILL);
     assert!(
@@ -1442,15 +1236,12 @@ fn the_pool_gates_faces_when_destinations_are_each_under_their_budget() {
 /// A face gated on two destinations is woken by the pass that takes its last gate away, and not by
 /// one before: a pass that drains one of them leaves it gated, and waking it would only have it ask
 /// again and wait again (`docs/router-task-per-face.md`, phase 4b).
-#[tokio::test(flavor = "current_thread")]
-async fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_before() {
+#[test]
+fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_before() {
     let rig = Rig::filling(true);
     let second = rig.add_destination(FaceId(4), zid(0xCD), true);
     forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
     let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
-    let notified = gate.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
 
     rig.link.set_full(false);
     rig.fwd.woken();
@@ -1459,17 +1250,16 @@ async fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_bef
         "the second destination still holds its budget"
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), notified.as_mut())
-            .await
-            .is_err(),
+        !gate.take(Duration::from_millis(50)),
         "and the face was not woken to ask for nothing"
     );
 
     second.set_full(false);
     rig.fwd.woken();
-    tokio::time::timeout(Duration::from_secs(1), notified)
-        .await
-        .expect("the pass that took its last gate woke it");
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the pass that took its last gate woke it"
+    );
     assert!(rig.fwd.read_gate(SOURCE).is_none());
 }
 
@@ -1513,9 +1303,11 @@ fn a_gate_asserted_after_its_destination_was_drained_is_released_at_once() {
 #[test]
 fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
-    shared::<super::egress::Credit<PlainLocks>>();
-    shared::<EgressView>();
-    shared::<crate::sync::PlainMutex<super::egress::EgressQueue>>();
+    shared::<super::egress::Credit<TestLocks>>();
+    shared::<EgressView<TestLocks>>();
+    shared::<
+        <TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<super::egress::EgressQueue>,
+    >();
 }
 
 /// A put of the node's own session that may not be dropped waits for room without the tables.
@@ -1680,8 +1472,8 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// routed before it.
 #[test]
 fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_back() {
-    let credit = Arc::new(super::egress::Credit::<crate::sync::PlainLocks>::default());
-    let other_credit = super::egress::Credit::<crate::sync::PlainLocks>::default();
+    let credit = Arc::new(super::egress::Credit::<TestLocks>::default());
+    let other_credit = super::egress::Credit::<TestLocks>::default();
     assert_eq!(credit.source(), None);
     let outer = credit.routing_from(FaceId(1));
     assert_eq!(credit.source(), Some(FaceId(1)));

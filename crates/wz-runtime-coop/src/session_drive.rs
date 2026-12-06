@@ -875,6 +875,9 @@ pub enum Locator {
     /// A link over a pair of named FIFOs on this host: `unixpipe/` to a base path.
     #[cfg(feature = "unixpipe")]
     Unixpipe(UnixpipeLocator),
+    /// A link over a Unix-domain stream socket on this host: `unixsock-stream/` to its path.
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream(UnixsockLocator),
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
@@ -893,6 +896,8 @@ pub enum LocatorKind {
     Ws,
     /// A pair of named FIFOs on this host.
     Unixpipe,
+    /// A Unix-domain stream socket on this host.
+    UnixsockStream,
     /// A QUIC connection over UDP.
     Quic,
 }
@@ -983,8 +988,9 @@ pub enum SerialLine {
 
 /// A path held inline so a [`Locator`] stays `Copy`: at most `N` bytes, the most a locator of
 /// its kind in a row of the build ([`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN)) can name, so a link
-/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`).
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`,
+/// `UnixsockPath`).
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LinkPath<const N: usize> {
     bytes: [u8; N],
@@ -1017,7 +1023,24 @@ pub const UNIXPIPE_PATH_LEN: usize =
 #[cfg(feature = "unixpipe")]
 const UNIXPIPE_LONGEST_SUFFIX: &str = "_downlink4294967295";
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// The scheme of a link over a Unix-domain stream socket, as zenoh names it
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub const UNIXSOCKSTREAM_LOCATOR_PREFIX: &str = "unixsock-stream";`).
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_STREAM_SCHEME: &str = wz_session_core::endpoint::Scheme::UnixsockStream.as_str();
+
+/// The path of a Unix-domain stream socket.
+#[cfg(feature = "unixsock-stream")]
+pub type UnixsockPath = LinkPath<UNIXSOCK_PATH_LEN>;
+
+/// The longest socket path a [`UnixsockPath`] holds: what a row of
+/// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `unixsock-stream/`, so the
+/// listening end of every link over the path is named in its faces' rows.
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_PATH_LEN: usize =
+    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
+
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {
     /// The path `path`, or `None` when it is empty or longer than `N` bytes.
     pub fn new(path: &str) -> Option<Self> {
@@ -1039,7 +1062,7 @@ impl<const N: usize> LinkPath<N> {
     }
 }
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> core::fmt::Debug for LinkPath<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(self.as_str(), f)
@@ -1073,10 +1096,32 @@ impl UnixpipeLocator {
     }
 }
 
-/// The locator of a QUIC link, as zenoh's QUIC link reads one:
-/// `quic/<address>:<port>[?multistream=<v>;mixed_rel=<v>]`, the socket address the connection is
-/// made to and the two keys that choose the application protocols it offers
-/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`). The keys are the
+/// The locator of a link over a Unix-domain stream socket, as zenoh's unixsock-stream link reads
+/// one: `unixsock-stream/<path>`, the path taken verbatim, with no key of its own
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`).
+#[cfg(feature = "unixsock-stream")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixsockLocator {
+    /// The path of the socket.
+    pub path: UnixsockPath,
+}
+
+#[cfg(feature = "unixsock-stream")]
+impl UnixsockLocator {
+    /// Write zenoh's text of the locator into `out`: the scheme and the path.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        out.push_str(UNIXSOCK_STREAM_SCHEME);
+        out.push_str("/");
+        out.push_str(self.path.as_str());
+    }
+}
+
+/// The locator of a QUIC link, as zenoh's QUIC links read one:
+/// `quic/<address>:<port>[?multistream=<v>;mixed_rel=<v>]` for a streamed link, the socket address
+/// the connection is made to and the two keys that choose the application protocols it offers
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`), and
+/// `quic/<address>:<port>?rel=0` for a link of the connection's datagrams alone. The keys are the
 /// session core's to read (`QuicStreams::from_metadata`), so this engine and the heap profile's
 /// reader take the same values.
 #[cfg(feature = "quic")]
@@ -1084,23 +1129,26 @@ impl UnixpipeLocator {
 pub struct QuicLocator {
     /// The end the link reaches.
     pub at: SocketAddr,
-    /// The streams the link offers to carry, as its keys chose them.
-    pub streams: wz_session_core::locator::QuicStreams,
+    /// How the link carries its frames, as its keys chose it.
+    pub carriage: wz_session_core::locator::QuicCarriage,
 }
 
 #[cfg(feature = "quic")]
 impl QuicLocator {
-    /// Write zenoh's text of the locator into `out`: the IP form under the `quic` scheme, and
-    /// each key whose value is not its default, in the order upstream reads them, so a locator
-    /// read back from its text offers what this one offers.
+    /// Write zenoh's text of the locator into `out`: the IP form under the `quic` scheme, with
+    /// `rel=0` for a link of datagrams as upstream writes that link's own locator, and for a
+    /// streamed link each key whose value is not its default, in the order upstream reads them, so
+    /// a locator read back from its text offers what this one offers.
     fn write<W: TextOut>(&self, out: &mut W) {
-        use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
-        wz_session_core::link::LinkEnds::ip(
-            wz_session_core::link::LinkKind::Quic,
-            self.at,
-            self.at,
-        )
-        .write_src(out);
+        use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
+        let streams = match self.carriage {
+            QuicCarriage::Streams(streams) => streams,
+            QuicCarriage::Datagrams => {
+                quic_ends(true, self.at, self.at).write_src(out);
+                return;
+            }
+        };
+        quic_ends(false, self.at, self.at).write_src(out);
         let value = |choice: QuicStreamChoice| match choice {
             QuicStreamChoice::Disabled => "0",
             QuicStreamChoice::Enabled => "1",
@@ -1109,12 +1157,12 @@ impl QuicLocator {
         let keys = [
             (
                 "multistream",
-                self.streams.multistream,
+                streams.multistream,
                 QuicStreams::DEFAULT.multistream,
             ),
             (
                 "mixed_rel",
-                self.streams.mixed_rel,
+                streams.mixed_rel,
                 QuicStreams::DEFAULT.mixed_rel,
             ),
         ];
@@ -1131,17 +1179,35 @@ impl QuicLocator {
     }
 }
 
-/// Whether both ends of a QUIC link from `local` to `peer` are written in the bound the build's
-/// reader keeps them in ([`LinkEndpoints::BOUND`](wz_session_core::link::LinkEndpoints::BOUND)),
-/// as [`crate::udp_link::ends_fit`] asks of an IP link's: the ends a link reports carry no keys.
+/// The ends of a QUIC link from `local` to `peer`, of datagrams alone when `datagrams` says so:
+/// a streamed link's are written with no keys, as upstream writes a QUIC link's ends, the streams
+/// it offers being its dial's and its listener's; a link of datagrams writes `rel=0` on each.
 #[cfg(feature = "quic")]
-pub fn quic_ends_fit(local: SocketAddr, peer: SocketAddr) -> bool {
+pub fn quic_ends<'a>(
+    datagrams: bool,
+    local: SocketAddr,
+    peer: SocketAddr,
+) -> wz_session_core::link::LinkEnds<'a> {
+    use wz_session_core::link::LinkKind;
+    let kind = if datagrams {
+        LinkKind::QuicDatagram
+    } else {
+        LinkKind::Quic
+    };
+    wz_session_core::link::LinkEnds::ip(kind, local, peer)
+}
+
+/// Whether both ends of a QUIC link from `local` to `peer` ([`quic_ends`]) are written in the
+/// bound the build's reader keeps them in
+/// ([`LinkEndpoints::BOUND`](wz_session_core::link::LinkEndpoints::BOUND)), as
+/// [`crate::udp_link::ends_fit`] asks of an IP link's.
+#[cfg(feature = "quic")]
+pub fn quic_ends_fit(datagrams: bool, local: SocketAddr, peer: SocketAddr) -> bool {
     wz_session_core::link::LinkEndpoints::BOUND.is_none_or(|bound| {
         bound >= LONGEST_QUIC_ENDS_LEN
             || [local, peer].into_iter().all(|at| {
                 let mut text = FixedText::<LONGEST_QUIC_ENDS_LEN>::new();
-                wz_session_core::link::LinkEnds::ip(wz_session_core::link::LinkKind::Quic, at, at)
-                    .write_src(&mut text);
+                quic_ends(datagrams, at, at).write_src(&mut text);
                 text.demanded() <= bound
             })
     })
@@ -1196,7 +1262,16 @@ impl Locator {
     /// A QUIC locator that offers `streams`.
     #[cfg(feature = "quic")]
     pub const fn quic(at: SocketAddr, streams: wz_session_core::locator::QuicStreams) -> Self {
-        Self::Quic(QuicLocator { at, streams })
+        Self::quic_carrying(at, wz_session_core::locator::QuicCarriage::Streams(streams))
+    }
+
+    /// A QUIC locator whose link carries its frames as `carriage` says.
+    #[cfg(feature = "quic")]
+    pub const fn quic_carrying(
+        at: SocketAddr,
+        carriage: wz_session_core::locator::QuicCarriage,
+    ) -> Self {
+        Self::Quic(QuicLocator { at, carriage })
     }
 
     /// The kind of link this locator names, with none of the end it reaches.
@@ -1209,6 +1284,8 @@ impl Locator {
             Self::Ws(_) => LocatorKind::Ws,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => LocatorKind::Unixpipe,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => LocatorKind::UnixsockStream,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
         }
@@ -1225,6 +1302,8 @@ impl Locator {
             Self::Ws(_) => None,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => None,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
         }
@@ -1257,6 +1336,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a unixsock-stream link, or `None` for a link of another kind.
+    #[cfg(feature = "unixsock-stream")]
+    pub const fn as_unixsock_stream(self) -> Option<UnixsockLocator> {
+        match self {
+            Self::UnixsockStream(unixsock) => Some(unixsock),
+            _ => None,
+        }
+    }
+
     /// The locator of a QUIC link, or `None` for a link of another kind.
     #[cfg(feature = "quic")]
     pub const fn as_quic(self) -> Option<QuicLocator> {
@@ -1278,6 +1366,8 @@ impl Locator {
             Self::Ws(ws) => ws.write(&mut text),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(unixpipe) => unixpipe.write(&mut text),
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(unixsock) => unixsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
         }
@@ -1311,18 +1401,28 @@ pub const LONGEST_SERIAL_LOCATOR_LEN: usize = SERIAL_SCHEME.len()
 pub const LONGEST_UNIXPIPE_LOCATOR_LEN: usize =
     UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_PATH_LEN + "#file_mask=4294967295".len();
 
-/// The longest text of a QUIC link's end, `quic/` and the widest IPv6 end: one letter longer than
-/// an IP link's, its scheme being four.
+/// The longest unixsock-stream locator text: `unixsock-stream/` and the longest path.
+#[cfg(feature = "unixsock-stream")]
+pub const LONGEST_UNIXSOCK_LOCATOR_LEN: usize =
+    UNIXSOCK_STREAM_SCHEME.len() + 1 + UNIXSOCK_PATH_LEN;
+
+/// The longest text of a QUIC address, `quic/` and the widest IPv6 end: one letter longer than an
+/// IP link's, its scheme being four.
 #[cfg(feature = "quic")]
-pub const LONGEST_QUIC_ENDS_LEN: usize =
+const LONGEST_QUIC_ADDRESS_LEN: usize =
     "quic/[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%4294967295]:65535".len();
 
-/// The longest QUIC locator text: the widest end and both keys at their widest written value. A
+/// The longest text of a QUIC link's end ([`quic_ends`]): the widest address with the `rel=0` a
+/// link of datagrams writes on it.
+#[cfg(feature = "quic")]
+pub const LONGEST_QUIC_ENDS_LEN: usize = LONGEST_QUIC_ADDRESS_LEN + "?rel=0".len();
+
+/// The longest QUIC locator text: the widest address and both keys at their widest written value. A
 /// key at its default is not written, so `multistream`, whose default is `auto`, is written at
-/// most as one digit.
+/// most as one digit; a locator of datagrams writes `rel=0` alone, which is shorter.
 #[cfg(feature = "quic")]
 pub const LONGEST_QUIC_LOCATOR_LEN: usize =
-    LONGEST_QUIC_ENDS_LEN + "?multistream=0;mixed_rel=auto".len();
+    LONGEST_QUIC_ADDRESS_LEN + "?multistream=0;mixed_rel=auto".len();
 
 /// The longest locator text of every kind of link the build carries, which [`Locator::text`]
 /// writes into.
@@ -1332,6 +1432,8 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_SERIAL_LOCATOR_LEN,
     #[cfg(feature = "unixpipe")]
     LONGEST_UNIXPIPE_LOCATOR_LEN,
+    #[cfg(feature = "unixsock-stream")]
+    LONGEST_UNIXSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
 ]);
@@ -5509,15 +5611,19 @@ mod locator_kind_tests {
     }
 
     /// A QUIC locator is its own kind and no IP locator, and its widest text, the widest IPv6
-    /// end with both keys written at their widest, is the bound it is written in, whole. Turned
-    /// red by a bound shorter than a text the writer writes, or by a writer that writes a key at
-    /// its default.
+    /// end with both keys written at their widest, is the bound it is written in, whole; a locator
+    /// of datagrams is written with `rel=0` alone, and its widest text is the widest end a link
+    /// reports. Turned red by a bound shorter than a text the writer writes, by a writer that
+    /// writes a key at its default, or by a locator of datagrams written as a streamed one.
     #[cfg(feature = "quic")]
     #[test]
     fn a_quic_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
-        use super::{quic_ends_fit, LONGEST_QUIC_ENDS_LEN, LONGEST_QUIC_LOCATOR_LEN};
+        use super::{
+            quic_ends, quic_ends_fit, FixedText, LONGEST_QUIC_ADDRESS_LEN, LONGEST_QUIC_ENDS_LEN,
+            LONGEST_QUIC_LOCATOR_LEN,
+        };
         use core::net::{Ipv6Addr, SocketAddrV6};
-        use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+        use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
         let at = SocketAddr::from(([192, 0, 2, 1], 7447));
         let plain = Locator::quic(at, QuicStreams::DEFAULT);
         assert_eq!(plain.kind(), LocatorKind::Quic);
@@ -5547,8 +5653,59 @@ mod locator_kind_tests {
                 .text()
                 .finish()
                 .map(str::len),
+            Ok(LONGEST_QUIC_ADDRESS_LEN)
+        );
+        let datagrams = Locator::quic_carrying(at, QuicCarriage::Datagrams);
+        assert_eq!(datagrams.kind(), LocatorKind::Quic);
+        assert_eq!(datagrams.text().finish(), Ok("quic/192.0.2.1:7447?rel=0"));
+        assert_eq!(
+            Locator::quic_carrying(widest, QuicCarriage::Datagrams)
+                .text()
+                .finish()
+                .map(str::len),
             Ok(LONGEST_QUIC_ENDS_LEN)
         );
-        assert!(quic_ends_fit(at, at));
+        let mut end = FixedText::<LONGEST_QUIC_ENDS_LEN>::new();
+        quic_ends(true, widest, widest).write_src(&mut end);
+        assert_eq!(end.finish().map(str::len), Ok(LONGEST_QUIC_ENDS_LEN));
+        assert!(quic_ends_fit(false, at, at));
+        assert!(quic_ends_fit(true, at, at));
+    }
+
+    /// A unixsock-stream locator is its own kind and no IP locator, and the longest path it holds
+    /// is written whole in the text its locator is written in: the scheme, a `/` and the path,
+    /// the absolute path's own `/` kept. Turned red by a bound shorter than the text, or a
+    /// writer that drops a slash.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_locator_is_its_own_kind_and_its_longest_text_is_written_whole() {
+        extern crate std;
+        use super::{
+            UnixsockLocator, UnixsockPath, LONGEST_UNIXSOCK_LOCATOR_LEN, UNIXSOCK_PATH_LEN,
+        };
+        let at = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new("/tmp/wz.sock").expect("a short path"),
+        });
+        assert_eq!(at.kind(), LocatorKind::UnixsockStream);
+        assert_eq!(at.as_ip(), None);
+        assert_eq!(
+            at.as_unixsock_stream().map(|at| at.path),
+            UnixsockPath::new("/tmp/wz.sock")
+        );
+        assert_eq!(at.text().finish(), Ok("unixsock-stream//tmp/wz.sock"));
+        let longest = std::string::String::from("a").repeat(UNIXSOCK_PATH_LEN);
+        let widest = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new(&longest).expect("the longest path a row holds"),
+        });
+        assert_eq!(
+            widest.text().finish().map(str::len),
+            Ok(LONGEST_UNIXSOCK_LOCATOR_LEN)
+        );
+        assert_eq!(
+            LONGEST_UNIXSOCK_LOCATOR_LEN,
+            wz_session_core::caps::MAX_LOCATOR_LEN
+        );
+        assert!(UnixsockPath::new(&std::format!("{longest}a")).is_none());
+        assert!(UnixsockPath::new("").is_none());
     }
 }

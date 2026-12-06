@@ -77,8 +77,8 @@ use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::sink::SampleRef;
 
 use crate::session::{
-    PublishError, PublishOptions, QueryOptions, Queryable, QueryableError, QueryableOptions,
-    Session, SubscribeError, SubscribeOptions, Subscriber, Unicast,
+    PublishError, QueryOptions, Queryable, QueryableError, QueryableOptions, Session,
+    SubscribeError, SubscribeOptions, Subscriber, Unicast,
 };
 use crate::session_glue::SessionLinkActions;
 
@@ -190,32 +190,8 @@ impl GroupOptions {
     }
 }
 
-/// R2622 — the publish options every group EVENT goes out with, derived in one
-/// place.
-///
-/// One function rather than three call sites, because upstream has one declared
-/// publisher and therefore cannot have the three drift apart; wz publishes each
-/// event separately, so the single derivation is what stands in for upstream's
-/// single publisher. A future fourth event site that forgets the priority is the
-/// failure this shape removes.
-///
-/// The byte is attached only when the priority DEPARTS from the wire default, so
-/// a group that was never configured publishes exactly the bytes it published
-/// before this field existed. That is the same conditional
-/// `AdvancedPublisherOptions` applies, and for the same measured reason: writing
-/// the default explicitly is not a no-op on the wire, it adds an extension every
-/// default publisher would suddenly emit.
-pub fn event_publish_options(priority: Priority, locality: Locality) -> PublishOptions<'static> {
-    let opts = PublishOptions::put().with_locality(locality);
-    #[cfg(feature = "pubsub-qos")]
-    let opts = if priority != Priority::DEFAULT {
-        opts.with_qos(wz_session_core::sample::QosLevel::default().with_priority(priority))
-    } else {
-        opts
-    };
-    let _ = priority;
-    opts
-}
+// One derivation for every host of a group and every event (`wz_ext_pubsub::group`).
+pub use wz_ext_pubsub::group::event_publish_options;
 
 // `GroupEvent`, a change in the group the user is informed of via [`Group::subscribe`] (mirror of
 // zenoh-ext `GroupEvent`, group.rs:83-90), is the hosts' shared type and is re-exported above.
@@ -729,6 +705,7 @@ fn sweep_expired(state: &Arc<GroupState>, now_ms: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::query_sink::AnswerParts;
 
     use crate::observer::ApplicationLayerObserver;

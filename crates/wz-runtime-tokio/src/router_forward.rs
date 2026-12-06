@@ -399,8 +399,12 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-#[cfg(any(test, doc))]
+#[cfg(doc)]
 use crate::accept_loop::FaceForwarder;
+#[cfg(test)]
+mod test_engine;
+#[cfg(test)]
+mod test_session;
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -430,6 +434,8 @@ use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
+#[cfg(test)]
+use test_engine::SessionFaces;
 use wz_node_time::node_clock::ForwardStamp;
 use wz_router_core::face::{FaceId, ReservedFace};
 use wz_router_core::hash::RemoteKeyHasher;
@@ -446,8 +452,6 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
-#[cfg(test)]
-use crate::session_glue::SessionLinkActions;
 use wz_router_core::face_io::FaceIo;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
@@ -479,6 +483,9 @@ pub type RouterForwarder = FaceRouter<TokioFace>;
 #[cfg(test)]
 mod egress_tests;
 mod face_runtime;
+// Each face's rate limits, which the shared chains cannot hold.
+#[cfg(feature = "access-downsampling")]
+mod face_rates;
 mod face_table;
 #[cfg(test)]
 mod face_watch_tests;
@@ -514,10 +521,6 @@ mod tables;
 mod tables_cell;
 use crate::counter::Counter;
 use crate::sync::PlainLocks;
-#[cfg(test)]
-use crate::sync::PlainMutex;
-#[cfg(test)]
-use crate::sync::{PlainCell, PlainRwLock};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
@@ -3369,6 +3372,15 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// through the `admit_outbound` gate, so every egress path of the router
     /// passes the same chain.
     egress_interceptors: L::RwLock<InterceptorChain>,
+    /// The rate limits of the installed policy, a downsampler of each face's own for each flow
+    /// (`face_rates`), which the two chains above leave out: a rate is a face's, as upstream's
+    /// downsampler is a transport's. Dropped with its face in
+    /// [`deregister`](FaceForwarder::deregister).
+    #[cfg(feature = "access-downsampling")]
+    face_rates: L::Lock<face_rates::FaceRates>,
+    /// Whether `face_rates` holds a rule, read by every message before it takes their lock.
+    #[cfg(feature = "access-downsampling")]
+    rate_limited: std::sync::atomic::AtomicBool,
     /// The monotonic version every
     /// [`set_interceptors`](Self::set_interceptors) stamps, read by the
     /// `routing-interceptor-hotreload` verdict cache, so a table computed
@@ -3593,12 +3605,16 @@ struct QueryJob<L: RouterLocks> {
 /// A query kept past the handler of a hosted queryable, answerable from any thread; the query's
 /// final is owed until every hold of it is dropped (`zenoh/src/api/queryable.rs` @
 /// `impl Drop for QueryInner {`). Dropping this releases one.
-pub struct HeldRouterQuery<F: FaceIo = TokioFace> {
-    forwarder: Arc<FaceRouter<F>>,
+pub struct HeldRouterQuery<
+    F: FaceIo = TokioFace,
+    L: RouterEngine = PlainLocks,
+    C: TablesHold<Tables<F, L>> = TablesCell<F, L>,
+> {
+    forwarder: Arc<FaceRouter<F, L, C>>,
     record: Arc<HeldRecord>,
 }
 
-impl<F: FaceIo> HeldRouterQuery<F> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> HeldRouterQuery<F, L, C> {
     /// Answer the query now with what `answer` writes into a responder built as the handler's
     /// was. A query that has ended, by its timeout or because its querier is gone, is answered
     /// with nothing.
@@ -3607,7 +3623,7 @@ impl<F: FaceIo> HeldRouterQuery<F> {
     }
 }
 
-impl<F: FaceIo> Drop for HeldRouterQuery<F> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for HeldRouterQuery<F, L, C> {
     fn drop(&mut self) {
         self.forwarder.release_held(&self.record);
     }
@@ -3623,10 +3639,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
     /// Keep the query the hosted queryable this thread is inside of was handed, so that it can be
     /// answered after the handler returns. `None` outside such a handler.
-    pub fn hold_current_query(self: &Arc<Self>) -> Option<HeldRouterQuery<F>> {
+    pub fn hold_current_query(self: &Arc<Self>) -> Option<HeldRouterQuery<F, L, C>> {
         let record = HOSTED_QUERY.with(|current| current.borrow().clone())?;
         record
             .holds
@@ -5651,6 +5667,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             #[cfg(feature = "session-extauth")]
             session_auth: L::rw_lock(None),
             egress_interceptors: L::rw_lock(InterceptorChain::new()),
+            #[cfg(feature = "access-downsampling")]
+            face_rates: L::mutex(face_rates::FaceRates::default()),
+            #[cfg(feature = "access-downsampling")]
+            rate_limited: std::sync::atomic::AtomicBool::new(false),
             interceptor_version: LockCell::new(0),
             watchers: std::sync::atomic::AtomicUsize::new(0),
             face_watchers: L::mutex(FaceWatches::default()),
@@ -6422,6 +6442,19 @@ impl<
         // config as the chains so the two cannot be changed apart.
         #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
         self.mcast_governed.set(config.govern_multicast);
+        // The rate limits go to each face's own downsamplers, and the shared chains hold the rest.
+        #[cfg(feature = "access-downsampling")]
+        let config = {
+            let mut config = config;
+            let rules = core::mem::take(&mut config.downsampling);
+            let limits = L::with(&self.face_rates, |face_rates| {
+                face_rates.replace(rules, version);
+                face_rates.limits()
+            });
+            self.rate_limited
+                .store(limits, std::sync::atomic::Ordering::Release);
+            config
+        };
         L::write(&self.ingress_interceptors, |ingress_interceptors| {
             *ingress_interceptors = config.build_chain_versioned(InterceptorFlow::Ingress, version)
         });
@@ -6443,11 +6476,8 @@ impl<
         let governed = self.mcast_governed.get();
         #[cfg(not(feature = "access-acl-multicast"))]
         let governed = false;
-        let policy_installed = !L::read(&self.ingress_interceptors, |ingress_interceptors| {
-            ingress_interceptors.is_empty()
-        }) || !L::read(&self.egress_interceptors, |egress_interceptors| {
-            egress_interceptors.is_empty()
-        });
+        let policy_installed =
+            self.governs(InterceptorFlow::Ingress) || self.governs(InterceptorFlow::Egress);
         if let Some(notice) = crate::interceptor::group_policy_notice(
             !L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
             policy_installed,
@@ -6488,7 +6518,7 @@ impl<
             InterceptorFlow::Ingress => L::read_guard(&self.ingress_interceptors),
             InterceptorFlow::Egress => L::read_guard(&self.egress_interceptors),
         };
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return true;
         }
         let link = L::read_guard(&self.mcast_link);
@@ -6497,11 +6527,69 @@ impl<
             Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
             None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
         };
-        let verdict = chain.admit(&ctx, &facts);
+        // The group is one transport, with downsamplers of its own.
+        #[cfg(feature = "access-downsampling")]
+        let limited = L::with(&self.face_rates, |face_rates| {
+            face_rates.admit_group(flow, &ctx, &facts)
+        });
+        #[cfg(not(feature = "access-downsampling"))]
+        let limited = InterceptorVerdict::Admit;
+        let verdict = if limited.is_admitted() {
+            chain.admit(&ctx, &facts)
+        } else {
+            limited
+        };
         if !verdict.is_admitted() {
             self.interceptor_dropped.bump();
         }
         verdict.is_admitted()
+    }
+
+    /// Whether the installed policy governs `flow`: its shared chain holds an interceptor, or a
+    /// rate limit is installed, which each face's downsamplers keep.
+    #[cfg(any(feature = "router-multicast-faces", not(feature = "pubsub-ts-stack")))]
+    fn governs(&self, flow: InterceptorFlow) -> bool {
+        let chained = match flow {
+            InterceptorFlow::Ingress => {
+                !L::read(&self.ingress_interceptors, |chain| chain.is_empty())
+            }
+            InterceptorFlow::Egress => {
+                !L::read(&self.egress_interceptors, |chain| chain.is_empty())
+            }
+        };
+        chained || self.rate_limits()
+    }
+
+    /// Whether a rate limit is installed.
+    fn rate_limits(&self) -> bool {
+        #[cfg(feature = "access-downsampling")]
+        {
+            self.rate_limited.load(std::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(feature = "access-downsampling"))]
+        {
+            false
+        }
+    }
+
+    /// The verdict of the face `id`'s downsamplers on the message of `facts` on `flow`, asked
+    /// ahead of the shared chain, as upstream asks its downsamplers first
+    /// (`zenoh/src/net/routing/interceptor/mod.rs` @
+    /// `res.extend(downsampling_interceptor_factories(config.downsampling())?);`).
+    #[cfg(feature = "access-downsampling")]
+    fn face_rate(
+        &self,
+        id: FaceId,
+        flow: InterceptorFlow,
+        ctx: &dyn InterceptorContext,
+        facts: &JudgedFacts<'_>,
+    ) -> InterceptorVerdict {
+        if !self.rate_limits() {
+            return InterceptorVerdict::Admit;
+        }
+        L::with(&self.face_rates, |face_rates| {
+            face_rates.admit(id, flow, ctx, facts)
+        })
     }
 
     /// The number of messages ANY interceptor has dropped so far (ACL denial on
@@ -6531,7 +6619,7 @@ impl<
         facts: impl FnOnce() -> JudgedFacts<'m>,
     ) -> InterceptorVerdict {
         let chain = L::read_guard(&self.ingress_interceptors);
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return InterceptorVerdict::Admit;
         }
         let facts = facts();
@@ -6541,6 +6629,16 @@ impl<
             return InterceptorVerdict::Admit;
         };
         let ctx = RouterFaceContext { face, known: None };
+        #[cfg(feature = "access-downsampling")]
+        {
+            let limited = self.face_rate(id, InterceptorFlow::Ingress, &ctx, &facts);
+            if !limited.is_admitted() {
+                return limited;
+            }
+        }
+        if chain.is_empty() {
+            return InterceptorVerdict::Admit;
+        }
         // `routing-interceptor-hotreload`: serve this (face, keyexpr)'s
         // precomputed verdict table while the chain that produced it is still
         // installed, recomputing when the version says otherwise, so the chain
@@ -6585,10 +6683,20 @@ impl<
         #[cfg(not(feature = "routing-interceptor-hotreload"))]
         let _ = id;
         let chain = L::read_guard(&self.egress_interceptors);
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return InterceptorVerdict::Admit;
         }
         let facts = JudgedFacts::of_message(msg, reliable);
+        #[cfg(feature = "access-downsampling")]
+        {
+            let limited = self.face_rate(id, InterceptorFlow::Egress, ctx, &facts);
+            if !limited.is_admitted() {
+                return limited;
+            }
+        }
+        if chain.is_empty() {
+            return InterceptorVerdict::Admit;
+        }
         // R2348 — the EGRESS half, and the router's most-consulted seam: this
         // runs once per message PER DESTINATION FACE across `fan_out_tier`, so an
         // uncached chain is re-evaluated fan-out-width times for one publish.
@@ -7351,11 +7459,7 @@ impl<
     /// rewrite its QoS for one destination.
     #[cfg(not(feature = "pubsub-ts-stack"))]
     fn sends_shared(&self, relay: &RelayPush<'_>, reliable: bool) -> bool {
-        reliable
-            && self.held_relay_lane(relay).is_some()
-            && L::read(&self.egress_interceptors, |egress_interceptors| {
-                egress_interceptors.is_empty()
-            })
+        reliable && self.held_relay_lane(relay).is_some() && !self.governs(InterceptorFlow::Egress)
     }
 
     /// With `pubsub-ts-stack` a router records its routing on the message once for each destination
@@ -7377,9 +7481,7 @@ impl<
             return false;
         }
         relay.qos().congestion() == wz_session_core::qos::CongestionControl::Drop
-            && L::read(&self.egress_interceptors, |egress_interceptors| {
-                egress_interceptors.is_empty()
-            })
+            && !self.governs(InterceptorFlow::Egress)
     }
 
     /// With `pubsub-ts-stack` no two faces are sent the same bytes (`Self::sends_shared`).
@@ -15248,6 +15350,9 @@ impl<
         // its face could serve a NEW peer a verdict computed for the OLD peer's
         // subject — the one way a cache built to save work could change one. Two
         // maps means two sweeps; nothing but a test keeps the pair in step.
+        // A face's downsamplers go with it, for the reason its verdicts do.
+        #[cfg(feature = "access-downsampling")]
+        L::with(&self.face_rates, |face_rates| face_rates.forget(id));
         #[cfg(feature = "routing-interceptor-hotreload")]
         {
             L::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {
@@ -16070,6 +16175,62 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
     }
 }
 
+/// What the engine's multicast groups bring in, routed by the router: the engine's group loop calls
+/// these through its adapter.
+#[cfg(feature = "router-multicast-faces")]
+impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
+    /// Route what a multicast group brought in, a Push, as a face's frame is routed: the
+    /// subscribers of the node's own session are handed it once the tables are let go.
+    pub fn route_mcast_ingress(
+        &self,
+        priority: Priority,
+        reliable: bool,
+        push: &PushOwned,
+        from: Option<&MulticastPeerId>,
+    ) {
+        // The subscribers of the node's own session are handed what the group brought once the
+        // tables are let go, as a face's frame does: a callback may declare. Declared before
+        // the tables are taken, so that it ends after they are let go.
+        // The Push the group brought is routed as upstream's decoder made it, with exactly the
+        // extensions it declares, as a face's frame is ([`FrameRun`]).
+        let decoded = wz_session_core::network_message::push_as_routed(push);
+        let push = decoded.as_ref().unwrap_or(push);
+        let deliveries = local_publish::DeliveryScope::enter(self);
+        self.on_tables()
+            .route_mcast_ingress(priority, reliable, push, from);
+        deliveries.finish();
+    }
+
+    /// Route a Request a multicast group brought in, the queryables of the node's own session
+    /// called once the tables are let go.
+    pub fn route_mcast_ingress_request(
+        &self,
+        reliable: bool,
+        request: &RequestOwned,
+        from: Option<&MulticastPeerId>,
+    ) {
+        // The queryables of the node's own session are called once the tables are let go, as
+        // for a face's frame. Declared before the tables are taken, so that it ends after.
+        // As the Push above: the Request as upstream's decoder made it.
+        let decoded = wz_session_core::network_message::request_as_routed(request);
+        let request = decoded.as_ref().unwrap_or(request);
+        let deliveries = local_publish::DeliveryScope::enter(self);
+        self.on_tables()
+            .route_mcast_ingress_request(reliable, request, from, &deliveries);
+        deliveries.finish();
+    }
+
+    /// The zids of the routers that are members of the node's groups.
+    pub fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
+        self.on_tables().set_mcast_group_members(members)
+    }
+
+    /// The keyexprs the members of the node's groups subscribe to.
+    pub fn set_mcast_group_subs(&self, subs: &[String]) {
+        self.on_tables_mut().set_mcast_group_subs(subs)
+    }
+}
+
 /// The hand of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
 /// frame, each record as it is read or a batch handed whole, routed under one run of the frame
 /// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
@@ -16274,7 +16435,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
 /// band: each record lent where the frame lies, through the face's read (`read_unit`), as the
 /// face's receive lends a frame's records. What the router's tests hand it.
 #[cfg(test)]
-pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
+pub(crate) fn route_frame_lent<F: SessionFaces + ?Sized>(
     fwd: &F,
     face: FaceId,
     messages: &[NetworkMessage],
@@ -16289,9 +16450,7 @@ pub(crate) fn route_frame_lent<F: FaceForwarder + ?Sized>(
                 .expect("a message a test writes encodes")
         })
         .collect();
-    let mut on_event = |_: IterationEvent<'_, '_>| {};
-    let mut intake = ();
-    let mut host = crate::session_glue::HostSink::new(&mut on_event, &mut intake);
+    let mut host = |_: IterationEvent<'_, '_>| {};
     fwd.read_unit(face, &mut host, &mut |hand| {
         wz_session_core::driver_loop::lend_batch(
             wz_session_core::ext_admit::ChainRules::BUILD,
@@ -16395,8 +16554,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSi
 
 #[cfg(test)]
 mod tests {
+    use super::test_engine::TestLocks;
+    use super::test_session::TestRouter as RouterForwarder;
+    use super::test_session::{recording_actions, RecordingLinkDriver};
+    use super::test_session::{SessionLinkActions, TestFace};
     use super::*;
-    use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
     use std::cell::Cell;
     #[cfg(feature = "access-acl")]
     use wz_access_control::{
@@ -16419,14 +16581,23 @@ mod tests {
     #[test]
     fn the_state_outside_the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
-        shared::<PlainMutex<PendingQueries>>();
+        shared::<<TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<PendingQueries>>();
         shared::<Arc<QueryFan>>();
-        shared::<PlainRwLock<InterceptorChain>>();
-        shared::<PlainCell<AutoConnect>>();
-        shared::<PlainCell<Duration>>();
-        shared::<PlainMutex<Option<crate::accept_loop::DialIntentSender>>>();
+        shared::<<TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<InterceptorChain>>(
+        );
+        shared::<LockCell<TestLocks, AutoConnect>>();
+        shared::<LockCell<TestLocks, Duration>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<
+                Option<<TestLocks as RouterEngine>::DialQueue>,
+            >,
+        >();
         shared::<Box<dyn Fn() -> Instant + Send + Sync>>();
-        shared::<PlainRwLock<wz_session_core::link::LinkSubject>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
+                wz_session_core::link::LinkSubject,
+            >,
+        >();
     }
 
     /// The tables, with the hosts' handlers in them, can be shared between the threads that drive
@@ -16434,12 +16605,16 @@ mod tests {
     #[test]
     fn the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
-        shared::<Tables<TokioFace, PlainLocks>>();
-        shared::<PlainRwLock<Tables<TokioFace, PlainLocks>>>();
-        shared::<TablesCell<TokioFace, PlainLocks>>();
+        shared::<Tables<TestFace, TestLocks>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
+                Tables<TestFace, TestLocks>,
+            >,
+        >();
+        shared::<TablesCell<TestFace, TestLocks>>();
         shared::<RouterForwarder>();
-        shared::<Hosted<HostedQueryHandler, PlainLocks>>();
-        shared::<Hosted<HostedSubscriberHandler, PlainLocks>>();
+        shared::<Hosted<HostedQueryHandler, TestLocks>>();
+        shared::<Hosted<HostedSubscriberHandler, TestLocks>>();
     }
 
     /// A clone of the tables is a path copy (`docs/router-table-snapshots.md`, section 3): it
@@ -16859,7 +17034,7 @@ mod tests {
     /// count the handler makes without a lock of its own is exact.
     #[test]
     fn a_hosted_handler_runs_one_call_at_a_time_across_threads() {
-        let hosted = Hosted::<_, PlainLocks>::new(0usize);
+        let hosted = Hosted::<_, TestLocks>::new(0usize);
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 let hosted = Arc::clone(&hosted);
@@ -16886,7 +17061,7 @@ mod tests {
     /// waited for, and the handler is callable again once it has returned, also after a panic.
     #[test]
     fn a_hosted_handler_refuses_a_call_from_inside_itself() {
-        let hosted = Hosted::<_, PlainLocks>::new(0u32);
+        let hosted = Hosted::<_, TestLocks>::new(0u32);
         let inner = hosted.call(|n| {
             *n += 1;
             hosted.call(|_| ())
@@ -18723,7 +18898,7 @@ mod tests {
         quiet.register(FaceId(0), &a_q);
         discover_via(&quiet, FaceId(0), 0x01, 0xAA, 0xDD, 12, 5);
         assert!(
-            quiet.dial_tx.guard().is_none(),
+            TestLocks::guard(&quiet.dial_tx).is_none(),
             "a router that never enabled autoconnect installs no sink"
         );
 
@@ -18734,7 +18909,7 @@ mod tests {
             wz_codecs::whatami::WhatAmIMatcher::empty().router().peer(),
             AutoConnectStrategy::Always,
         );
-        let mut rx = fwd.enable_autoconnect(policy);
+        let rx = fwd.enable_autoconnect(policy);
         let (a_r, _s1) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a_r);
         // 0xDD is a 2-hop node relayed by 0xAA, advertising a locator — without
@@ -18748,13 +18923,15 @@ mod tests {
         forward_one(&fwd, FaceId(0), NetworkMessage::Oam(oam));
 
         let mut seen: Vec<Vec<u8>> = Vec::new();
-        while let Ok(intent) = rx.try_recv() {
-            assert_eq!(
-                intent.origin,
-                crate::accept_loop::DialIntentOrigin::Gossip,
-                "the router's gossip plane stamps its own origin"
-            );
-            seen.push(intent.zid);
+        while let Ok(dial) = rx.try_recv() {
+            if dial.zid == zid(0xDD).as_slice() {
+                assert_eq!(
+                    dial.locators,
+                    ["tcp/10.0.0.187:7447"],
+                    "at the locators it advertised"
+                );
+            }
+            seen.push(dial.zid);
         }
         assert!(
             seen.contains(&zid(0xDD).as_slice().to_vec()),
@@ -18778,13 +18955,13 @@ mod tests {
             wz_codecs::whatami::WhatAmIMatcher::empty().router().peer(),
             AutoConnectStrategy::Always,
         );
-        let mut rx = fwd.enable_autoconnect(policy);
+        let rx = fwd.enable_autoconnect(policy);
         let (a_r, _s1) = face(zid(0xAA), WIRE_ROUTER);
         fwd.register(FaceId(0), &a_r);
-        let dialled = |rx: &mut crate::accept_loop::DialIntentReceiver| {
+        let dialled = |rx: &std::sync::mpsc::Receiver<super::test_engine::Dial>| {
             let mut seen: Vec<Vec<u8>> = Vec::new();
-            while let Ok(intent) = rx.try_recv() {
-                seen.push(intent.zid);
+            while let Ok(dial) = rx.try_recv() {
+                seen.push(dial.zid);
             }
             seen.contains(&zid(0xDD).as_slice().to_vec())
         };
@@ -18798,7 +18975,7 @@ mod tests {
         .expect("build oam");
         forward_one(&fwd, FaceId(0), NetworkMessage::Oam(named));
         assert!(
-            !dialled(&mut rx),
+            !dialled(&rx),
             "a node with no locator is recorded and not dialled"
         );
 
@@ -18811,7 +18988,7 @@ mod tests {
         .expect("build oam");
         forward_one(&fwd, FaceId(0), NetworkMessage::Oam(located));
         assert!(
-            dialled(&mut rx),
+            dialled(&rx),
             "the node is dialled when its locators arrive, though it was named before"
         );
     }
@@ -18898,35 +19075,29 @@ mod tests {
         );
     }
 
-    /// R2634 — the RELOAD, end to end and against the real graph: a weight
-    /// changed on the LIVE config after the node is up re-floods the routers
-    /// tier and schedules its recompute, without a restart and without the
+    /// The reload against the real graph: weights handed to the router's sink after the node is
+    /// up re-flood the routers tier and schedule its recompute, without a restart and without the
     /// caller touching the graph. This is zenoh's `update_from_config`
-    /// (`zenoh/src/net/routing/hat/router/mod.rs` @ `fn update_from_config`),
-    /// whose whole purpose is that the key is re-readable off the live config;
-    /// the config seam's own contract is graded in `config.rs` against a
-    /// recording sink, and what is graded HERE is that the real forwarder is
-    /// moved by it.
-    ///
-    /// Both arms are asserted rather than the test being gated, so the
-    /// `config-mutate-runtime` opt-out is graded too: without it the live rows
-    /// change and the network deliberately does not.
+    /// (`zenoh/src/net/routing/hat/router/mod.rs` @ `fn update_from_config`). Whether a config
+    /// reload hands the weights on at all (its `config-mutate-runtime` arm) is graded where the
+    /// config is, against a recording sink; graded here is that the forwarder is moved by what
+    /// it is handed.
     #[test]
-    fn a_config_reconfigure_after_startup_reweights_the_live_routers_tier() {
-        use crate::config::WzConfig;
+    fn link_weights_handed_on_after_startup_reweight_the_live_routers_tier() {
         use core::num::NonZeroU16;
-        use wz_routing_graph::TransportWeight;
+        use wz_routing_graph::{link_weights_from_config, TransportWeight};
 
-        let row = |b: u8, w: u16| TransportWeight {
-            dst_zid: zid(b),
-            weight: NonZeroU16::new(w).expect("test weight is non-zero"),
+        let weights = |w: u16| {
+            link_weights_from_config(&[TransportWeight {
+                dst_zid: zid(0xAA),
+                weight: NonZeroU16::new(w).expect("test weight is non-zero"),
+            }])
+            .expect("one destination")
         };
 
         let fwd = RouterForwarder::new(zid(0x01));
-        let mut cfg = WzConfig::new().with_router_link_weights(vec![row(0xAA, 250)]);
-        assert_eq!(
-            cfg.install_router_link_weights(&fwd),
-            Ok(false),
+        assert!(
+            !fwd.set_router_link_weights(weights(250)),
             "setup weights no live link — no face has registered yet"
         );
 
@@ -18941,66 +19112,46 @@ mod tests {
         sink_a.reset();
         let recomputes = fwd.recomputes.get();
 
-        // The reload: the operator's new document, applied to the running node.
-        let moved = cfg
-            .reconfigure_router_link_weights(vec![row(0xAA, 400)], &fwd)
-            .expect("distinct destinations");
-
-        #[cfg(feature = "config-mutate-runtime")]
-        {
-            assert!(moved, "a live link moved");
-            assert_eq!(
-                self_link_weight(fwd.on_tables().north_net(), 0xAA),
-                LinkEdgeWeight::from_raw(400)
-            );
-            assert_eq!(sink_a.frame_count(), 1, "the Router face is re-flooded");
-            let states = flooded_link_states(&sink_a.frame_bytes(0));
-            let psid_a = fwd
-                .on_tables()
-                .north_net()
-                .local_psid_of(&zid(0xAA))
-                .expect("A indexed");
-            // A set weight rides, so the entry holds its links and weights as one
-            // aligned pair (the `H` arm of its weights flag).
-            let wz_codecs::linkstate::LinkstateOptionsH::H { links_weights } = &states[0].options_h
-            else {
-                panic!("a set weight rides");
-            };
-            let slot = links_weights
-                .first()
-                .as_slice()
-                .iter()
-                .position(|l| l.psid == psid_a)
-                .expect("the link to A is advertised");
-            let weights = links_weights.second().as_slice();
-            assert_eq!(
-                weights[slot].weight, 400,
-                "the RELOADED weight is on the wire"
-            );
-            assert!(fwd.on_tables().mesh(NORTH_REGION).trees_dirty);
-            fwd.tick();
-            assert_eq!(
-                fwd.recomputes.get(),
-                recomputes + 1,
-                "one routers recompute"
-            );
-        }
-        #[cfg(not(feature = "config-mutate-runtime"))]
-        {
-            assert!(!moved, "the inert mirror moves nothing");
-            assert_eq!(
-                self_link_weight(fwd.on_tables().north_net(), 0xAA),
-                LinkEdgeWeight::from_raw(250),
-                "the graph keeps the installed weight"
-            );
-            assert_eq!(sink_a.frame_count(), 0, "nothing is re-flooded");
-            assert!(!fwd.on_tables().mesh(NORTH_REGION).trees_dirty);
-            let _ = recomputes;
-        }
-
-        // Either way the LIVE config is the new document — the introspection
-        // SSOT moves even where the network deliberately does not.
-        assert_eq!(cfg.router_link_weights(), &[row(0xAA, 400)]);
+        // The reload, handed to the running node.
+        assert!(
+            fwd.set_router_link_weights(weights(400)),
+            "a live link moved"
+        );
+        assert_eq!(
+            self_link_weight(fwd.on_tables().north_net(), 0xAA),
+            LinkEdgeWeight::from_raw(400)
+        );
+        assert_eq!(sink_a.frame_count(), 1, "the Router face is re-flooded");
+        let states = flooded_link_states(&sink_a.frame_bytes(0));
+        let psid_a = fwd
+            .on_tables()
+            .north_net()
+            .local_psid_of(&zid(0xAA))
+            .expect("A indexed");
+        // A set weight rides, so the entry holds its links and weights as one
+        // aligned pair (the `H` arm of its weights flag).
+        let wz_codecs::linkstate::LinkstateOptionsH::H { links_weights } = &states[0].options_h
+        else {
+            panic!("a set weight rides");
+        };
+        let slot = links_weights
+            .first()
+            .as_slice()
+            .iter()
+            .position(|l| l.psid == psid_a)
+            .expect("the link to A is advertised");
+        let weights = links_weights.second().as_slice();
+        assert_eq!(
+            weights[slot].weight, 400,
+            "the RELOADED weight is on the wire"
+        );
+        assert!(fwd.on_tables().mesh(NORTH_REGION).trees_dirty);
+        fwd.tick();
+        assert_eq!(
+            fwd.recomputes.get(),
+            recomputes + 1,
+            "one routers recompute"
+        );
     }
 
     #[test]
@@ -19111,8 +19262,8 @@ mod tests {
             "a router with no host subscriber must not advertise interest"
         );
 
-        let hits = Arc::new(PlainCell::new(0usize));
-        let seen = Arc::new(PlainMutex::new(Vec::<u8>::new()));
+        let hits = Arc::new(LockCell::<TestLocks, _>::new(0usize));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         {
             let hits = Arc::clone(&hits);
             let seen = Arc::clone(&seen);
@@ -19120,7 +19271,7 @@ mod tests {
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
-                    *seen.guard() = s.payload.to_vec();
+                    *seen.lock().unwrap() = s.payload.to_vec();
                 }),
             );
         }
@@ -19151,7 +19302,7 @@ mod tests {
             "the router-hosted subscriber must receive it"
         );
         assert_eq!(
-            seen.guard().as_slice(),
+            seen.lock().unwrap().as_slice(),
             b"payload",
             "and receive the Put's payload, not an empty or stale body"
         );
@@ -19194,13 +19345,13 @@ mod tests {
         advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
         fwd.tick();
 
-        let seen = Arc::new(PlainMutex::new(Vec::<(SampleKind, Vec<u8>)>::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(SampleKind, Vec<u8>)>::new()));
         {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
-                    seen.guard().push((s.kind, s.payload.to_vec()));
+                    seen.lock().unwrap().push((s.kind, s.payload.to_vec()));
                 }),
             );
         }
@@ -19212,7 +19363,7 @@ mod tests {
             .expect("build del push");
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(del)));
 
-        let seen = seen.guard();
+        let seen = seen.lock().unwrap();
         assert_eq!(
             seen.len(),
             2,
@@ -19613,7 +19764,7 @@ mod tests {
         let (good, sink_good) = face(zid(0xCC), WIRE_CLIENT);
         let (bad, sink_bad) = face_without_zid(WIRE_CLIENT);
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&bad))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&bad))),
             None,
             "the face is unattributable"
         );
@@ -19674,7 +19825,7 @@ mod tests {
         let (good, sink_good) = face(zid(0xCC), WIRE_CLIENT);
         let (bad, sink_bad) = face_without_zid(WIRE_CLIENT);
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&bad))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&bad))),
             None,
             "the face is unattributable"
         );
@@ -20627,647 +20778,6 @@ mod tests {
         );
     }
 
-    // The typed-config proofs of the peer node: a `WzConfig` drives the LIVE forwarder through
-    // the `InterceptorSink` seam. They moved here from the retired single-net peer forwarder
-    // with the peer node (item 751 step 7), over the same topology: a peer publisher (face 0)
-    // and a client subscribed to `demo/data` (face 1).
-
-    /// A peer node `S`, a peer publisher on face 0 and a client subscriber on face 1 holding
-    /// `demo/data`, with the sink of the client emptied.
-    #[cfg(feature = "access-acl")]
-    fn typed_config_topology() -> (RouterForwarder, Arc<RecordingLinkDriver>) {
-        let fwd = RouterForwarder::peer(zid(0x05));
-        let (publisher, _sink_publisher) = face(zid(0x0A), WIRE_PEER);
-        let (subscriber, sink) = face(zid(0x0B), WIRE_CLIENT);
-        fwd.register(FaceId(0), &publisher);
-        fwd.register(FaceId(1), &subscriber);
-        advertise_link_back(&fwd, FaceId(0), 0x05, 0x0A, 5);
-        fwd.tick();
-        forward_one(&fwd, FaceId(1), declare_sub("demo/data"));
-        sink.reset();
-        (fwd, sink)
-    }
-
-    /// One Put on `demo/data` from the publisher.
-    #[cfg(feature = "access-acl")]
-    fn put_on_demo_data(fwd: &RouterForwarder) {
-        let push =
-            wz_session_core::push_build::build_push_literal("demo/data", b"x").expect("build push");
-        forward_one(fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
-    }
-
-    // R311y39 — config-DRIVEN proof: a typed `WzConfig` mutation re-installs the
-    // interceptor chain on the LIVE forwarder, so the admit/deny verdict flips at
-    // runtime. The ON arm proves the drive; the inert arm (below) proves the
-    // `config-mutate-runtime` toggle is load-bearing (OFF = stored-but-not-applied).
-    #[cfg(all(feature = "config-mutate-runtime", feature = "access-acl"))]
-    #[test]
-    fn wzconfig_reconfigure_drives_the_live_forwarder() {
-        let (fwd, sink) = typed_config_topology();
-        // An empty (admit-all) typed config installed at setup — the same seam the
-        // runtime reconfigure re-uses.
-        let mut config = crate::config::WzConfig::new();
-        config.install_interceptors(&fwd);
-
-        // Phase 1 — no rule yet: the Put is admitted + relayed to the subscriber.
-        put_on_demo_data(&fwd);
-        assert_eq!(fwd.data_seen(), 1, "phase 1: admitted before any rule");
-        assert_eq!(fwd.interceptor_dropped(), 0, "phase 1: nothing dropped");
-        assert_eq!(sink.frame_count(), 1, "phase 1: relayed to the subscriber");
-
-        // RUNTIME RECONFIGURE — mutate the typed config to DENY demo/**; under
-        // config-mutate-runtime the live forwarder is re-driven.
-        config.reconfigure_interceptors(
-            InterceptorConfig::default().with_acl(deny_put_policy("demo/**", AclFlow::Ingress)),
-            &fwd,
-        );
-
-        // Phase 2 — the SAME Put is now DROPPED (the live verdict flipped).
-        sink.reset();
-        put_on_demo_data(&fwd);
-        assert_eq!(
-            fwd.interceptor_dropped(),
-            1,
-            "phase 2: denied after the LIVE reconfigure"
-        );
-        assert_eq!(
-            fwd.data_seen(),
-            1,
-            "phase 2: a denied Put is not counted as received data"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            0,
-            "phase 2: not relayed after the live reconfigure"
-        );
-    }
-
-    // R311y48 (§5.23 Phase 3b) — the config-WRITE merge pattern the demo's
-    // adminspace handler drives: a partial write (set only the ACL slice) reads the
-    // LIVE interceptor config via `WzConfig::interceptors()`, clones it, swaps the
-    // one slice, and reconfigures the WHOLE — so the getter is the read leg of a
-    // read-modify-write that never drops the unrelated interceptors. Here the
-    // pre-write config already denies an UNRELATED key (`other/**`); the
-    // config-write swaps the ACL to deny `demo/**`; the forwarder's verdict flips
-    // to drop demo/data, proving the getter + clone-merge-reapply round-trips.
-    #[cfg(all(feature = "config-mutate-runtime", feature = "access-acl"))]
-    #[test]
-    fn wzconfig_interceptors_getter_backs_the_config_write_merge() {
-        let (fwd, sink) = typed_config_topology();
-        // Pre-write config denies an UNRELATED key; demo/data is admitted.
-        let mut config = crate::config::WzConfig::new().with_interceptors(
-            InterceptorConfig::default().with_acl(deny_put_policy("other/**", AclFlow::Ingress)),
-        );
-        config.install_interceptors(&fwd);
-        put_on_demo_data(&fwd);
-        assert_eq!(
-            fwd.data_seen(),
-            1,
-            "pre-write: demo/data admitted (only other/** denied)"
-        );
-
-        // CONFIG-WRITE merge: read the live config via the getter, clone, swap
-        // ONLY the ACL slice, reconfigure the whole — the demo handler's pattern.
-        let mut merged = config.interceptors().clone();
-        merged.acl = Some(deny_put_policy("demo/**", AclFlow::Ingress));
-        config.reconfigure_interceptors(merged, &fwd);
-
-        sink.reset();
-        put_on_demo_data(&fwd);
-        assert_eq!(
-            fwd.interceptor_dropped(),
-            1,
-            "post-write: demo/data denied after the getter-clone-merge-reapply"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            0,
-            "post-write: not relayed after the config-write merge"
-        );
-    }
-
-    // R311y49 (§5.23) — the admin config GET is OBSERVABLE under a runtime
-    // reconfigure: to_admin_json's acl_deny array is [] before any ACL, then
-    // carries the denied keyexpr after a config-write deny -> the read path
-    // witnesses the flip (the counterpart to the data-plane drop). Needs
-    // config-mutate-runtime (the reconfigure is the live drive) + access-acl (the
-    // ACL slice exists).
-    #[cfg(all(feature = "config-mutate-runtime", feature = "access-acl"))]
-    #[test]
-    fn wzconfig_to_admin_json_reflects_a_reconfigure() {
-        let fwd = RouterForwarder::peer(zid(0x05));
-        let mut config = crate::config::WzConfig::new();
-        config.install_interceptors(&fwd);
-        // Before any ACL: the deny list is empty (GET shows nothing denied).
-        assert!(
-            config.to_admin_json().contains(r#""acl_deny":[]"#),
-            "pre-reconfigure admin JSON should carry an empty acl_deny: {}",
-            config.to_admin_json()
-        );
-        // A config-write deny reconfigure -> the denied keyexpr now appears in
-        // the GET view (observable on the SAME instance the forwarder drives).
-        config.reconfigure_interceptors(
-            InterceptorConfig::default().with_acl(deny_put_policy("demo/**", AclFlow::Ingress)),
-            &fwd,
-        );
-        assert!(
-            config.to_admin_json().contains(r#""acl_deny":["demo/**"]"#),
-            "post-reconfigure admin JSON should carry the denied keyexpr: {}",
-            config.to_admin_json()
-        );
-    }
-
-    // R311y43 — §5.23 combined-node FOUNDATION proof (binding level): ONE WzConfig
-    // BINDING both DRIVES the live forwarder (the deny verdict flips, as in the
-    // test above) AND serves the admin read-at-open view (`to_admin_json`) — the
-    // same `config` value backs both surfaces. The read assertion checks the
-    // CONCRETE JSON (falsifiable on the serialization contract), not a
-    // from_init_params self-comparison; the ACL is in `to_admin_json` (the
-    // `acl_deny` array), so the read view OBSERVES the SAME reconfigure that drove
-    // the forwarder: the binding's two surfaces stay mutually consistent, while the
-    // handshake-fixed read-at-open fields (batch/lease/whatami) stay invariant.
-    #[cfg(all(feature = "config-mutate-runtime", feature = "access-acl"))]
-    #[test]
-    fn wzconfig_one_instance_drives_forwarder_and_serves_admin_read() {
-        use wz_runtime_tokio_test_support::fixture_session_init_params;
-
-        let (fwd, sink) = typed_config_topology();
-        // ONE typed config, populated from the handshake params (so to_admin_json
-        // carries real read-at-open values) + an empty admit-all interceptor set.
-        let params = fixture_session_init_params();
-        let mut config = crate::config::WzConfig::from_init_params(&params)
-            .with_interceptors(InterceptorConfig::default());
-        config.install_interceptors(&fwd);
-
-        // DRIVE surface — admit, then (after a deny reconfigure on the SAME
-        // instance) drop: the live verdict flips.
-        put_on_demo_data(&fwd);
-        assert_eq!(fwd.data_seen(), 1, "admitted before any rule");
-        config.reconfigure_interceptors(
-            InterceptorConfig::default().with_acl(deny_put_policy("demo/**", AclFlow::Ingress)),
-            &fwd,
-        );
-        sink.reset();
-        put_on_demo_data(&fwd);
-        assert_eq!(
-            fwd.interceptor_dropped(),
-            1,
-            "denied after the live reconfigure"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            0,
-            "not relayed after the live reconfigure"
-        );
-
-        // READ surface — the SAME `config` binding that just drove the forwarder
-        // serves the admin JSON. Assert the CONCRETE expected string (falsifiable:
-        // catches key-order / whatami-string / numeric-format drift). The fixture
-        // params resolve to batch_size 0 -> effective 65535, lease_ms 10000,
-        // whatami Peer -> "peer". The string is ASSEMBLED from the same `#[cfg]`s
-        // the renderer uses, in `to_admin_json`'s alphabetical key order, rather
-        // than written out as one literal: a literal is right for one feature set
-        // and wrong for another (`--all-features` renders four more keys).
-        let mut expected = String::from(
-            r#"{"acl_default":"allow","acl_deny":["demo/**"],"acl_rules":[{"flow":"ingress","key_exprs":["demo/**"],"messages":["put"],"permission":"deny","subject":"any"}],"batch_size":65535"#,
-        );
-        // The adminspace permit, behind the feature that owns the value; it sorts
-        // between `acl_rules` and `batch_size`, so it is inserted into the literal.
-        #[cfg(feature = "adminspace-core")]
-        {
-            let at = expected
-                .find(r#","batch_size""#)
-                .expect("the base literal carries batch_size, which the permit sorts before");
-            expected.insert_str(
-                at,
-                r#","adminspace":{"permissions":{"read":true,"write":false}}"#,
-            );
-        }
-        // The re-dial schedule is base config on both sides of the port (zenoh's
-        // `connect.retry` sits outside any feature), and sorts between
-        // `batch_size` and `downsampling`.
-        expected.push_str(
-            r#","connect_retry":{"period_increase_factor":2.0,"period_init_ms":1000,"period_max_ms":4000}"#,
-        );
-        #[cfg(all(feature = "routing-peer", feature = "access-downsampling"))]
-        expected.push_str(r#","downsampling":[]"#);
-        expected.push_str(r#","lease_ms":10000"#);
-        #[cfg(all(feature = "routing-peer", feature = "access-quota"))]
-        expected.push_str(r#","low_pass":[]"#);
-        #[cfg(feature = "transport-multilink")]
-        expected.push_str(r#","max_links":1"#);
-        #[cfg(feature = "transport-qos")]
-        expected.push_str(r#","qos":false"#);
-        expected.push_str(r#","whatami":"peer"}"#);
-        assert_eq!(
-            config.to_admin_json(),
-            expected,
-            "one binding: the config that drove the forwarder's deny also SHOWS it \
-             in the admin read view (acl_default + acl_deny summary + acl_rules detail)"
-        );
-    }
-
-    #[cfg(all(not(feature = "config-mutate-runtime"), feature = "access-acl"))]
-    #[test]
-    fn wzconfig_reconfigure_is_inert_without_config_mutate_runtime() {
-        // Same topology; WITHOUT config-mutate-runtime the reconfigure stores the
-        // new typed value (the introspection SSOT updates) but does NOT re-drive
-        // the forwarder — the deny never takes effect (the inert-mirror arm).
-        let (fwd, sink) = typed_config_topology();
-        let mut config = crate::config::WzConfig::new();
-        config.install_interceptors(&fwd);
-
-        put_on_demo_data(&fwd);
-        // Store a DENY rule, but with the feature OFF it is not re-applied.
-        config.reconfigure_interceptors(
-            InterceptorConfig::default().with_acl(deny_put_policy("demo/**", AclFlow::Ingress)),
-            &fwd,
-        );
-        put_on_demo_data(&fwd);
-
-        assert_eq!(
-            fwd.interceptor_dropped(),
-            0,
-            "inert: the deny never takes effect without config-mutate-runtime"
-        );
-        assert_eq!(fwd.data_seen(), 2, "inert: both Puts admitted");
-        assert_eq!(sink.frame_count(), 2, "inert: both Puts relayed");
-    }
-
-    // The config-document proofs. Each test drives a json5 document through the
-    // reader and `WzConfig::apply_zenoh_config`, installs what that compiled on a
-    // real forwarder with `install_interceptors`, and counts the frames a
-    // subscriber's face receives. Every key is shown by a PAIR over one fixed
-    // topology and one fixed traffic, differing only in the document, so a key
-    // that is parsed and stored but never reaches the forwarder cannot pass.
-
-    /// A peer publisher (face 0) and two client subscribers: face 1 on
-    /// `demo/data` and face 2 on `other/data`. The second subscriber is what
-    /// lets a test show that a key the document does NOT govern is still
-    /// delivered, which a lone `demo/data` subscriber could not tell apart from
-    /// "nobody subscribed". Both sinks start empty.
-    #[cfg(all(
-        feature = "zenoh-config",
-        any(
-            feature = "access-acl",
-            feature = "access-downsampling",
-            feature = "access-quota"
-        )
-    ))]
-    fn document_topology() -> (
-        RouterForwarder,
-        Arc<RecordingLinkDriver>,
-        Arc<RecordingLinkDriver>,
-    ) {
-        let fwd = RouterForwarder::new(zid(0x01));
-        let (publisher, _sink_publisher) = face(zid(0xAA), WIRE_PEER);
-        let (demo, sink_demo) = face(zid(0xCC), WIRE_CLIENT);
-        let (other, sink_other) = face(zid(0xDD), WIRE_CLIENT);
-        fwd.register(FaceId(0), &publisher);
-        fwd.register(FaceId(1), &demo);
-        fwd.register(FaceId(2), &other);
-        advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
-        fwd.tick();
-        forward_one(&fwd, FaceId(1), declare_sub("demo/data"));
-        forward_one(&fwd, FaceId(2), declare_sub("other/data"));
-        sink_demo.reset();
-        sink_other.reset();
-        (fwd, sink_demo, sink_other)
-    }
-
-    /// Read `document`, apply it to a fresh `WzConfig` and install the compiled
-    /// interceptors on `fwd`, returning the keys the apply reports as landed. The
-    /// whole production join in one place, so no test installs a hand-built
-    /// config where the document should have produced it.
-    #[cfg(all(
-        feature = "zenoh-config",
-        any(
-            feature = "access-acl",
-            feature = "access-downsampling",
-            feature = "access-quota"
-        )
-    ))]
-    fn install_document(fwd: &RouterForwarder, document: &str) -> Vec<&'static str> {
-        let ingest = crate::zenoh_config::ZenohNodeConfig::from_json5(document)
-            .expect("a real zenohd starts on this document");
-        let mut cfg = crate::config::WzConfig::new();
-        let applied = cfg.apply_zenoh_config(&ingest);
-        cfg.install_interceptors(fwd);
-        applied
-    }
-
-    /// One Put from the publisher on `keyexpr`.
-    #[cfg(all(
-        feature = "zenoh-config",
-        any(
-            feature = "access-acl",
-            feature = "access-downsampling",
-            feature = "access-quota"
-        )
-    ))]
-    fn forward_put(fwd: &RouterForwarder, keyexpr: &str, payload: &[u8]) {
-        let push =
-            wz_session_core::push_build::build_push_literal(keyexpr, payload).expect("build push");
-        forward_one(fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
-    }
-
-    /// The downsampling document for `demo/**` at `freq` Hz, on the ingress flow
-    /// only: the rate state is then consulted once per message at the top of
-    /// `forward`, so the number delivered is the rate's own answer and not also
-    /// a function of how many egress gates a relay passes.
-    #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-    fn downsampling_document(freq: &str) -> String {
-        r#"{ downsampling: [ { id: "ds1", messages: ["put"], flows: ["ingress"],
-             rules: [ { key_expr: "demo/**", freq: @FREQ@ } ] } ] }"#
-            .replace("@FREQ@", freq)
-    }
-
-    /// Three Puts on each subscriber's key under `document`; returns frames
-    /// delivered to the `demo/data` face, to the `other/data` face, the
-    /// forwarder's drop count and the keys the apply reports as landed.
-    #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-    fn three_puts_each(document: &str) -> (usize, usize, usize, Vec<&'static str>) {
-        let (fwd, sink_demo, sink_other) = document_topology();
-        let applied = install_document(&fwd, document);
-        for _ in 0..3 {
-            forward_put(&fwd, "demo/data", b"payload");
-        }
-        for _ in 0..3 {
-            forward_put(&fwd, "other/data", b"payload");
-        }
-        (
-            sink_demo.frame_count(),
-            sink_other.frame_count(),
-            fwd.interceptor_dropped(),
-            applied,
-        )
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-    #[test]
-    fn a_downsampling_document_at_zero_frequency_drops_every_matching_put() {
-        // Upstream leaves the threshold at `Duration::MAX` for `freq: 0` without
-        // the shift that makes the first message due, so even the FIRST Put on a
-        // governed key is dropped. The key the rule does not govern is untouched.
-        let (demo, other, dropped, applied) = three_puts_each(&downsampling_document("0"));
-        assert_eq!(applied, vec!["downsampling"], "the key landed");
-        assert_eq!(demo, 0, "all three Puts on the governed key are dropped");
-        assert_eq!(other, 3, "the key outside `demo/**` is delivered in full");
-        assert_eq!(dropped, 3, "each drop is the downsampler's, at ingress");
-
-        // Control: the same traffic with the key absent from the document.
-        let (demo, other, dropped, applied) = three_puts_each("{}");
-        assert!(applied.is_empty(), "an empty document applies nothing");
-        assert_eq!(demo, 3, "without `downsampling` every Put is delivered");
-        assert_eq!(other, 3);
-        assert_eq!(dropped, 0, "and nothing is dropped");
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-    #[test]
-    fn a_downsampling_document_at_a_slow_rate_delivers_only_the_first_put() {
-        // A rate is not a drop-all: 0.001 Hz is a 1000 s interval, so the first
-        // Put is due and the next two arrive far inside the interval. The pair
-        // with the zero-frequency test is what tells the two rules apart, and the
-        // `{}` run is the unset control (3 of 3).
-        let (demo, other, dropped, applied) = three_puts_each(&downsampling_document("0.001"));
-        assert_eq!(applied, vec!["downsampling"], "the key landed");
-        assert_eq!(demo, 1, "one of three Puts on the governed key");
-        assert_eq!(other, 3, "the ungoverned key is delivered in full");
-        assert_eq!(dropped, 2, "the two Puts inside the interval are dropped");
-
-        let (demo, _other, dropped, _applied) = three_puts_each("{}");
-        assert_eq!(demo, 3, "unset: all three delivered");
-        assert_eq!(dropped, 0);
-    }
-
-    /// An item that leaves `flows` out governs BOTH directions, as upstream's `None`
-    /// does. Every other document in this module names `flows`, which is how a
-    /// compile that read the omission as "no flow" stayed hidden: the reader kept
-    /// the absent list empty, the rule then governed no flow, no interceptor was
-    /// installed, and the document did nothing while `apply_zenoh_config` reported
-    /// the key as landed.
-    #[cfg(all(feature = "zenoh-config", feature = "access-downsampling"))]
-    #[test]
-    fn a_downsampling_item_that_omits_flows_still_governs_the_traffic() {
-        let (demo, other, dropped, applied) = three_puts_each(
-            r#"{ downsampling: [ { id: "ds1", messages: ["put"],
-                 rules: [ { key_expr: "demo/**", freq: 0 } ] } ] }"#,
-        );
-        assert_eq!(applied, vec!["downsampling"], "the key landed");
-        assert_eq!(demo, 0, "an omitted `flows` filters the governed key");
-        assert_eq!(other, 3, "the ungoverned key is delivered in full");
-        assert_eq!(dropped, 3, "the three drops are the downsampler's");
-    }
-
-    /// A 4-byte and a 37-byte Put on each subscriber's key under `document`;
-    /// returns frames delivered to the `demo/data` face, to the `other/data`
-    /// face, the forwarder's drop count and the keys the apply reports as
-    /// landed.
-    #[cfg(all(feature = "zenoh-config", feature = "access-quota"))]
-    fn short_and_long_puts_each(document: &str) -> (usize, usize, usize, Vec<&'static str>) {
-        let (fwd, sink_demo, sink_other) = document_topology();
-        let applied = install_document(&fwd, document);
-        for key in ["demo/data", "other/data"] {
-            forward_put(&fwd, key, b"tiny");
-            forward_put(&fwd, key, b"this payload is longer than the limit");
-        }
-        (
-            sink_demo.frame_count(),
-            sink_other.frame_count(),
-            fwd.interceptor_dropped(),
-            applied,
-        )
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-quota"))]
-    #[test]
-    fn a_low_pass_document_delivers_the_short_payload_and_drops_the_long_one() {
-        // The limit is 8 and the payloads are 4 and 37 bytes, so neither sits on
-        // the boundary the comparison (`size <= limit` admits) would decide.
-        let (demo, other, dropped, applied) = short_and_long_puts_each(
-            r#"{ low_pass_filter: [ { id: "f1", messages: ["put"],
-                 key_exprs: ["demo/**"], size_limit: 8 } ] }"#,
-        );
-        assert_eq!(applied, vec!["low_pass_filter"], "the key landed");
-        assert_eq!(demo, 1, "only the short payload reaches the governed key");
-        assert_eq!(other, 2, "the key outside `demo/**` carries both payloads");
-        assert_eq!(dropped, 1, "the one long payload on `demo/data` is dropped");
-
-        // Control: the same four Puts with the key absent.
-        let (demo, other, dropped, applied) = short_and_long_puts_each("{}");
-        assert!(applied.is_empty(), "an empty document applies nothing");
-        assert_eq!(demo, 2, "without `low_pass_filter` both payloads pass");
-        assert_eq!(other, 2);
-        assert_eq!(dropped, 0, "and nothing is dropped");
-    }
-
-    /// The `access_control` document the tests below vary one value of. Two rules
-    /// are always defined: `r_main` on `rule_key` and `r_decoy` on a key nobody
-    /// publishes, both ingress denials of Put; the one policy names
-    /// `policy_rule`, for the one subject, which names the publisher's zid as
-    /// `subject_zid`. The publisher's zid is four 0xAA bytes, whose upstream hex
-    /// spelling (little-endian, trailing zeros trimmed) is `aaaaaaaa`.
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    fn acl_document(
-        enabled: bool,
-        default_permission: &str,
-        rule_key: &str,
-        subject_zid: &str,
-        policy_rule: &str,
-    ) -> String {
-        r#"{ access_control: {
-              enabled: @ENABLED@, default_permission: "@DEFAULT@",
-              rules: [
-                { id: "r_main", key_exprs: ["@RULE_KEY@"], messages: ["put"],
-                  flows: ["ingress"], permission: "deny" },
-                { id: "r_decoy", key_exprs: ["decoy/**"], messages: ["put"],
-                  flows: ["ingress"], permission: "deny" } ],
-              subjects: [ { id: "s_pub", zids: ["@ZID@"] } ],
-              policies: [ { rules: ["@POLICY_RULE@"], subjects: ["s_pub"] } ] } }"#
-            .replace("@ENABLED@", if enabled { "true" } else { "false" })
-            .replace("@DEFAULT@", default_permission)
-            .replace("@RULE_KEY@", rule_key)
-            .replace("@ZID@", subject_zid)
-            .replace("@POLICY_RULE@", policy_rule)
-    }
-
-    /// One Put from the publisher on each subscriber's key under `document`;
-    /// returns frames delivered to the `demo/data` face, to the `other/data`
-    /// face, and the forwarder's drop count. Asserts the five `access_control`
-    /// keys all landed, so a subtree the compile refused (which would deliver
-    /// everything and look like an allow) cannot pass as a pair's control.
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    fn acl_outcome(document: &str) -> (usize, usize, usize) {
-        let (fwd, sink_demo, sink_other) = document_topology();
-        let applied = install_document(&fwd, document);
-        for key in [
-            "access_control/default_permission",
-            "access_control/enabled",
-            "access_control/policies",
-            "access_control/rules",
-            "access_control/subjects",
-        ] {
-            assert!(applied.contains(&key), "{key} landed in the live config");
-        }
-        forward_put(&fwd, "demo/data", b"payload");
-        forward_put(&fwd, "other/data", b"payload");
-        (
-            sink_demo.frame_count(),
-            sink_other.frame_count(),
-            fwd.interceptor_dropped(),
-        )
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn an_access_control_document_denies_the_governed_key_and_delivers_the_rest() {
-        // The baseline every pair below varies one value of: enabled, allow by
-        // default, `r_main` denies Put on `demo/**` for the publisher's zid.
-        let (demo, other, dropped) = acl_outcome(&acl_document(
-            true, "allow", "demo/**", "aaaaaaaa", "r_main",
-        ));
-        assert_eq!(demo, 0, "the denied key is not delivered");
-        assert_eq!(
-            other, 1,
-            "the key no rule governs falls to the allow default"
-        );
-        assert_eq!(dropped, 1, "the denial is witnessed once, at ingress");
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn access_control_enabled_decides_whether_the_rules_are_enforced() {
-        let on = acl_document(true, "allow", "demo/**", "aaaaaaaa", "r_main");
-        assert_eq!(acl_outcome(&on), (0, 1, 1), "enabled: the rule denies");
-
-        // The same rules, rule ids and subject, with only the switch changed.
-        let off = acl_document(false, "allow", "demo/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&off),
-            (1, 1, 0),
-            "disabled: no policy is installed and the denied key is delivered"
-        );
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn access_control_default_permission_decides_what_no_rule_governs() {
-        // Neither run's governing rule (`r_main` on `decoy/**`) matches either
-        // published key, so the default alone decides both Puts.
-        let allow = acl_document(true, "allow", "decoy/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&allow),
-            (1, 1, 0),
-            "allow by default: an unmatched Put is delivered"
-        );
-
-        let deny = acl_document(true, "deny", "decoy/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&deny),
-            (0, 0, 2),
-            "deny by default: both unmatched Puts are dropped at ingress"
-        );
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn access_control_rules_decide_which_key_is_denied() {
-        // Only the rule's `key_exprs` differ, and the denial follows it.
-        let on_demo = acl_document(true, "allow", "demo/**", "aaaaaaaa", "r_main");
-        assert_eq!(acl_outcome(&on_demo), (0, 1, 1), "demo/** is denied");
-
-        let on_other = acl_document(true, "allow", "other/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&on_other),
-            (1, 0, 1),
-            "with the rule moved to other/**, demo/data is delivered and \
-             other/data is the denied key"
-        );
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn access_control_subjects_decide_which_peer_a_rule_governs() {
-        // The subject names the publisher's own zid, so the rule reaches it.
-        let matching = acl_document(true, "allow", "demo/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&matching),
-            (0, 1, 1),
-            "a subject naming the publisher's zid: its Put is denied"
-        );
-
-        // The identical rule and policy for a different zid (0xBB x4): the
-        // publisher is not that subject, so the deny does not apply to it.
-        let other_peer = acl_document(true, "allow", "demo/**", "bbbbbbbb", "r_main");
-        assert_eq!(
-            acl_outcome(&other_peer),
-            (1, 1, 0),
-            "a subject naming another zid: the publisher's Put is delivered"
-        );
-    }
-
-    #[cfg(all(feature = "zenoh-config", feature = "access-acl"))]
-    #[test]
-    fn access_control_policies_decide_which_defined_rules_are_in_force() {
-        // `r_main` is defined in both documents; only the policy's list differs.
-        // A rule no policy names is not compiled.
-        let names_main = acl_document(true, "allow", "demo/**", "aaaaaaaa", "r_main");
-        assert_eq!(
-            acl_outcome(&names_main),
-            (0, 1, 1),
-            "the policy names r_main: demo/data is denied"
-        );
-
-        let omits_main = acl_document(true, "allow", "demo/**", "aaaaaaaa", "r_decoy");
-        assert_eq!(
-            acl_outcome(&omits_main),
-            (1, 1, 0),
-            "the policy omits r_main: it is defined but not in force, so \
-             demo/data is delivered"
-        );
-    }
-
     #[test]
     fn tick_re_advertises_a_native_sub_to_a_late_joining_child() {
         // A subscription learned before a peer joined converges onto the new tree
@@ -21919,17 +21429,17 @@ mod tests {
                 .faces
                 .get(&FaceId(3))
                 .map(|f| f.peer_zid),
-            Some(peer_zid_routing(&TokioFace::new(Arc::clone(&client)))),
+            Some(peer_zid_routing(&TestFace::new(Arc::clone(&client)))),
             "stored at register, equal to what the session reports"
         );
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&client))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&client))),
             Some(zid(0xCC))
         );
     }
 
     /// Face `id` as a route of `fwd`'s current tables holds it.
-    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TokioFace, PlainLocks> {
+    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TestFace, TestLocks> {
         let on = fwd.on_tables();
         let state = on.tables.faces.get(&id).expect("the face is held");
         HeldFace::of(id, state)
@@ -30523,7 +30033,7 @@ mod tests {
              could not detect a pass-through of the missing one(s)",
             source_aliases.len()
         );
-        let inspected = crate::test_fixtures::assert_emits_no_alias_of_its_own(
+        let inspected = super::test_session::assert_emits_no_alias_of_its_own(
             &sink_c,
             &source_aliases,
             "the linkstate router",
@@ -30800,7 +30310,7 @@ mod tests {
             "the peer queryable of the same region is not routed to"
         );
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             0,
             "nothing was forwarded, so nothing waits for a reply"
         );
@@ -30859,7 +30369,7 @@ mod tests {
             "the peer Query reached the client-hosted queryable"
         );
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             1,
             "a pending entry keyed by the client face"
         );
@@ -31368,7 +30878,7 @@ mod tests {
             "within a region BestMatching still takes ONE"
         );
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             2,
             "one pending entry for each region's pick"
         );
@@ -31531,7 +31041,7 @@ mod tests {
             "the prompt ResponseFinal carries the querier's rid"
         );
         assert!(
-            fwd.pending.guard().is_empty(),
+            TestLocks::guard(&fwd.pending).is_empty(),
             "no pending entry for an empty route (nothing is awaited)"
         );
     }
@@ -31553,7 +31063,7 @@ mod tests {
         forward_one(&fwd, FaceId(0), declare_qabl("demo/q", true)); // client hosts it
         forward_one(&fwd, FaceId(1), request_best(31, "demo/q")); // peer queries -> routed to client
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             1,
             "a pending entry keyed by the client face"
         );
@@ -31575,7 +31085,7 @@ mod tests {
             "client_qabls purged on face-down (OBLIGATION 1)"
         );
         assert!(
-            fwd.pending.guard().is_empty(),
+            TestLocks::guard(&fwd.pending).is_empty(),
             "the pending entry keyed by the departed client face is purged (OBLIGATION 1)"
         );
         // The face-down produces TWO frames to the peer querier/mesh-child:
@@ -31833,7 +31343,7 @@ mod tests {
             "the prompt ResponseFinal carries the querier's rid"
         );
         assert!(
-            fwd.pending.guard().is_empty(),
+            TestLocks::guard(&fwd.pending).is_empty(),
             "no pending entry (nothing routed)"
         );
     }
@@ -31945,7 +31455,7 @@ mod tests {
             other => panic!("expected a reply, got {other:?}"),
         }
         assert_eq!(heard[1], LocalFaceEvent::ReplyFinal { request_id: 77 });
-        assert_eq!(fwd.pending.guard().len(), 0, "no branch is held");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
     /// The responses and finals a recorded sink was sent, as `Reply rid` and `Final rid`.
@@ -31994,7 +31504,7 @@ mod tests {
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
         assert_eq!(responses_sent(&sink_querier), ["Reply 41", "Final 41"]);
-        assert_eq!(fwd.pending.guard().len(), 0, "no branch is held");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
     /// A hosted queryable that keeps its query keeps the branch open: the final waits for the
@@ -32023,7 +31533,11 @@ mod tests {
             responses_sent(&sink_querier).is_empty(),
             "the query is open: neither a reply nor a final yet"
         );
-        assert_eq!(fwd.pending.guard().len(), 1, "the branch is held");
+        assert_eq!(
+            TestLocks::guard(&fwd.pending).len(),
+            1,
+            "the branch is held"
+        );
 
         let held = kept.lock().unwrap().take().expect("the query was kept");
         held.reply(&mut |out: &mut dyn ReplyOut| {
@@ -32033,7 +31547,7 @@ mod tests {
         drop(held);
         assert_eq!(responses_sent(&sink_querier), ["Reply 42", "Final 42"]);
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             0,
             "the branch ended with the last hold"
         );
@@ -32045,7 +31559,7 @@ mod tests {
     #[test]
     fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd = Arc::new(RouterForwarder::with_clock(
             zid(0x01),
@@ -32136,7 +31650,7 @@ mod tests {
             responses_sent(&sink_querier),
             ten_replies_then_the_final(43)
         );
-        assert_eq!(fwd.pending.guard().len(), 0, "no branch is held");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the
@@ -32370,7 +31884,7 @@ mod tests {
             "with the final of its own request"
         );
         assert_eq!(sink_queryable.frame_count(), 0, "nothing is forwarded");
-        assert_eq!(fwd.pending.guard().len(), 0, "no branch is held");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
     /// A query that the egress chain refuses toward a face closes the branch held for that face
@@ -32404,7 +31918,7 @@ mod tests {
             99,
             "with the final of its own request"
         );
-        assert_eq!(fwd.pending.guard().len(), 0, "no branch is held");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
     }
 
     #[test]
@@ -32432,7 +31946,11 @@ mod tests {
 
         forward_one(&fwd, FaceId(0), request_best(99, "demo/q"));
         let qid = forwarded_request(&sink_c.frame_bytes(0)).rid;
-        assert_eq!(fwd.pending.guard().len(), 1, "one pending entry recorded");
+        assert_eq!(
+            TestLocks::guard(&fwd.pending).len(),
+            1,
+            "one pending entry recorded"
+        );
 
         // C replies: the Response routes back to A, rid rewritten, entry kept.
         let response = wz_session_core::response_build::build_response_reply(
@@ -32453,7 +31971,7 @@ mod tests {
             "request_id rewritten back to the querier's rid"
         );
         assert_eq!(
-            fwd.pending.guard().len(),
+            TestLocks::guard(&fwd.pending).len(),
             1,
             "a Response (not final) keeps the entry"
         );
@@ -32470,7 +31988,10 @@ mod tests {
             99,
             "the final's request_id rewritten back to the querier's rid"
         );
-        assert!(fwd.pending.guard().is_empty(), "the final freed the entry");
+        assert!(
+            TestLocks::guard(&fwd.pending).is_empty(),
+            "the final freed the entry"
+        );
 
         // A straggler Response after the final: the entry is gone, drops silently.
         let straggler = wz_session_core::response_build::build_response_reply(
@@ -32618,7 +32139,10 @@ mod tests {
             33,
             "so does the closing final"
         );
-        assert!(fwd.pending.guard().is_empty(), "the final freed the entry");
+        assert!(
+            TestLocks::guard(&fwd.pending).is_empty(),
+            "the final freed the entry"
+        );
     }
 
     #[test]
@@ -32651,7 +32175,10 @@ mod tests {
         );
         forward_one(&fwd, FaceId(1), NetworkMessage::ResponseFinal(rf));
         assert_eq!(sink_a.frame_count(), 0, "an unknown qid routes nowhere");
-        assert!(fwd.pending.guard().is_empty(), "and records nothing");
+        assert!(
+            TestLocks::guard(&fwd.pending).is_empty(),
+            "and records nothing"
+        );
     }
 
     /// The tables count time in nanoseconds from the clock's reading when the router was built,
@@ -32660,7 +32187,7 @@ mod tests {
     #[test]
     fn the_tables_count_ticks_from_the_routers_build() {
         let base = Instant::now() + Duration::from_secs(1);
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let router =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
@@ -32714,7 +32241,7 @@ mod tests {
         // ResponseFinal back to the querier (rid rewritten), freeing the entry.
         // Deterministic via the injected clock (base + controllable offset).
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
@@ -32731,20 +32258,27 @@ mod tests {
         sink_c.reset();
 
         forward_one(&fwd, FaceId(0), request_best(77, "demo/q"));
-        assert_eq!(fwd.pending.guard().len(), 1, "the query is pending");
+        assert_eq!(
+            TestLocks::guard(&fwd.pending).len(),
+            1,
+            "the query is pending"
+        );
 
         // BEFORE the deadline: the sweep reaps nothing.
         offset.set(RouterForwarder::DEFAULT_QUERY_TIMEOUT - Duration::from_millis(1));
         fwd.tick();
         assert_eq!(fwd.timed_out.get(), 0, "not reaped before the deadline");
-        assert_eq!(fwd.pending.guard().len(), 1, "still pending");
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 1, "still pending");
         assert_eq!(sink_a.frame_count(), 0, "nothing synthesized yet");
 
         // AT/PAST the deadline: reaped — the querier gets the Err + the final.
         offset.set(RouterForwarder::DEFAULT_QUERY_TIMEOUT);
         fwd.tick();
         assert_eq!(fwd.timed_out.get(), 1, "one query reaped at its deadline");
-        assert!(fwd.pending.guard().is_empty(), "the entry is freed");
+        assert!(
+            TestLocks::guard(&fwd.pending).is_empty(),
+            "the entry is freed"
+        );
         assert_eq!(
             sink_a.frame_count(),
             2,
@@ -32837,7 +32371,10 @@ mod tests {
             91,
             "carrying the querier's rid"
         );
-        assert!(fwd.pending.guard().is_empty(), "the fan is fully freed");
+        assert!(
+            TestLocks::guard(&fwd.pending).is_empty(),
+            "the fan is fully freed"
+        );
     }
 
     #[test]
@@ -32883,7 +32420,7 @@ mod tests {
             41,
             "carrying the querier's original rid"
         );
-        assert!(fwd.pending.guard().is_empty());
+        assert!(TestLocks::guard(&fwd.pending).is_empty());
     }
 
     #[test]
@@ -32948,7 +32485,7 @@ mod tests {
         // dispatcher/queries.rs:514) — the router must honor it, not its 10s
         // knob: a 5ms ext on an un-answered query is reaped at 5ms.
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
@@ -33028,56 +32565,27 @@ mod tests {
         );
     }
 
-    /// R2937 — a group's producer with a pipeline attached, read back by the
-    /// test: what the forwarder pushed arrives as a group datagram.
+    /// A channel the router hands a group's sends to, read back by the test.
     #[cfg(feature = "router-multicast-faces")]
     fn group_tap() -> (
-        crate::multicast_pipeline::MulticastTxProducer,
-        crate::multicast_pipeline::MulticastTxTap,
+        std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>,
+        std::sync::mpsc::Receiver<wz_session_core::owned_send::OwnedSend>,
     ) {
-        crate::multicast_pipeline::MulticastTxTap::attach(
-            &wz_session_core::multicast_params::MulticastParams {
-                whatami: wz_session_core::WhatAmI::Router,
-                zid: [0x01].into(),
-                lease_ms: 5_000,
-                join_interval_ms: 100,
-                seq_num_res: 0x02,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-                tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                    &wz_runtime_tokio_test_support::fixture_policy(),
-                    &wz_session_core::limits::SessionLimits::BUILD,
-                ),
-                link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
-                join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
-                max_sessions: None,
-                policy: wz_runtime_tokio_test_support::fixture_policy(),
-                limits: wz_session_core::limits::SessionLimits::BUILD,
-            },
-        )
+        std::sync::mpsc::channel()
     }
 
-    /// R2937 — the next Push the group's pipeline received, decoded off the
-    /// wire bytes it queued, with the channel its frame rode.
+    /// The next Push the router handed the group, with the channel it rides: a relayed Push read
+    /// back from the bytes the router encoded once for its fan-out.
     #[cfg(feature = "router-multicast-faces")]
     fn group_push(
-        tap: &mut crate::multicast_pipeline::MulticastTxTap,
+        tap: &mut std::sync::mpsc::Receiver<wz_session_core::owned_send::OwnedSend>,
     ) -> Option<(PushOwned, bool)> {
-        use wz_session_core::inbound::{parse_inbound, InboundFrame};
-        let datagram = tap.try_next()?;
-        let Ok(InboundFrame::Frame {
-            reliable, payload, ..
-        }) = parse_inbound(&datagram)
-        else {
-            panic!("a group datagram that is not a Frame");
-        };
-        let mut messages =
-            wz_session_core::network_message::parse_frame_payload(&payload).expect("frame payload");
-        assert_eq!(messages.len(), 1, "one routed message per frame");
-        match messages.remove(0) {
-            NetworkMessage::Push(push) => Some((*push, reliable)),
+        let mut send = tap.try_recv().ok()?;
+        let reliable = send.reliable;
+        send.message_mut()
+            .expect("what the router encoded reads back");
+        match send.into_message() {
+            Some(NetworkMessage::Push(push)) => Some((*push, reliable)),
             other => panic!("expected a Push, the group received {other:?}"),
         }
     }
@@ -33760,7 +33268,7 @@ mod tests {
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     fn group_got(
         fwd: &RouterForwarder,
-        rx: &mut crate::multicast_pipeline::MulticastTxTap,
+        rx: &mut std::sync::mpsc::Receiver<wz_session_core::owned_send::OwnedSend>,
         key: &str,
     ) -> bool {
         let push = wz_session_core::push_build::build_push_literal(key, b"x").expect("push");

@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
-    WireKey,
+    EntityOrder, EntityRow, FilterPlane, FilteredRequest, InterestRule, MatchingSink, SessionApi,
+    SessionDrive, SubscriberSink, WireKey,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
@@ -280,6 +280,67 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
             "the filter's undeclaration let go of its listener's sink"
         );
         assert_eq!(watching(&engine), (0, 0), "both left their tables");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// A publisher's write filter, whose row holds the declaration of its key, undeclared once a step
+/// ended its session leaves its table and gives that declaration back with it, through the body a
+/// live session's undeclaration runs (`Core::unwatch_filter`). Turned red by that body's give-back
+/// of the filter's key (`Core::let_go_of_keyexpr`) left out, which leaves the declaration held.
+#[test]
+fn an_ended_sessions_filter_goes_with_its_key_given_back() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        let declared = engine
+            .declare_filtered(FilteredRequest {
+                keyexpr: "demo/ended/p",
+                held: None,
+                plane: FilterPlane::Subscribers,
+                interest: InterestRule::Aggregated,
+                count_local: false,
+                schema: None,
+                links: wz_session_core::link_restriction::LinkRestriction::Any,
+                node: None,
+            })
+            .expect("declared");
+        end_by_a_step(&sim, router, &engine);
+        let keys =
+            |engine: &SimEngine| engine.read_tables(|tables| tables.keyexprs().iter().count());
+        assert_eq!(
+            keys(&engine),
+            1,
+            "CONTROL: the ended session holds the filter's key"
+        );
+        assert_eq!(watching(&engine), (0, 1), "CONTROL: and the filter");
+        engine.undeclare_write_filter(declared.filter);
+        assert_eq!(watching(&engine), (0, 0), "the filter left its table");
+        assert_eq!(keys(&engine), 0, "its key's declaration went with it");
+        SessionDrive::close(&*engine);
+    });
+}
+
+/// What the program undeclares on a session a step ended goes through legs that say, before any
+/// send, that nothing they tell reaches a link (`Legs::untold`), as that undeclaration sends
+/// nothing, though a face's link may stand until the close ends it. The CONTROL is an
+/// operation's hold on the open session, which lends a link. Where faces beside the dial role's
+/// are taken, turned red by `Legs::lends_no_link` reading the hold alone.
+#[test]
+fn an_undeclaration_after_a_step_ended_the_session_tells_no_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim);
+        assert_eq!(
+            engine.hold_lends_no_link(),
+            Some(false),
+            "CONTROL: an operation's hold lends a link"
+        );
+        end_by_a_step(&sim, router, &engine);
+        assert!(
+            engine.untold_lends_no_link(),
+            "the ended session's undeclaration lends none"
+        );
         SessionDrive::close(&*engine);
     });
 }

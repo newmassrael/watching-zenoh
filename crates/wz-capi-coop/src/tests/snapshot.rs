@@ -159,6 +159,59 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
     }
 }
 
+/// A session whose ABI answers its own liveliness gets (`CoopConfig::liveliness_to_self`) hands a
+/// snapshot each of its own tokens on the asked key before the get returns, from a leg of its own,
+/// beside the router's token; its token on another key, and the one it retracted, are not handed.
+/// The CONTROL is a session whose ABI does not, zenoh-pico's, handed the router's token alone from
+/// its one leg. Turned red by a snapshot that holds no leg on the session itself, or a walk of the
+/// session's tokens that reads past the asked key or hands a retracted token.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
+    for to_self in [true, false] {
+        let router = Router::start(CatchAll::None);
+        let engine = super::open_with(CoopConfig {
+            liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+            ..super::config(&router)
+        });
+        let declare = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token,
+                )
+                .map(|declared| declared.id)
+                .expect("the engine has liveliness")
+        };
+        let _own = declare("demo/snap/own");
+        let _elsewhere = declare("other/own");
+        let gone = declare("demo/snap/gone");
+        engine.undeclare_entity(gone);
+        router.send(Command::HoldToken(10, "demo/snap/peer"));
+        until(&engine, "the router to hold its token", || {
+            router.seen(|s| s.held == 1)
+        });
+        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
+        let own: &[&str] = if to_self { &["demo/snap/own"] } else { &[] };
+        assert_eq!(
+            issued,
+            Ok(1 + usize::from(to_self)),
+            "the link's peer, and the session itself where it answers"
+        );
+        assert_eq!(
+            keys(&leg),
+            own,
+            "the session's own tokens are handed before the get returns"
+        );
+        until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
+        let mut expected = own.to_vec();
+        expected.push("demo/snap/peer");
+        assert_eq!(keys(&leg), expected, "liveliness_to_self {to_self}");
+    }
+}
+
 /// A snapshot asked of a closed session is refused as closed, its callback dropped in the call with
 /// no reply: it is not answered as one that reached nobody.
 #[test]

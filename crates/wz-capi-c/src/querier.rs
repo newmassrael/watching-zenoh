@@ -276,6 +276,8 @@ impl QuerierHandle {
                 plane: state.plane(),
                 key: state.keyexpr.literal(),
                 locality: state.destination(),
+                #[cfg(feature = "os-host")]
+                filter: state.interest,
             },
             #[cfg(feature = "router-node")]
             Self::Node(node) => crate::matching::MatchSubject {
@@ -845,7 +847,7 @@ fn promoted_value(
 ) -> (QueryOptions, crate::bytes::ValueChunk) {
     crate::get::with_promoted_value(opts, value, |bytes| {
         promotion?.promote_bytes(
-            wz_capi_core::session_defaults::PromotedMessage::Query,
+            wz_open_plan::session_defaults::PromotedMessage::Query,
             bytes,
         )
     })

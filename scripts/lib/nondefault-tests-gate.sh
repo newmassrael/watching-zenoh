@@ -927,6 +927,11 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # A node's book of its links where two to one node both ran the multilink extension.
+    "wz-session-core|hook|link-admission,transport-multilink|link_admission::book_tests::links_that_both_ran"
+    # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
+    # to its tag and written back by its name, which a build without it reads as no link's.
+    "wz-session-core|hook|link-quic-datagram|endpoint::tests::a_scheme_is_read_to_its_tag"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -969,6 +974,22 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The traffic policy on the cooperative engine: a config's access control is the session's
+    # through `z_open` (`interceptors`), and a build without it refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,interceptors|\
+session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
+    # The public-key handshake on the cooperative engine: a config's RSA identity is asked and
+    # presented on the session's links through `z_open` (`auth_pubkey`), and a build without it
+    # refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,auth_pubkey|\
+session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
+    # Shared memory on the cooperative engine: a large put copied into the client's provider
+    # reaches a peer opened over a client storage as shared memory.
+    "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -1033,6 +1054,12 @@ files::decl_watch_doors::"
     # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
     # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
     "wz-capi-core|hook|tracing-instrument,transport-shm|faces::shm_owner_release_tests::"
+    # The establishment's challenge and the handoff counters of the process's shared memory
+    # (`wz-shm-host`'s `shm_auth_segment`, `session-extshm`): a segment reopened by its id, a chunk
+    # valid until its peer acknowledges it, a band of counters leased and given back; and the
+    # protocols a storage offers in the establishment (`shm_reader`).
+    "wz-shm-host|hook|session-extshm|shm_auth_segment::"
+    "wz-shm-host|hook|session-extshm|shm_reader::tests::"
     # The cooperative engine's two ends of a query, against a router stand-in on its own thread:
     # the queryable answers outside the session's lock and a kept query holds its Final; a get's
     # leg ends with its Final, its deadline, its cancelled token or its lost link. Their tests
@@ -1062,7 +1089,10 @@ files::decl_watch_doors::"
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A session's own tokens are told to its own liveliness subscribers and answer its own
+    # liveliness get as zenoh's do (`liveliness-to-self`, `tests::liveliness::`,
+    # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,liveliness-to-self,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
     # and each OAM a face reads, what it answers kept until the session's turn carries it out
     # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
@@ -1093,11 +1123,12 @@ files::decl_watch_doors::"
     # leaves out: its quota, its deadline and a reliable start left unread while the pool is empty
     # (`tests::face_routers::`).
     "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,reassembly-router,scout,ticker,transport-stats|tests::face_routers::"
-    # A scout window's two capabilities zenoh-pico's scout does not have (`scout::tests::`): the
-    # group socket asking where no other member can (`scout-group-socket`), and each datagram the
-    # window does not take counted under its own verdict (`scout-rx-verdicts`). The two rows
+    # A scout window's capabilities zenoh-pico's scout does not have (`scout::tests::`): the
+    # group socket asking where no other member can (`scout-group-socket`), each datagram the
+    # window does not take counted under its own verdict (`scout-rx-verdicts`), and zenoh's scout
+    # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
-    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts|scout::tests::"
+    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
@@ -1150,6 +1181,10 @@ files::decl_watch_doors::"
     # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
     # dial and a listener that meet, and a role it gives no material for is refused.
     "wz-capi-coop|hook|quic|quic::tests::"
+    # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
+    # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
+    # streamed link, the CONTROL, the same.
+    "wz-capi-coop|hook|quic-datagram,listen|tests::host_quic::"
     # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
     # the lean one alone, and the two with the batch compression, each over the world's streams;
     # the modes a build does not carry are refused at the open in each.
@@ -1180,6 +1215,13 @@ files::decl_watch_doors::"
         transport-compression,\
         transport-lowlatency\
         |open_plan::tests::"
+    # The open plan with the interceptors carried (`interceptors`): a document's access control is
+    # the session's, and a kind of traffic policy the engine does not run is refused by its key.
+    "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
+    # The open plan with the rate and size limits and the QoS overwrite carried: a document's
+    # limits and overwrite are the session's.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,open-plan|\
+open_plan::tests::"
     # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
     # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
     # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
@@ -1527,6 +1569,28 @@ tests::arena::"
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
+    # A second link to a peer a face is up to joins that face, or is refused with why.
+    "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_join::"
+    # The same where each end admits its links (`link-admission`): a second link that ran the
+    # extension is the join's, not the admission's.
+    "wz-capi-coop|hook|connectivity,link-admission,listen,transport-multilink|tests::multilink_join::"
+    # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
+    # the link whose settled band holds it, both ways.
+    "wz-capi-coop|hook|connectivity,listen,session-extqos,transport-multilink|tests::multilink_join::"
+    # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
+    # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
+    # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
+    "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
+    # A get and a liveliness get the egress rules deny (`interceptors`, `liveliness-get`) end at
+    # once with no reply, as a refused request is answered by its Final.
+    "wz-capi-coop|hook|connectivity,interceptors,listen,liveliness-get|\
+tests::access_rules::refused_asks::"
+    # The rate and size limits and the QoS overwrite of a session's traffic policy
+    # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
+    # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
+    # above a size limit refused both ways, and a put the overwrite governs heard on its band.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,connectivity,listen|\
+tests::traffic_rules::"
     # Links that negotiate shared memory (`transport-shm`) with a peer that does or not, a buffer
     # put to such a peer or another, the session's own subscriber handed the buffer, and the
     # document's key that turns it on.
@@ -1538,6 +1602,9 @@ tests::arena::"
     "wz-capi-coop|hook|connectivity,listen,query,queryable,transport-shm|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it"
     "wz-capi-coop|hook|local-queryable,transport-shm|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer"
     "wz-capi-coop|hook|app-transport,group,query,queryable,threads,transport-shm|tests::group::shared_memory::"
+    # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
+    # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
+    "wz-capi-coop|hook|app-transport,group,transport-shm|tests::group::shared_memory::"
     "wz-capi-coop|hook|open-plan,transport-shm|open_plan::tests::the_documents_shared_memory_is_the_sessions"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
@@ -1572,6 +1639,10 @@ tests::arena::"
     # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
     # out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
     "wz-capi-coop|hook|admission-retry,listen|tests::congestion::stalled_link::retried::"
+    # The same retry under an egress rate limit (`access-downsampling`): a message offered on
+    # several passes is asked of the limit once.
+    "wz-capi-coop|hook|access-downsampling,admission-retry,listen|\
+tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate_limit_once"
     "wz-capi-coop|hook|admission-retry,listen|engine::link_sets::publish_refusals::"
     # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
     # filter read back off its row (`set-reads`), each over the `link-sets` it turns on: each build
@@ -1648,6 +1719,10 @@ tests::arena::"
     # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
     # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.
     "wz-runtime-posix|hook|unixpipe|"
+    # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
+    # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
+    # refused, the name drawn.
+    "wz-runtime-posix|hook|unixsock-stream|unixsock::"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
@@ -1677,6 +1752,10 @@ ext-pubsub-sample-miss-detection|"
     # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
     "wz-ext-pubsub|hook|transport-shm,advanced-publisher,advanced-history,engine-host,pubsub-qos,\
 pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subscriber::host::tests::"
+    # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
+    # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
+    # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
+    "wz-ext-pubsub|hook|group-membership|group::aggregate::tests::"
     # The node's time (the wall clock, the node HLC with its per-role switch, the stamper). The HLC,
     # the Push stamp and its tests are compiled only with the three features, which the tokio
     # runtime forwards; the leg is the crate's, with no filter. MEASURED: 6 passed with default
@@ -1797,6 +1876,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-qos,\
         udp-listen,\
         unixpipe,\
+        unixsock-stream,\
         ws\
         |"
     # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
@@ -1978,14 +2058,27 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|alloc,reassembly,session-slot,session-unicast,ws|ws_link::slot::"
     # The QUIC locators of the cooperative engine (`quic`): a `quic/` text read with the streams its
     # keys choose and written back, a text naming what the link does not carry refused, a host name
-    # handed on with its streams, and the widest text written whole.
-    "wz-runtime-coop|hook|quic|quic"
+    # handed on with its streams, and the widest text written whole; a connection's ends reported
+    # under its protocol, and the link itself. One row per module that holds a test only `quic`
+    # compiles, so a test added to one of them is run by its module's row.
+    "wz-runtime-coop|hook|quic|locator_text::tests::"
+    "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
+    "wz-runtime-coop|hook|quic|stream_link::tests::"
+    "wz-runtime-coop|hook|quic|quic_link::"
+    # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
+    # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
+    # apart; the streamed rows above as well, one row per module as above.
+    "wz-runtime-coop|hook|quic-datagram|locator_text::tests::"
+    "wz-runtime-coop|hook|quic-datagram|session_drive::locator_kind_tests::"
+    "wz-runtime-coop|hook|quic-datagram|stream_link::tests::"
+    "wz-runtime-coop|hook|quic-datagram|quic_link::"
     # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"
     # The user-password authentication a session's links run (`auth-usrpwd`): each side runs the
-    # method of what the session states for it, and an empty dictionary asks nothing.
-    "wz-runtime-coop|hook|alloc,auth-usrpwd|auth::tests::"
+    # method of what the session states for it, and an empty dictionary asks nothing. Built with
+    # the transport state that installs the methods (`reassembly`).
+    "wz-runtime-coop|hook|alloc,auth-usrpwd,reassembly|auth::usrpwd_tests::"
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
@@ -2013,9 +2106,21 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # sockets), each link opened over the stack its endpoint states (`either_links::`).
     "wz-runtime-coop|hook|alloc,link-settings,session-unicast|either_links::"
     # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
-    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd|auth::"
-    # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`.
-    "wz-runtime-coop|hook|transport-multilink|peer_links::"
+    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd,reassembly|auth::"
+    # The pubkey method and the key set its handshakes share, in the crate that holds them
+    # (`wz-auth`'s `pubkey`): a responder's key admitted or refused by the initiator, a challenge
+    # answered wrong, a key added at run time, and the set's own lookups.
+    "wz-auth|hook|pubkey|pubkey::"
+    # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`,
+    # with the transport state that builds and installs it (`reassembly`).
+    "wz-runtime-coop|hook|reassembly,transport-multilink|peer_links::"
+    # Two links to one node that both ran the multilink extension are no rivals of each other,
+    # with the link admission too (`link-admission`).
+    "wz-runtime-coop|hook|link-admission,transport-multilink|faces::tests::with_the_admission_links_that_both_ran"
+    # The QoS band and class an IP endpoint states (`session-extqos`): read by every reader of an
+    # endpoint's text, a value upstream refuses and a key beside them refused.
+    "wz-runtime-coop|hook|session-extqos|locator_text::tests::"
+    "wz-runtime-coop|hook|quic,session-extqos|locator_text::tests::a_quic_text"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.
@@ -3454,6 +3559,19 @@ declared_keyexprs::"
     # the bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,codec-response,reply-egress-gate|\
 session_actions::bundle_tests::reply_egress_gate::"
+    # The egress gate a link's owner installs on everything the link sends
+    # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
+    # send it refuses is not written and the same send it admits is, a key named by an id the link
+    # declared is read as its literal, and a link with no gate of its own judges nothing but its
+    # replies. The codecs and declarations are the sends the tests make.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate|\
+session_actions::bundle_tests::egress_gate::"
+    # The QoS a link's egress gate gives what it admits (`egress-qos-overwrite`): each send of a
+    # message it gives one writes what the same send of a message carrying it writes.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate,\
+egress-qos-overwrite|session_actions::bundle_tests::egress_gate::overwrite::"
     # The group session's core with the three declaration planes and no Put body op
     # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put

@@ -115,6 +115,12 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "this crate keeps; lane C1co runs its files (SKIPS of the tests gate say the same)",
         (("scripts/run-ci.sh", '_runci_guarded_test "C1co tls os-host"'),),
     ),
+    ("wz-capi-pico", "transport-qos"): Exemption(
+        "forward",
+        "the engine's QoS transport, the cooperative engine's feature of the same name, which only a "
+        "facade that carries the cooperative runtime's QoS transport beside this library turns on; "
+        "the door states no QoS mode, and the engine's legs run the tests that read it",
+    ),
     ("wz-capi-pico", "pinning-lock"): Exemption(
         "lane",
         "never built: every feature of the crate, which a pinning repository's lock feature names so "
@@ -137,19 +143,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             (
                 "scripts/lib/nondefault-tests-gate.sh",
                 '"wz-capi-coop|hook|app-transport,group|tests::group::"',
-            ),
-        ),
-    ),
-    ("wz-runtime-coop", "link-admission"): Exemption(
-        "lane",
-        "the say on a second link to a node that a session's transport state installs in each "
-        "link's handshake, which the cooperative engine forwards its `link-admission` to; the "
-        "engine's legs with it run the one-face tests, and the leg without it the face each link is",
-        (
-            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/link-admission"'),
-            (
-                "scripts/lib/nondefault-tests-gate.sh",
-                '"wz-capi-coop|hook|-default,std,key-matching-listener,link-admission,query,queryable|tests::one_thread::listen::"',
             ),
         ),
     ),

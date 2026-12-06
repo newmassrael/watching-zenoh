@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWrite;
 use wz_session_core::declare_build::build_declare_subscriber;
+use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::metadata::PushMetadata;
 use wz_session_core::network_message::NetworkMessage;
@@ -26,11 +27,12 @@ use wz_session_core::push_build::build_push_literal_with_meta;
 use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 
-use super::{hold_face_link, RouterForwarder, WhatAmI, Zid};
 use crate::accept_loop::{FaceForwarder, FaceId};
+use crate::router_forward::RouterForwarder;
 use crate::session_glue::SessionLinkActions;
 use crate::stream_link::{stream_outbound_channel, writer_task, StreamWriteDriver};
 use crate::writer_queue::{InlineWrite, OutboundRx, WriterHandle};
+use wz_routing_graph::{WhatAmI, Zid};
 
 /// The payload of every put, counted in what reaches a link to tell how many puts did.
 const MARK: &[u8] = b"fan-out-burst-put";
@@ -171,7 +173,18 @@ fn face_over(sender: &Arc<SenderWrite>, peer: Zid) -> (Arc<SessionLinkActions>, 
         LinkSubject::UNKNOWN,
         None,
     ));
-    (super::egress_tests::established_face(driver, peer), rx)
+    let actions = crate::test_fixtures::established_actions(
+        driver,
+        wz_runtime_tokio_test_support::fixture_session_init_params(),
+    );
+    actions.fact_remote_peer_zid(|s| {
+        *s = Some(
+            wz_session_core::session_zid::SessionZid::new(peer.as_slice())
+                .expect("a 1 to 16 byte zid, not all zero"),
+        )
+    });
+    actions.fact_peer_whatami(|s| *s = Some(0b10));
+    (actions, rx)
 }
 
 /// The writer task of a face over `rx`, on `rt`, writing behind `gate`; what it writes is
@@ -192,8 +205,29 @@ fn writer_of(
     (wire, writer)
 }
 
+/// Route `messages` as one reliable frame `face` received, lent through the face's read as the
+/// accept loop lends a frame's records.
 fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
-    super::route_frame_lent(fwd, face, &messages, true, Priority::DEFAULT);
+    let batch: Vec<u8> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .encode_to_vec()
+                .expect("a message a test writes encodes")
+        })
+        .collect();
+    let mut host = |_: IterationEvent<'_, '_>| {};
+    FaceForwarder::read_unit(fwd, face, &mut host, &mut |hand| {
+        wz_session_core::driver_loop::lend_batch(
+            wz_session_core::ext_admit::ChainRules::BUILD,
+            &batch,
+            true,
+            0,
+            Priority::DEFAULT,
+            hand,
+        )
+        .expect("the frame walks");
+    });
 }
 
 /// A put that may not be dropped, as the throughput publisher of the router cells sends.
@@ -310,21 +344,35 @@ fn only_a_router_takes_the_senders_own_write_from_the_faces_it_holds() {
     ] {
         let sender = Arc::new(SenderWrite::default());
         let (actions, mut rx) = face_over(&sender, zid(0xB0));
-        hold_face_link(
+        let fwd = RouterForwarder::for_node(
             mode,
-            &crate::router_forward::TokioFace::new(Arc::clone(&actions)),
+            zid(0x01),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
+            &wz_session_core::limits::RuntimeLimits::BUILD,
         );
+        // The node holds the face as it holds every face it is given; what it tells the face
+        // as it does is no put, and is read off before the put is sent.
+        fwd.register(FaceId(1), &actions);
+        while rx.try_recv().is_some() {}
+        let before = sender.writes();
 
         actions
             .send_push_literal("demo/x", MARK, true)
             .expect("push");
 
         if written_by_sender {
-            assert_eq!(sender.writes(), 1, "{role}: the sender wrote its put");
+            assert_eq!(
+                sender.writes() - before,
+                1,
+                "{role}: the sender wrote its put"
+            );
             assert_eq!(sender.puts(), 1, "{role}: the write carried the put");
             assert!(rx.try_recv().is_none(), "{role}: nothing is left");
         } else {
-            assert_eq!(sender.writes(), 0, "{role}: the sender wrote nothing");
+            assert_eq!(sender.writes(), before, "{role}: the sender wrote nothing");
             assert!(
                 rx.try_recv().is_none(),
                 "{role}: the put waits for the writer's flush"

@@ -74,6 +74,12 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+    // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
+    // (`link-quic-datagram`), for a dependent whose match of the tags names each.
+    println!(
+        "cargo:quic_datagram={}",
+        u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -176,5 +182,26 @@ fn main() {
         && data_send
     {
         println!("cargo:rustc-cfg=wz_place_one_body");
+    }
+
+    // Whether a link's owner can install the egress gate of everything the link sends
+    // (`SessionLinkActions::set_egress_gate`): a build with the egress admission of replies
+    // (`reply-egress-gate`) that sends a reply or an Interest's answer, the gate of replies
+    // being the one the link's own gate is asked beside. The condition of the gate, of the key
+    // table it resolves the link's ids against and of every send that asks it, stated once, so
+    // that a build without it compiles none of them.
+    println!("cargo:rustc-check-cfg=cfg(wz_egress_gate)");
+    let egress_gate = on("CARGO_FEATURE_REPLY_EGRESS_GATE")
+        && (on("CARGO_FEATURE_CODEC_RESPONSE")
+            || on("CARGO_FEATURE_LIVELINESS_TOKEN")
+            || on("CARGO_FEATURE_DECLARE_SUBSCRIBER"));
+    if egress_gate {
+        println!("cargo:rustc-cfg=wz_egress_gate");
+    }
+    // Whether that gate may give a message a QoS of its own (`egress-qos-overwrite`): the
+    // condition of the verdict that carries one and of each send that writes the message with it.
+    println!("cargo:rustc-check-cfg=cfg(wz_egress_qos)");
+    if egress_gate && on("CARGO_FEATURE_EGRESS_QOS_OVERWRITE") {
+        println!("cargo:rustc-cfg=wz_egress_qos");
     }
 }

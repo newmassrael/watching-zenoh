@@ -25,11 +25,10 @@ use core::sync::atomic::Ordering;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::KeyBacking;
-use crate::session_tables::{kind, WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
-use crate::slot_map::SlotsRef;
+use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
 
-/// The write filters lent for one read, whatever the policy keeps their keys in.
-type FilterRows<'a, Key> = SlotsRef<'a, kind::WriteFilter, WriteFilterRow<Key>>;
+/// A write filter's row and its handle, whatever the policy keeps its key in.
+type FilterRow<'a, Key> = (WriteFilterHandle, &'a WriteFilterRow<Key>);
 
 /// The high half of a word: the generation of the row it was written for, as a handle's word
 /// keeps it ([`crate::slot_map::Handle::to_bits`]).
@@ -44,16 +43,17 @@ fn generation_of(filter: WriteFilterHandle) -> u32 {
     filter.to_bits().get() & GENERATION
 }
 
-/// The word of a row `rows` holds at each place, `write` making it of the row's handle and
-/// the row, and `0` at each place that holds none: one walk in slot order, each word stored with
-/// release, so a reader that reads a word with acquire reads what was written before it.
-fn publish_rows<Key: KeyBacking>(
+/// The word of each row of `rows`, the table's rows in slot order, at its place, `write`
+/// making it of the row's handle and the row, and `0` at each place that holds none: one walk,
+/// each word stored with release, so a reader that reads a word with acquire reads what was
+/// written before it.
+fn publish_rows<'r, Key: KeyBacking + 'r>(
     words: &[AtomicU32; FILTER_ROWS],
-    rows: Option<FilterRows<'_, Key>>,
+    rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
     let mut next = 0usize;
-    for (filter, row) in rows.into_iter().flat_map(|rows| rows.iter()) {
+    for (filter, row) in rows {
         let place = filter.place();
         for word in words.get(next..place).into_iter().flatten() {
             word.store(0, Ordering::Release);
@@ -94,12 +94,13 @@ impl FilterVerdicts {
         }
     }
 
-    /// Write the verdict of every row `rows` holds, `holds_back` reading it off the row, and no
+    /// Write the verdict of every row of `rows`, the filters' rows in slot order
+    /// (`SessionTables::kept_write_filter_rows`), `holds_back` reading it off the row, and no
     /// verdict where a row was let go of. Under the session's lock, before it is let go of, so a
     /// reader that finds the session held by a later holder reads at least what this wrote.
-    pub fn publish<Key: KeyBacking>(
+    pub fn publish<'r, Key: KeyBacking + 'r>(
         &self,
-        rows: Option<FilterRows<'_, Key>>,
+        rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
         mut holds_back: impl FnMut(&WriteFilterRow<Key>) -> bool,
     ) {
         publish_rows(&self.words, rows, |filter, row| {
@@ -196,9 +197,12 @@ mod ways {
             }
         }
 
-        /// Write the plain way of every row `rows` holds, and none where a row keeps none or was
-        /// let go of, as [`FilterVerdicts::publish`] writes.
-        pub fn publish<Key: KeyBacking>(&self, rows: Option<FilterRows<'_, Key>>) {
+        /// Write the plain way of every row of `rows`, and none where a row keeps none or was let
+        /// go of, as [`FilterVerdicts::publish`] writes.
+        pub fn publish<'r, Key: KeyBacking + 'r>(
+            &self,
+            rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
+        ) {
             publish_rows(&self.words, rows, |filter, row| {
                 row.plain()
                     .and_then(|way| way_word(&way.params))

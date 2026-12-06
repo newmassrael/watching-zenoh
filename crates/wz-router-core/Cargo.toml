@@ -26,6 +26,17 @@ publish = false
 name = "wz_router_core"
 path = "src/lib.rs"
 
+[package.metadata.wz-docs]
+feature-sets = [
+    # Every feature but the lifecycle verbs, every target.
+    { name = "all", except = ["session-close-ingress"] },
+]
+# The lifecycle verbs (`session-close-ingress`) compile only beside a secure channel (decision D2
+# of docs/session-lifecycle-intent.md), which this crate neither is nor states: alone they are the
+# combination the session core refuses. The engine that asks for them names its channel
+# (`wz-runtime-tokio`'s `transport-link-tls` or `transport-link-quic`) and builds them there.
+refused = ["session-close-ingress"]
+
 [features]
 # The tables of a routing node (a peer of the mesh or a router), as the tokio engine's
 # `routing-peer` names them: the stores keyed by face and by keyexpr, the link-state peers'

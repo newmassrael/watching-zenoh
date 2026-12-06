@@ -15,8 +15,10 @@
 //! The environment may withhold the face's locks from a build whose target would give them
 //! (`WZ_COOP_VALUE_LOCKS=off`): the one-lock form of a `threads` image is then built on a host,
 //! whose tests have `std` and the lockset check. No feature can say it, since the target is what
-//! gives the locks; a leg of the non-default tests gate builds the crate's tests so, and it is the
-//! one host build of that form.
+//! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
+//! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
+//! `wz_face_joins`) takes the one-lock form on any target: the rows of a face's links share the
+//! face's kernel, which no row's own locks guard.
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -85,6 +87,7 @@ const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
+    println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
@@ -96,6 +99,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
+    println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
+    // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
+    // its place past the faces' in a get's column: where the build tells the session its own
+    // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).
+    if set("CARGO_FEATURE_LIVELINESS_TO_SELF") && set("CARGO_FEATURE_LIVELINESS_GET") {
+        println!("cargo:rustc-cfg=wz_own_snapshot");
+    }
     // A let-go is owed past the session's lock where a row leaves its tables under it with a call
     // of it, or its drop, still to come with no lock held, which a join of the session's let-goes
     // waits for: a periodic job's row (`ticker`) and a get's callback (`query`).
@@ -119,7 +129,15 @@ fn main() {
     let withheld = withheld();
     let face_locks = face_locks() && !withheld;
     let threads = set("CARGO_FEATURE_THREADS");
-    let one_lock = threads && !face_locks;
+    // A second link to a peer a face is up to joins that face where the session holds faces beside
+    // the dial role's: the rows of the link and of the face share the face's kernel.
+    let face_joins = set("CARGO_FEATURE_TRANSPORT_MULTILINK") && set("CARGO_FEATURE_LISTEN");
+    if face_joins {
+        println!("cargo:rustc-cfg=wz_face_joins");
+    }
+    // The kernel the rows of a face's links share is under no row's own locks: its values are
+    // reached under the session's one lock, which every row's step and send takes.
+    let one_lock = threads && (!face_locks || face_joins);
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
     }
@@ -211,6 +229,8 @@ fn main() {
         "CARGO_FEATURE_INTEREST_ANSWER",
         "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
         "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+        // The ingress rules read the face's peer off its actions.
+        "CARGO_FEATURE_INTERCEPTORS",
         "CARGO_FEATURE_TRANSPORT_SHM",
     ]
     .into_iter()

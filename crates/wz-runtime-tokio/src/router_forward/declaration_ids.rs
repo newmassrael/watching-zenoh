@@ -197,6 +197,7 @@ pub(super) fn declare_digest(msg: &NetworkMessage) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_session::TestRouter as RouterForwarder;
     use super::*;
 
     /// A key has one id on a face whatever way it is sent, and its withdrawal names that id: the

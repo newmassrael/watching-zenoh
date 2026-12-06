@@ -30,7 +30,7 @@ use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::transport_profile::owned::DeclareOwned;
 
 use crate::client_store::{ClientStore, Held};
-use crate::face::FaceId;
+use crate::face::{zid_of_wire, FaceId};
 use crate::face_io::FaceIo;
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
@@ -179,7 +179,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 ///
 /// `held` gives the route's entry for a face of the store, read from the
 /// tables the store belongs to; a face it gives nothing for is left out of the
-/// route. `wire` and the resource test as [`data_route`] takes them.
+/// route. `wire` and the resource test as `data_route` takes them.
 pub fn client_route<F: Clone, L: RwLockFamily>(
     store: &ClientSubStore,
     cached: Cached<'_, ClientRoutes<F, L>>,
@@ -279,7 +279,7 @@ pub type ClientQueryRoutes<L> = RouteCache<Arc<[ClientQueryable]>, (), L>;
 /// client with a queryable intersecting it, in face order, served while the
 /// store is unchanged. The querier's own face and the query target are
 /// applied by the caller, as upstream applies both to a cached route per
-/// query. `wire` and the resource test as [`data_route`] takes them.
+/// query. `wire` and the resource test as `data_route` takes them.
 pub fn client_query_route<L: RwLockFamily>(
     store: &ClientQablStore,
     cached: Cached<'_, ClientQueryRoutes<L>>,
@@ -562,7 +562,7 @@ pub type QueryRoutes<L> = RouteCache<Arc<[QueryCandidate]>, Zid, L>;
 /// Self is excluded (its own queryables answer through the local path), and a
 /// peer with no next hop on the source's tree is left out, as
 /// `directions_toward` left it out. `wire` and the resource test as
-/// [`data_route`] takes them.
+/// `data_route` takes them.
 pub fn query_candidates<L: RwLockFamily>(
     net: &LinkstateNetwork,
     qabls: &LinkstatepeerInterest<QueryableInfo>,
@@ -785,7 +785,7 @@ pub fn is_tree_forward_target(
 /// the shared SSOT of the `dump_interest_{subs,qabls}` legs of every hat. The
 /// caller GATHERS its plane-specific `per_ke` (each keyexpr already folded to ONE
 /// value `V` — `()` for subs, a merged
-/// [`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo) for qabls);
+/// [`QueryableInfo`] for qabls);
 /// this fn owns only the aggregate-vs-explicit reply shape, identical for every
 /// plane:
 /// - AGGREGATE => ONE `Declare` keyed on the INTEREST keyexpr `target`, carrying
@@ -829,6 +829,12 @@ pub fn emit_current_interest_replies<V>(
     }
 }
 
+/// The routing identity of the peer of `face`: the zid its handshake named, through the one
+/// session-to-routing conversion every reader of it goes through ([`zid_of_wire`]).
+pub fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
+    zid_of_wire(face.peer_zid())
+}
+
 /// The name the peer of `face` authenticated as ([`FaceIo::acl_username`]).
 pub fn peer_acl_username<F: FaceIo>(face: &F) -> Option<String> {
     face.acl_username()
@@ -858,6 +864,71 @@ pub fn peer_whatami_routing<F: FaceIo>(face: &F) -> WhatAmI {
             WhatAmI::Peer
         }),
     }
+}
+
+/// R2371 (`transport-stats`) — charge ONE interceptor drop to the face's own
+/// session counters, on the counter upstream puts that reason on.
+///
+/// # The mapping is upstream's, and it is not onto
+///
+/// `commons/zenoh-stats/src/stats.rs` @ `ReasonLabel::Downsampling` is the whole
+/// set of interceptor reasons upstream counts: downsampling (messages) and
+/// low-pass (messages AND bytes). An ACL denial has no counter there, so
+/// [`crate::interceptor::InterceptorKind::AccessControl`] charges nothing here. That asymmetry is
+/// deliberate — inventing a `wz_acl_dropped` counter would export a number no
+/// zenoh dashboard reads, and folding an ACL denial into the downsampler's
+/// counter would make a rate-limit graph move on a policy change. The forwarder's
+/// own `interceptor_dropped` witness still counts every drop including this one,
+/// which is where an ACL denial remains visible.
+///
+/// # Why the message is re-classified here
+///
+/// The byte figure `low_pass_dropped_bytes` wants is the PAYLOAD size, which is
+/// exactly what [`wz_session_core::network_message::stats_class`] already
+/// derives for the network counters. Deriving it once, in one place, is what
+/// keeps a dropped Put's bytes measured the same way as a delivered Put's.
+#[cfg(all(feature = "interceptors", feature = "transport-stats"))]
+pub fn charge_interceptor_drop<F: FaceIo>(
+    face: &F,
+    msg: &NetworkMessage,
+    kind: crate::interceptor::InterceptorKind,
+    flow: crate::interceptor::InterceptorFlow,
+) {
+    use wz_session_core::stats::StatDrop;
+    let reason = match kind {
+        crate::interceptor::InterceptorKind::Downsampling => StatDrop::Downsampling,
+        crate::interceptor::InterceptorKind::LowPass => StatDrop::LowPass,
+        // No upstream counter; see this function's docs. The QoS overwrite drops nothing, so
+        // no verdict names it; it is here because the match is exhaustive.
+        crate::interceptor::InterceptorKind::AccessControl
+        | crate::interceptor::InterceptorKind::QosOverwrite => return,
+    };
+    // The peer's alias space is not reachable from here either (the face table
+    // holds it, but a dropped message's SPACE moves no counter this function
+    // charges — only the kind and the byte count do), so the resolver is empty
+    // for the same stated reason the RX walk's is.
+    let class = wz_session_core::network_message::stats_class(msg, |_id| None);
+    let pl_bytes = class.payload.map_or(0, |p| p.pl_bytes);
+    match flow {
+        crate::interceptor::InterceptorFlow::Ingress => {
+            face.transport_stats().inc_rx_drop(reason, 1, pl_bytes)
+        }
+        crate::interceptor::InterceptorFlow::Egress => {
+            face.transport_stats().inc_tx_drop(reason, 1, pl_bytes)
+        }
+    }
+}
+
+/// The `transport-stats`-off twin: an interceptor drop still moves the
+/// forwarder's own witness, and nothing else. Kept as a real function rather
+/// than a `cfg` at each of the two call sites so the two flows cannot drift.
+#[cfg(all(feature = "interceptors", not(feature = "transport-stats")))]
+pub fn charge_interceptor_drop<F: FaceIo>(
+    _face: &F,
+    _msg: &NetworkMessage,
+    _kind: crate::interceptor::InterceptorKind,
+    _flow: crate::interceptor::InterceptorFlow,
+) {
 }
 
 #[cfg(test)]

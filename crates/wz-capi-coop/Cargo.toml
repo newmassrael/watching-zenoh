@@ -268,6 +268,11 @@ advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column
 # carry multicast (`wz_runtime_posix::scouting`), which needs no `std`, so a host library without
 # it scouts as one with it does.
 scout = ["scout-datagram", "dep:wz-runtime-posix"]
+# A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
+# doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
+# asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
+# calling thread between windows, which takes `std`.
+scout-survey = ["scout", "std"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
@@ -676,6 +681,11 @@ tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+# The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, `quic-datagram/`) beside
+# `quic`'s streamed one, over the same host connections and under the same TLS, as zenoh feeds one
+# TLS block to both. Every frame leaves on a datagram of its own (`wz-runtime-coop`'s
+# `quic-datagram`). Without it those texts are refused as a link the build does not carry.
+quic-datagram = ["quic", "wz-runtime-coop/quic-datagram"]
 # The node's event log (`wz-node-time`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
@@ -736,6 +746,12 @@ liveliness = [
 # with token declarations and a DeclFinal, ended by its deadline as a query is. It is a get of
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
+# The session's own tokens told to its own liveliness subscribers and answering its own liveliness
+# gets, as zenoh's session tells and answers them, where the ABI states it
+# (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot holds a leg on the session
+# beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
+# and asks its peers alone, so the pico ABI names none and its engine carries neither.
+liveliness-to-self = ["liveliness"]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.
@@ -831,6 +847,15 @@ retry-schedule = ["wz-session-core/retry-schedule"]
 # priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
 # it is refused at its open.
 transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+# The QoS band and class an endpoint states (zenoh's `prio=` and `rel=` metadata): a link dialled
+# to or taken on it offers them in its handshake, and a session that holds more than one link to a
+# peer sends each priority on the link whose settled band holds it. Off, an endpoint that states
+# them is refused at the open.
+session-extqos = [
+    "transport-qos",
+    "wz-runtime-coop/session-extqos",
+    "wz-session-core/session-extqos",
+]
 # The lean transport (zenoh's `transport/unicast/lowlatency`, `CoopConfig::transport_mode`): each
 # link the session dials or takes offers it, and one whose peer offered it too carries each
 # network message bare, with no frame, no sequence number and no fragment, behind a length of four
@@ -877,6 +902,46 @@ auth-pubkey = [
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
 transport-multilink = ["wz-runtime-coop/transport-multilink"]
+# The traffic policy of the session's faces (`CoopConfig::traffic_policy`), its access control
+# (zenoh's `access_control`): each record a face's peer sends is judged by the policy's ingress
+# rules before it is handed out, and one they refuse is handed nowhere; each message a link sends
+# is judged by its egress rules, and one they refuse is sent nowhere (`wz-router-core`'s chain over
+# the policy engine). A group's member is judged by no rule, as upstream governs no multicast
+# transport. The open plan reads the document's policy into the config, and refuses a kind this
+# build does not run. Off, the config's field holds no value, and a plan that states a policy is
+# refused.
+interceptors = [
+    "dep:wz-router-core",
+    "wz-router-core/access-acl",
+    "wz-open-plan?/interceptors",
+    "wz-open-plan?/access-acl",
+]
+# The rate limits of the traffic policy (zenoh's `downsampling`): each face's link runs the
+# ingress rules' limits with instants of its own, and each link the egress rules' in its gate, as
+# upstream makes a downsampler for each transport. Off, a plan that states one is refused.
+access-downsampling = [
+    "interceptors",
+    "wz-router-core/access-downsampling",
+    "wz-open-plan?/access-downsampling",
+]
+# The size limits of the traffic policy (zenoh's `low_pass_filter`), which read a message's
+# payload and attachment, in the session's ingress rules and each link's gate. Off, a plan that
+# states one is refused.
+access-quota = [
+    "interceptors",
+    "wz-router-core/access-quota",
+    "wz-open-plan?/access-quota",
+]
+# The QoS overwrite of the traffic policy (zenoh's `qos/network`): a record the ingress rules
+# rewrite is handed with the QoS they give it, and a publication or a query a link's gate rewrites
+# is written with the QoS it gives and sent on the band it names (`wz-session-core`'s
+# `egress-qos-overwrite`). Off, a plan that states one is refused.
+access-qos-overwrite = [
+    "interceptors",
+    "wz-router-core/access-qos-overwrite",
+    "wz-open-plan?/access-qos-overwrite",
+    "wz-session-core/egress-qos-overwrite",
+]
 # The shared memory (zenoh's `transport/shared_memory/enabled`, `CoopConfig::shared_memory`): each
 # link the session dials or takes offers it and runs its challenge over an auth segment the open
 # makes for the session (the runtime's `transport-shm`), and a face whose link negotiated it reads

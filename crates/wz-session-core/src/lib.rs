@@ -447,6 +447,10 @@ pub mod sink;
 // holds of the program.
 pub mod callbacks;
 
+// The periodic jobs of a session as its state holds them: the rows an engine with no task of its
+// own runs as the session is stepped.
+pub mod periodic_jobs;
+
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;

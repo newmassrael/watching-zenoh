@@ -62,7 +62,7 @@ conflict, not a wait.
 
 | step | change | deletes | CP-F2 | D3-8 | est. B, api twin |
 |---|---|---|---|---|---:|
-| **F2a** | One holder of a periodic job's due: the job table is a relation of the session core (`wz_session_core`), owned by the session state; the session's due reads its earliest due with the other timers (`Core::left_dues`), cached by the relation's change count | `engine/ticker.rs`, `EngineHalf::tickers`, the engine's table type | is CP-F2 | none: the port's `Tickers` trait stays, its impl calls the relation; D3-8 deletes the impl | 0 to -400 |
+| **F2a** (built: `wz_session_core::periodic_jobs`) | One holder of a periodic job's due: the job table is a relation of the session core (`wz_session_core`), owned by the session state; the session's due reads its earliest due with the other timers (`Core::left_dues`), cached by the relation's change count | `engine/ticker.rs`, `EngineHalf::tickers`, the engine's table type | is CP-F2 | none: the port's `Tickers` trait stays, its impl calls the relation; D3-8 deletes the impl | 0 to -400 |
 | **T2-1** (T2-1a built: the session's second look at the faces' held input goes) | The waits of a face's link are its row's: the input and room waits are written in the row where the link is placed; the read's wait, `seen`, `links_moved`, `holds_input`, `owes_write`, `write_owed_now` and `owing_waits` walk the engine's rows; the supervisor gathers its ports' waits alone | those walks of `LinkSupervisor`; `FaceAt::input`, `room`; `FaceWire::input_wait`, `room_wait`, `holds_input`, `owes_write`, `write_owed_now`, `look` | none | none | -100 to -300: the walks move, they do not go (6) |
 | **T2-2** | The record holds no link handle: `Link::Wire` carries nothing, and every read of the record's wire is a read of the row at the same place | `FaceAt` with its `FaceSession`, `FaceWire`, `LendsSession` impls; `OnWire`, `ActOn`, `LendInto`; `FaceRecord::Wire` and `up` | none | conflict: the record's `link` field, beside the fields D3-8 moves | -500 to -1,200 |
 | **T2-3** | A placed link's parts hold its session half, end and handle as fields | `Wire`, `WireOver` | none | none | -50 to -200 |
@@ -136,3 +136,228 @@ the same record's `link` field, so whichever lands second is rebased on the othe
   (`face_link_at`, `announced_face_link_at`) could write its locators under the hold instead
   of copying them; that changes the port's `face_link_at` answer, so it is D3-8's to take, and
   is worth at most the copy's share of those two reads.
+
+## 7. The twin's form against zenoh-pico's contract (2026-12-06)
+
+The twin's per-face send places do not come from zenoh-pico's preset. They come from the owner's
+ruling of 2026-12-01 (`u1-one-session-core.md` 3.8, `d6-one-lock.md` 4.4 and 10), which
+rejected one transport-wide send lock for its head-of-line blocking across faces. zenoh-pico
+1.10.2 (`vendor/zenoh-pico`), multi-threaded arm:
+
+| observation | zenoh-pico | one lock (`wz_one_lock`) | face places (`wz_face_places`) |
+|---|---|---|---|
+| two threads send | a peer's sends share one write buffer and one `_mutex_tx` (`src/transport/common/tx.c` @ `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`), under `_mutex_peer` too (`tx.c` @ `_z_transport_peer_mutex_lock(ztc);`): every send is serial | serial under the session's lock | serial per face |
+| a send while the read runs | the read holds `_mutex_peer` across every peer's processing and its callbacks (`src/transport/unicast/read.c` @ `static z_result_t _zp_unicast_process_peer_event`) | waits for one step of a link; the lock is let go while a record is handed out (`tests/one_lock.rs`) | waits only on the same face's place |
+| a close beside a send | the close is sent under `_mutex_tx` (`tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`) | the place is a flag no thread holds past the session's lock | the change is left in the place's next word and carried by its holder (`faces.rs` @ `fn carry_next`, `fn after_let_go`): 3.8 (b)'s "written in the face's row, read by its next writer" |
+| a droppable send that finds the place held | dropped for every peer (`tx.c` @ `cong_ctrl == Z_CONGESTION_CONTROL_BLOCK`; `contract-switches.md` C31) | `wz_behind_waiters` | `wz_behind_waiters` |
+
+Both forms keep what zenoh-pico shows a program; the face places add isolation between faces. The
+form is chosen by the target, not by a feature (`build.rs` @ `let one_lock = threads && !face_locks;`,
+`fn face_locks`; `src/form.rs` @ `type SessionLock = Confined<UnderFaceLocks>;`): a host
+with its lock and 8- and 64-bit atomics takes the face places, an image the one lock
+(`d6-one-lock.md` 11). The twin is the host twin of the Windows release library
+(`scripts/lib/capability_cost_gate.py` module doc), so it measures the form the release ships.
+
+Taking the one lock for the twin would undo the ruling, measure a form the release does not ship
+unless the release moved too, turn off `wz_plans`, `wz_finals_kept`, `wz_leaders` and
+`wz_transmit_hold` with their tests, and make a program's call wait for the read's step. The
+bodies the face places alone keep, read but not measured: `engine/plan.rs` 1,722 line-owned, the
+lend path 4,208 inclusive (a flag's try in the one-lock form), the carry 1,329: -3,000 to -6,000
+in all. That is the price of the isolation, not a duplicate: it is not taken for bytes.
+
+## 8. T2-2 with T2-4: one record of a face (design, 2026-12-06)
+
+The coordinator chose (a): the face has one record, the engine's row, and the supervisor's walks
+read the rows. What moves, what goes, how the tests change, the lock order each step keeps.
+
+### 8.1 What stands today
+
+- The session's record (`engine.rs` @ `struct Face<`) holds `Link::Wire(FaceAt)`, made where
+  a link is placed (`engine/direct.rs` @ `let wire = unsafe { FaceAt::new(&face.site,
+  face.end_handle(), input, room) };`). `FaceAt` keeps a raw pointer to the row's site, the
+  row's end handle, a copy of the link's input and room waits and its count.
+- The supervisor reads it through `FaceRecord::Wire` (`place.face.link().wire()`) in
+  `idle_wait`, `seen`, `links_moved`, `owing_waits`, `write_owed_now`, `read_node` and the
+  close and abort walks (`faces.rs` 3557 to 4482); the engine reads it in `told.rs` (lost
+  frames, a row's link), `replay.rs` (four sites) and `engine.rs` (four sites), and sends
+  through it (`LendsSession`, `engine.rs` @ `wire: &direct::DirectWire<L, C, Abi>,`).
+- The copy of the waits is why `FaceAt` exists beside the row: the row's own `input_on` lies
+  in the read slot (`slot.rx_mut().input_on`), which a walk under the session's lock may not
+  take.
+
+### 8.2 The structure
+
+- **The record reaches the row through one handle.** `PlacedLink` keeps a handle on the row
+  the link was placed from (`PlacedLink::new`, unsafe, called at the engine's one placing,
+  `CoopEngine::place_link_session`, where the reason the row outlives the handle is stated in
+  order). The design first had the walks find the row by the face's place (`FaceWires::wire`
+  read off the engine's table of rows). Measured, that cannot reach the base: every read of a
+  link then carries the rows' handle, the place and the row's lookup, against the one load of
+  a handle the record kept before, and those reads are most of the bodies that grew (8.7). One
+  handle where `FaceAt` kept two (the site and the end, both now read off the row) is the
+  record's whole cost of reaching the row.
+- **A walk reads a link off the record alone.** What the record keeps of a placed link reads
+  as its wire (`PlacedWire`, `Link::wire`, `FaceRecord::up_wire`): `PlacedLink` answers with
+  a view of its row, a record whose link lies in it (the test doubles' `TestWire`,
+  `ApartWire`) with the link. No walk takes a value beside the table (`FacePlaces`).
+  Measured: the door the design first had, `&impl FaceWires` handed to each walk, is a word
+  in the walk's iterator even where it names nothing, which the walk's out-of-line step
+  (`Held::next`) keeps in memory: 21 B in `put_on_links` alone (8.7).
+- **`FaceAt` becomes the view, not a holder.** `SiteWire<'a, R>` holds `&'a PlacedLink<R>`,
+  one register, and reads the place and the end off the row (`SiteRow`, which `DirectFace`
+  implements). `FaceAt`'s impls of `FaceSession`, `FaceWire` and `LendsSession`, and
+  `lend_wire`/`OnWire`/`ActOn`/`LendInto`, move onto it unchanged, since they are the
+  sends' try of the place. Nothing of it is stored.
+- **The record keeps what the session owns of the link.** `Link::Wire(W)` becomes
+  `Link::Placed(PlacedLink)`. `PlacedLink` holds the row's handle, the input and room waits
+  and the count, written by the placing under the session's lock as `FaceAt::new` wrote them.
+  The handle goes with the record's link: a link let go of or placed over takes it, and a link
+  placed again is placed from the same row
+  (`a_link_placed_again_reads_its_own_row_and_not_the_last`).
+- **`FaceRecord::Wire` goes**, and with it the record's second view of the link. What stays of
+  `FaceRecord` is the face's id, life, dial and told mark, which are the session's state.
+  T2-4 then reads what the supervisor keeps (ports, dial bookkeeping, face ids, the move and
+  generation counts, the tie and admission) as the transport state's. Whether the supervisor
+  leaves `wz-runtime-coop` for the engine, with its tests, is decided on T2-2's measurement,
+  not here.
+
+### 8.3 Steps, each a commit measured against its parent (api, nostd, pdef at or under)
+
+| step | change | deletes |
+|---|---|---|
+| T2-2a | `FaceWires` and `SiteWire`; the walks take `&impl FaceWires`; the engine answers from its rows and the record's `PlacedLink`; the test harness answers from its records' wires, so no test changes | the walks' reads of `place.face.link().wire()` |
+| T2-2b | the engine's own reads and sends (`told.rs`, `replay.rs`, `engine.rs`) go through the rows' `SiteWire` | `DirectWire` in the engine |
+| T2-2c | `Link::Placed(PlacedLink)`; `FaceRecord::Wire` goes; the test doubles move their wires into the harness (8.4) | `FaceAt`'s storage, its `unsafe fn new`, `FaceRecord::Wire`, `Link<W, D>`'s `W` |
+| T2-4 | the supervisor's state as the transport state's (2.4 of this note's table) | `FaceRecord` as a trait of the wire; `LinkSupervisor`'s generic record where the measurement says it pays |
+
+### 8.4 The test doubles
+
+- `TestFace`, `ApartFace` and `SiteFace` (`faces.rs` tests) hold `Link::Placed` and no wire.
+  Each harness (`Supervised`, the apart harness) keeps a column of wires by place
+  (`Vec<Option<W>>`) and implements `FaceWires` over it. A helper `place_wire(at, wire)` puts
+  the record's `Link::Placed` and the column's wire in one call, so the about 30 call sites of
+  `put_link(at, Link::Wire(..))` and `link: Link::Wire(..)` stay one line each.
+- `TestWire` and `ApartWire` keep their `FaceSession`/`FaceWire` impls; they are the view
+  type of the harness (`type Wire<'a> = &'a TestWire`).
+- `FaceAt`'s own tests (`SiteFace`, `faces.rs` 6962 to 7141) test `SiteWire` over a
+  `FaceSite`: a close asked while a send holds the place is told once as it lets go; a link's
+  facts are read with no lend of the place. They are kept, not deleted.
+- The engine's tests (`tests/one_face.rs`, `tests/listen.rs`, `tests/direct_receive.rs`,
+  `tests/congestion.rs`) run unchanged.
+
+### 8.5 Risks, the lock order first
+
+- **What a walk under the session's lock reads of a row.** Only atomics (`SiteFacts`, the end
+  flags), the row's fixed fields and a try of the site that waits for nothing, as `FaceAt` does
+  today. It never takes the row's read slot (`StateLock`), which a reader holds without the
+  session's lock: that is why the waits move from the slot's copy to the record's
+  `PlacedLink`. The order stays send place, then the session's lock; a walk tries the place and
+  never waits on it.
+- **The rows' life.** `direct` is dropped before the session's state. Today `FaceAt` relies on
+  its safety contract that the state reaches the site only while the engine stands. With the
+  rows handed by reference, a walk without the engine does not compile. The close path
+  (`let_go_link`, the close's `take_all`) is read for a walk made after `direct` goes.
+- **A callback on the read task.** It takes the session's lock while its own thread lends the
+  row's site, and a walk then tries the site and finds it held, as today. The view changes
+  nothing there; `tests/one_lock.rs` and `listen_host` are its tests.
+- **Group places.** They hold no face record (`FaceKind`), and `FaceWires` answers `None`
+  for them as the record does now.
+- **Bytes.** The view is made at each read instead of loaded from the record, so T2-2a may cost
+  a few bytes before T2-2c takes the storage; if T2-2a alone measures above its parent, T2-2a and
+  T2-2b land as one commit. The faces' repeated bodies the size lane read
+  (`try_lend`/`lend_wire` 7+4 hosts, `owing_waits`, `write_owed_now`, the `carry_next` field
+  reads) are taken where these steps rewrite their callers, not as steps of their own.
+
+### 8.6 As built (T2-2, one commit)
+
+What the build changed of 8.2 to 8.4, read off the compiler:
+
+- **T2-2a to T2-2c are one commit.** Once the record keeps `PlacedLink`, every read of the
+  engine's (`told.rs`, `replay.rs`, `gossip.rs`, `engine.rs`) goes through the rows at
+  once; there is no state between where the record holds a wire and a walk reads the rows.
+- **The wire is read off the record's link field.** `Link::wire` borrows that field alone, so
+  a replay's cursor moves beside the view (`fan_out`, `exclude_refused_now`), which a read
+  over the whole record would refuse.
+- **The engine reads its rows through one handle, not a borrow.** As first built,
+  `direct::RowWires` held a pointer to `CoopEngine::direct`, written once at the open, and
+  found each row by its place. The state's walks run where only the session's guard is in hand
+  (`Core`'s methods), so no borrow proves the rows outlive a read: the safety contract stays.
+  Since the measurement (8.7) it is the record's handle on its row instead, one contract at the
+  engine's one placing (8.2), and `RowWires` is gone.
+- **The test doubles keep their wires in their records.** `Placed = TestWire` or
+  `ApartWire`, each its own `PlacedWire` (the record's link is its wire, `&W` the view), so no
+  test's `put_link` changed but the variant's name. `SiteFace` reads through `SiteRows`, one
+  site and its end: the engine's shape, of one row. `FaceAt`'s own tests test `SiteWire` over
+  a `PlacedLink`.
+- **Also gone:** `HeldLink`, `TransportFaces::Wire`, and `push_face`'s link parameter, which
+  every caller passed `Link::Idle`. `PlacedLink::room_wait` serves the one record read that
+  needs no wire (the room a publish holds as a link comes up).
+
+### 8.7 The bytes of T2-2 as measured, and what took them
+
+Measured by the main session against the merge base `428584e0db` (nm, text):
+
+| tip | nostd | pdef | api |
+|---|---:|---:|---:|
+| `d5205196f8` (8.6) | +407 | +1,523 | +1,634 |
+| `20a40d9ec2` (the row read out of line) | +407 | +958 | +582 |
+| `25f7bd2f44` (a view of two handles) | +1,217 | +798 | +509 |
+| `7562993e02` (the one row named with no test) | +1,203 | +798 | +509 |
+| `3e925ea266` (the record's handle on its row) | +31 | -348 | -388 |
+| `563dd46584` (the lend on the record, no field for the wires) | +5 | -339 | -446 |
+
+Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
+
+- **The row lookup was inlined at every read.** Where the record kept `FaceAt`, a read loaded
+  the site's pointer from the record (one load). Through the rows, each read checks the place
+  against the rows' count, reads the row's made mark and multiplies the place by the row's
+  stride (0xca0 in the api twin), about 35 bytes, inlined at 46 places against 32 before (the
+  engine's own `self.direct.get(at)` included). `RowStore::row` of the two tables whose rows
+  are made at first use (`LentOnceRows`, `OnceRows`) is one body now; a store of one row
+  (`[R; 1]`, no `listen` or `group`) keeps its `at == 0` inline.
+- **The view was three handles.** `SiteWire` held the site, the end and the record's keep;
+  `up_wire` and `answer_wire` handed it back through memory and every `&wire` wrote three
+  words to the stack. It holds the row and the record's keep now: the row gives the place and
+  the end (`SiteRow`, which `DirectFace` implements), and a view goes in two registers.
+- **nostd** moved by neither: its rows are one, so its +407 is read off its own image. There
+  the one-row store's read of a place tested `at == 0` at every step of a walk, and with the
+  walk's place out of the compiler's sight (`Iterator::next` out of line) the test split
+  `link_wait` and `end_links` into two copies of their walk each (`7562993e02` names the
+  one row with no test).
+- **What stays by place costs at every read.** In the api image of `25f7bd2f44` the bodies that
+  grew are the reads of a link (`put_on_faces` +133, `look` +161, `up_wire` +94,
+  `session_turn` +83, `write_plan` +77, `mark_faces_up` +72), and what the deletions gave back
+  is about 600 bytes (`pump` -167, `put_on_group_rows` -107, `open_links` -98, `push_face`
+  -85). `up_wire` reads the record and returns one word at the base (157 bytes); by place it
+  loads the rows' handle, calls the row's read with the place and returns two words (251
+  bytes). So the record keeps one handle on its row (8.2).
+- **A door value beside the table is a word in every walk.** In the nostd image of
+  `563dd46584` `put_on_links` is +25: its two walks (`write_owed_now`, `owing_waits`) keep a
+  fifth word after `Held`'s four on the stack (`movq $0x1`, the address of the empty
+  `PlacedRows`), as the closure that read the link through it is part of the iterator
+  whose step is out of line. The wire is read off the record since (8.2).
+
+### 8.8 T2-4 and the one tell, in order
+
+The one tell is one body owned by these E lanes: A6 (`api-one-body-per-job.md` 3.1, one walk
+tells a face or a group what the tables hold), L3P E2 (`l3-parity.md` 7, the groups' asks and
+retractions through it), entity-machine E1 (`entity-machine.md` 5, one `LentDeclaration` sent
+once) and CP-B1 (`core-parity-2.md`, announce, retract and replay one walk of the face rows over
+`&mut dyn SendTo`). zenoh-pico's form is one body for the replay to a new peer and the answer
+to an Interest (`interest.c` 194: four walks and the final).
+
+1. **T2-2**, at or under its parent in api, nostd and pdef (8.7): every read of a face's link
+   is read off its record (`PlacedWire`).
+2. **The one tell**, where its own prerequisites stand (CP-B1: U1 K4 and L3 E1). It reads each
+   face through the rows' view that step 1 made and nothing of the supervisor's state that T2-4
+   moves, so the two do not touch one body. It is the larger cut (the api twin's
+   `engine::replay` 13,384 B and `engine::registry` 5,611 B by module, before the reading
+   that separates `told`, `faces_added` and `pinned`), and T2-4 is then measured against
+   the walks the tell leaves. The groups' part (L3P E2) follows U1 S2, as `l3-parity.md`
+   orders it.
+3. **T2-4**, the supervisor's state as the transport state. Where the tell's prerequisites do
+   not stand when step 1 lands, T2-4 goes before it, as it waits on none of them.
+
+Not decided here: whether the ownership form of U1 T4 lets the plan path (`wz_plans`, where
+most of the replay's large bodies are) go. The tell is written over the plan's decide and write
+as they stand.

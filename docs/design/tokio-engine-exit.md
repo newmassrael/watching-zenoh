@@ -445,15 +445,87 @@ where the cell was, and dropped where the face goes.
 
 | step | what | tests | waits on |
 |---|---|---|---|
-| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8 landed, written on its result |
+| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8's trait steps, in on `7f4d7144cd` |
 | e2b | a face's link places; the admission's join, `INVALID` and `MAX_LINKS`; a joined link bound to the row's core | a second link with the same key joins and carries puts; a key that differs closes with `INVALID`; a taken link past the count closes with `MAX_LINKS`, as does a second taken link to a face without the extension; a dialled link past the count joins | e2a |
 | e2c | a send's link picked from the set; a lost link leaves it; the face departs with its last link | the puts of a face go on after one of its two links is lost, and the face departs when the second goes; a send pinned to a priority goes on the link whose band holds it | e2b |
+
+**e2a's seats, read on main `7f4d7144cd`.**
+
+- The core e2a moves is the session core's link kernel
+  (`wz_session_core::session_actions::SessionCore`), which a link's making writes beside its
+  `LinkState` (`HalvesMaking::write(link, core)`), not `wz-capi-coop`'s engine `Core`. So e2a
+  does not wait on U1 S3b (`Core` and `CoreLock` one value), which stays D3-8's.
+- `wz-runtime-coop`: `ActionsCell` holds the actions and the `LinkState`; `RowSession` holds
+  the cell and, beside it, the kernel, and `PumpPlace::session` is the one place in the owner's row
+  both are written in. A making refused after the write drops the session whole, the cell first
+  (`RowWritten`).
+- `wz-capi-coop`: the face's row (`DirectFace`) holds one room for the session (`RowRoom`); the
+  parts of the link drop it whole (`PlacedActions`), as the cell that held the kernel was dropped.
+  A build whose faces join drops the two halves apart (`RowSession::drop_cell`,
+  `RowSession::drop_kernel`). One place, not two pointers: a build without joins carries one
+  pointer and one drop, as before the kernel moved out of the cell.
+- Two halves, not one value: e2b's join drops the kernel a joining link's handshake ran on while the
+  link's cell lives, its actions bound to the face's kernel (`SessionLinkActions::joined`), and
+  e2c keeps the face's kernel past the link the face came up on.
+- No branch alive changes `transport/state.rs` or `engine/direct.rs`. D4 changes the session
+  core's send place, which e2c's `select_link` reads: e2c is written on D4's result.
+
+**e2b and e2c's seats, read on main `7f4d7144cd`.** A face's row is a link place already: each
+row holds one link's cell, pump, send place (`DirectFace::site`) and gate, and a link taken off a
+port is placed in a free row before its peer is known. So the face's set of links is a set of rows:
+the face's own row, which holds its place in the face table, its tables and the kernel, and the rows
+of the links that joined it. No link moves between rows, which its pinned cell and pump forbid.
+
+- **The decision** is made where the handshake of a row's link has completed at this end
+  (`RowLife::bring_up`, with the row's read slot and the session's lock held), as the tokio engine
+  makes it at its `Opened` step (`wz-runtime-tokio/src/accept_loop.rs` @
+  `fn join_held_session(`), not inside the handshake as upstream's acceptor does before its
+  OpenAck: a link refused there has carried nothing, since a link is replayed to only once it is
+  brought up. A session without `peer_links` brings the link up as today. With them, and another
+  face up to the link's peer, the link is judged (`DirectIo::join_held_face`): keys that differ,
+  or one link with the extension and the other without, close it with `INVALID`; a taken link
+  past `max_links` taken links of the face, or any second link where neither ran the extension,
+  closes with `MAX_LINKS`; else it joins. A dialled link is not counted. Either way the row is no
+  face of its own. With `link-admission` on, the admission refuses a second link to a held node
+  by the zid rule before this decision, unless both links ran the extension: two such links are
+  links of one session, which the join takes or closes, both in the admission's book
+  (`LinkBook::reserve_joining`) and in the supervisor's judgement of an up link
+  (`FaceSession::joins`).
+- **A join** binds the row's actions to the face's kernel and drops the row's own kernel
+  (`bind_kernel` in `wz-runtime-coop`, under the row's slot and the session's lock, the row not
+  yet up so no send holds it); the face's kernel registers its first link and adds the row's
+  (`register_first_link`, `add_link` with `authorize_link`'s witness). The row's records are
+  dispatched to the face (`LinkRecords`' `HeldFace`), so what the link carries lands in the face's
+  tables; the row is not brought up, so it is told to no watcher, replays nothing and is no leg
+  of a publish of its own.
+- **Sends** of the face go through the face's actions, whose kernel's set picks a link by
+  reliability and priority (`TxRoute::select_link`, `conduit_link_on`), so a send made under the
+  face's place writes on another row's link. The coop engine's values are guarded by the face's
+  locks (`Confined<UnderFaceLocks>`), which do not cover that write; a build whose faces join
+  links (`wz_face_joins`: `transport-multilink` with `listen`) therefore takes the one-lock form
+  (`wz_one_lock`), in which every row's step and send is made under the session's lock. The set
+  is `std::sync::Mutex` (`LinkSet`), under `transport-multilink` alone.
+- **A lost link** of a joined row leaves the set (`del_link`) and lets go of its hold of the
+  kernel. The kernel is held by every row of the face's set (`kernel_holds` in the face's row)
+  and dropped by the last; the face's row takes no new link while it is held. When the face's own
+  link ends (not asked to) while joined rows hold its kernel, the face goes on over them
+  (`DirectFace::carry_over`): its link leaves the set, its pump goes, its actions stay for its
+  sends, and its life reads no end. When the last joined row goes, the face's link is read ended
+  and the face departs as any face does. A face whose own link the session asks to end closes the
+  joined links with it.
+- **e2b and e2c land together.** Between them, a face whose first link is lost would close its
+  joined links rather than go on over them. They are two commits on one branch: e2b the decision
+  and the join, e2c the carriage over the joined links and the departure with the last.
+- **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
+  an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
+  refuses today; the test of it waits on that reading.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
 `CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
-who owns the face's row and the session's core. e2a is written on its result, not beside it, and
-D3-8 goes to the form above, so that e2a is the move of the core into the row alone. Until then e1's
+who owns the face's row and the session's core. On main `7f4d7144cd` its trait steps are in, and
+the core e2a moves is the link kernel, not the engine's `Core` (above), so e2a is written on that
+tree and is the move of the kernel into the row alone. Until e2b lands e1's
 extension stands on its own: a second link a peer opens to a cooperative session is taken as it was
 before e1, as its own face, or refused with `MaxLinks` under `link-admission`.
 
@@ -627,10 +699,154 @@ back with `Probed::NoRoom` and a later offer of the same message passes it in in
   chains keep the open's version and the keyexpr cache's versioning is not reached. A door that
   replaces a policy is a step of its own.
 
-After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`. To read
-at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of
-`interceptors_egress`) gives a downsampling rule one instant per face, as upstream's per-transport
-factory does, or one per session; the cooperative engine takes upstream's either way.
+After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`: the
+feature names each engine's chains by the weak form, the cooperative one's with its four kinds, and
+`wz_capi_c_config_acl_verdicts` reads the router core's access control. Read at g3: a downsampling
+rule keeps one instant per transport and flow upstream (`downsampling.rs`, a
+`DownsamplingInterceptor` from `new_transport_unicast`). The tokio session's chain is one link's,
+and a peer node installs one on each face's session, so it agrees; the cooperative engine keeps
+one per face on the way in and per link on the way out. The tokio router forwarder held one chain
+for every face, so faces shared an instant; its downsamplers are now each face's
+(`router_forward/face_rates.rs`).
+
+The ratchet's `auth_pubkey` moves to `forward` the same way: each engine runs the method from what
+the open plan read, and a cooperative session asks and presents the config's RSA identity.
+
+### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
+
+`wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
+`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+
+1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
+3. `transport_multilink` moves to `forward`.
+
+The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
+cooperative `tls/` link of another lane, whose plan reads the certificate material
+(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
+of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
+would be a face of its own, where the tokio engine joins it to the transport.
+
+**What upstream does (1.10.2).**
+
+- **Two links, one scheme.** The streamed link and the link of datagrams alone are two crates,
+  and both take the `quic` scheme
+  (`io/zenoh-links/zenoh-link-quic_datagram/src/lib.rs` @
+  `pub const QUIC_DATAGRAM_LOCATOR_PREFIX: &str = "quic";`).
+  - With both features, a `quic/` locator whose `rel` reads `0` is the datagram link, and any
+    other is the streamed one (`io/zenoh-link/src/lib.rs` @
+    `#[cfg(all(feature = "transport_quic", feature = "transport_quic_datagram"))]`, the arm of
+    `TryFrom<&Locator> for LinkKind`).
+  - With `transport_quic` alone, `rel=0` is refused
+    ("Cannot use unreliable QUIC without enabling the transport_quic_datagram feature").
+- **Its dial and listener open no stream.** They are built with `.streamed(false)` and offer the
+  legacy protocol `hq-29` alone (`io/zenoh-link-commons/src/quic/unicast.rs` @
+  `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`, the `else` arm
+  under `// No streams: QUIC DATAGRAM`).
+  - Each write is one datagram (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+    `.send_datagram(Bytes::copy_from_slice(buffer))?;`), and each read is one.
+  - A datagram longer than the read buffer is an error of the read.
+  - The link is neither streamed nor reliable (`fn is_streamed` answers `false`, as does
+    `IS_RELIABLE`), and its own locator is written with `rel=0`.
+- **Its MTU is read once, when the link is made.** It is the connection's `max_datagram_size()`
+  at that moment, or `QUIC_DATAGRAM_DEFAULT_MTU` when the connection has none
+  (`LinkUnicastQuicDatagram::new`, "Zenoh Transport assumes calls to
+  `LinkUnicastTrait::get_mtu` always yield the same value"). A later path discovery does not
+  change it.
+- **The TLS is the streamed link's.** It is the same `transport/link/tls` block and the same
+  configurator.
+
+**What wz has.**
+
+- **The tokio engine** carries the datagram link (`wz-runtime-tokio`'s
+  `transport-link-quic-datagram`). It reads `quic/...?rel=0` and wz's own `quic-datagram/` as it,
+  through the session core's `Proto::QuicDatagram` (`wz-session-core/src/locator.rs` @
+  `fn reliability_adjusted_proto(`).
+- **The cooperative engine** carries the streamed `quic/` link (`wz-link-quic`, quinn-proto;
+  `wz-runtime-coop`'s `quic_link`; `wz-capi-coop`'s `quic`), with the datagram companion of
+  `mixed_rel` (`8d17f7f5e5`). Its reader refuses `rel=0` as a link it does not carry
+  (`wz-runtime-coop/src/locator_text.rs` @ `Some(Ok(0)) => return Err(DialRefused::Unsupported),`).
+- **What the companion already gives the datagram link.** A frame sent apart is sent whole on a
+  datagram, with no length before it (`StreamSocket::send_apart`). A datagram read is handed to
+  the link as a frame behind the length it came without (`wz-link-quic`'s `Cursor::Datagram`).
+  The link keeps that carriage alive by its own clock (`StreamSocket::ms_since_apart`).
+
+**q1, the datagram link: a QUIC connection whose every frame goes apart.**
+
+The link stays a stream link of the stack it wraps (`StreamFlow`, placed by `PlacesStream`), as
+the streamed `quic/` link is. What changes is which frames go apart: every class, not only
+best-effort.
+
+- **The carriage.** The session core gets a `QuicCarriage` (`wz-session-core/src/locator.rs`):
+  either `Streams(QuicStreams)` or `Datagrams`. Its `offer()` is the streams' offer, or
+  `[QuicAlpn::Legacy]` alone for `Datagrams`, as upstream's dial offers.
+  - `wz-runtime-coop`'s `QuicLocator` holds a carriage where it holds streams now.
+  - `QuicOpen::dial` and `listen` take one.
+  - Its text is written `quic/addr:port?rel=0` for datagrams, as upstream writes the link's own
+    locator.
+- **The reader.** With the new feature `quic-datagram` of `wz-runtime-coop` (it implies `quic`),
+  `quic/...?rel=0` and `quic-datagram/...` read as `Datagrams`.
+  - `multistream` and `mixed_rel` beside `rel=0` are not read, as upstream's link of datagrams
+    does not read them; a key no QUIC link honours is still refused.
+  - Without the feature, `rel=0` stays `Unsupported`, as upstream refuses it without
+    `transport_quic_datagram`.
+- **The connection** (`wz-link-quic`). A connection of `Datagrams` offers `hq-29` alone and lets
+  its peer open no stream, as upstream sets both counts to `0`
+  (`io/zenoh-link-commons/src/quic/utils.rs` @ `self.0.max_concurrent_bidi_streams(0u8.into());`). Once its
+  handshake is done:
+  - its dialer opens no bidirectional stream;
+  - it reads its MTU once, quinn-proto's `datagrams().max_size()`, and keeps it, as upstream
+    caches `max_datagram_size()`; a connection whose peer takes no datagram ends the dial
+    (`UnsupportedByPeer`), since none of its frames could leave;
+  - `apart_mtu` answers that MTU, and every frame is sent by `send_apart`;
+  - a read gives each datagram as a frame, the path the companion reads already.
+- **The link** (`wz-runtime-coop/src/stream_link.rs`). `StreamSocket` gets `fn apart_only(&self)
+  -> bool`, whose provided form answers `false`. A connection that answers `true` has every class
+  carried apart:
+  - `StreamFlow::apart_mtu(class)` answers the socket's MTU for `Reliable` too;
+  - `link_mtu_for(Reliable)` answers that MTU, so the batch the open announces fits a datagram;
+  - no batch of either class is length-prefixed;
+  - both classes report the carriage's last word.
+  
+  The handshake's frames leave the same way, as upstream's link writes every frame on a datagram.
+  `StreamEnds::Quic` names whether the connection is of datagrams, so the link reports
+  `LinkKind::QuicDatagram` (neither streamed nor reliable) and its locators carry `rel=0`.
+- **The cooperative crate.** `wz-capi-coop` gets `quic-datagram = ["quic",
+  "wz-runtime-coop/quic-datagram"]`. Its `quic_tls` is the datagram link's TLS as well, one block
+  for both, as upstream feeds them.
+
+**Tests of q1.**
+
+- `wz-link-quic`: a dial of `Datagrams` to a listener of `Datagrams` reaches Established.
+  - Each frame crosses as one datagram, and the negotiated protocol is `hq-29`.
+  - The MTU read at the handshake is the one `apart_mtu` answers afterwards.
+  - A dial of `Datagrams` to a streamed listener whose offer has no `hq-29` is refused by ALPN.
+  - CONTROL: the same pair of streams.
+- `wz-runtime-coop`, the link over a socket that answers `apart_only`: both classes are
+  carried apart, at its MTU, with no length prefix. The reader reads `rel=0` and `quic-datagram/`
+  as `Datagrams` and writes them back with `rel=0`. A build without `quic-datagram` refuses
+  `rel=0` (`Unsupported`), and `rel=0` beside a key no link honours is refused.
+- `wz-capi-coop`, over the host's sockets: two sessions joined by a `quic/...?rel=0` link
+  exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
+  the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
+
+**q2, `wz-capi-c`, after the `tls/` lane lands.**
+
+- `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
+- `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.
+- `coop_engine.rs`'s host links are wrapped in the `quic/` links beside the `tls/` channel, as
+  `wz-capi-pico`'s `coop_host::with_quic` wraps its own. They are made of the TLS material the
+  plan read, through `quic::quic_tls`, and a material that cannot make the QUIC TLS refuses the
+  open as `TlsMaterial`.
+- The two leave `tokio_only` and move to `forward` in the ratchet.
+
+Tests of q2, through `z_open`:
+
+- a client that trusts the peer's certificate reaches it over `quic/` and over
+  `quic/...?rel=0`, and its put arrives;
+- a client that trusts another root is refused;
+- a build without `transport_quic_datagram` refuses a `rel=0` endpoint by its key, and one
+  without `transport_quic` refuses `quic/`.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

@@ -259,7 +259,7 @@ impl<S: MsgPutStorage> MsgPutIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: MsgPutFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -1268,7 +1268,7 @@ impl<'a> MsgPutView<'a> {
                 }
             }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut Noted { notes: &mut _notes_extensions });
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { notes: &mut _notes_extensions }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1377,7 +1377,7 @@ impl<'a> MsgPutView<'a> {
                 }
             }
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut Noted { notes: &mut _notes_extensions });
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &MSG_PUT_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { notes: &mut _notes_extensions }));
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1590,7 +1590,7 @@ impl<'a, D> MsgPutIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: MsgPutLen
             header: self.header,
             timestamp: self.timestamp.into_option().map(|_v| _v.try_into_owned_in::<S>()).transpose()?.into(),
             encoding: self.encoding.into_option().map(|_v| _v.try_into_owned_in::<S>()).transpose()?.into(),
-            extensions_has_0x12: match self.extensions_has_0x12 { MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: { let (_r, _p) = extensions.into_parts(); ::sce_forge_runtime::codec::Placed::from_list(::sce_forge_runtime::storage::try_project_list(_r, |_e| _e.try_into_owned_in::<S>())?, _p).expect("the projection keeps each entry's identifier") }, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in::<S>())? }, MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::from_list(::sce_forge_runtime::storage::try_project_list(_l.into_inner(), |_e| _e.try_into_owned_in::<S>())?).expect("the projection keeps each entry's identifier")), None => None }, payload: payload.store::<S, MsgPutPayloadField>()? }, },
+            extensions_has_0x12: match self.extensions_has_0x12 { MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: ::sce_forge_runtime::codec::try_collect_held(extensions, |_e| _e.try_into_owned_in::<S>())?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in::<S>())? }, MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: ::sce_forge_runtime::codec::try_collect_optional(extensions, |_e| _e.try_into_owned_in::<S>())?, payload: payload.store::<S, MsgPutPayloadField>()? }, },
             payload_len: self.payload_len,
             slice_count: self.slice_count,
         })
@@ -1697,7 +1697,7 @@ impl<'a, D> MsgPutIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: MsgPutLen
             header: self.header,
             timestamp: self.timestamp.into_option().map(|_v| _v.try_into_owned_in_origin::<S>(origin)).transpose()?.into(),
             encoding: self.encoding.into_option().map(|_v| _v.try_into_owned_in_origin::<S>(origin)).transpose()?.into(),
-            extensions_has_0x12: match self.extensions_has_0x12 { MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: { let (_r, _p) = extensions.into_parts(); ::sce_forge_runtime::codec::Placed::from_list(::sce_forge_runtime::storage::try_project_list(_r, |_e| _e.try_into_owned_in_origin::<S>(origin))?, _p).expect("the projection keeps each entry's identifier") }, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in_origin::<S>(origin))? }, MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: match extensions { Some(_l) => Some(::sce_forge_runtime::codec::Chain::from_list(::sce_forge_runtime::storage::try_project_list(_l.into_inner(), |_e| _e.try_into_owned_in_origin::<S>(origin))?).expect("the projection keeps each entry's identifier")), None => None }, payload: ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<MsgPutPayloadField>>::bytes_from(origin, payload.into_inner().as_slice()))? }, },
+            extensions_has_0x12: match self.extensions_has_0x12 { MsgPutExtensionsHas0x12::Has0x12 { extensions, slices } => MsgPutExtensionsHas0x12::Has0x12 { extensions: ::sce_forge_runtime::codec::try_collect_held(extensions, |_e| _e.try_into_owned_in_origin::<S>(origin))?, slices: ::sce_forge_runtime::codec::try_collect_bounded(slices, |_e| _e.try_into_owned_in_origin::<S>(origin))? }, MsgPutExtensionsHas0x12::NotHas0x12 { extensions, payload } => MsgPutExtensionsHas0x12::NotHas0x12 { extensions: ::sce_forge_runtime::codec::try_collect_optional(extensions, |_e| _e.try_into_owned_in_origin::<S>(origin))?, payload: ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<MsgPutPayloadField>>::bytes_from(origin, payload.into_inner().as_slice()))? }, },
             payload_len: self.payload_len,
             slice_count: self.slice_count,
         })

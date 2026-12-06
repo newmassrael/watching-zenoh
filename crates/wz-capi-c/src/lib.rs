@@ -87,13 +87,8 @@ macro_rules! tokio_only {
 }
 tokio_only!(
     "peer",
-    "scout",
-    "scout-wildcard-ask",
     "interest-answer",
     "interest-future",
-    "advanced",
-    "advanced-periodic-at-declare",
-    "group",
     "gossip",
     "multicast-transport",
     "router-node",
@@ -102,14 +97,10 @@ tokio_only!(
     "transport_quic",
     "transport_quic_datagram",
     "transport_ws",
-    "transport_unixsock-stream",
     "transport_multilink",
-    "auth_pubkey",
     "transport_serial",
     "transport_unixpipe",
-    "transport_vsock",
-    "zenoh-c-shared-memory",
-    "interceptors"
+    "transport_vsock"
 );
 
 pub mod abi;
