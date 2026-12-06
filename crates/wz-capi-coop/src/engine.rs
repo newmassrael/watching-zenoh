@@ -15791,7 +15791,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             Some(RowOrder::LivelinessSubscriber { history, .. }) => Some((
                 Locality::Any,
-                router_role::HostAs::Liveliness { history: *history },
+                router_role::HostAs::Liveliness {
+                    history: *history,
+                    heard: Default::default(),
+                },
             )),
             _ => None,
         };

@@ -258,7 +258,6 @@ enum Hosted {
 }
 
 /// What an entity of the session is hosted as by the router (`CoopEngine::host_in_router`).
-#[derive(Clone, Copy)]
 pub(super) enum HostAs {
     Subscriber,
     /// A queryable, answering for the whole of its key when `complete`.
@@ -269,11 +268,31 @@ pub(super) enum HostAs {
     /// A token of the session, which the router holds as its own.
     #[cfg(feature = "liveliness")]
     Token,
-    /// A liveliness subscriber, told the tokens alive as it asks when `history`.
+    /// A liveliness subscriber, told the tokens alive as it asks when `history`, but for the keys
+    /// `heard` names, which it was told before the router was made.
     #[cfg(feature = "liveliness")]
     Liveliness {
         history: bool,
+        heard: std::collections::HashMap<String, u64>,
     },
+}
+
+/// Each key the session's faces told the liveliness subscriber `id` alive, by the id of the first
+/// token it was told under on it, read as its history reads them (`registry::next_history_token`):
+/// what it heard before the router was made.
+#[cfg(feature = "liveliness")]
+fn heard_before<Abi: EngineCallbacks>(
+    app: &registry::App<Abi>,
+    faces: &dyn registry::FaceSets,
+    id: u64,
+) -> std::collections::HashMap<String, u64> {
+    let mut heard = std::collections::HashMap::new();
+    let mut cursor = HistoryCursor::default();
+    while let Some((next, token, key)) = registry::next_history_token(app, faces, id, cursor) {
+        heard.entry(key.to_owned()).or_insert(token);
+        cursor = next;
+    }
+    heard
 }
 
 /// What the session knows of the tokens of other nodes the router told it
@@ -303,6 +322,9 @@ struct RoutedLiveliness {
     history: bool,
     /// Each key it counts alive: the id it was told the key under, and the tokens it counts on it.
     alive: std::collections::HashMap<String, (u64, std::collections::HashSet<u64>)>,
+    /// Each key it was told alive before the router was made, by the id it was told it under: the
+    /// router's first token on such a key is counted and not told again.
+    heard: std::collections::HashMap<String, u64>,
 }
 
 /// A sample owed a liveliness subscriber's row: its kind, its key and the id it is told under.
@@ -314,12 +336,13 @@ impl RoutedLiveliness {
     /// `token` is alive on `key`, which the subscriber meets: counted, and told when it is the
     /// first the subscriber counts on the key and `tell` is set.
     fn learn(&mut self, token: u64, key: &str, tell: bool, owed: &mut Vec<TokenSample>) {
+        let heard = self.heard.remove(key);
         let held = self
             .alive
             .entry(key.to_owned())
-            .or_insert_with(|| (token, std::collections::HashSet::new()));
+            .or_insert_with(|| (heard.unwrap_or(token), std::collections::HashSet::new()));
         let first = held.1.is_empty();
-        if held.1.insert(token) && first && tell {
+        if held.1.insert(token) && first && tell && heard.is_none() {
             owed.push((self.row, LivelinessSampleKind::Put, key.to_owned(), held.0));
         }
     }
@@ -340,7 +363,7 @@ impl RoutedLiveliness {
                 self.alive.remove(key);
                 told
             }
-            None => fallback,
+            None => self.heard.remove(key).unwrap_or(fallback),
         };
         owed.push((self.row, LivelinessSampleKind::Delete, key.to_owned(), told));
     }
@@ -1014,13 +1037,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ),
                         #[cfg(feature = "liveliness")]
                         ListenerKind::Token => (HostAs::Token, DeclaredTable::Tokens),
-                        // Its history was told as it was declared: the router is asked for the
-                        // tokens alive now to count, not to tell.
+                        // It asks the router as it was declared, as upstream's subscriber asks the
+                        // session it is declared on (`zenoh/src/api/session.rs` @
+                        // `let known_tokens = if history {`), and what its faces told it is
+                        // not told again (`RoutedLiveliness::heard`).
                         #[cfg(feature = "liveliness")]
-                        ListenerKind::Tokens => (
-                            HostAs::Liveliness { history: false },
-                            DeclaredTable::LivelinessSubscribers,
-                        ),
+                        ListenerKind::Tokens => {
+                            let history = row.liveliness().is_some_and(|live| live.history());
+                            let heard = row.liveliness().map_or_else(Default::default, |live| {
+                                heard_before(
+                                    &held.0.session.app,
+                                    &held.0.session.faces,
+                                    u64::from(live.id()),
+                                )
+                            });
+                            (
+                                HostAs::Liveliness { history, heard },
+                                DeclaredTable::LivelinessSubscribers,
+                            )
+                        }
                         _ => return None,
                     };
                     let declared = DeclaredRow {
@@ -1116,7 +1151,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // knows which keys were alive when it asked: a token declared on one of them later is
             // not a key that comes alive.
             #[cfg(feature = "liveliness")]
-            HostAs::Liveliness { history } => {
+            HostAs::Liveliness { history, heard } => {
                 let interest = role.local.interest();
                 role.local.tokens().subscribers.push(RoutedLiveliness {
                     interest,
@@ -1124,6 +1159,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     pattern: keyexpr.to_owned(),
                     history,
                     alive: std::collections::HashMap::new(),
+                    heard,
                 });
                 role.router
                     .ask_local_tokens(interest, keyexpr, true, history);
@@ -1994,5 +2030,77 @@ impl<
                     .get(at)
                     .is_some_and(|face| face.gated().load(Ordering::Acquire))
             })
+    }
+}
+
+#[cfg(all(test, feature = "liveliness"))]
+mod routed_liveliness {
+    use super::*;
+    use wz_session_core::session_tables::DeclaredTable;
+
+    fn subscriber(history: bool, heard: &[(&str, u64)]) -> RoutedLiveliness {
+        RoutedLiveliness {
+            interest: 1,
+            row: DeclaredRow {
+                table: DeclaredTable::LivelinessSubscribers,
+                row: core::num::NonZeroU32::MIN,
+            },
+            pattern: "demo/**".to_owned(),
+            history,
+            alive: std::collections::HashMap::new(),
+            heard: heard
+                .iter()
+                .map(|(key, id)| ((*key).to_owned(), *id))
+                .collect(),
+        }
+    }
+
+    fn told(owed: &[TokenSample]) -> Vec<(bool, &str, u64)> {
+        owed.iter()
+            .map(|(_, kind, key, id)| (*kind == LivelinessSampleKind::Put, key.as_str(), *id))
+            .collect()
+    }
+
+    /// A key a subscriber was told before the router was made is not told again when the router
+    /// answers its history, and its retraction is told under the id it was told it under; a key
+    /// it was not told is. Turned red by a count that does not read `RoutedLiveliness::heard` (the
+    /// heard key told twice, its retraction under the router's id).
+    #[test]
+    fn a_key_heard_before_the_router_is_not_told_again() {
+        let mut sub = subscriber(true, &[("demo/a", 7)]);
+        let mut owed = Vec::new();
+        sub.learn(40, "demo/a", true, &mut owed);
+        sub.learn(41, "demo/b", true, &mut owed);
+        assert_eq!(
+            told(&owed),
+            [(true, "demo/b", 41)],
+            "the heard key is counted, not told"
+        );
+        owed.clear();
+        sub.forget(&[40], "demo/a", 40, &mut owed);
+        assert_eq!(
+            told(&owed),
+            [(false, "demo/a", 7)],
+            "gone under the id it was told"
+        );
+    }
+
+    /// The control: with nothing heard before, the router's history is told, and a key a
+    /// subscriber with no history counts is not told until a token on it comes alive after.
+    #[test]
+    fn a_key_heard_of_no_face_is_told_as_the_router_tells_it() {
+        let mut sub = subscriber(true, &[]);
+        let mut owed = Vec::new();
+        sub.learn(40, "demo/a", true, &mut owed);
+        assert_eq!(told(&owed), [(true, "demo/a", 40)]);
+        let mut quiet = subscriber(false, &[]);
+        owed.clear();
+        quiet.learn(40, "demo/a", false, &mut owed);
+        assert!(
+            owed.is_empty(),
+            "a history it did not ask for is counted alone"
+        );
+        quiet.forget(&[40], "demo/a", 40, &mut owed);
+        assert_eq!(told(&owed), [(false, "demo/a", 40)]);
     }
 }

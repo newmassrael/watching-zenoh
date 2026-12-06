@@ -164,9 +164,8 @@ made, since the router has one user; it is split off when a second one appears.
 
 What R8a to R8c leave: a token of the routing session reaches its own liveliness subscribers
 as without the router (`liveliness-to-self`), apart from the router's count of the other nodes'
-tokens on the same key; a liveliness subscriber declared before the router was made is not told
-again the tokens alive then, and a token a face's peer told the session before stays in that
-face's tables; a write filter of
+tokens on the same key; a token a face's peer told the session before the router was made stays
+in that face's tables; a write filter of
 the routing session holds nothing back, as the tokio router node's does, the router routing each
 write by its own tables, and one addressed to one node matches nothing, the router answering for
 the other nodes together; a put, and a get's value, that lie in shared memory are handed to the
@@ -191,7 +190,10 @@ per subscriber by key (`RoutedTokens`, as the tokio router node's local face cou
 handed to that subscriber's row by the session's own entry with nothing held. A liveliness get
 holds a leg on the router: the tokens its tables hold are handed at once
 (`FaceRouter::local_tokens_alive`), and a router above is asked for the rest
-(`FaceRouter::ask_routers_current_tokens`), whose end ends the leg.
+(`FaceRouter::ask_routers_current_tokens`), whose end ends the leg. A liveliness subscriber
+declared before the router was made asks it with the history it was declared with, as upstream's
+asks the session it is declared on (`zenoh/src/api/session.rs` @ `let known_tokens = if history {`),
+and a key its faces told it alive then is counted and not told again (`RoutedLiveliness::heard`).
 
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
 place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,
