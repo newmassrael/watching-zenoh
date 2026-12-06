@@ -1440,6 +1440,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage-host/src/manager.rs` | S6 | |
 | `crates/wz-storage-host/src/manager/tests.rs` | excluded: test | Test-only file by its name. | |
 | `crates/wz-storage-host/src/periodic.rs` | S6 | |
+| `crates/wz-storage-host/src/plugin.rs` | S6 | |
+| `crates/wz-storage-host/src/plugin/tests.rs` | excluded: test | Test-only file by its name. | |
 | `crates/wz-storage-host/src/replication.rs` | S6 | |
 | `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. | |
 | `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. | |
@@ -1727,6 +1729,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |
+| `crates/wz-zenoh/src/api/plugins.rs` | S6 | |
 | `crates/wz-zenoh/src/api/publisher.rs` | S6 | |
 | `crates/wz-zenoh/src/api/querier.rs` | S6 | |
 | `crates/wz-zenoh/src/api/query.rs` | S6 | |
