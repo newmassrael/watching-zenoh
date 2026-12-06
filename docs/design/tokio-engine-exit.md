@@ -629,10 +629,16 @@ back with `Probed::NoRoom` and a later offer of the same message passes it in in
 
 After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`: the
 feature names each engine's chains by the weak form, the cooperative one's with its four kinds, and
-`wz_capi_c_config_acl_verdicts` reads the router core's access control. To read
-at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of
-`interceptors_egress`) gives a downsampling rule one instant per face, as upstream's per-transport
-factory does, or one per session; the cooperative engine takes upstream's either way.
+`wz_capi_c_config_acl_verdicts` reads the router core's access control. Read at g3: a downsampling
+rule keeps one instant per transport and flow upstream (`downsampling.rs`, a
+`DownsamplingInterceptor` from `new_transport_unicast`). The tokio session's chain is one link's,
+and a peer node installs one on each face's session, so it agrees; the cooperative engine keeps
+one per face on the way in and per link on the way out. The tokio router forwarder held one chain
+for every face, so faces shared an instant; its downsamplers are now each face's
+(`router_forward/face_rates.rs`).
+
+The ratchet's `auth_pubkey` moves to `forward` the same way: each engine runs the method from what
+the open plan read, and a cooperative session asks and presents the config's RSA identity.
 
 ### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
 

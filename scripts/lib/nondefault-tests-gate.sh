@@ -978,6 +978,13 @@ files::decl_watch_doors::"
 session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
+    # The public-key handshake on the cooperative engine: a config's RSA identity is asked and
+    # presented on the session's links through `z_open` (`auth_pubkey`), and a build without it
+    # refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,auth_pubkey|\
+session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
