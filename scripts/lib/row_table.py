@@ -42,7 +42,8 @@ What a key and a value mean is the table's: `legs` reads `LEGS_TABLE`, and the c
 key: a row is its value and its comments, and of the ancestor's, our and their copy of a row
 (each possibly absent) it takes the one side changed, or the one both sides agree on. A row both
 sides changed differently, a row one side changed and the other removed, and a header both sides
-changed differently are refused. The merged rows are then read as the table at P is read
+changed differently are refused, and so is a leg of one name both sides added with other tokens:
+merged row by row it would be one leg neither side wrote, and the other test run lost. The merged rows are then read as the table at P is read
 (`legs` for `LEGS_TABLE`, `grouped` for `SURFACE_TABLE`), so a token row left without its leg
 is refused too. A refused merge leaves git's text merge of the three copies in A, conflict
 markers and all, and exits 1, so the path stays unmerged as it would with no driver.
@@ -324,6 +325,21 @@ def _comments(key: str, base: tuple[str, ...], ours: tuple[str, ...],
     return tuple(out)
 
 
+def _legs_added_alike(base: dict[str, object], ours: dict[str, object], theirs: dict[str, object]) -> None:
+    """A leg is its row and its token rows, one test run. Merged row by row, two legs of one name
+    each branch added with other tokens would come out as one leg neither side wrote, and one test
+    run of the two would be gone without a conflict; so two branches add one leg of a name only
+    when they add the same rows."""
+
+    def rows_of(side: dict[str, object], name: str) -> dict[str, object]:
+        return {key: copy[0] for key, copy in side.items() if key == name or key.startswith(name + " ")}
+
+    for name in sorted(key for key in ours if " " not in key and key in theirs and key not in base):
+        if rows_of(ours, name) != rows_of(theirs, name):
+            raise Refused(f"the leg {name!r} was added on both sides with other tokens: two legs "
+                          "of one name, which merged would lose one")
+
+
 def _read_as(table: Table, path: str | None) -> None:
     if path == LEGS_TABLE:
         legs(table)
@@ -356,6 +372,8 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | N
         got = _pick(f"the row {key!r}", *copies)
         if got is not None:
             merged.append(Row(key, *got))
+    if path == LEGS_TABLE:
+        _legs_added_alike(*rows)
     table = Table(header, tuple(merged))
     try:
         _read_as(table, path)
@@ -554,6 +572,18 @@ def selftest() -> int:
     expect("a row both sides added keeps both notes", got == table(b, ("c:*:2", "c|hook||", ("# mine", "# yours"))), got)
     refused_merge("a row both sides added differently", "both sides", table(b), table(b, ("c:*:2", "c|hook||")),
                   table(b, ("c:*:2", "c|lane||")))
+    # Red if two legs of one name both sides added are merged into one leg of both tokens.
+    refused_merge("a leg of one name both sides added with other tokens", "added on both sides",
+                  table(b), table(b, ("c:*:2", "c|hook||"), ("c:*:2 h", "")),
+                  table(b, ("c:*:2", "c|hook||"), ("c:*:2 h", ""), ("c:*:2 k", "")))
+    got = merge_tables(table(b), table(b, ("c:*:2", "c|hook||", ("# mine",)), ("c:*:2 h", "")),
+                       table(b, ("c:*:2", "c|hook||"), ("c:*:2 h", "")), LEGS_TABLE)
+    expect("a leg both sides added with the same tokens is one leg",
+           got == table(b, ("c:*:2", "c|hook||", ("# mine",)), ("c:*:2 h", "")), got)
+    # The ancestor's legs are not one test run a side wrote: tokens both sides add to one merge.
+    got = merge_tables(table(b), table(b, ("b:*:1 x", "")), table(b, ("b:*:1 y", "")), LEGS_TABLE)
+    expect("tokens both sides add to an ancestor's leg merge",
+           got == table(b, ("b:*:1 x", ""), ("b:*:1 y", "")), got)
     refused_merge("comments one side rewrote and the other added to", "comments", noted,
                   table(("a:*:0", "a|hook||", ("# 1",)), ("a:*:0 f", ""), b, ("b:*:1 g", "")), mine)
     refused_merge("a row both sides changed differently", "both sides",
