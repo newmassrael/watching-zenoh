@@ -9102,7 +9102,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Make the read's row of the face table's place `at` before the place takes a face, at the
     /// place's first face or its group's join; a session of its dial role's face alone holds that
     /// row from the open. Whether the row is made.
+    // Out of line: the open's ports and groups, an accepted link and a dial beside the first all
+    // make a row by this one body.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     pub(super) fn make_row(&self, core: &Core<L, C, Abi>, at: usize) -> bool {
         #[cfg(feature = "reassembly-router")]
         {
