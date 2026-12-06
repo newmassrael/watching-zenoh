@@ -18438,7 +18438,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let links = core
                         .up_wires_at()
                         .filter(|(_, wire)| {
-                            send_through(*wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
+                            send_through(wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
                                 batch_link(actions, step)
                             }) == Some(true)
                         })
@@ -18801,7 +18801,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A link that is down has no lease to keep; the session is not closed.
             let mut entry = None;
             for (at, wire) in core.up_wires_at() {
-                let _ = legs.own(at, wire, &mut entry);
+                let _ = legs.own(at, &wire, &mut entry);
             }
         })
         .ok_or(SessionClosed)
