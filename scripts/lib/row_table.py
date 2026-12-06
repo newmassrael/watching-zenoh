@@ -84,8 +84,9 @@ itself ends 0 or 1, never 2. The landing queue's integrator installs the driver 
     python3 scripts/lib/row_table.py --selftest    the cases, the replay, and every table of TABLES
                                                    read as tomllib reads it where the interpreter
                                                    has one (3.11+; the floor is 3.10)
-    python3 scripts/lib/row_table.py --check       every table of TABLES is in the form and its
-                                                   reader takes it
+    python3 scripts/lib/row_table.py --check       every table of TABLES is in the form, its
+                                                   reader takes it, and no two legs are one test
+                                                   run (`repeated_runs`)
     python3 scripts/lib/row_table.py --merge O A B [P]   merge three copies into A (above)
     python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
                                                    tab, and `package|scope|tokens|filter|handoff`
@@ -267,6 +268,25 @@ def legs(table: Table) -> list[Leg]:
         if not package or not name.startswith(package + ":"):
             raise Malformed(f"the leg {name!r} is not named `{package}:<filter or *>:<word>`")
         out.append(Leg(name, package, scope, (), filt, handoff))
+    return out
+
+
+def repeated_runs(listed: list[Leg]) -> list[str]:
+    """The legs that run what a leg above them runs: one package, filter, feature set and hand-off
+    is one test run whatever the legs are named (the scope says only where it runs), and a second
+    leg of it is what two branches that each name a leg their own way leave behind when both land.
+    A property of the whole table, so the merge, which also reads the replay's partial legs, leaves
+    it to `--check` and `--legs` on the merged tree."""
+    seen: dict[tuple, str] = {}
+    out: list[str] = []
+    for leg in listed:
+        run = (leg.package, leg.filter, frozenset(leg.tokens), leg.handoff)
+        if run in seen:
+            out.append(f"the legs {seen[run]!r} and {leg.name!r} are one test run (package "
+                       f"{leg.package}, filter {leg.filter or '*'}, features "
+                       f"{','.join(leg.tokens) or 'none'}, hand-off {leg.handoff or 'none'}); keep one")
+        else:
+            seen[run] = leg.name
     return out
 
 
@@ -452,7 +472,7 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
             text = (root / path).read_text(encoding="utf-8")
             table = parse(text)
             if path == LEGS_TABLE:
-                legs(table)
+                findings.extend(f"{path}: {line}" for line in repeated_runs(legs(table)))
             else:
                 for prefix in ("off_axis", "axis_reachable"):
                     grouped(table, prefix)
@@ -532,6 +552,13 @@ def selftest() -> int:
         Leg("wz-a:mod:::0", "wz-a", "hook", ("-default", "f1", "f2"), "mod::", "x::y"),
         Leg("wz-b:*:1", "wz-b", "lane", ("@env:WZ_K=v", "g"), "", "")], got)
     expect("a leg's row is the gate's", got[0].row == "wz-a|hook|-default,f1,f2|mod::|x::y", got[0].row)
+    twice = legs(parse(legs_text(["wz-a|hook|f2,f1|mod::|", "wz-a|lane|f1,f2|mod::|", "wz-a|hook|f1|mod::|",
+                                  "wz-a|hook|f1,f2|mod::|x::"])))
+    # Red if a leg named another way but running the same tests passes, or if a leg that differs in
+    # its features or its hand-off is taken for one.
+    expect("a second leg of one run is refused by both names", repeated_runs(twice) == [
+        "the legs 'wz-a:mod:::0' and 'wz-a:mod:::1' are one test run (package wz-a, filter mod::, "
+        "features f1,f2, hand-off none); keep one"], repeated_runs(twice))
     for name, bad, word in (
         ("a token of no leg", '# h\n\n"a:*:0 f" = ""\n', "no token"),
         ("a token with a value", '# h\n\n"a:*:0" = "a|hook||"\n"a:*:0 f" = "x"\n', "holds a value"),

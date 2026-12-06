@@ -3227,11 +3227,6 @@
 "wz-runtime-coop:app_link:::eed4bd40" = "wz-runtime-coop|hook|app_link::|"
 "wz-runtime-coop:app_link:::eed4bd40 app-link" = ""
 
-# The cooperative engine's links over the program's transport (`app_link::`, `app-link`), with
-# the host's parked waits, which the open bounded by the session's clock is.
-"wz-runtime-coop:app_link:::eed4bd40~1" = "wz-runtime-coop|hook|app_link::|"
-"wz-runtime-coop:app_link:::eed4bd40~1 app-link" = ""
-
 # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
 "wz-runtime-coop:auth:::7f64683a" = "wz-runtime-coop|hook|auth::|"
 "wz-runtime-coop:auth:::7f64683a auth-pubkey" = ""
