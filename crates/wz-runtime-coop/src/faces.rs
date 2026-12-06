@@ -2310,7 +2310,8 @@ struct Listening<T> {
     /// Whether the port gives no wait now and is asked only once its own work wakes the session
     /// (`LinkListener::wake_on_progress`): it answered that it is asked when ready with nothing to
     /// wait on, as a line a link holds does, and the session gave it its wake, which ends the
-    /// read's wait.
+    /// read's wait. Only a build with a port that wakes the session holds it.
+    #[cfg(any(feature = "quic", feature = "serial"))]
     asleep: bool,
     /// Where the port stands: as its stack answered when it was kept, and from the step its stack
     /// first answered, for a port whose open was under way then (`LinkListener::opening`).
@@ -2318,6 +2319,34 @@ struct Listening<T> {
     /// The pace the port is listened on again at, from its first refusal after the session
     /// listened on it until it listens ([`LinkSupervisor::listen_again_at`]).
     pace: Option<RetryPace>,
+}
+
+#[cfg(feature = "listen")]
+impl<T> Listening<T> {
+    /// Whether the port sleeps until its own work wakes the session (`Listening::asleep`): never
+    /// in a build with no port that wakes it.
+    fn asleep(&self) -> bool {
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        {
+            self.asleep
+        }
+        #[cfg(not(any(feature = "quic", feature = "serial")))]
+        {
+            false
+        }
+    }
+
+    /// Have the port sleep or not, in a build where one may.
+    fn sleep(&mut self, asleep: bool) {
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        {
+            self.asleep = asleep;
+        }
+        #[cfg(not(any(feature = "quic", feature = "serial")))]
+        {
+            let _ = asleep;
+        }
+    }
 }
 
 /// Where a port the session holds stands ([`Listening::state`]).
@@ -2982,9 +3011,9 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     ports_held: bool,
     /// What each port is given to wake when work of its own moves where no wait on it finds it
     /// ([`Self::wake_ports_with`]): the session's wake, once its owner gave it. Only a port whose
-    /// own work moves apart from its wait (a QUIC endpoint's) takes it, so a build with none holds
-    /// no waker.
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    /// own work moves apart from its wait (a QUIC endpoint's, a serial line a link gives back)
+    /// takes it, so a build with none holds no waker.
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     port_waker: Option<core::task::Waker>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
@@ -3035,7 +3064,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             #[cfg(feature = "listen")]
             ports_held: false,
-            #[cfg(all(feature = "listen", feature = "quic"))]
+            #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
             port_waker: None,
             next_face: 1,
             moves: 0,
@@ -3200,7 +3229,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 .any(|listening| match listening.state {
                     PortState::Listening => {
                         !self.ports_held
-                            && ((listening.on.is_none() && !listening.asleep) || listening.ready)
+                            && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
                     }
                     PortState::UnderWay | PortState::Refused => true,
                     PortState::Again(_) => false,
@@ -3359,7 +3388,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.moved();
-        #[cfg(feature = "quic")]
+        #[cfg(any(feature = "quic", feature = "serial"))]
         if let Some(waker) = &self.port_waker {
             listener.wake_on_progress(waker);
         }
@@ -3376,7 +3405,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             again.endpoint = endpoint;
             again.on = None;
             again.ready = false;
-            again.asleep = false;
+            again.sleep(false);
             again.state = state;
             if state == PortState::Listening {
                 again.pace = None;
@@ -3390,6 +3419,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 endpoint,
                 on: None,
                 ready: false,
+                #[cfg(any(feature = "quic", feature = "serial"))]
                 asleep: false,
                 state,
                 pace: None,
@@ -3401,7 +3431,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// when work of its own moves where no wait on the port finds it
     /// ([`LinkListener::wake_on_progress`]). The session's wake is what its owner gives: a wait
     /// that finds it gathers the session's wait anew, which asks each port how it stands.
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     pub fn wake_ports_with(&mut self, waker: core::task::Waker) {
         for listening in self.listeners.iter() {
             listening.listener.wake_on_progress(&waker);
@@ -3457,7 +3487,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listening.pace = Some(pace);
             listening.on = None;
             listening.ready = false;
-            listening.asleep = false;
+            listening.sleep(false);
             self.moves = self.moves.wrapping_add(1);
         }
     }
@@ -3559,7 +3589,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 PortOpen::Refused(why) => {
                     listening.state = PortState::Refused;
                     listening.on = None;
-                    listening.asleep = false;
+                    listening.sleep(false);
                     return Some(Accepted::Refused(listening.row, why));
                 }
             },
@@ -3571,7 +3601,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // A port a wait names is asked only once a wait found it ready: under a stream of input
         // a step a batch would otherwise ask the stack for a connection that is not there. One
         // asleep is asked once a wait gathered after its wake finds it awake.
-        if (listening.on.is_some() && !listening.ready) || listening.asleep {
+        if (listening.on.is_some() && !listening.ready) || listening.asleep() {
             return Some(Accepted::Idle);
         }
         let accepted = listening.listener.accept();
@@ -4245,8 +4275,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // give none either, nor a look again: what waits on them is taken once they are let go.
         // A port asked when ready that gives no wait sleeps where the session's wake is waited on
         // beside the links and the port was given it: its own work wakes the read.
-        #[cfg(feature = "listen")]
+        #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
         let wakes_ports = self.port_waker.is_some() && beside.is_some();
+        #[cfg(all(feature = "listen", not(any(feature = "quic", feature = "serial"))))]
+        let wakes_ports = false;
         #[cfg(feature = "listen")]
         let mut asleep = false;
         #[cfg(feature = "listen")]
@@ -4269,11 +4301,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             }
             let on = listening.listener.input_wait();
             let was = listening.on;
-            let was_asleep = listening.asleep;
+            let was_asleep = listening.asleep();
             let asked = listening.listener.asked_when_ready();
             listening.on = on.filter(|_| asked);
-            listening.asleep = on.is_none() && asked && wakes_ports;
-            if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep) {
+            listening.sleep(on.is_none() && asked && wakes_ports);
+            if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep()) {
                 self.moves = self.moves.wrapping_add(1);
             }
             match on {
@@ -4287,7 +4319,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         look_again = true;
                     }
                 }
-                None if listening.asleep => asleep = true,
+                None if listening.asleep() => asleep = true,
                 None => look_again = true,
             }
         }
@@ -5977,10 +6009,10 @@ mod tests {
 
     /// A network whose ports count in `.0` each waker they are given
     /// (`LinkListener::wake_on_progress`), waking it once as they take it.
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct WakingPorts(Rc<Cell<u32>>);
 
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl SessionLinks for WakingPorts {
         type Pump = OwnedHeapLink;
         type Dial = Answer;
@@ -6113,10 +6145,10 @@ mod tests {
 
     /// A network whose ports give no wait, are asked only when ready, and never hold a connection:
     /// how often one was asked for a connection.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct DormantPorts(Rc<Cell<u32>>);
 
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl SessionLinks for DormantPorts {
         type Pump = OwnedHeapLink;
         type Dial = Answer;
@@ -6142,10 +6174,10 @@ mod tests {
     }
 
     /// A port of [`DormantPorts`].
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct DormantPort(Rc<Cell<u32>>);
 
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl LinkListener<OwnedHeapLink> for DormantPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
@@ -6168,7 +6200,7 @@ mod tests {
     /// millisecond. Turned red by a sleeping port that is asked (`accept_at`), counted to ask
     /// (`ports_to_ask`), or that bounds the wait at a look (`idle_wait`), and by one that sleeps
     /// with no wake to end its sleep.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     #[test]
     fn a_port_with_nothing_to_wait_on_sleeps_until_its_wake() {
         for woken in [true, false] {
@@ -6219,10 +6251,10 @@ mod tests {
     }
 
     /// A port of [`WakingPorts`].
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct WakingPort(Rc<Cell<u32>>);
 
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl LinkListener<OwnedHeapLink> for WakingPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
@@ -6239,10 +6271,10 @@ mod tests {
     }
 
     /// A waker that counts its wakes.
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     struct WakeTally(core::sync::atomic::AtomicU32);
 
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl alloc::task::Wake for WakeTally {
         fn wake(self: alloc::sync::Arc<Self>) {
             self.wake_by_ref();
@@ -6258,7 +6290,7 @@ mod tests {
     /// wake is given is handed none. Turned red by a supervisor that hands the wake only to the
     /// ports it holds then (`LinkSupervisor::keep_listener` handing none), or only to those it
     /// listens on after (`LinkSupervisor::wake_ports_with` walking no port).
-    #[cfg(all(feature = "listen", feature = "quic"))]
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     #[test]
     fn every_port_is_handed_the_session_s_wake_whenever_it_listens() {
         let handed = Rc::new(Cell::new(0));

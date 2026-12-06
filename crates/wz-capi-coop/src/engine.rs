@@ -1205,10 +1205,18 @@ pub enum ScoutAnswerAsk {}
 /// until the session's last link of it goes, which may be after the session's wake, whose waker
 /// may count nothing (`SessionWake::waker`). A port wakes the wake through this cell, which the
 /// session empties first ([`PortWakeOwner`]); a wake after that reaches nothing.
-#[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "listen",
+    any(feature = "quic", feature = "serial-host")
+))]
 struct PortWake(wz_host_sync::in_place::Mutex<Option<core::task::Waker>>);
 
-#[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "listen",
+    any(feature = "quic", feature = "serial-host")
+))]
 impl alloc::task::Wake for PortWake {
     fn wake(self: alloc::sync::Arc<Self>) {
         self.wake_by_ref();
@@ -1222,10 +1230,18 @@ impl alloc::task::Wake for PortWake {
 }
 
 /// The session's hold of its [`PortWake`], which empties it as it is dropped.
-#[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "listen",
+    any(feature = "quic", feature = "serial-host")
+))]
 struct PortWakeOwner(alloc::sync::Arc<PortWake>);
 
-#[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "listen",
+    any(feature = "quic", feature = "serial-host")
+))]
 impl PortWakeOwner {
     /// The cell of `wake`'s waker.
     ///
@@ -1246,7 +1262,11 @@ impl PortWakeOwner {
     }
 }
 
-#[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+#[cfg(all(
+    feature = "threads",
+    feature = "listen",
+    any(feature = "quic", feature = "serial-host")
+))]
 impl Drop for PortWakeOwner {
     fn drop(&mut self) {
         let waker = self.0 .0.lock().take();
@@ -5996,7 +6016,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     group_places_made: usize,
     /// The session's wake as its ports hold it (`LinkSupervisor::wake_ports_with`): declared before
     /// `wake`, so the ports let go of its waker before the wake closes its handles.
-    #[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+    #[cfg(all(
+        feature = "threads",
+        feature = "listen",
+        any(feature = "quic", feature = "serial-host")
+    ))]
     port_wake: Option<PortWakeOwner>,
     /// The session's wake, made by the links' stack at the open, which every read waits on beside
     /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
@@ -8733,7 +8757,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         {
             // A port whose work moves where no wait on it finds it wakes the session's reader.
-            #[cfg(all(feature = "threads", feature = "quic"))]
+            #[cfg(all(feature = "threads", any(feature = "quic", feature = "serial-host")))]
             if let Some(owner) = self.engine.port_wake.as_ref() {
                 let waker = owner.waker();
                 self.engine.transport.links.wake_ports_with(waker);
@@ -11441,7 +11465,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wake = waits.wake();
         // SAFETY: the owner is a field of the session's state declared before its wake
         // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
-        #[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+        #[cfg(all(
+            feature = "threads",
+            feature = "listen",
+            any(feature = "quic", feature = "serial-host")
+        ))]
         let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
@@ -11705,7 +11733,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
             addr_of_mut!((*session).lane).write(());
-            #[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+            #[cfg(all(
+                feature = "threads",
+                feature = "listen",
+                any(feature = "quic", feature = "serial-host")
+            ))]
             addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
@@ -11821,7 +11853,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     shm: _,
                                 router: _,
                             },
-                        #[cfg(all(feature = "threads", feature = "listen", feature = "quic"))]
+                        #[cfg(all(
+                            feature = "threads",
+                            feature = "listen",
+                            any(feature = "quic", feature = "serial-host")
+                        ))]
                             port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,

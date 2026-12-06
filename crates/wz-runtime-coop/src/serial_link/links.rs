@@ -1381,11 +1381,12 @@ mod tests {
         }
     }
 
-    /// A listener is asked at every step until it waits on its line for the peer's `INIT`, then
-    /// once a wait finds the line's input; while a link holds the line it gives no wait and is
-    /// asked once the line comes back, which wakes its owner. Turned red by a line given back
-    /// that wakes no one (`LineLease`'s drop), a listener asked when ready with no line taken, or
-    /// one asked at every step while a link holds the line (`SerialListener::asked_when_ready`).
+    /// A listener waits on the line it opened at the listen for the peer's `INIT`, asked once a
+    /// wait finds the line's input; while a link holds the line it gives no wait and is asked once
+    /// the line comes back, which wakes its owner, and at every step from then until it waits on
+    /// the line again. Turned red by a line given back that wakes no one (`LineLease`'s drop), a
+    /// listener asked at every step while it waits on its line, or one asked at every step while a
+    /// link holds the line (`SerialListener::asked_when_ready`).
     #[test]
     fn a_listener_whose_line_a_link_holds_is_woken_as_it_comes_back() {
         use core::sync::atomic::Ordering::Relaxed;
@@ -1395,12 +1396,12 @@ mod tests {
             .expect("a listener");
         let wakes = alloc::sync::Arc::new(Wakes(core::sync::atomic::AtomicU32::new(0)));
         listener.wake_on_progress(&core::task::Waker::from(wakes.clone()));
-        assert!(!listener.asked_when_ready(), "no line taken yet");
-        assert!(listener.accept().expect("an open line").is_none());
         assert!(
             listener.asked_when_ready(),
-            "waiting on the line for the INIT"
+            "the line opened at the listen is waited on for the INIT"
         );
+        assert!(listener.accept().expect("an open line").is_none());
+        assert!(listener.asked_when_ready(), "and still, with no INIT on it");
         open.peer_sends(SERIAL_FLAG_INIT, &[]);
         let link = listener
             .accept()
