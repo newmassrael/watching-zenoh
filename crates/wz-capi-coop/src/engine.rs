@@ -9138,7 +9138,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let id = self.engine.transport.links.next_face_id();
         let held = HeldFace::new(at_place, id);
         let group = self.listen_retrying(
-            |refused| matches!(refused, OpenError::Group(why) if matches!(why.why, Refusal::Link(_))),
+            // A group on another's port is refused for as long as the other is joined.
+            |refused| {
+                matches!(refused, OpenError::Group(why)
+                    if matches!(why.why, Refusal::Link(link)
+                        if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
+            },
             |core| core.join_group(held, at, &mut *column),
         )?;
         self.make_group_face(at, held)?;

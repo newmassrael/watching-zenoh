@@ -4,14 +4,15 @@
 //! # wz-rest — the §5.26 REST -> zenoh bridge (`rest-http-bridge`)
 //!
 //! A light, HAND-ROLLED HTTP/1.1 server (ZERO external HTTP dependency) that
-//! bridges HTTP clients to a wz [`TokioSession`]:
+//! bridges HTTP clients to a session of wz's Rust API ([`Session`]), as
+//! upstream's plugin bridges them to a session of upstream's:
 //!
-//! | HTTP                         | wz Session op                         |
+//! | HTTP                         | Session op                            |
 //! |------------------------------|---------------------------------------|
-//! | `GET`/`POST` `/key/expr`     | [`query`] -> JSON reply array         |
-//! | `GET .. ?_raw`               | [`query`] -> first reply, raw bytes   |
-//! | `PUT`/`PATCH` `/key` + body  | [`publish`] Put (Content-Type -> enc) |
-//! | `DELETE` `/key`              | [`publish`] Del                       |
+//! | `GET`/`POST` `/key/expr`     | [`get`] -> JSON reply array           |
+//! | `GET .. ?_raw`               | [`get`] -> first reply, raw bytes     |
+//! | `PUT`/`PATCH` `/key` + body  | [`put`] (Content-Type -> encoding)    |
+//! | `DELETE` `/key`              | [`delete`]                            |
 //!
 //! It is the compile-time-composed superset of zenoh's `zenoh-plugin-rest`
 //! (which is a dlopen `.so` plugin over `tide`): no plugin host-trait, ABI
@@ -29,10 +30,9 @@
 //! [`RestAdmin::plugin_record`] into the slice its admin queryable rebuilds per
 //! GET, and the node then answers `@/<zid>/<whatami>/plugins/rest` and
 //! `.../status/plugins/rest/{version,port}` as a zenohd with the plugin loaded
-//! does. Doing nothing is also correct: `compiled_plugins` reports the bridge
-//! as `Loaded` whenever this crate is linked, so a node that composes the
-//! bridge but does not advertise it still says so rather than denying it
-//! exists.
+//! does. A host whose registry reports compiled-in subsystems (the tokio
+//! engine's `compiled_plugins`, under the `wz` facade's `rest-http-bridge`)
+//! reports the bridge as `Loaded` when it does nothing more.
 //!
 //! ## SECURITY — read before deploying
 //!
@@ -59,29 +59,25 @@
 //! network-exposed or access-controlled deployment, front it with a reverse
 //! proxy that adds TLS + authentication, or do not use it.
 //!
-//! ## Deployment invariant
+//! ## Deployment
 //!
-//! [`serve`] drives [`query`]/[`publish`] on a *clone* of the caller's
-//! [`TokioSession`]; wire replies to a `GET` are delivered only while the
-//! caller's session drive loop AND its deadline-sweep task run concurrently
-//! over the SAME session. Spawn `serve` alongside them (see the crate's
-//! integration test for the canonical wiring). A `GET` whose queryable answers
-//! remotely relies on `query-timeout` (bounded by [`QUERY_TIMEOUT_MS`]) to
-//! terminate; a co-located queryable answers synchronously via loopback.
+//! [`serve`] drives its operations on a clone of the caller's [`Session`], on
+//! the tokio runtime it is awaited on. A `GET` is bounded by
+//! [`QUERY_TIMEOUT_MS`], the session's own query timeout, so a queryable that
+//! never answers ends the request rather than holding it.
 //!
-//! [`query`]: wz_runtime_tokio::session::TokioSession::query
-//! [`publish`]: wz_runtime_tokio::session::TokioSession::publish
-//! [`TokioSession`]: wz_runtime_tokio::session::TokioSession
+//! [`get`]: zenoh::Session::get
+//! [`put`]: zenoh::Session::put
+//! [`delete`]: zenoh::Session::delete
 
 use std::io;
 use std::net::SocketAddr;
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{timeout, Duration};
 
-use wz_runtime_tokio::runtime_pool::WzRuntime;
-use wz_runtime_tokio::session::TokioSession;
+use zenoh::Session;
 
 pub mod admin;
 mod bridge;
@@ -94,7 +90,7 @@ pub use admin::RestAdmin;
 
 /// Default GET query timeout (ms). A `GET` whose queryable never answers is
 /// bounded to this so the HTTP connection cannot hang forever; the HTTP-side
-/// wait is a little longer so the query's own `on_final` wins the race.
+/// wait is a little longer so the query's own end wins the race.
 pub const QUERY_TIMEOUT_MS: u32 = 10_000;
 
 /// Per-connection read timeout. A client that opens a connection and stalls
@@ -106,31 +102,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// the handler task on the write side either).
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How often [`serve_on`]'s sweep task reaps expired pending queries. Well
-/// under [`QUERY_TIMEOUT_MS`] so a timed-out `GET` is reaped (and its `on_final`
-/// fired) within roughly this margin of its deadline.
-const SWEEP_CADENCE: Duration = Duration::from_secs(1);
-
-/// Aborts a spawned task on drop — used so [`serve_on`]'s background sweep task
-/// stops when the accept loop returns.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// Serve the REST bridge on `addr`, bridging every accepted HTTP connection to
 /// `session`. Runs until the listener errors (e.g. cancelled by dropping the
-/// future). `zid` is the node's own routing zid, used only to resolve the
-/// `@/local` admin alias to `@/<zid-hex>` (zenoh `path_to_key_expr` parity);
-/// pass the same bytes handed to `Session::set_own_zid`.
+/// future). The `@/local` admin alias resolves to the session's own id
+/// (zenoh `path_to_key_expr` parity).
 ///
 /// SECURITY: see the crate-level docs. Prefer a `127.0.0.1` `addr`; binding a
 /// routable interface exposes an unauthenticated keyspace gateway.
-pub async fn serve(session: TokioSession, zid: Vec<u8>, addr: SocketAddr) -> io::Result<()> {
-    serve_with_admin(session, zid, addr, RestAdmin::new()).await
+pub async fn serve(session: Session, addr: SocketAddr) -> io::Result<()> {
+    serve_with_admin(session, addr, RestAdmin::new()).await
 }
 
 /// Like [`serve`], but reports the bridge's live serving state through `admin`
@@ -138,24 +118,19 @@ pub async fn serve(session: TokioSession, zid: Vec<u8>, addr: SocketAddr) -> io:
 /// ([`RestAdmin::plugin_record`]). `addr` may carry port 0 — the record then
 /// reports the address the OS actually assigned.
 pub async fn serve_with_admin(
-    session: TokioSession,
-    zid: Vec<u8>,
+    session: Session,
     addr: SocketAddr,
     admin: RestAdmin,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    serve_on_with_admin(listener, session, zid, admin).await
+    serve_on_with_admin(listener, session, admin).await
 }
 
 /// Like [`serve`], but drives an already-bound listener. Useful when the caller
 /// needs the concrete bound address first (e.g. a test binding `127.0.0.1:0`
 /// and reading [`TcpListener::local_addr`] before serving).
-pub async fn serve_on(
-    listener: TcpListener,
-    session: TokioSession,
-    zid: Vec<u8>,
-) -> io::Result<()> {
-    serve_on_with_admin(listener, session, zid, RestAdmin::new()).await
+pub async fn serve_on(listener: TcpListener, session: Session) -> io::Result<()> {
+    serve_on_with_admin(listener, session, RestAdmin::new()).await
 }
 
 /// Like [`serve_on`], but reports the bridge's live serving state through
@@ -168,51 +143,27 @@ pub async fn serve_on(
 /// step by hand.
 pub async fn serve_on_with_admin(
     listener: TcpListener,
-    session: TokioSession,
-    zid: Vec<u8>,
+    session: Session,
     admin: RestAdmin,
 ) -> io::Result<()> {
     // Bound BEFORE the first accept and released on every exit path (including
     // the listener error below) — see `admin::ServingGuard`.
     let _serving = admin.serving(listener.local_addr()?);
 
-    // Reap expired pending queries so a GET whose wire ResponseFinal never
-    // arrives cannot leak its pending entry (the session drive loop no longer
-    // ticks the reply sweep). Safe alongside any caller-side sweep (idempotent).
-    // Aborted when this accept loop returns.
-    let sweep_session = session.clone();
-    // APPLICATION — a periodic sweep over retained query state, zenoh's own
-    // classification for that shape (`ZRuntime::Application.spawn(gc_task(..))`,
-    // `zenoh-ext/src/advanced_subscriber.rs`
-    // @ `ZRuntime::Application.spawn(gc_task(`). Upstream's REST plugin names
-    // no subsystem at all — it reaches for a plugin-local runtime instead
-    // (`plugins/zenoh-plugin-rest/src/lib.rs`
-    // @ `fn spawn_runtime<F>(task: F)`) — so there is no upstream
-    // choice here to be faithful to, only wz's own tiers to place it in.
-    let _sweep = AbortOnDrop(WzRuntime::Application.spawn(async move {
-        loop {
-            sleep(SWEEP_CADENCE).await;
-            sweep_session.sweep_expired_queries();
-        }
-    }));
-
     loop {
         let (stream, _peer) = listener.accept().await?;
         let session = session.clone();
-        let zid = zid.clone();
-        // ACCEPTOR — this is the per-connection child of an accept loop, and an
-        // accept loop is what zenoh puts on that subsystem
-        // (`io/zenoh-link-commons/src/listener.rs`
-        // @ `ZRuntime::Acceptor.spawn(task)`).
-        WzRuntime::Acceptor.spawn(async move {
-            handle_connection(session, zid, stream).await;
+        // One task per connection, on the runtime the accept loop runs on: a
+        // slow client holds its own task and no other.
+        tokio::spawn(async move {
+            handle_connection(session, stream).await;
         });
     }
 }
 
 /// Handle one accepted connection: read+parse one request under a timeout,
 /// dispatch it, write one response, close (no keep-alive — `Connection: close`).
-async fn handle_connection(session: TokioSession, zid: Vec<u8>, mut stream: TcpStream) {
+async fn handle_connection(session: Session, mut stream: TcpStream) {
     let (mut rd, mut wr) = stream.split();
 
     let outcome = match timeout(READ_TIMEOUT, http::read_request(&mut rd)).await {
@@ -229,7 +180,7 @@ async fn handle_connection(session: TokioSession, zid: Vec<u8>, mut stream: TcpS
             bridge::Outcome::Response(http::Response::text(code, reason, reason))
         }
         // A well-formed request -> dispatch to the bridge.
-        Ok(Ok(request)) => bridge::dispatch(&session, &zid, request).await,
+        Ok(Ok(request)) => bridge::dispatch(&session, request).await,
     };
 
     match outcome {

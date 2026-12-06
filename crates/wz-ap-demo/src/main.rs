@@ -96,6 +96,8 @@ mod flags;
 mod runner;
 mod sessions;
 mod sessions_access;
+#[cfg(feature = "engine-coop")]
+mod sessions_coop;
 mod sessions_driver;
 mod sessions_facilities;
 mod sessions_run;
@@ -190,7 +192,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return run_sessions_mode(&path),
+        Some(Ok(document)) => return run_sessions_mode(&document),
     }
     // `--check-sessions <file>`: the same document judged for this build and not
     // started. Read after `--sessions`, so a command line carrying both is refused
@@ -201,7 +203,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return check_sessions_mode(&path),
+        Some(Ok(document)) => return check_sessions_mode(&document),
     }
     // `--device-requires <file>`: the same document judged, answered with what a
     // `--sessions` run of it asks of the operating system. Read after
@@ -212,7 +214,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return device_requires_mode(&path),
+        Some(Ok(document)) => return device_requires_mode(&document),
     }
 
     // The whole command line against the flag table, before any other reader looks a flag up:
@@ -3165,7 +3167,8 @@ fn run_peer_mode(
 /// 2), then run every session until each has ended or the process is
 /// signalled ([`sessions_run::run_sessions`]). Exit 0, or 1 when a session
 /// failed to serve.
-fn run_sessions_mode(path: &str) -> ExitCode {
+fn run_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3173,7 +3176,7 @@ fn run_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"))
@@ -3185,7 +3188,18 @@ fn run_sessions_mode(path: &str) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match runtime.block_on(crate::sessions_run::run_sessions(plan)) {
+            #[cfg(feature = "engine-coop")]
+            let ran = if document.coop_engine {
+                runtime.block_on(crate::sessions_run::run_sessions_with(
+                    plan,
+                    crate::sessions_coop::run_session,
+                ))
+            } else {
+                runtime.block_on(crate::sessions_run::run_sessions(plan))
+            };
+            #[cfg(not(feature = "engine-coop"))]
+            let ran = runtime.block_on(crate::sessions_run::run_sessions(plan));
+            match ran {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::from(1),
                 Err(e) => {
@@ -3212,7 +3226,8 @@ fn run_sessions_mode(path: &str) -> ExitCode {
 /// property of the document and of the features this binary was built with, so a
 /// caller that asks the binary it is about to start gets the answer that start
 /// would give.
-fn check_sessions_mode(path: &str) -> ExitCode {
+fn check_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3220,7 +3235,7 @@ fn check_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             eprintln!(
@@ -3242,7 +3257,8 @@ fn check_sessions_mode(path: &str) -> ExitCode {
 /// it, and for a document it accepts, what a `--sessions` run of it asks of the
 /// operating system as one JSON line on stdout
 /// ([`crate::sessions_facilities`]). The exit status is `--check-sessions`'.
-fn device_requires_mode(path: &str) -> ExitCode {
+fn device_requires_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3250,7 +3266,7 @@ fn device_requires_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             println!(

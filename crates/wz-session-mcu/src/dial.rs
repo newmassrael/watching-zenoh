@@ -74,7 +74,11 @@ pub use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator, par
 /// a failed attempt of the outage.
 pub fn dial_failed(refused: LinkOpenError) -> DialFailed {
     match refused {
-        LinkOpenError::Unsupported => DialFailed::Refused(DialRefused::Unsupported),
+        // A dial is no group, so it meets no group's shared port; were one reported, it is as
+        // permanent for the endpoint as a protocol with no link.
+        LinkOpenError::Unsupported | LinkOpenError::GroupPortShared => {
+            DialFailed::Refused(DialRefused::Unsupported)
+        }
         LinkOpenError::Refused => DialFailed::Unreachable,
         LinkOpenError::Exhausted | LinkOpenError::AddressInUse => DialFailed::Exhausted,
     }

@@ -217,6 +217,18 @@ fn runs_the_cooperative_engine(features: &str) -> bool {
     on("zenoh/engine-coop") && !on("zenoh/engine-tokio")
 }
 
+/// Why a run asked of the cooperative engine is refused by this build: its zenoh crate runs the
+/// tokio engine, which another feature turned on beside the cooperative one.
+pub(crate) fn tokio_engine_refusal() -> Option<String> {
+    (!runs_the_cooperative_engine(zenoh::FEATURES)).then(|| {
+        format!(
+            "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
+             the cooperative run refuses it",
+            zenoh::FEATURES
+        )
+    })
+}
+
 /// The endpoints a session of the run opens with: the one it listens on, or those it dials.
 #[derive(Debug, Clone, Copy)]
 enum Endpoints<'a> {
@@ -235,7 +247,7 @@ fn locator_of(endpoint: &str) -> String {
 }
 
 /// `text` as a JSON5 string.
-fn json_text(text: &str) -> String {
+pub(crate) fn json_text(text: &str) -> String {
     let mut quoted = String::with_capacity(text.len() + 2);
     quoted.push('"');
     for c in text.chars() {
@@ -250,7 +262,7 @@ fn json_text(text: &str) -> String {
     quoted
 }
 
-fn json_list(texts: &[&str]) -> String {
+pub(crate) fn json_list(texts: &[&str]) -> String {
     let items: Vec<String> = texts.iter().map(|text| json_text(text)).collect();
     format!("[{}]", items.join(", "))
 }
@@ -328,15 +340,8 @@ async fn reached(session: &Session) -> bool {
 
 /// Run the single session `run` asks, as the tokio run does on its own engine.
 pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
-    if !runs_the_cooperative_engine(zenoh::FEATURES) {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            format!(
-                "this build runs the zenoh API on the tokio engine (zenoh::FEATURES ={}); \
-                 the cooperative run refuses it",
-                zenoh::FEATURES
-            ),
-        ));
+    if let Some(why) = tokio_engine_refusal() {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, why));
     }
     let refused = run.refused();
     if !refused.is_empty() {

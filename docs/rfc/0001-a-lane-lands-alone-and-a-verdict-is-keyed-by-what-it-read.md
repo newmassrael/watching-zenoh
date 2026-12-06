@@ -179,7 +179,7 @@ integrates"; the rule's text changes at stage M4 (section 10), by the owner's de
 - **Part**: one unit of a lane the planner cuts (`PARTED_LANES`, `scripts/lib/runci_plan.py:301`), run as
   `runci_plan.py --layer <lane> --part <part>`.
 - **Leg**: one row of a lane's own table, the unit of selection inside a lane: a row
-  `package|scope|features|filter|handed-off` of `LEGS` (`scripts/lib/nondefault-tests-gate.sh:125-160`),
+  `package|scope|features|filter|handed-off` of `LEGS` (the legs of `scripts/lib/nondefault_test_legs.toml`),
   one feature set of a feature matrix, one crate of a per-crate lane.
 - **Layer**: the family a lane belongs to by its id (C0, C1, E, Q, ...). A layer is a name for reading,
   not a unit of judgment.
@@ -368,8 +368,8 @@ for the workspace.
 - **Leg tables.** A lane that runs a table runs a leg per row; a leg's closure is its row's package and
   features. Selection inside such a lane is per leg, so a change to one crate runs the legs of that crate
   and of its reverse closure, not the table. The table of `nondefault-tests-gate.sh` is the first
-  (`LEGS`, `scripts/lib/nondefault-tests-gate.sh:160`, its row format at `:125-158`); its sharding by
-  position (`WZ_LEGS_SHARD`, `:2794-2795`) gives way to selection by leg.
+  (`LEGS`, the legs of `scripts/lib/nondefault_test_legs.toml`, its row format in that file's header);
+  its sharding by position (`WZ_LEGS_SHARD`) gives way to selection by leg.
 - **The declaration.** Every lane has one entry in a tracked declaration (`scripts/lib/lanes.toml`,
   stage M1): its class (5.5), the reasons of an E or S class, decl(L), and an explicit package set when
   its cargo calls cannot be read. A gate in Layer C0 holds the declaration to the dispatch table the way

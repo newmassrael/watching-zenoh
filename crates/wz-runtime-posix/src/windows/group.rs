@@ -58,6 +58,30 @@ impl MulticastSocket for WindowsUdpSocket {
         WindowsUdpSocket::make_nonblocking(self)
     }
 
+    #[cfg(feature = "group-destinations")]
+    const GIVES_DESTINATION: bool = true;
+
+    #[cfg(feature = "group-destinations")]
+    fn receive_destination(&self) -> Result<(), WindowsNetError> {
+        WindowsUdpSocket::receive_destination(self)
+    }
+
+    #[cfg(feature = "group-destinations")]
+    fn try_recv_to(
+        &self,
+        buf: &mut [u8],
+    ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
+        self.receive_to(buf, false)
+    }
+
+    #[cfg(feature = "group-destinations")]
+    fn recv_waiting_to(
+        &self,
+        buf: &mut [u8],
+    ) -> Result<Option<crate::group::Arrival>, WindowsNetError> {
+        self.receive_to(buf, true)
+    }
+
     // The one `recvfrom`, bounded by `SO_RCVTIMEO`; a read that must not wait asks the socket
     // first once a receive that waits has turned it to blocking.
     #[cfg(feature = "host-multicast")]
@@ -297,6 +321,116 @@ mod tests {
             src.port(),
             a_port,
             "the source names the member that sent it"
+        );
+    }
+
+    /// Two group links on one port of this Windows host, each joined to its own group, read their
+    /// own group's datagram and never the other's: each keeps a datagram by the address it was
+    /// sent to, which `WSARecvMsg` reads. Turned red by a reader that keeps a datagram whatever its
+    /// destination, or that Winsock tells none.
+    #[cfg(feature = "group-destinations")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn two_group_links_on_one_port_read_their_own_groups_alone() {
+        use crate::multicast::{free_udp_port, port_cross_talk, test_group_iface};
+        let iface = test_group_iface();
+        let talk = port_cross_talk::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 31)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 32)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            true,
+        )
+        .expect("two links join on one port");
+        std::println!("two groups on one port, judged by destination: {talk:?}");
+        assert!(
+            talk.first_heard_its_own && talk.second_heard_its_own,
+            "each link reads its own group: {talk:?}"
+        );
+        assert!(
+            !talk.first_heard_the_other && !talk.second_heard_the_other,
+            "no link reads the other group: {talk:?}"
+        );
+    }
+
+    /// The CONTROL: the same links on this Windows host as they were before destinations were
+    /// read. Reports whether Winsock hands a link the other group's datagram, and asserts only
+    /// that each link reads its own, so it passes on either answer.
+    #[cfg(feature = "group-destinations")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn two_group_links_on_one_port_read_unjudged_report_the_hosts_crossing() {
+        use crate::multicast::{free_udp_port, port_cross_talk, test_group_iface};
+        let iface = test_group_iface();
+        let talk = port_cross_talk::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 33)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 34)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            false,
+        )
+        .expect("two links join on one port");
+        std::println!("two groups on one port, unjudged (CONTROL): {talk:?}");
+        assert!(
+            talk.first_heard_its_own && talk.second_heard_its_own,
+            "CONTROL: each link reads its own group: {talk:?}"
+        );
+    }
+
+    /// A link on this Windows host whose joined socket also holds another group's membership on
+    /// its port keeps its own group's datagram and drops the other's, counting it: Winsock hands a
+    /// socket the datagrams of every group it joined, so the destination check meets a foreign one
+    /// here. Turned red by a reader that keeps a datagram whatever its destination.
+    #[cfg(feature = "group-destinations")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_drops_the_datagrams_of_a_group_its_socket_also_joined() {
+        use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+        let iface = test_group_iface();
+        let read = foreign_membership::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 36)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 37)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            true,
+        )
+        .expect("the link joins both groups");
+        std::println!("a link whose socket also joined another group, judged: {read:?}");
+        assert!(read.heard_its_own, "its own group: {read:?}");
+        assert!(!read.heard_the_other, "not the other group: {read:?}");
+        assert!(
+            read.dropped >= 1,
+            "the other group's datagram counted: {read:?}"
+        );
+    }
+
+    /// The CONTROL: the same socket on this Windows host read with no destination check reads both
+    /// groups. Turned red by a host that does not deliver a membership's datagrams, which would
+    /// leave the judged test proving nothing.
+    #[cfg(feature = "group-destinations")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_link_unjudged_reads_a_group_its_socket_also_joined() {
+        use crate::multicast::{foreign_membership, free_udp_port, test_group_iface};
+        let iface = test_group_iface();
+        let read = foreign_membership::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 38)),
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 39)),
+            free_udp_port(),
+            iface.as_deref(),
+            500,
+            false,
+        )
+        .expect("the link joins both groups");
+        std::println!(
+            "a link whose socket also joined another group, unjudged (CONTROL): {read:?}"
+        );
+        assert!(
+            read.heard_its_own && read.heard_the_other,
+            "CONTROL: both groups reach the socket: {read:?}"
         );
     }
 }

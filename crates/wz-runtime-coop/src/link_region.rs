@@ -269,7 +269,7 @@ impl<F: CellFlag> TxRegion<F> {
     pub fn heap(slots: usize, slot_len: usize) -> Self {
         let len = slots.saturating_mul(slot_len);
         Self {
-            bytes: RegionBytes::Heap((0..len).map(|_| UnsafeCell::new(0)).collect()),
+            bytes: RegionBytes::Heap(cells_of(alloc::vec![0u8; len])),
             stride: slot_len,
             count: if slot_len == 0 { 0 } else { slots },
             book: SlotBook::new(),
@@ -626,12 +626,18 @@ fn cells_base(cells: &[UnsafeCell<u8>]) -> *mut u8 {
 /// `len` zero bytes of the heap as cells, or `None` when the heap has no room for them.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 fn heap_cells(len: usize) -> Option<Vec<UnsafeCell<u8>>> {
-    let bytes = wz_session_core::byte_cells::zeroed_bytes(len)?;
+    wz_session_core::byte_cells::zeroed_bytes(len).map(cells_of)
+}
+
+/// `bytes` as cells, in the same allocation: a region's bytes are taken zeroed whole of the heap
+/// and never written a cell at a time, which would cost each open the slots' whole length.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+fn cells_of(bytes: Vec<u8>) -> Vec<UnsafeCell<u8>> {
     let mut bytes = core::mem::ManuallyDrop::new(bytes);
     let (at, len, capacity) = (bytes.as_mut_ptr(), bytes.len(), bytes.capacity());
     // SAFETY: `UnsafeCell<u8>` has the layout of `u8`, so the vector's allocation, length and
     // capacity are those of a vector of cells; the bytes' vector is not dropped.
-    Some(unsafe { Vec::from_raw_parts(at.cast::<UnsafeCell<u8>>(), len, capacity) })
+    unsafe { Vec::from_raw_parts(at.cast::<UnsafeCell<u8>>(), len, capacity) }
 }
 
 /// The slots and their length [`TxRegion::for_link`] holds.
@@ -1074,6 +1080,22 @@ mod tests {
         assert_eq!(TxRegion::<Cell<bool>>::heap(2, 0).slots(), 0);
         let link = TxRegion::<Cell<bool>>::for_link(0, 0, 32);
         assert_eq!((link.slots(), link.slot_len()), (SESSION_TX_SLOTS, 32));
+    }
+
+    /// A heap region's bytes are its slots' whole length and read zero before anything writes
+    /// them, the last byte of the last slot as the first. Turned red by bytes of another length,
+    /// or by bytes left as the allocator found them.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_heap_region_takes_its_slots_zeroed_whole() {
+        let region = TxRegion::<Cell<bool>>::heap(4, 65_536);
+        assert_eq!((region.slots(), region.slot_len()), (4, 65_536));
+        for slot in 0..4 {
+            let base = region.slot_base(slot);
+            // SAFETY: each slot is 65 536 bytes of the region's own allocation, read only here.
+            let bytes = unsafe { core::slice::from_raw_parts(base, 65_536) };
+            assert!(bytes.iter().all(|byte| *byte == 0), "slot {slot}");
+        }
     }
 
     /// A pooled region holds a slot of the pool only from a claim to its give-back, and says it

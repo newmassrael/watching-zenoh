@@ -242,9 +242,9 @@ def _git(root: Path, *args: str) -> str:
     return done.stdout
 
 
-def judge_range(root: Path, base: str, head: str, moved: Callable[[str], bool] | None = None) -> list[str]:
-    """`judge` of the landing `head` on main's tip `base`, read from git; `moved` by default asks
-    `lane_digest` (`told`, else the digests at both)."""
+def judge_range(root: Path, base: str, head: str, moved: Callable[[str], bool]) -> list[str]:
+    """`judge` of the landing `head` on main's tip `base`, read from git; `moved` tells whether
+    the landing moves a unit (`digest_moved` asks `lane_digest`)."""
     try:
         listed = _git(root, "ls-tree", "--name-only", base, "--", RED_LANES).strip()
         text = _git(root, "show", f"{base}:{RED_LANES}") if listed else None
@@ -256,19 +256,24 @@ def judge_range(root: Path, base: str, head: str, moved: Callable[[str], bool] |
     rows, problems = load(text)
     if problems:
         return [f"READ main's {RED_LANES} at {base[:12]} does not read: {'; '.join(problems)}"]
-    if moved is None:
-        import lane_digest  # noqa: PLC0415 -- only a landing judged on a red row asks for digests
-
-        def moved(unit: str) -> bool:
-            try:
-                got = lane_digest.told(root, base, head, unit)
-                if got is None:
-                    got = lane_digest.digest(root, base, unit) != lane_digest.digest(root, head, unit)
-            except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError) as err:
-                raise ValueError(str(err)) from err
-            return got
-
     return judge(rows, changed, messages, set(lane_decl.ids(lanes_text)), moved)
+
+
+def digest_moved(root: Path, base: str, head: str) -> Callable[[str], bool]:
+    """Whether the landing `head` on `base` moves a unit, as `lane_digest` tells it (`told`, else
+    the digests at both); a unit it cannot tell of is a ValueError."""
+    import lane_digest  # noqa: PLC0415 -- only a landing judged on a red row asks for digests
+
+    def moved(unit: str) -> bool:
+        try:
+            got = lane_digest.told(root, base, head, unit)
+            if got is None:
+                got = lane_digest.digest(root, base, unit) != lane_digest.digest(root, head, unit)
+        except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError) as err:
+            raise ValueError(str(err)) from err
+        return got
+
+    return moved
 
 
 def run_judge(spec: str) -> int:
@@ -276,7 +281,7 @@ def run_judge(spec: str) -> int:
     if not (base and sep and head):
         print("usage: red_lanes.py --judge BASE..HEAD", file=sys.stderr)
         return EXIT_USAGE
-    refusals = judge_range(ROOT, base, head)
+    refusals = judge_range(ROOT, base, head, digest_moved(ROOT, base, head))
     for line in refusals:
         print(f"red lanes gate REFUSED: {line}", file=sys.stderr)
     if not refusals:

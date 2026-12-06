@@ -190,6 +190,11 @@ VERIFIER = "tools/wz-verify/"
 
 TOOLING = (
     ("scripts/", (".py", ".sh")),
+    # The row tables (`scripts/lib/row_table.py`) keep the comments the legs of the non-default
+    # tests gate and the census's off-axis rows carried when they were code, so their prose stays
+    # tooling prose.
+    ("scripts/lib/nondefault_test_legs.toml", None),
+    ("scripts/lib/feature_surface_rows.toml", None),
     (".githooks/", None),
     (".github/", (".yml", ".yaml")),
 )
