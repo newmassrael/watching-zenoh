@@ -3072,6 +3072,9 @@ impl<
         } else {
             self.link.service();
         }
+        // The service may have written the frame that stood in front of a batch a conduit keeps
+        // for want of the link's room to begin it: offered again here, the step that owns it.
+        self.actions.offer_kept();
         Opened::Ready
     }
 

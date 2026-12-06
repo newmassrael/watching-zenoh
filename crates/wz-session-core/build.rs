@@ -184,6 +184,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
+    // Whether a link's send place keeps a batch its link had no room to begin
+    // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
+    // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
+    // A place keeps one where a group's does too (`wz_place_keeps`): the condition of the kept
+    // batch's state and of every step that offers it again, stated once.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_keeps)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_keeps)");
+    let link_keeps = on("CARGO_FEATURE_TRANSPORT_TX_LEND") && data_send;
+    if link_keeps {
+        println!("cargo:rustc-cfg=wz_link_keeps");
+    }
+    if link_keeps || on("CARGO_FEATURE_SESSION_MULTICAST") {
+        println!("cargo:rustc-cfg=wz_place_keeps");
+    }
+
     // Whether a link's owner can install the egress gate of everything the link sends
     // (`SessionLinkActions::set_egress_gate`): a build with the egress admission of replies
     // (`reply-egress-gate`) that sends a reply or an Interest's answer, the gate of replies

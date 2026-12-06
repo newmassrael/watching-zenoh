@@ -612,6 +612,13 @@ impl core::fmt::Debug for RoomPermit {
     }
 }
 
+/// Whether this build's session keeps a batch its link refuses to begin
+/// ([`BoxedLinkDriver::tx_offer`] answering `None`) in its send place and offers it again
+/// later. Where it does, a link that still owes a frame may answer a message that must not be
+/// dropped with room: the message waits in its place, whole. Where it does not, nothing would
+/// keep that message, so the link answers that it has no room until the owed frame is written.
+pub const SESSION_KEEPS_REFUSED: bool = cfg!(wz_link_keeps);
+
 /// R2923 — how a sender asks [`BoxedLinkDriver::wait_for_room`] for room: the
 /// wait it may spend, and whether its message may be dropped.
 ///
@@ -1456,6 +1463,25 @@ pub trait BoxedLinkDriver {
     ) -> LinkSendOutcome {
         let _ = (slot, start, len, reliability, priority);
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+    }
+
+    /// [`Self::tx_slot_send`] of a frame its sender can keep: `None` where the link cannot begin a
+    /// frame now, as a stream link still writing the rest of an earlier one cannot, nothing of
+    /// `slot` read and the slot still the sender's, to offer again or give back; otherwise what
+    /// `tx_slot_send` answers, the slot taken. A send place offers its batch through this and
+    /// keeps a batch the link answers `None` for (`crate::send_place::SendPlace::offer_held`).
+    ///
+    /// The default begins every frame: a link that writes each frame whole, or queues it, has
+    /// no frame of its own to finish first.
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.tx_slot_send(slot, start, len, reliability, priority))
     }
 
     /// Give a granted slot back unsent: the frame did not fit, or the session

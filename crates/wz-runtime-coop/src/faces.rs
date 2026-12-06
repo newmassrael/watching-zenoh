@@ -133,6 +133,12 @@ pub trait FaceSession {
     fn lost_frames(&self) -> Option<u64> {
         None
     }
+
+    /// Offer again the batches the session's conduits keep because the link had no room to begin
+    /// them (`SessionLinkActions::offer_kept`): told once the link has written what it owed its
+    /// stack, which may have been what stood in their way ([`FaceWire::write_owed_now`]). The
+    /// provided form keeps nothing: a session whose sends never wait on a frame of its link.
+    fn offer_kept(&self) {}
 }
 
 /// A handle on what one link's session counts (`resource-snapshot`: what its receive path
@@ -311,7 +317,8 @@ pub trait FaceWire: FaceSession {
         None
     }
 
-    /// Have the link write what it owes its stack, as far as the stack takes it now.
+    /// Have the link write what it owes its stack, as far as the stack takes it now, and then its
+    /// session offer the batches its conduits keep behind it ([`FaceSession::offer_kept`]).
     fn write_owed_now(&self);
 
     /// What a read's wait reads of the link ([`WireLook`]), in one look: a handle whose every
@@ -512,6 +519,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     fn lost_frames(&self) -> Option<u64> {
         self.session.lost_frames()
     }
+
+    fn offer_kept(&self) {
+        self.session.offer_kept();
+    }
 }
 
 impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
@@ -547,8 +558,10 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
         self.room
     }
 
+    // The link writes what it owes first: the session's kept batches wait behind it.
     fn write_owed_now(&self) {
         self.link.fact_write_owed_now();
+        self.session.offer_kept();
     }
 
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
@@ -4054,7 +4067,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
-    /// a link whose stack has room by now gives back the outbound slot its frame held.
+    /// a link whose stack has room by now gives back the outbound slot its frame held, and its
+    /// session offer the batches it keeps behind that frame.
     pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()

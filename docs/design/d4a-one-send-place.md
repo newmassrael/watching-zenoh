@@ -122,3 +122,63 @@ Out of scope:
 - `wz-session-core --no-default-features --features storage-profile,session-unicast,codec-response-final`
   does not compile. No lane selects that form (every no-heap unicast lane form adds
   `session-slot`), so it is a dead form, recorded as a debt and not as a red of this lane.
+
+## 6. D4a-3 steps
+
+| step | what | state |
+|---|---|---|
+| 3a | `9e385268b9`: a link lends a slot and its memory in one answer (`tx_lend`, `TxLent`) | queued |
+| 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place | this branch |
+| 3b2 | one place per link in the shared pool, with arena bytes for 1, 4 and 8 accept links | next |
+| 3c | lwIP, Zephyr and serial | after 3b2 |
+| 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | after 3c |
+
+### 3b, as agreed with the coordinator
+
+- A stream link seals a frame where it lies: it writes the length into the headroom and, for a
+  WebSocket, masks the batch in place. Once a byte of a frame has left, only the link knows the
+  rest, so the link keeps that one frame (`Owed`: slot, from, end) and writes its rest without
+  a conduit lock. The ring of owed frames (`OwedQueue`) is gone.
+- A frame is begun only when nothing is owed before it. Otherwise
+  `BoxedLinkDriver::tx_offer` answers `None`: nothing of the frame is sealed or read, and the
+  slot is still the sender's. The default `tx_offer` begins every frame, so a datagram link
+  or a link with a queue is unchanged.
+- A link's send place offers its batch through `tx_offer`. On `None`, `LinkLend` takes the
+  slot back and records it on the link for the conduit again. The place keeps the batch
+  (`held`; the cfg `wz_place_keeps` is a group's place or a lending link place). A message
+  behind a kept batch finds no room, and its sender waits with nothing held, as it does for a
+  frame's room.
+- The drive offers the kept batches: `SessionLinkActions::offer_kept` walks the conduits in
+  ascending band under a try of each lock, and only while the transport's `kept` mark is up. A
+  pump step calls it after the link's service (`session_drive`), and so does every
+  `FaceWire::write_owed_now` (the C engine's wait for room). A link's `owes_write` now means
+  that the link owes the rest of its one frame.
+- A frame handed over as bytes, or lent outside a place (the handshake, a Close, a KeepAlive),
+  behind an owed frame is lost as one with no room (`LinkDropCause::NoRoom`). Before 3b it was
+  queued behind the owed frames.
+
+### The depth of a place
+
+A send place holds one batch at a time, either open or kept: `send_place::PLACE_BATCHES` is 1,
+asserted. zenoh-pico has one write buffer, so 1 is the pico preset's contract and the no-heap
+client's.
+
+Upstream zenoh at the pinned version holds a queue of batches per priority. Each priority's
+refill ring is filled with `num` batches (`io/zenoh-transport/src/common/pipeline.rs`, the
+loop `for _ in 0..*num {`, with `RBLEN = QueueSizeConf::MAX`). `num` is the configured
+queue size: 2 for every priority by default, at least 1 and at most 16
+(`commons/zenoh-config/src/defaults.rs`, `impl Default for QueueSizeConf` and
+`QueueSizeConf::MIN` / `MAX`). A host preset that keeps that contract needs a depth of N per
+conduit. What a depth of N needs, not done here:
+
+- `PlaceState` holds a ring of N batches (claim, length, head) and offers the kept ones oldest
+  first, the open one last.
+- `LinkLend` holds N open slots, and the link records N slots per conduit
+  (`LinkTx::batch_slots` records one now).
+- A link's slots are conduits times N plus one, which sizes 3b2's pool.
+- `offer_kept` offers each place's ring oldest first.
+- The depth is a constant the preset chooses: 1 for pico and the no-heap client, upstream's
+  per-priority sizes for a host preset. It replaces the assertion on `PLACE_BATCHES`.
+
+The tokio runtime keeps its own writer queue until T9, so no host preset reaches a send place's
+depth before then.

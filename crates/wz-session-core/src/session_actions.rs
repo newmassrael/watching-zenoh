@@ -11761,6 +11761,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::link::IdleFlush::Drained
     }
 
+    /// Offer each batch a conduit keeps because its link had no room to begin it, under that
+    /// conduit's lock taken only if free: what the drive does once its link may have written
+    /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
+    /// so since, and nothing in a build whose links' places keep no batch.
+    pub fn offer_kept(&self) {
+        #[cfg(wz_link_keeps)]
+        self.route().offer_kept();
+    }
+
     /// R311jq — typed chokepoint entries: each hands its per-type body
     /// encoder (`crate::frame_encode::*_body`, the single home of the
     /// encode projection) to [`Self::dispatch_network_message_at`], which

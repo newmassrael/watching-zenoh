@@ -23,7 +23,8 @@
 //! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch either waits
 //! until it takes it, as zenoh-pico's send blocks on its socket, or, under the `multicast-send-hold` policy, keeps
 //! it in the buffer and answers the message sent; while it is kept a message waits for room within
-//! its own wait, and is dropped as congested past it. The bytes the batch is written into are
+//! its own wait, and is dropped as congested past it. A link's place keeps the batch its link
+//! cannot begin yet, as a stream link still writing the rest of an earlier frame cannot. The bytes the batch is written into are
 //! lent by the place's [`BatchLend`], one batch at a time: a buffer the place holds itself
 //! ([`OwnBatch`]), or bytes its link lends.
 //!
@@ -119,6 +120,16 @@ use crate::tx_buf::{EncodeBuf, TxSink, WireWrite};
     feature = "liveliness-token",
 ))]
 use crate::tx_deadline::{PushDeadline, PushOutcome};
+
+/// How many batches a send place holds at once, the one open or the one kept: one, as
+/// zenoh-pico's transport holds one write buffer. Upstream zenoh's transmission pipeline fills a
+/// queue of batches ahead of its link for each priority
+/// (`io/zenoh-transport/src/common/pipeline.rs` @ `for _ in 0..*num {`), two by default
+/// (`commons/zenoh-config/src/defaults.rs` @ `impl Default for QueueSizeConf {`). The place's
+/// state holds one, so this is one for every preset until it holds more.
+pub const PLACE_BATCHES: usize = 1;
+
+const _: () = assert!(PLACE_BATCHES == 1, "a send place's state holds one batch");
 
 /// What the link made of a datagram offered to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -497,9 +508,10 @@ struct PlaceState {
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
     limits: GroupTxLimits,
-    /// Whether a datagram the socket refuses is kept rather than waited on. Only a group's place
-    /// keeps one, a link's waits for its room, so a build with no group holds nothing.
-    #[cfg(feature = "session-multicast")]
+    /// Whether a datagram the socket refuses is kept rather than waited on: a group's under the
+    /// `multicast-send-hold` policy, and a link's, whose link refuses a batch it cannot begin
+    /// yet. A build with neither holds nothing.
+    #[cfg(wz_place_keeps)]
     keeps_refused: bool,
     /// How many bytes of the batch are written.
     len: usize,
@@ -508,7 +520,7 @@ struct PlaceState {
     /// Whether a message of the head's lane may join the batch: a frame is open at its end.
     open: bool,
     /// Whether the batch is a datagram the socket refused, kept for the next write.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     held: bool,
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
@@ -516,7 +528,7 @@ struct PlaceState {
     /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
     #[cfg(all(
         feature = "tx-fragment-credit",
-        feature = "session-multicast",
+        wz_place_keeps,
         all(
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
@@ -911,7 +923,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// The place framed by `limits` whose frames take their numbers from `sns`, its batch
     /// written where `lend` lends, a refused datagram kept where `keeps_refused` says so.
     pub fn numbered(lend: L, sns: N, limits: GroupTxLimits, keeps_refused: bool) -> Self {
-        #[cfg(not(feature = "session-multicast"))]
+        #[cfg(not(wz_place_keeps))]
         let _ = keeps_refused;
         Self {
             lend,
@@ -919,18 +931,18 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             state: PlaceState {
                 claimed: false,
                 limits,
-                #[cfg(feature = "session-multicast")]
+                #[cfg(wz_place_keeps)]
                 keeps_refused,
                 len: 0,
                 head: None,
                 open: false,
-                #[cfg(feature = "session-multicast")]
+                #[cfg(wz_place_keeps)]
                 held: false,
                 #[cfg(feature = "transport-batching")]
                 window: false,
                 #[cfg(all(
                     feature = "tx-fragment-credit",
-                    feature = "session-multicast",
+                    wz_place_keeps,
                     all(
                         feature = "transport-fragmentation",
                         any(feature = "transport-tx-lend", feature = "alloc")
@@ -1070,8 +1082,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// Offer the kept datagram to the socket again, without waiting: whether it is still
-    /// refused. A datagram the socket took, or lost, is let go. Only a group's place keeps one.
-    #[cfg(feature = "session-multicast")]
+    /// refused. A datagram the socket took, or lost, is let go.
+    #[cfg(wz_place_keeps)]
     pub fn offer_held<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
     where
         L: BatchLend<W>,
@@ -1125,13 +1137,13 @@ impl PlaceState {
     }
 
     /// Whether the batch is a datagram the socket refused, kept for the next write: never in a
-    /// build with no group.
+    /// build whose places keep nothing.
     fn held(&self) -> bool {
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             self.held
         }
-        #[cfg(not(feature = "session-multicast"))]
+        #[cfg(not(wz_place_keeps))]
         {
             false
         }
@@ -1151,13 +1163,13 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             self.held = false;
         }
         #[cfg(all(
             feature = "tx-fragment-credit",
-            feature = "session-multicast",
+            wz_place_keeps,
             all(
                 feature = "transport-fragmentation",
                 any(feature = "transport-tx-lend", feature = "alloc")
@@ -1183,7 +1195,7 @@ impl PlaceState {
     /// [`SendPlace::flush`].
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn flush<I: Io + ?Sized>(&mut self, io: &mut I) {
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         if self.held() {
             let _ = self.offer_held(io);
             return;
@@ -1192,7 +1204,7 @@ impl PlaceState {
     }
 
     /// [`SendPlace::offer_held`].
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn offer_held<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
         if !self.held() {
@@ -1209,7 +1221,7 @@ impl PlaceState {
     }
 
     /// Send the stop fragment owed behind the kept datagram, which has just left.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn pay_stop<I: Io + ?Sized>(&mut self, io: &mut I) {
         #[cfg(all(
             feature = "tx-fragment-credit",
@@ -1307,7 +1319,7 @@ impl PlaceState {
             if offered != PlaceOffer::Full {
                 break offered;
             }
-            #[cfg(feature = "session-multicast")]
+            #[cfg(wz_place_keeps)]
             if self.keeps_refused {
                 self.held = true;
                 self.open = false;
@@ -1336,7 +1348,7 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             self.held = false;
         }
@@ -1634,13 +1646,13 @@ impl PlaceState {
     /// offered again, at once or after one wait of the host within the message's wait, which the
     /// wait spends.
     fn room<I: Io + ?Sized>(&mut self, io: &mut I, deadline: &mut PushDeadline) -> bool {
-        // Only a group's place keeps a datagram.
-        #[cfg(not(feature = "session-multicast"))]
+        // A build whose places keep nothing has nothing to offer first.
+        #[cfg(not(wz_place_keeps))]
         {
             let _ = (io, deadline);
             true
         }
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             !self.held() || self.room_behind_held(io, deadline)
         }
@@ -1650,7 +1662,7 @@ impl PlaceState {
     // Out of line: a push asks before and after the batch it sends, and a chain before each
     // fragment, and the offer and the wait inlined at each of them cost more than the call, which
     // a place that keeps nothing never makes.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     #[inline(never)]
     fn room_behind_held<I: Io + ?Sized>(
         &mut self,
@@ -1880,7 +1892,7 @@ impl PlaceState {
     ) {
         let _ = sns.mint(lane.priority, lane.reliable);
         let stop = FrameHead { lane, sn };
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         if self.held() {
             self.stop = Some(stop);
             return;

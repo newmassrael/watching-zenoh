@@ -6536,6 +6536,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     fn lost_frames(&self) -> Option<u64> {
         self.actions.link_lost_frames_at(0)
     }
+
+    fn offer_kept(&self) {
+        self.actions.offer_kept();
+    }
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> TransportSession<C, SessionLock, D>

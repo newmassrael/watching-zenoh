@@ -424,6 +424,10 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// single seam every send of a session funnels through (the reliability-routed data send and
     /// the per-link keepalive and close), so every TX path stamps the link it actually used.
     ///
+    /// Whether the link wrote the frame, or `None` where a frame in `lent` could not begin yet
+    /// ([`crate::tx_lease::TxLease::offer`]): nothing of it read or counted, and the slot still
+    /// the lease's.
+    ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
     /// nowhere.
@@ -463,7 +467,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // The frame carries no sequence number and may overtake what the link has queued
         // (`BoxedLinkDriver::send_urgent`); only the keepalive says so.
         urgent: bool,
-    ) -> bool {
+    ) -> Option<bool> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -608,7 +612,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return false;
+            return Some(false);
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -637,12 +641,13 @@ impl<R: SessionRuntime> TransportTx<R> {
             };
             count_tx_wire(wrapped.len(), outcome);
             dispose(outcome);
-            return outcome == crate::link::LinkSendOutcome::Sent;
+            return Some(outcome == crate::link::LinkSendOutcome::Sent);
         }
         let wire_len = frame.len();
         let outcome = match lent {
-            // The slot the frame was encoded into goes to the link as it is.
-            Some(slot) => slot.hand_over(reliability, priority),
+            // The slot the frame was encoded into goes to the link as it is, where the link can
+            // begin it now.
+            Some(slot) => slot.offer(reliability, priority)?,
             // Resolved per send: a link retired under the half answers as one whose writer is
             // gone, which the disposal below takes as it takes a driver's own.
             None => match link.hold() {
@@ -662,7 +667,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         };
         count_tx_wire(wire_len, outcome);
         dispose(outcome);
-        outcome == crate::link::LinkSendOutcome::Sent
+        Some(outcome == crate::link::LinkSendOutcome::Sent)
     }
 
     /// Fixed-memory step S4 — the answer of a lend-only send the link took no slot for: the
@@ -1392,10 +1397,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if let Some(target) = self.select_link(reliability, priority) {
             return self
                 .tx
-                .emit_on_link(&target.tx, bytes, None, reliability, priority, false);
+                .emit_on_link(&target.tx, bytes, None, reliability, priority, false)
+                == Some(true);
         }
         self.tx
             .emit_on_link(self.own, bytes, None, reliability, priority, false)
+            == Some(true)
     }
 
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
@@ -1643,6 +1650,33 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         every_conduit
     }
 
+    /// Offer again, in ascending band, each conduit's batch its link had no room to begin
+    /// ([`crate::send_place::SendPlace::offer_held`]), under that conduit's lock taken only if
+    /// free: the step of the drive once its link may have written what stood in the way. A
+    /// conduit a sender holds is that sender's: its push offers the kept batch before anything of
+    /// its own. Walks only where a link answered that it had no room since the last walk.
+    #[cfg(wz_link_keeps)]
+    #[inline(never)]
+    pub(crate) fn offer_kept(&self) {
+        if !self.tx.conduits.take_kept() {
+            return;
+        }
+        let mut kept = false;
+        for idx in 0..TX_CONDUITS {
+            let priority = TxConduits::<R>::conduit_priority(idx);
+            kept |= self
+                .tx
+                .conduits
+                .try_with_conduit(priority, |batch| {
+                    batch.place.offer_held(&LinkWire::new(self))
+                })
+                .unwrap_or(true);
+        }
+        if kept {
+            self.tx.conduits.keeps_batch();
+        }
+    }
+
     /// Send the batches open in slots `link` lent, each as its conduit's flush sends it
     /// ([`Self::flush_conduit`]), under that conduit's lock taken only if free: the caller holds
     /// its own conduit's, and a conduit a sender holds is that sender's to send. Whether any
@@ -1825,6 +1859,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         }
         let written = crate::tx_buf::TxBuf::len(&frame);
         slot.advance(written);
+        // A link still writing the rest of an earlier frame cannot begin this one: the lease gives
+        // the slot back as it goes, and the message is lost, as one the link had no room for is.
         self.tx
             .emit_on_link(link, &[], Some(slot), reliability, priority, false);
         Lend::Sent
@@ -3330,7 +3366,10 @@ impl BatchTx {
                     qos: true,
                     compresses: false,
                 },
-                false,
+                // A batch its link has no room to begin is kept and offered again: a link
+                // answers so while it writes the rest of an earlier frame, which is no room a
+                // wait under the conduit's lock would make.
+                true,
             ),
             #[cfg(not(any(
                 feature = "codec-push",
@@ -4128,6 +4167,13 @@ pub struct TxConduits<R: SessionRuntime> {
     /// a declaration staged before it, which is the order this is kept for.
     #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
     control_open: R::Flag,
+    /// A conduit's place may keep a batch its link had no room to begin (`SendPlace::offer_held`):
+    /// raised as a link answers so, lowered by the walk that offers the kept batches again
+    /// ([`TxRoute::offer_kept`]), and raised again where one is still kept. Raised with nothing
+    /// kept costs the next walk a try of each conduit; lowered with one kept would leave it to
+    /// the next push on its conduit, which is why only the walk lowers it, before it looks.
+    #[cfg(wz_link_keeps)]
+    kept: R::Flag,
     /// Each behind a lock of its own (`SessionRuntime::OwnLock`), whatever holds the rest of the
     /// session: a send, the link's writer and the read's own sends each reach a conduit on a path
     /// of their own, and a dropping send reads a failed try of it.
@@ -4253,6 +4299,8 @@ impl<R: SessionRuntime> TxConduits<R> {
             window: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
             control_open: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+            #[cfg(wz_link_keeps)]
+            kept: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
             // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
@@ -4398,7 +4446,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// `Self::conduit_index`, used by the drain to route each flushed frame by
     /// its OWN conduit (y217 #3: splitting one conduit across links would trip
     /// the peer's per-conduit RX SN gate).
-    #[cfg(feature = "transport-batching")]
+    #[cfg(any(feature = "transport-batching", wz_link_keeps))]
     pub(crate) const fn conduit_priority(idx: usize) -> Priority {
         #[cfg(feature = "transport-qos")]
         {
@@ -4573,6 +4621,31 @@ impl<R: SessionRuntime> TxConduits<R> {
             false,
             core::sync::atomic::Ordering::SeqCst,
         );
+    }
+
+    /// A conduit's place keeps a batch its link had no room to begin (the `kept` mark).
+    #[cfg(wz_link_keeps)]
+    pub(crate) fn keeps_batch(&self) {
+        crate::runtime_cell::FlagCell::store(
+            &self.kept,
+            true,
+            core::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    /// Lower the `kept` mark: whether it was raised, so a walk of the conduits is owed.
+    #[cfg(wz_link_keeps)]
+    fn take_kept(&self) -> bool {
+        let kept =
+            crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst);
+        if kept {
+            crate::runtime_cell::FlagCell::store(
+                &self.kept,
+                false,
+                core::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        kept
     }
 
     /// Every conduit back to its initial state, the window closed. The

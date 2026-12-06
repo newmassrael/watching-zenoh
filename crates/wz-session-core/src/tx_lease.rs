@@ -462,6 +462,26 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
         )
     }
 
+    /// [`Self::send`] of a frame the caller can keep, through a reference: `None` where the link
+    /// cannot begin it now ([`BoxedLinkDriver::tx_offer`]), the slot still the lease's, so the
+    /// caller keeps the frame ([`Self::keep_open`]) or lets the lease give it back; otherwise the
+    /// outcome, the slot the link's.
+    pub fn offer(
+        &mut self,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        let offered = self.driver.tx_offer(
+            self.slot,
+            self.frame.headroom,
+            self.frame.len,
+            reliability,
+            priority,
+        );
+        self.sent = offered.is_some();
+        offered
+    }
+
     /// Give the slot back unsent, once, for a caller that holds the lease by reference and is
     /// done with it before the reference goes (the emit seam, which sends a copy of the frame
     /// instead). The lease's drop is the same, for a lease that is let go of.

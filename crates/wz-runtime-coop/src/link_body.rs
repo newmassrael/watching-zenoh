@@ -285,6 +285,26 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    // A datagram socket takes each datagram whole at its send, so only a stream has a frame to
+    // finish before it begins another.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        match self {
+            LinkBody::Datagram(flow) => {
+                Some(flow.tx_slot_send(slot, start, len, reliability, priority))
+            }
+            LinkBody::Stream(flow) => flow.tx_offer(slot, start, len, reliability, priority),
+            LinkBody::Added(link) => link.tx_offer(slot, start, len, reliability, priority),
+        }
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))
