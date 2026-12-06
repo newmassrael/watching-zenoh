@@ -26,7 +26,7 @@
         "sub-mt-4-publishers-8B-no-callback-work": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/parallel-faces-design.md section 5: z_sub_mt, 4 publishers, 8 B, no callback work",
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_0us_8B (--fan-in 4:0), metric throughput_fanin_4p_0us_8B, the median of the boots",
           "tokio": null,
           "coop": null,
           "run": null
@@ -34,7 +34,7 @@
         "sub-mt-4-publishers-8B-1us-callback-work": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/parallel-faces-design.md section 5: z_sub_mt, 4 publishers, 8 B, 1 microsecond of callback work",
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_1us_8B (--fan-in 4:1), metric throughput_fanin_4p_1us_8B, the median of the boots",
           "tokio": null,
           "coop": null,
           "run": null
@@ -42,7 +42,7 @@
         "sub-mt-1-publisher-8B": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "docs/parallel-faces-design.md section 5: one connection",
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_1p_0us_8B (--fan-in 1:0), metric throughput_fanin_1p_0us_8B, the median of the boots",
           "tokio": null,
           "coop": null,
           "run": null
@@ -50,7 +50,7 @@
         "ping-pong-8B-median": {
           "unit": "us",
           "better": "lower",
-          "source": "docs/parallel-faces-design.md section 5: z_ping against z_pong, median of 3000 samples, both on the engine read",
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step rtt, metric rtt_us (the median round trip of a boot), the median of the boots",
           "tokio": null,
           "coop": null,
           "run": null
