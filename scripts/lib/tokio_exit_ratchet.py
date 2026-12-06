@@ -78,11 +78,40 @@ A fall fails as a growth does, so the table is always the reading: the commit th
 dependency writes its row out, and a later commit cannot add it back without a row that review
 reads.
 
+## Merging the table
+
+Two branches that each move rows meet in the table, and a text merge of it conflicts wherever
+their rows sit near each other. Writing the table again with --fill is no merge: it would take in,
+unseen, every row the merged manifests grew. The table is merged as what it is, sets of rows:
+
+    a row is (crate, member, kind) under `dependents`, (library, list, feature) under `features`
+    each set merges as (ours | theirs) - (the ancestor's rows either side removed)
+    `about` and `schema` take the side that changed them; changed on both sides differently,
+    the merge is refused
+    a copy this parser refuses (another schema, a malformed table, no ancestor) is refused
+    a merge whose rows make no table (a feature in both lists) is refused
+
+The result is written in the form --fill writes. A refused merge leaves git's text merge of the
+three copies, conflict markers and all, and exits 1, so the path stays unmerged as it would with
+no driver. The merge judges no manifest: --check on the merged tree does, and a row the merge
+kept that the merged manifests no longer write, or one they write that neither side had, fails
+there, where review reads it.
+
+`--merge` is a git merge driver (`%O %A %B`), declared for the table in `.gitattributes` as
+`merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once:
+
+    git config merge.wz-ratchet-table.driver \
+      'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B'
+
+A clone that has not falls back to git's text merge, as before. The landing queue's integrator
+installs it from `[land.merge.ratchet-table]` of bx.toml.
+
 ## Modes
 
     --selftest          every rule driven through a fixture that breaks it, and a clean one
     --check             read this tree's manifests and judge them against the table
     --fill              print the table the manifests write, to commit
+    --merge O A B       merge the ancestor's, our and their copy of the table into A
 
 `--metadata PATH` reads a saved `cargo metadata --no-deps --format-version 1` document in
 place of running cargo; `--table PATH` reads another table than the committed one.
@@ -94,6 +123,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,6 +147,10 @@ ABOUT = ("The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, 
 
 class Malformed(ValueError):
     """A table or a reading that cannot be judged."""
+
+
+class Refused(ValueError):
+    """Three copies of the table that do not merge by their rows."""
 
 
 @dataclass(frozen=True)
@@ -356,6 +390,83 @@ def render(table: dict) -> str:
     return json.dumps(table, indent=2) + "\n"
 
 
+# The table's keys that hold one value, in the order --fill writes them.
+SCALARS = ("about", "schema")
+
+
+def _rows(table: dict) -> tuple[set[tuple[str, str, str]], set[tuple[str, str, str]]]:
+    """The table as its two sets of rows: (crate, member, kind) and (library, list, feature)."""
+    deps = {(target, member, kind) for target, rows in table["dependents"].items()
+            for member, kinds in rows.items() for kind in kinds}
+    feats = {(lib, which, name) for lib, lists in table["features"].items()
+             for which, names in lists.items() for name in names}
+    return deps, feats
+
+
+def _three_way(base: set, ours: set, theirs: set) -> set:
+    return (ours | theirs) - ((base - ours) | (base - theirs))
+
+
+def merge_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
+    """The table three copies merge to, in the form --fill writes; `Refused` when they do not."""
+    sides = []
+    for which, text in (("the ancestor's", base_text), ("our", ours_text),
+                        ("their", theirs_text)):
+        try:
+            sides.append(parse_table(text))
+        except Malformed as err:
+            raise Refused(f"{which} copy is no table this program reads: {err}") from None
+    base, ours, theirs = sides
+    merged: dict = {}
+    for key in SCALARS:
+        if theirs[key] in (base[key], ours[key]):
+            merged[key] = ours[key]
+        elif ours[key] == base[key]:
+            merged[key] = theirs[key]
+        else:
+            raise Refused(f"`{key}` was changed on both sides, differently")
+    deps = _three_way(*(_rows(t)[0] for t in sides))
+    feats = _three_way(*(_rows(t)[1] for t in sides))
+    dependents: dict[str, dict[str, list[str]]] = {}
+    for target in TARGETS:
+        members = sorted({m for t, m, _ in deps if t == target})
+        dependents[target] = {
+            m: sorted((k for t, mm, k in deps if t == target and mm == m), key=KINDS.index)
+            for m in members}
+    merged["dependents"] = dependents
+    merged["features"] = {lib: {which: sorted(f for li, w, f in feats if li == lib and w == which)
+                                for which in LISTS}
+                          for lib in LIBRARIES}
+    text = render(merged)
+    try:
+        parse_table(text)
+    except Malformed as err:
+        raise Refused(f"the merged rows make no table: {err}") from None
+    return text
+
+
+def merge_files(base: Path, ours: Path, theirs: Path) -> tuple[int, str | None]:
+    """A git merge driver's work: the merge written into `ours` and 0, or git's text merge of the
+    three copies written there and 1 with the reason the rows did not merge."""
+    try:
+        texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
+        merged = merge_tables(*texts)
+    except (Refused, OSError, UnicodeDecodeError) as err:
+        label = str(TABLE)
+        try:
+            subprocess.run(["git", "merge-file", "-q",
+                            "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
+                            "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
+                           check=False, capture_output=True)
+        except OSError:
+            pass
+        return 1, (f"the rows of {label} do not merge, so it is left as git's text merge "
+                   f"of the three copies: {err}")
+    # Bytes, so no platform turns the table's line ends into its own.
+    ours.write_bytes(merged.encode("utf-8"))
+    return 0, None
+
+
 # --- selftest -------------------------------------------------------------------------------------
 
 
@@ -532,6 +643,104 @@ def selftest() -> int:
     expect("a package outside the workspace is not a member",
            "always" not in reading(read_workspace(outsider))["dependents"]["wz-capi-core"])
 
+    # The merge, on copies of the clean table each side edits as --fill would write them.
+    def side(edit) -> str:
+        table = json.loads(clean)
+        edit(table)
+        return render(table)
+
+    def merges(base: str, ours: str, theirs: str) -> str | None:
+        try:
+            return merge_tables(base, ours, theirs)
+        except Refused:
+            return None
+
+    def add_member(t: dict) -> None:
+        t["dependents"]["wz-runtime-tokio"] = dict(sorted(
+            dict(t["dependents"]["wz-runtime-tokio"], newcomer=["normal"]).items()))
+
+    def add_feature(t: dict) -> None:
+        t["features"]["zenoh"]["forward"] = ["late"]
+
+    def both_added(t: dict) -> None:
+        add_member(t)
+        add_feature(t)
+
+    expect("a row each side added lands, both of them",
+           merges(clean, side(add_member), side(add_feature)) == side(both_added))
+
+    def drop_chain(t: dict) -> None:
+        t["features"]["wz-capi-pico"]["activate"] = ["engine-tokio", "opt-always",
+                                                     "through-mid"]
+
+    def drop_member(t: dict) -> None:
+        del t["dependents"]["wz-capi-core"]["always"]
+
+    def dropped(t: dict) -> None:
+        drop_chain(t)
+        drop_member(t)
+
+    expect("a row one side removed stays removed, whichever side removed it",
+           merges(clean, side(drop_chain), side(drop_member)) == side(dropped)
+           and merges(clean, side(drop_member), side(drop_chain)) == side(dropped))
+
+    def add_kind(t: dict) -> None:
+        t["dependents"]["wz-runtime-tokio"]["mid"] = ["normal", "dev"]
+
+    def kind_and_drop(t: dict) -> None:
+        add_kind(t)
+        drop_member(t)
+
+    expect("a member whose last kind one side removed leaves its row, and a kind the other "
+           "side added keeps the order of kinds",
+           merges(clean, side(add_kind), side(drop_member)) == side(kind_and_drop))
+    expect("a row both sides added lands once",
+           merges(clean, side(add_feature), side(add_feature)) == side(add_feature))
+
+    def about(text: str):
+        def edit(t: dict) -> None:
+            t["about"] = text
+        return edit
+
+    expect("a scalar both sides changed differently is refused",
+           merges(clean, side(about("ours")), side(about("theirs"))) is None)
+    expect("a scalar one side changed takes that side",
+           merges(clean, clean, side(about("theirs"))) == side(about("theirs"))
+           and merges(clean, side(about("ours")), clean) == side(about("ours")))
+
+    def to_activate(t: dict) -> None:
+        t["features"]["zenoh"]["activate"] = ["bare-optional", "late"]
+
+    expect("rows that put one feature in both lists are refused",
+           merges(clean, side(add_feature), side(to_activate)) is None)
+    other_schema = json.loads(clean)
+    other_schema["schema"] = "wz-tokio-exit-ratchet/2"
+    expect("a copy of another schema is refused, not merged by a reader of this one",
+           merges(clean, clean, json.dumps(other_schema)) is None)
+    expect("no ancestor (both sides added the file) is refused", merges("", clean, clean) is None)
+    expect("a merge in which nothing moved writes the same bytes",
+           merges(clean, clean, clean) == clean)
+    expect("a merge is written in the form --fill writes, whatever form a side was in",
+           merges(clean, json.dumps(json.loads(clean)), side(add_feature))
+           == render(json.loads(side(add_feature))) == side(add_feature))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        base_p, ours_p, theirs_p = (Path(tmp) / n for n in ("O", "A", "B"))
+        base_p.write_text(clean, encoding="utf-8")
+        ours_p.write_text(side(add_member), encoding="utf-8")
+        theirs_p.write_text(side(add_feature), encoding="utf-8")
+        status, why = merge_files(base_p, ours_p, theirs_p)
+        expect("the driver writes the merge into its second copy and exits 0",
+               status == 0 and why is None
+               and ours_p.read_bytes() == side(both_added).encode("utf-8"))
+        ours_p.write_text(side(about("ours")), encoding="utf-8")
+        theirs_p.write_text(side(about("theirs")), encoding="utf-8")
+        status, why = merge_files(base_p, ours_p, theirs_p)
+        left = ours_p.read_text(encoding="utf-8")
+        expect("a refused merge exits 1 and leaves the text conflict git would",
+               status == 1 and why is not None and "`about`" in why
+               and "<<<<<<<" in left and ">>>>>>>" in left)
+
     if failures:
         for label in failures:
             print(f"tokio_exit_ratchet selftest: FAIL {label}")
@@ -546,11 +755,17 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--fill", action="store_true")
+    mode.add_argument("--merge", nargs=3, type=Path, metavar=("BASE", "OURS", "THEIRS"))
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--table", type=Path, default=ROOT / TABLE)
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.merge:
+        status, why = merge_files(*args.merge)
+        if why:
+            print(f"tokio_exit_ratchet: FAIL {why}", file=sys.stderr)
+        return status
     try:
         meta = (json.loads(args.metadata.read_text(encoding="utf-8")) if args.metadata
                 else cargo_metadata())
