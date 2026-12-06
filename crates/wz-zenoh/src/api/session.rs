@@ -354,15 +354,15 @@ pub(crate) struct LivelinessSubscription<'a> {
 /// What the engine finds the gets of a session or of one of its queriers by, and ends them by at
 /// the session's close or the querier's undeclaration (`wz_capi_port::SessionApi::cancel_gets_of`): the
 /// name of the session's state or of the querier's place, each standing while its gets can.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) use wz_capi_port::GetsOwner;
 
 /// A build with no engine asks no get, so no owner's name is read: the name is empty.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 #[derive(Clone, Copy)]
 pub(crate) struct GetsOwner;
 
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 impl GetsOwner {
     fn of_place<T: ?Sized>(_place: *const T) -> Self {
         Self
@@ -2163,17 +2163,21 @@ impl Engine {
 
     fn undeclare_publisher(&self, _id: Id) {}
 
-    fn declare_queryable(&self, _queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a queryable"))
+    fn declare_queryable(&self, queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
+        self.coop().declare_queryable(queryable)
     }
 
-    fn undeclare_queryable(&self, _id: Id) {}
-
-    fn query(&self, _request: QueryRequest<'_>) -> ZResult<()> {
-        Err(coop_engine::not_carried("a query"))
+    fn undeclare_queryable(&self, id: Id) {
+        self.coop().undeclare_queryable(id)
     }
 
-    fn cancel_gets_of(&self, _owner: GetsOwner) {}
+    fn query(&self, request: QueryRequest<'_>) -> ZResult<()> {
+        self.coop().query(request)
+    }
+
+    fn cancel_gets_of(&self, owner: GetsOwner) {
+        self.coop().cancel_gets_of(owner)
+    }
 
     fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
         Err(coop_engine::not_carried("a querier"))
@@ -2570,7 +2574,7 @@ mod coop_engine;
 // What either engine is handed and hands back through the port.
 #[cfg(wz_engine)]
 mod port_glue;
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 mod query_glue;
 
 #[cfg(feature = "engine-tokio")]

@@ -188,8 +188,7 @@ pub(super) fn qos_from(level: QosLevel) -> QoS {
     ))
 }
 
-/// The level of the engine that says `qos`: read by the engine whose session answers queries.
-#[cfg(feature = "engine-tokio")]
+/// The level of the engine that says `qos`.
 pub(super) fn qos_level_of(qos: QoS) -> QosLevel {
     QosLevel::from_raw(0)
         .with_priority(EnginePriority::from_wire(qos.priority() as u8))

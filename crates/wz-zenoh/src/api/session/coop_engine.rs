@@ -23,7 +23,10 @@ use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::core::WhatAmI;
 use zenoh_result::ZResult;
 
-use super::{open_document, port_glue, Publication, Subscription};
+use super::{
+    open_document, port_glue, query_glue, GetsOwner, Publication, QueryRequest,
+    QueryableDeclaration, Subscription,
+};
 use crate::api::{config::Config, key_expr::PrefixHold, Id};
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
@@ -332,6 +335,72 @@ impl CoopSession {
         self.keep_row(declared.id, "subscriber")
     }
 
+    /// Answer the queries for what `queryable` says through the engine, until
+    /// [`Self::undeclare_queryable`] is called with the id returned: the queries of the session
+    /// itself and of its peers, as the origin allows. A query is kept past its callback through a
+    /// hold of the engine that keeps nothing standing, as the queryable lives in the engine.
+    pub(super) fn declare_queryable(&self, queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
+        let QueryableDeclaration {
+            key,
+            scope,
+            suffix,
+            complete,
+            origin,
+            links,
+            callback,
+            notifier,
+            keeps,
+            zid,
+            eid,
+            #[cfg(feature = "unstable")]
+            timestamps,
+            ..
+        } = queryable;
+        let wire =
+            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let declared = SessionApi::declare_entity_on_link_set(
+            self.drive.engine_ref(),
+            key,
+            wire,
+            links,
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete,
+                allowed_origin: port_glue::engine_locality(origin),
+                sink: query_glue::queryable_sink(
+                    self.drive.engine_hold(),
+                    callback,
+                    notifier,
+                    zid,
+                    eid,
+                    #[cfg(feature = "unstable")]
+                    timestamps,
+                ),
+            },
+        )
+        .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
+        self.keep_row(declared.id, "queryable")
+    }
+
+    /// Stop the queries to the queryable `id` and let go of what it keeps; returns at once.
+    pub(super) fn undeclare_queryable(&self, id: Id) {
+        if let Some(row) = self.take_row(id) {
+            SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
+        }
+    }
+
+    /// Ask the query `request` says, of the session's own queryables and its peers as its
+    /// destination allows, each reply handed to its callback on the thread that reads it.
+    pub(super) fn query(&self, request: QueryRequest<'_>) -> ZResult<()> {
+        query_glue::ask(self.drive.engine_ref(), request)
+    }
+
+    /// End every get `owner` asked that is still under way, without waiting for their callbacks.
+    pub(super) fn cancel_gets_of(&self, owner: GetsOwner) {
+        SessionApi::cancel_gets_of(self.drive.engine_ref(), owner, false);
+    }
+
     /// Keep `row`, the entity of `kind` just declared, under the id the wire names it by, which
     /// is the id the API is handed. An entity the engine names by no id is undeclared again and
     /// refused, as nothing could undeclare it after.
@@ -498,10 +567,10 @@ mod tests {
         let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
             .wait()
             .expect("a peer opens alone");
-        let Err(refused) = session.declare_queryable("lab/a").callback(|_| {}).wait() else {
-            panic!("a queryable is refused");
+        let Err(refused) = session.declare_querier("lab/a").wait() else {
+            panic!("a querier is refused");
         };
-        assert!(refused.to_string().contains("a queryable"), "{refused}");
+        assert!(refused.to_string().contains("a querier"), "{refused}");
         let Err(refused) = session.declare_publisher("lab/a").wait() else {
             panic!("a publisher is refused");
         };
@@ -613,6 +682,125 @@ mod tests {
                 "an undeclared subscriber was handed a sample"
             );
         }
+    }
+
+    /// A queryable of `session` on `key` that answers each query with `answer`, on the query's key.
+    fn answering(
+        session: &crate::Session,
+        key: &str,
+        answer: &'static str,
+    ) -> crate::query::Queryable<()> {
+        session
+            .declare_queryable(key)
+            .callback(move |query| {
+                let key = query.key_expr().clone();
+                query.reply(key, answer).wait().expect("replies");
+            })
+            .wait()
+            .expect("declares")
+    }
+
+    /// The payloads of the replies a get of `key` from `from` is handed, once its replies end.
+    fn answers(from: &crate::Session, key: &str) -> Vec<String> {
+        from.get(key)
+            .timeout(Duration::from_secs(2))
+            .wait()
+            .expect("asks")
+            .iter()
+            .map(|reply| {
+                let sample = reply.result().expect("a sample");
+                String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()
+            })
+            .collect()
+    }
+
+    /// A get of either session is answered by the other's queryable, and by its own; once the
+    /// queryable is undeclared, a get of it ends with no reply. Turned red by a query the engine
+    /// is not handed, or a reply the queryable's sink cannot send through its hold of the engine.
+    #[test]
+    fn a_get_is_answered_by_the_queryables_of_both_sessions_of_the_engine() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        for (from, to, key) in [
+            (&dialler, &listener, "lab/coop/ask-in"),
+            (&listener, &dialler, "lab/coop/ask-out"),
+        ] {
+            let queryable = answering(to, key, "answer");
+            // The queryable reaches the other session over the link a little after it is
+            // declared, and a get before then is asked of nobody.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut got = Vec::new();
+            while got.is_empty() && Instant::now() < deadline {
+                got = answers(from, key);
+            }
+            assert_eq!(got, ["answer"], "the get of {key} across the link");
+            assert_eq!(
+                answers(to, key),
+                ["answer"],
+                "the get of {key} by its own session"
+            );
+            queryable.undeclare().wait().expect("undeclares");
+            assert_eq!(
+                answers(to, key),
+                Vec::<String>::new(),
+                "an undeclared queryable"
+            );
+        }
+    }
+
+    /// A blocking receive of a get's replies inside a callback of the engine is refused by name,
+    /// as it would wait for the thread that runs the callback; the same get received on another
+    /// thread is answered. Turned red by a callback the engine runs outside the guard, or a
+    /// receive that does not ask it.
+    #[test]
+    fn a_blocking_receive_inside_a_callback_is_refused_by_name() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let _queryable = answering(&listener, "lab/d4/ask", "answer");
+        assert_eq!(
+            answers(&listener, "lab/d4/ask"),
+            ["answer"],
+            "the get outside a callback"
+        );
+        let (told, heard) = std::sync::mpsc::channel();
+        let told = std::sync::Mutex::new(told);
+        let asking = listener.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/d4/put")
+            .callback(move |_| {
+                let replies = asking.get("lab/d4/ask").wait().expect("asks");
+                let received = replies
+                    .recv()
+                    .map(|_| ())
+                    .map_err(|error| error.to_string());
+                let _ = told.lock().unwrap().send(received);
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut received = None;
+        while received.is_none() && Instant::now() < deadline {
+            dialler.put("lab/d4/put", "go").wait().expect("puts");
+            received = heard.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        let Some(Err(refused)) = received else {
+            panic!("a blocking receive inside the callback was refused: {received:?}");
+        };
+        assert!(
+            refused.contains("inside a callback of the cooperative engine"),
+            "{refused}"
+        );
+        subscriber.undeclare().wait().expect("undeclares");
     }
 
     /// A session's own put reaches its own subscriber, as upstream's does, and one that takes

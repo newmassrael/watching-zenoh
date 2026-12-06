@@ -26,7 +26,10 @@ use std::{
 
 use zenoh_result::ZResult;
 
-use crate::api::handlers::{callback::Callback, IntoHandler, API_DATA_RECEPTION_CHANNEL_SIZE};
+use crate::api::handlers::{
+    callback::{refuse_a_wait_in_a_callback, Callback},
+    IntoHandler, API_DATA_RECEPTION_CHANNEL_SIZE,
+};
 
 /// A handler implementing FIFO semantics.
 ///
@@ -89,6 +92,7 @@ impl<T> FifoChannelHandler<T> {
     /// Wait for an incoming value from the channel associated with this receiver, returning an
     /// error if all senders have been dropped.
     pub fn recv(&self) -> ZResult<T> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         self.0.recv().map_err(Into::into)
     }
 
@@ -97,6 +101,7 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the deadline has expired, this will return [`None`].
     pub fn recv_deadline(&self, deadline: Instant) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         match self.0.recv_deadline(deadline) {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
@@ -109,6 +114,7 @@ impl<T> FifoChannelHandler<T> {
     ///
     /// If the timeout has expired, this will return [`None`].
     pub fn recv_timeout(&self, duration: Duration) -> ZResult<Option<T>> {
+        refuse_a_wait_in_a_callback("a blocking receive")?;
         match self.0.recv_timeout(duration) {
             Ok(value) => Ok(Some(value)),
             Err(flume::RecvTimeoutError::Timeout) => Ok(None),
