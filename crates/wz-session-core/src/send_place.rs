@@ -1714,6 +1714,32 @@ impl PlaceState {
         }
     }
 
+    /// Write fragment `span` of `message` on `lane` into the claimed batch: the message's length
+    /// as the write measured it and the bytes the batch then holds, or the codec's refusal, the
+    /// claim then ended. Out of line so the chain's first fragment and those after it, which part
+    /// before the write and again after it, share one body of it rather than one each.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    #[inline(never)]
+    fn write_span<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        span: &crate::frame_encode::FragmentSpan,
+        message: crate::frame_encode::FragmentBody<'_>,
+        lane: Lane,
+        ext_qos: Option<Priority>,
+    ) -> Result<(usize, usize), PushOutcome> {
+        let written = self.write_at(io, 0, |buf| {
+            crate::frame_encode::write_fragment(buf, span, message, lane.reliable, ext_qos)
+        });
+        written.map_err(|error| {
+            self.release(io);
+            PushOutcome::Refused(error)
+        })
+    }
+
     /// Send `body`, past the whole batch, as a chain of fragments on `lane`, each written into
     /// the batch and sent in turn, numbered in a row from the lane's next number. A fragment after
     /// the first waits for room within the message's wait as a message does; one that finds none
@@ -1733,7 +1759,7 @@ impl PlaceState {
         mut deadline: PushDeadline,
         body: &dyn WireWrite,
     ) -> Result<PushOutcome, SendWireError> {
-        use crate::frame_encode::{write_fragment, FragmentBody, FragmentPlan};
+        use crate::frame_encode::{FragmentBody, FragmentPlan};
 
         // A build whose encoders write the heap's vector has the message as bytes, once.
         #[cfg(not(feature = "transport-tx-lend"))]
@@ -1805,15 +1831,9 @@ impl PlaceState {
                     return io.unlent();
                 }
             }
-            let written = self.write_at(io, 0, |buf| {
-                write_fragment(buf, &span, message, lane.reliable, ext_qos)
-            });
-            let (len, written) = match written {
+            let (len, written) = match self.write_span(io, &span, message, lane, ext_qos) {
                 Ok(written) => written,
-                Err(error) => {
-                    self.release(io);
-                    return Ok(PushOutcome::Refused(error));
-                }
+                Err(refused) => return Ok(refused),
             };
             if span.first {
                 if len > self.limits.max_reassembly_bytes {
