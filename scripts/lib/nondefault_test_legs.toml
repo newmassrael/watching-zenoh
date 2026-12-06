@@ -1731,17 +1731,6 @@
 "wz-capi-core:drive::router_node:::3bd2a72b" = "wz-capi-core|hook|drive::router_node::|"
 "wz-capi-core:drive::router_node:::3bd2a72b router-node" = ""
 
-# A router node's shared memory taken through the port's engine
-# (`drive::router_node::engine::port_tests`): a node and two registry clients, one of which
-# offers shared memory, over links a build without `transport-qos` does not have, so the
-# module is compiled only with `session-extshm` and `transport-qos` beside `router-node`.
-# The rest of the port's tests are the cooperative routing session's (`wz-capi-coop`'s
-# `tests::router_role::`). The filter is the module path, so a test added there is covered.
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e" = "wz-capi-core|hook|drive::router_node::engine::port_tests::|"
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e router-node" = ""
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e session-extshm" = ""
-"wz-capi-core:drive::router_node::engine::port_tests:::cd349f1e transport-qos" = ""
-
 # The extension listener rows the tokio engine's session holds (`advanced`, which names the
 # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
 # engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
