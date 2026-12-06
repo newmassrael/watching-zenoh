@@ -5486,8 +5486,7 @@ fn column_hold_of<Abi: EngineCallbacks>(
     owner: *const core::ffi::c_void,
 ) -> Option<wz_capi_port::column::ColumnHold> {
     tables(app)
-        .subscribers()
-        .iter()
+        .entity_rows()
         .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
 }
 
@@ -8457,18 +8456,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
             return;
         }
         self.engine.verdicts_at.set(Some(inputs));
-        let rows = tables.kept_write_filters();
         let scoped = self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        published.ways.publish(rows);
+        published.ways.publish(tables.kept_write_filter_rows());
         // A group is no one node's link, so one the filters do not ask lets no write of a filter
         // addressed to a node through.
-        published.verdicts.publish(rows, |row| {
-            scoped
-                && (row.node().is_some() || !inputs.unasked)
-                && !tables.write_filter_row_open(row, &peers)
-        });
+        published
+            .verdicts
+            .publish(tables.kept_write_filter_rows(), |row| {
+                scoped
+                    && (row.node().is_some() || !inputs.unasked)
+                    && !tables.write_filter_row_open(row, &peers)
+            });
     }
 
     /// Whether an operation passes over a face whose link ended under it, before its send or in
@@ -9392,10 +9392,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let tables = tables(&self.session.app);
-        let Some(filters) = tables.kept_write_filters() else {
-            return;
-        };
-        for (_, row) in filters.iter() {
+        for (_, row) in tables.kept_write_filter_rows() {
             if let Some(id) = row.group_ask_id() {
                 let wire = group::wire_key_of(tables.filter_wire_of(row));
                 let ask = group::FilterAsk {

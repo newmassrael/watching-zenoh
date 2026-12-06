@@ -2214,6 +2214,9 @@ fn liveliness_rows<'a, F: RowCallbacks, P: Storage>(
 }
 
 /// The liveliness subscriber of `rows` whose Interest is `interest_id`.
+// Out of line: the subscribers' lend and the tables' view each find a row by its Interest, and each
+// would carry a copy of the walk.
+#[inline(never)]
 fn liveliness_row_of<'a, F: RowCallbacks, P: Storage>(
     rows: SubscribersRef<'a, F, P>,
     interest_id: u64,
@@ -3284,7 +3287,10 @@ type FoundKeyexpr<'a, P> = Option<(
 /// The declaration the wire names by `id` and its row: the one search of the declarations by id,
 /// which every lookup that knows only the id reads.
 #[inline(never)]
-fn keyexpr_row_by_id<P: Storage>(keyexprs: KeyexprsRef<'_, P>, id: ExprId) -> FoundKeyexpr<'_, P> {
+pub(crate) fn keyexpr_row_by_id<P: Storage>(
+    keyexprs: KeyexprsRef<'_, P>,
+    id: ExprId,
+) -> FoundKeyexpr<'_, P> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
@@ -4955,17 +4961,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
-    /// `filters`, the table they all share: the filters of its owner it holds are fewer than the
-    /// bound. An entity's are counted by their plane's kind, a key listener's all together.
-    fn plane_has_room(
-        &self,
-        filters: WriteFiltersRef<'_, P>,
-        plane: Plane,
-        owner: FilterOwner,
-    ) -> bool {
+    /// the table they all share: the filters of its owner it holds are fewer than the bound. An
+    /// entity's are counted by their plane's kind, a key listener's all together.
+    fn plane_has_room(&self, plane: Plane, owner: FilterOwner) -> bool {
         let kind = plane.interest_kind();
-        let held = filters
-            .iter()
+        let held = self
+            .kept_write_filter_rows()
             .filter(|(_, row)| {
                 row.owner == owner
                     && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
@@ -5047,9 +5048,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } = ask;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
-        match (self.write_filters_table(), self.kept_write_filters()) {
-            (Some(table), Some(filters))
-                if !table.is_full() && self.plane_has_room(filters, plane, owner) => {}
+        match self.write_filters_table() {
+            Some(table) if !table.is_full() && self.plane_has_room(plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
@@ -6002,8 +6002,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// bit, so the face that takes the place next is owed nothing of them.
     pub fn forget_face_legs(&mut self, at: usize) {
         use crate::get_legs::LegColumn;
-        if let Some(gets) = self.kept_pending_gets_mut() {
-            for (_, row) in gets.into_iter_mut() {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
                 let _ = row.owed.take(at);
             }
         }
@@ -6536,7 +6537,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Every row of the one table of entities, in the table's order, each step one call
     /// ([`SlotMap::iter_in`]).
-    fn entity_rows(&self) -> impl Iterator<Item = (SubscriberHandle, &Subscriber<F, P>)> + '_ {
+    pub fn entity_rows(&self) -> impl Iterator<Item = (SubscriberHandle, &Subscriber<F, P>)> + '_ {
         self.subscribers.iter_in(self.subscribers_lend())
     }
 
@@ -6728,6 +6729,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
         self.write_filters_table()?
             .next_from_in(self.write_filters_lend(), cursor)
+    }
+
+    /// Every write filter, in the table's order, each step one call: none where the tables keep
+    /// no write filter.
+    pub fn kept_write_filter_rows(
+        &self,
+    ) -> impl Iterator<Item = (WriteFilterHandle, &WriteFilterRow<P::Key>)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_kept_write_filter(&mut cursor))
     }
 
     /// The next pending get at or after `cursor`, the cursor moved past it, in one call

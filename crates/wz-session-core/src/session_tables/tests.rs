@@ -1375,11 +1375,11 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filters(), |row| row.key() == "held");
+    verdicts.publish(tables.kept_write_filter_rows(), |row| row.key() == "held");
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_write_filter_quietly(held).is_some());
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -1391,7 +1391,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -1403,6 +1403,45 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         None,
         "a handle of the slot's earlier row reads the later row's verdict"
     );
+}
+
+/// The tables' one-call walks visit what a walk through each table's lend visits, in slot order,
+/// a row let go of left out: the entities (`SessionTables::entity_rows`) and the write filters
+/// (`SessionTables::kept_write_filter_rows`). Turned red by either walking a table other than its
+/// own, or reading a row let go of as standing.
+#[test]
+fn the_tables_one_call_walks_visit_what_their_lends_visit() {
+    let mut tables = Tables::new();
+    let gone = subscribe(&mut tables, "a", Locality::Any, 1);
+    let kept = subscribe(&mut tables, "b", Locality::Any, 2);
+    assert!(tables.undeclare_subscriber(gone.handle).is_some());
+    let token = tables.declare_token("t", KeyForm::default()).unwrap();
+    let walked: std::vec::Vec<u32> = tables.entity_rows().map(|(_, row)| row.id).collect();
+    let lent: std::vec::Vec<u32> = tables.subscribers().iter().map(|(_, row)| row.id).collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked.len(), 2, "the row let go of is left out");
+    assert!(walked.contains(&kept.id) && walked.contains(&token.id));
+
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let first = declare(&mut tables, "first");
+    let second = declare(&mut tables, "second");
+    assert!(tables.undeclare_write_filter_quietly(first).is_some());
+    let walked: std::vec::Vec<_> = tables
+        .kept_write_filter_rows()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    let lent: std::vec::Vec<_> = tables
+        .write_filters()
+        .iter()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked, [(second, "second".len())]);
 }
 
 /// A reader on another thread that reads a row's verdict while the session lets the row go and
@@ -1431,7 +1470,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         .declare_write_filter(Plane::Subscribers, "held", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filters(), |_| true);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| true);
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
@@ -1469,7 +1508,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filters(), |_| false);
+            verdicts.publish(tables.kept_write_filter_rows(), |_| false);
         }
         done.store(true, Ordering::Release);
         let (own, none) = reader
