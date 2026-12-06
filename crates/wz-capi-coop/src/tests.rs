@@ -5641,7 +5641,7 @@ mod one_face;
     )
 ))]
 mod one_thread;
-// The open's handshake, a turn of its own where the read steps each face itself (`direct`).
+// The open's handshake, read by a program's reads where the read steps each face itself.
 mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(wz_one_lock)]
