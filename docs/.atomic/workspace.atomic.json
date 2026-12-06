@@ -14066,6 +14066,30 @@
       "carry_forward_bullets": [
         "config_reader_source, engine_swap_perf_gate, tokio_exit_ratchet and tokio_share_gate still have no citation; the next landing of the C0 repay branch puts R<landing> in their headers, and its filing numbers them."
       ]
+    },
+    "Round 4973": {
+      "decision_summary": "The C ABI's release-blocking debts of W5 to W7 were re-read against main 4c466326f4: four are paid, with their tests run, and ten stay active with what landed and what is left written into their reasons; a dead_code failure of the one-lock wz-capi-coop leg found on the way is fixed.",
+      "changes_bullets": [
+        "docs/.atomic/workspace.atomic.json: debt-capi-ext-link-settings-per-link, debt-capi-ext-channels-in-caller-memory, debt-capi-ext-key-routes-and-closed-declarations and debt-coop-bare-drop-put-waits-other-builds set deprecated with a PAID reason naming the landing commits and the tests run.",
+        "docs/.atomic/workspace.atomic.json: debt-capi-ext-publication-options, -history-options, -session-observability, -memory-and-topology-doors, debt-pico-stability-put-refused-out-of-memory, debt-pico-connect-keeps-one-endpoint, debt-coop-reads-no-retry-or-gap-reconnect, debt-tx-expiry-loses-answered-samples, debt-pico-rss-above-zenoh-pico and debt-pico-api-size-bar-per-job-parity stay active; each reason gains a re-read of 2026-12-07 naming what landed and what is left.",
+        "crates/wz-capi-coop/src/tests/listen_host.rs: Arrival.bound_ends and Arrival.took, read only by the udp-listen test, are kept under udp-listen, so the one-lock leg (WZ_COOP_VALUE_LOCKS=off, features of d4d9e385) compiles under -D warnings."
+      ],
+      "verification_bullets": [
+        "Each debt was read against the tree by its reason sub-items (doors in crates/wz-capi-core/include/zext, RELEASE_DOORS of scripts/lib/pico_windows_package.py, tests, landing commits); read only.",
+        "Tests run through bx on 2026-12-07, counts read from the logs: wz-capi-pico lib placed_channel::tests 18 passed, it placed_channel_doors 3, lib link_settings::tests and group_binding::tests 12, it link_settings 6, wz-session-core link_settings::tests 6, wz-capi-pico lib link_reads, link_table, key_set and token_state 20.",
+        "wz-capi-coop lib under_the_pico_profile: default features 5 passed, with listen 6, with WZ_COOP_VALUE_LOCKS=off and the one-lock leg features 8 (with udp-listen) and 14 with the quiet_read tests after the listen_host.rs fix, which failed dead_code before it.",
+        "validate-workspace before and after: rc 0, orphan_refs 30+0, T3 warn 4, T4 info 15, inventory 428 entries."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport",
+        "feature-inventory--composable-framework-atomic--preset-catalog/3-three-test-definitions/3-1-footprint"
+      ],
+      "carry_forward_bullets": [
+        "Measurements the active reasons wait on: Layer S on main (stability), S2, S4, S5 and R5 of docs/link-policy-effects.md on the release library, the rss matrix with PERF_SMAPS=1 on Linux and Windows.",
+        "Owner rulings the active reasons wait on: per-call source info, the ordinary subscriber late-join, the dispatcher task per link, several tasks per role and a confirm.",
+        "The package repository parity mapping (gates/parity/mapping.tsv) still counts 76 planned rows; the doors paid here move its rows to mapped there."
+      ]
     }
   },
   "inventory_entries": {
