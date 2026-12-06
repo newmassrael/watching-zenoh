@@ -210,6 +210,7 @@ use wz_session_core::publish_options::{PlainPutParams, PublishError, PublishOpti
 use wz_session_core::push_build;
 use wz_session_core::sample::{QosLevel, SampleKind};
 use wz_session_core::send_wire_error::SendWireError;
+use wz_session_core::session_actions::EgressAsk;
 use wz_session_core::session_actions::Probed;
 use wz_session_core::session_actions::SessionLinkActions;
 use wz_session_core::session_init_params::{
@@ -284,6 +285,12 @@ use ledger::{Due, Ledger, Seen};
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
+// The judgement of what a face's peer sends by the session's ingress rules.
+#[cfg(feature = "interceptors")]
+mod ingress;
+// The judgement of what each link sends by the session's egress rules.
+#[cfg(feature = "interceptors")]
+mod egress;
 // The seat of the session's one reader, which holds the buffer its waits are gathered in.
 mod seat;
 // The one wait of a send that may not be dropped for its links' room, made with nothing held.
@@ -400,6 +407,12 @@ mod gossip;
 
 mod transport;
 use transport::TransportState;
+
+// The keep-alives of a session whose config sends them beside the read.
+#[cfg(feature = "lease-beside-read")]
+mod lease_turn;
+#[cfg(feature = "lease-beside-read")]
+pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 
 #[cfg(feature = "ticker")]
 mod ticker;
@@ -686,6 +699,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// transport, so the config the engine keeps holds `None`. Always `None` in a build without
     /// `auth-usrpwd`, whose [`SessionUsrPwd`] has no value.
     pub usrpwd: Option<SessionUsrPwd>,
+    /// Whether the keep-alives the session owes its peers are sent beside the read, by a turn of
+    /// their own (`CoopEngine::lease_turn`, `lease-beside-read`) that a thread of the ABI's
+    /// runs, as upstream zenoh's transmit task writes a link's KeepAlive apart from the task that
+    /// hands its records to the callbacks: a callback that blocks past the lease then leaves the
+    /// peers hearing the session.
+    /// `None` is zenoh-pico's one executor, whose read sends them and whose blocked callback
+    /// stops them. Always `None` in a build without `lease-beside-read`, whose
+    /// [`LeaseBesideRead`] has no value.
+    pub lease_beside_read: Option<LeaseBesideRead>,
     /// The public-key authentication of the session's links (zenoh's `transport/auth/pubkey`),
     /// `None` for none: each link the session dials presents the session's RSA identity and each
     /// it takes asks its peer's, and a peer whose key the session's set does not admit is refused.
@@ -700,6 +722,15 @@ pub struct CoopConfig<E = Vec<String>> {
     /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
+    /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling`,
+    /// `low_pass_filter` and `qos/network`), `None` for none: each record a face's peer sends is judged by the
+    /// policy's ingress rules before it is handed out, and one they refuse is handed nowhere; each
+    /// message a link sends is judged by its egress rules before it leaves, and one they refuse is
+    /// sent nowhere, the send answering as one that was. The open builds the session's ingress
+    /// rules of it, each face its own rate limits when its link first hands it a record, and each
+    /// link its own egress rules when it is made. Always `None` in a build without
+    /// `interceptors`, whose [`SessionTrafficPolicy`] has no value.
+    pub traffic_policy: Option<SessionTrafficPolicy>,
     /// The shared memory of the session's links (zenoh's `transport/shared_memory/enabled`),
     /// `None` for none: each link the session dials or takes offers it in its handshake and
     /// proves, through an auth segment the open makes for the session, that it reads this host's
@@ -744,8 +775,10 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            lease_beside_read,
             pubkey,
             max_links,
+            traffic_policy,
             shared_memory,
         } = self;
         let config = CoopConfig {
@@ -779,8 +812,10 @@ impl CoopConfig {
             transport_mode,
             compression,
             usrpwd,
+            lease_beside_read,
             pubkey,
             max_links,
+            traffic_policy,
             shared_memory,
         };
         (config, endpoints, listen)
@@ -976,6 +1011,19 @@ pub type SessionUsrPwd = wz_runtime_coop::auth::UsrPwdAuth;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionUsrPwd {}
 
+/// What [`CoopConfig::lease_beside_read`] holds: the session's keep-alives go by
+/// [`CoopEngine::lease_turn`], beside the read (`lease-beside-read`).
+#[cfg(feature = "lease-beside-read")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseBesideRead;
+
+/// What [`CoopConfig::lease_beside_read`] holds in a build without `lease-beside-read`: the read
+/// sends the keep-alives, so the type has no value and the field is `None`, as
+/// [`SessionUsrPwd`] is without `auth-usrpwd`, and takes no room.
+#[cfg(not(feature = "lease-beside-read"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseBesideRead {}
+
 /// What [`CoopConfig::pubkey`] holds: the RSA identity the session's links present and ask, and
 /// the peer keys they admit (`auth-pubkey`).
 #[cfg(feature = "auth-pubkey")]
@@ -1000,22 +1048,60 @@ pub type SessionMaxLinks = wz_runtime_coop::peer_links::MaxLinks;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMaxLinks {}
 
+/// What [`CoopConfig::traffic_policy`] holds: the compiled rules of each kind the build runs
+/// (`interceptors` the access control, `access-downsampling` the rate limits, `access-quota`
+/// the size limits, `access-qos-overwrite` the QoS overwrite), which judge what each face's peer
+/// sends and what each link sends.
+#[cfg(feature = "interceptors")]
+pub type SessionTrafficPolicy = wz_router_core::interceptor::InterceptorConfig;
+
+/// What [`CoopConfig::traffic_policy`] holds in a build without `interceptors`: the session
+/// judges nothing its faces' peers send, so the type has no value and the field is `None`, as
+/// [`SessionMaxLinks`] is without the multilink extension, and takes no room.
+#[cfg(not(feature = "interceptors"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTrafficPolicy {}
+
 /// What [`CoopConfig::shared_memory`] holds: the reader every face of the session reads a payload
 /// its peer names in shared memory through (`transport-shm`).
 #[cfg(feature = "transport-shm")]
 #[derive(Clone)]
 pub struct SessionShm {
     reader: alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+    /// The protocols the reader maps, which the session's auth segment lists for a peer's sender:
+    /// a buffer of a protocol not listed is sent to the session as its bytes.
+    protocols: wz_session_core::extshm::ShmProtocolList,
 }
 
 #[cfg(feature = "transport-shm")]
 impl SessionShm {
     /// The process's reader, over the client storage every session of the process shares, which
-    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`).
+    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`), listing
+    /// POSIX alone, as the tokio engine's session does.
     pub fn of_process() -> Self {
         Self {
             reader: alloc::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global()),
+            protocols: wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
         }
+    }
+
+    /// The reader over `storage`, a client storage of the program's, listing exactly the
+    /// protocols it maps, so a peer's sender is never told of one the session cannot read.
+    /// `Err` for a storage of more protocols than an auth segment has slots for, which
+    /// upstream's `AuthUnicast::new` refuses.
+    pub fn over_clients(
+        storage: alloc::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_session_core::extshm::TooManyShmProtocols> {
+        let reader = wz_shm_host::shm_reader::ShmReaderResolver::new(storage);
+        Ok(Self {
+            protocols: wz_session_core::extshm::ShmProtocolList::new(&reader.protocols())?,
+            reader: alloc::sync::Arc::new(reader),
+        })
+    }
+
+    /// The protocols the session's auth segment lists.
+    fn protocols(&self) -> wz_session_core::extshm::ShmProtocolList {
+        self.protocols
     }
 
     /// The reader, one for every face of the session.
@@ -1121,6 +1207,11 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
         compression: config.compression.is_some(),
         #[cfg(feature = "transport-shm")]
         shm: config.shared_memory.is_some(),
+        #[cfg(feature = "transport-shm")]
+        shm_protocols: config.shared_memory.as_ref().map_or(
+            wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
+            SessionShm::protocols,
+        ),
         ..SessionOffer::universal()
     }
 }
@@ -2343,6 +2434,12 @@ pub struct CoopEngine<
     /// off drops an Interest with the session not taken, as a build without the answer does.
     #[cfg(feature = "interest-answer")]
     answers_link_interests: bool,
+    /// The session's ingress rules (`CoopConfig::traffic_policy`), which judge each record a
+    /// face's peer sends before it is handed out: built once by the open and read with no take of
+    /// its lock, as `answers_link_interests` is. Empty for a session that states no policy, whose
+    /// records are not judged.
+    #[cfg(feature = "interceptors")]
+    ingress: ingress::IngressRules,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -4568,23 +4665,30 @@ impl LinkLeg<'_> {
     /// link does not take from its parts is offered as the owned message the put's own send would
     /// send ([`Self::offer_owned`]). A chain of fragments longer than the link's queue, which no
     /// send that may not wait begins, is refused on the link ([`FanoutError::RetriedChain`]):
-    /// sending it as the put's own send would wait for room, the wait the retry replaces.
+    /// sending it as the put's own send would wait for room, the wait the retry replaces. The
+    /// link's egress gate is asked as `ask` says: whether the put leaves on its first pass, and
+    /// on a later one, which offers it only to a link that admitted it and had no room, its QoS
+    /// alone.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn offer_to<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,
+        ask: EgressAsk,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         #[cfg(feature = "transport-shm")]
-        if let Some(offered) = self.shm.and_then(|buffer| self.offer_shm(actions, buffer)) {
+        if let Some(offered) = self
+            .shm
+            .and_then(|buffer| self.offer_shm(actions, buffer, ask))
+        {
             return offered;
         }
         let (key, parts) = self.push_on(actions);
-        match actions.offer_push_qos(key, parts, self.send) {
+        match actions.offer_push_qos(key, parts, self.send, ask) {
             Some(Ok(Probed::Sent)) => (Ok(0), Some(Offered::Took)),
             Some(Ok(Probed::NoRoom)) => (Ok(0), Some(Offered::NoRoom)),
             Some(Ok(Probed::Chain)) => (Err(FanoutError::RetriedChain), None),
             Some(Err(error)) => (leg_outcome(Err(error)), None),
-            None => self.offer_owned(actions, key),
+            None => self.offer_owned(actions, key, ask),
         }
     }
 
@@ -4598,6 +4702,7 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
         key: NamedKey<'_>,
+        ask: EgressAsk,
     ) -> (Result<usize, FanoutError>, Option<Offered>) {
         use wz_session_core::session_actions::Unsent;
         let msg = match self.owned_push(actions, key) {
@@ -4609,7 +4714,7 @@ impl LinkLeg<'_> {
             express,
             priority,
         } = self.send;
-        match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+        match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
             Ok(()) => (Ok(0), Some(Offered::Took)),
             Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
             Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
@@ -4737,18 +4842,23 @@ impl LinkLeg<'_> {
             priority,
         } = self.send;
         // A send that may not wait passes a link with no room by, as the bytes' probe does, and
-        // sends a chain of fragments as the caller's own send.
+        // sends a chain of fragments as the caller's own send. The link's egress gate is asked
+        // whether the put leaves once: by the probe, or by the send of a put no probe offered.
         let sent = if how == FaceSend::Probe {
             match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
                 Ok(()) => Ok(()),
                 Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), true)),
-                Err(Unsent::Chain) => {
-                    actions.send_network_message_qos(msg, reliable, express, priority)
-                }
+                Err(Unsent::Chain) => actions.send_network_message_asked(
+                    msg,
+                    reliable,
+                    express,
+                    priority,
+                    EgressAsk::Qos,
+                ),
                 Err(Unsent::Failed(error)) => Err(error),
             }
         } else {
-            actions.send_network_message_qos(msg, reliable, express, priority)
+            actions.send_network_message_asked(msg, reliable, express, priority, asked_by(how))
         };
         if sent.is_ok() {
             reservation.commit();
@@ -4770,6 +4880,7 @@ impl LinkLeg<'_> {
         &self,
         actions: &LinkActions<C, D>,
         buffer: &wz_session_core::extshm::ShmSendHandle,
+        ask: EgressAsk,
     ) -> Option<(Result<usize, FanoutError>, Option<Offered>)> {
         use wz_session_core::session_actions::Unsent;
         let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
@@ -4782,7 +4893,7 @@ impl LinkLeg<'_> {
             priority,
         } = self.send;
         Some(
-            match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
+            match actions.try_send_network_message_asked(&msg, reliable, express, priority, ask) {
                 Ok(()) => {
                     reservation.commit();
                     (Ok(0), Some(Offered::Took))
@@ -4822,6 +4933,7 @@ impl LinkLeg<'_> {
         let _ = shm;
         let mut outcome = Ok(0);
         let (key, parts) = self.push_on(actions);
+        let mut ask = asked_by(how);
         // A send that may not wait is told apart from one whose link has room: one with none
         // passes the face by, which its pass then waits for, and a chain of fragments, which such
         // a send does not begin, is sent as the caller's own send.
@@ -4839,7 +4951,13 @@ impl LinkLeg<'_> {
                     }
                     ProbeAnswer::Failed
                 }
-                Some(Ok(Probed::Chain)) | None => ProbeAnswer::Chain,
+                // The probe asked the link's egress gate whether the put leaves, so the send
+                // that follows it does not.
+                Some(Ok(Probed::Chain)) => {
+                    ask = EgressAsk::Qos;
+                    ProbeAnswer::Chain
+                }
+                None => ProbeAnswer::Chain,
             };
             match after_probe(answer) {
                 AfterProbe::WaitForRoom => return LegSent::of(outcome, true),
@@ -4851,7 +4969,7 @@ impl LinkLeg<'_> {
         let lent = if how == FaceSend::Spent {
             actions.spent_push_qos(key, parts, send)
         } else {
-            actions.send_push_qos(key, parts, send)
+            actions.send_push_qos(key, parts, send, ask)
         };
         let sent = if let Some(lent) = lent {
             leg_outcome(lent)
@@ -4862,7 +4980,9 @@ impl LinkLeg<'_> {
                 priority,
             } = send;
             self.owned_push(actions, key).and_then(|push| {
-                leg_outcome(actions.send_network_message_qos(push, reliable, express, priority))
+                leg_outcome(
+                    actions.send_network_message_asked(push, reliable, express, priority, ask),
+                )
             })
         };
         if sent.is_err() {
@@ -5969,6 +6089,12 @@ struct FaceUp {
     replay: Replay,
     /// What the link said of its peer when it came up, while it is up (`bring_up`).
     facts: Option<UpFacts>,
+    /// The rate limits of the session's ingress rules as this face's link runs them, each rule's
+    /// last admitted instant its own (`ingress::IngressRules::rate_admits`): made when the link
+    /// hands its first record and let go of with the link, as upstream makes a downsampler for
+    /// each transport.
+    #[cfg(feature = "access-downsampling")]
+    ingress_rate: Option<wz_router_core::interceptor::InterceptorChain>,
 }
 
 impl FaceUp {
@@ -5977,6 +6103,8 @@ impl FaceUp {
         Self {
             replay: Replay::idle(),
             facts: None,
+            #[cfg(feature = "access-downsampling")]
+            ingress_rate: None,
         }
     }
 }
@@ -7772,6 +7900,16 @@ fn face_ended(stands: bool, established: bool) -> bool {
     stands && !established
 }
 
+/// How a send made as `how` says asks a link's egress gate of the put it sends: its QoS alone
+/// where a probe already asked whether it leaves (`FaceSend::Spent`), and whole otherwise.
+fn asked_by(how: FaceSend) -> EgressAsk {
+    if how == FaceSend::Spent {
+        EgressAsk::Qos
+    } else {
+        EgressAsk::Admission
+    }
+}
+
 /// What one send's failure means for a publish: a link that is down skips it, a link that is up
 /// but took nothing within the deadline fails it, and anything else is a message no link could
 /// have carried.
@@ -8025,6 +8163,10 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// ([`CoopConfig::namespace`]).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<&'a SessionNamespace>,
+    /// The session's traffic policy, whose egress rules each link is given as its gate when it is
+    /// made ([`CoopConfig::traffic_policy`]).
+    #[cfg(feature = "interceptors")]
+    traffic_policy: Option<&'a SessionTrafficPolicy>,
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
@@ -8035,6 +8177,14 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
         actions: &LinkHandle<C, D>,
         key_form: Option<KeyWireForm>,
     ) {
+        // The egress rules are the link's gate before it sends anything, the replay of the
+        // session's declarations included: the gate keeps the keys the
+        // link declares from then on, which it reads the ids of what the link sends by, so a
+        // declaration sent before it would leave every key named by its id unread, and refused.
+        #[cfg(feature = "interceptors")]
+        if let Some(gate) = self.traffic_policy.and_then(egress::gate::<C, D>) {
+            actions.set_egress_gate(Some(gate));
+        }
         // The session keeps its declarations in its one table set and names each key it sends
         // itself, so the link keeps none and reads none; what the peer sends by the session's
         // ids is read from the same tables, which the dispatch of every face reads. What the
@@ -10225,6 +10375,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
             face.up.replay.discard();
             face.up.facts = None;
+            #[cfg(feature = "access-downsampling")]
+            {
+                face.up.ingress_rate = None;
+            }
         }
         self.rooms.forget(at);
         #[cfg(feature = "gossip")]
@@ -10681,6 +10835,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let usrpwd = config.usrpwd.take();
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
+        #[cfg(feature = "interceptors")]
+        let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -11369,6 +11525,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             taken,
             #[cfg(any(feature = "engine-rows", test))]
             row,
+            #[cfg(feature = "interceptors")]
+            ingress_rules,
         ))
     }
 
@@ -11379,8 +11537,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
     /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
     /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine. Out of line, so the open's measure
-    /// shows it apart.
+    /// slots (`taken`) where they lie inline in the engine, and the session's ingress rules
+    /// (`ingress_rules`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
@@ -11394,6 +11552,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
+        #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
@@ -11541,6 +11700,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).local_queryables).write(local_queryables);
             #[cfg(feature = "interest-answer")]
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
+            #[cfg(feature = "interceptors")]
+            addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
@@ -11646,6 +11807,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local_queryables: _,
                 #[cfg(feature = "interest-answer")]
                     answers_link_interests: _,
+                #[cfg(feature = "interceptors")]
+                    ingress: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 sending_on: _,
@@ -12173,6 +12336,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn epoch_reads(&self) -> usize {
         self.core.lock().0.engine.epoch_reads.get()
+    }
+
+    /// The session's own tokens its tables still hold, read whether or not the session closed: what
+    /// a test of the close reads it left. Under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std", feature = "liveliness"))]
+    pub(crate) fn tokens_left(&self) -> usize {
+        let core = self.core.lock();
+        tables(&core.0.session.app).tokens().iter().count()
     }
 
     /// The three counts the session's send epoch adds up (`Core::send_epoch`): the links' changes,
@@ -14323,8 +14494,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         take: u64,
         retry: AdmissionRetry,
     ) -> Result<usize, FanoutError> {
+        // A pass after the first offers the put only to a link that admitted it and had no room.
+        let ask = core::cell::Cell::new(EgressAsk::Admission);
         let mut offer_on = |tx: LinkTxOf<'_, C, L>| match tx.alone_wire() {
-            Some(alone) => leg.offer_to(&alone.actions),
+            Some(alone) => leg.offer_to(&alone.actions, ask.get()),
             None => (Ok(0), None),
         };
         let mut passes = RetryPasses::of(retry);
@@ -14355,6 +14528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write_owed_now(&core.0.session.faces);
             drop(core);
             again = Some(no_room);
+            ask.set(EgressAsk::Qos);
         }
     }
 
@@ -18193,13 +18367,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.zid
     }
 
-    /// The session's [`SessionApi::now_ms`].
-    pub fn now_ms(&self) -> u64 {
-        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
-        // session's lock, which nothing here holds while a callback runs.
-        self.core.lock().0.engine.clock.now_us() / 1000
-    }
-
     /// The session's [`SessionApi::next_peer`].
     #[inline(never)]
     pub fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
@@ -18279,11 +18446,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::longest_key`].
     pub fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.longest_key
-    }
-
-    /// The session's [`SessionApi::acquire_keyexpr`].
-    pub fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
     }
 
     /// The session's [`SessionApi::admit_declared`].
@@ -18438,20 +18600,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.session.app).close_keyexpr_counts();
         core.end_links();
-        // The rows of the session's own declarations, and the callbacks they hold, go after the
-        // lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The session's tokens end with its link: the rows of its tables go, each with its hold of the
-        // declaration its key is named by.
-        #[cfg(feature = "liveliness")]
-        {
-            let tables = tables_mut(&mut core.session.app);
-            loop {
-                let Some(handle) = tables.tokens().iter().next().map(|(handle, _)| handle) else {
-                    break;
-                };
-                let _ = tables.undeclare_token(handle);
-            }
-        }
+        // The rows of the session's own declarations, its tokens among them, and the callbacks
+        // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
         // The watches end with the session; their sinks, and the C contexts they hold, are let go
         // of with no lock held.
         #[cfg(any(
@@ -19104,9 +19254,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         CoopEngine::session_zid(self)
     }
 
-    #[inline(always)]
     fn now_ms(&self) -> u64 {
-        CoopEngine::now_ms(self)
+        // The session's own clock, which is what its deadlines and its jobs run on. Read under the
+        // session's lock, which nothing here holds while a callback runs.
+        self.core.lock().0.engine.clock.now_us() / 1000
     }
 
     #[inline(always)]
@@ -19359,7 +19510,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(always)]
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Declined> {
-        CoopEngine::acquire_keyexpr(self, keyexpr)
+        CoopEngine::acquire_keyexpr_on(self, keyexpr, LinkRestriction::Any)
     }
 
     #[inline(always)]
@@ -19496,11 +19647,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(Some)
                 .ok_or(KeyNotHeld::NoRoom),
             KeyAsk::Release(key) => {
-                // Every key this engine hands out is a copy of its own.
-                if key.is_own() {
-                    // SAFETY: a copy of its own, which its holder lets go of here, once.
-                    unsafe { key.free_own() };
-                }
+                // SAFETY: every key this engine hands out is a copy of its own, which its holder
+                // lets go of here, once.
+                unsafe { key.free_own() };
                 Ok(None)
             }
         }

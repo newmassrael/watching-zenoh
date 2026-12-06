@@ -130,6 +130,10 @@ pub mod linkstate_routes;
 #[cfg(feature = "routing-peer")]
 pub mod net_handle;
 
+// A session's link actions as the face a router holds, over any engine's runtime.
+#[cfg(feature = "routing-peer")]
+pub mod session_face;
+
 // The interceptor chain, its contexts and its enforcers, which no engine owns.
 #[cfg(feature = "interceptors")]
 pub mod interceptor;

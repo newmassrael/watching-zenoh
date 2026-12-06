@@ -200,6 +200,11 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm.
 threads = []
+# `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
+# keep-alives sent by a turn a thread of the ABI's runs beside the read (`CoopEngine::lease_turn`),
+# as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
+# which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
+lease-beside-read = ["threads"]
 # `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
 # read task, or several program threads), which lead and follow each other on the reader's seat
 # (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,
@@ -872,6 +877,46 @@ auth-pubkey = [
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
 transport-multilink = ["wz-runtime-coop/transport-multilink"]
+# The traffic policy of the session's faces (`CoopConfig::traffic_policy`), its access control
+# (zenoh's `access_control`): each record a face's peer sends is judged by the policy's ingress
+# rules before it is handed out, and one they refuse is handed nowhere; each message a link sends
+# is judged by its egress rules, and one they refuse is sent nowhere (`wz-router-core`'s chain over
+# the policy engine). A group's member is judged by no rule, as upstream governs no multicast
+# transport. The open plan reads the document's policy into the config, and refuses a kind this
+# build does not run. Off, the config's field holds no value, and a plan that states a policy is
+# refused.
+interceptors = [
+    "dep:wz-router-core",
+    "wz-router-core/access-acl",
+    "wz-open-plan?/interceptors",
+    "wz-open-plan?/access-acl",
+]
+# The rate limits of the traffic policy (zenoh's `downsampling`): each face's link runs the
+# ingress rules' limits with instants of its own, and each link the egress rules' in its gate, as
+# upstream makes a downsampler for each transport. Off, a plan that states one is refused.
+access-downsampling = [
+    "interceptors",
+    "wz-router-core/access-downsampling",
+    "wz-open-plan?/access-downsampling",
+]
+# The size limits of the traffic policy (zenoh's `low_pass_filter`), which read a message's
+# payload and attachment, in the session's ingress rules and each link's gate. Off, a plan that
+# states one is refused.
+access-quota = [
+    "interceptors",
+    "wz-router-core/access-quota",
+    "wz-open-plan?/access-quota",
+]
+# The QoS overwrite of the traffic policy (zenoh's `qos/network`): a record the ingress rules
+# rewrite is handed with the QoS they give it, and a publication or a query a link's gate rewrites
+# is written with the QoS it gives and sent on the band it names (`wz-session-core`'s
+# `egress-qos-overwrite`). Off, a plan that states one is refused.
+access-qos-overwrite = [
+    "interceptors",
+    "wz-router-core/access-qos-overwrite",
+    "wz-open-plan?/access-qos-overwrite",
+    "wz-session-core/egress-qos-overwrite",
+]
 # The shared memory (zenoh's `transport/shared_memory/enabled`, `CoopConfig::shared_memory`): each
 # link the session dials or takes offers it and runs its challenge over an auth segment the open
 # makes for the session (the runtime's `transport-shm`), and a face whose link negotiated it reads

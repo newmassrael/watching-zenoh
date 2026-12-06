@@ -7,7 +7,6 @@
 //! moved past the handshake's deadline ends the session at the next step.
 
 #![cfg(all(
-    not(feature = "engine-tokio"),
     feature = "replay-cache",
     feature = "e2e-receiver",
     feature = "app-transport",

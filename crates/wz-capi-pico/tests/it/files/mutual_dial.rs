@@ -89,7 +89,7 @@ unsafe fn close_session(session: &mut z_owned_session_t) {
 
 /// The restart race and the reads it makes: the transports each session lists and the samples
 /// each hears, built where the test is (its own comment says which builds keep one link a node).
-#[cfg(any(feature = "link-admission", feature = "engine-tokio"))]
+#[cfg(feature = "link-admission")]
 mod restart {
     use super::*;
 

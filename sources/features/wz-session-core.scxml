@@ -78,7 +78,6 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
-  <sce:feature name="fixed-by-engine-tokio"/>
   <sce:feature name="handshake-regions"/>
   <sce:feature name="host-address-text"/>
   <sce:feature name="initial-sn-compact"/>

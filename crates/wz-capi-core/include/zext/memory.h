@@ -59,8 +59,8 @@ extern "C" {
  * not 0: bytes are no count of blocks of each size.
  *
  * THE COUNTS. The program states how many of each object it holds at once.
- * The entity counts (keyexprs, gets and liveliness_gets) are per session and
- * are multiplied by sessions; the rest are for all sessions together. A
+ * The entity counts (gets and liveliness_gets) are per session and are
+ * multiplied by sessions; the rest are for all sessions together. A
  * publisher, a querier, a subscriber, a queryable, a liveliness token, a
  * liveliness subscriber, a matching listener, a declaration watch and a
  * transport and a link events listener take no slot: the handle of one is
@@ -70,9 +70,12 @@ extern "C" {
  * MAX_SUBSCRIPTIONS, MAX_QUERYABLES, MAX_LOCAL_TOKENS,
  * MAX_LIVELINESS_SUBSCRIPTIONS, MAX_MATCHING_LISTENERS, MAX_DECL_WATCHES,
  * MAX_TRANSPORT_EVENTS_LISTENERS and MAX_LINK_EVENTS_LISTENERS bound, so
- * their counts are accepted with any value and have no effect. A session's
- * declared key expressions, pending gets and liveliness gets are bounded by
- * the limits it opens under (MAX_DECLARED_KEYEXPRS, MAX_PENDING_QUERIES,
+ * their counts are accepted with any value and have no effect. Nor does a
+ * declared key expression take a slot: it is the program's own
+ * z_owned_keyexpr_t, its text in its session's key arena and its declaration
+ * a row MAX_DECLARED_KEYEXPRS bounds, so keyexprs is accepted with any value
+ * and has no effect. A session's pending gets and liveliness gets are bounded
+ * by the limits it opens under (MAX_PENDING_QUERIES,
  * MAX_PENDING_LIVELINESS_GETS): a count of
  * one of those left 0 takes its limit's bound, a count above the bound is
  * held to it, and a count left 0 whose limit holds no bound is refused. The
@@ -128,7 +131,7 @@ typedef struct zext_object_pool_counts_t {
   size_t hellos;
   size_t payload_bytes; /* 0; any other value is refused with Z_EINVAL */
   size_t queriers; /* as subscribers */
-  size_t keyexprs;
+  size_t keyexprs; /* accepted, any value, and has no effect */
   size_t encodings;
   /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
   size_t gets;

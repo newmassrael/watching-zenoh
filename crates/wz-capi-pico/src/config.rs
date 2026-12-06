@@ -558,7 +558,7 @@ pub(crate) struct ConfigState {
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
     /// How the session opened from this config is driven (`zext_config_set_drive`).
-    #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+    #[cfg(feature = "multi-thread")]
     pub(crate) drive: crate::drive_mode::Drive,
     /// The rows that give an entity declared with no set of links its set
     /// (`zext_config_set_entity_links`), borrowed from the program; they replace the rows the
@@ -571,7 +571,7 @@ pub(crate) struct ConfigState {
     pub(crate) key_set: Option<wz_session_core::key_catalogue::KeyCatalogue<'static>>,
     /// The region of the program's memory the session opened from this config reserves its arena
     /// in (`zext_config_set_session_region`), in place of the build's memory.
-    #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+    #[cfg(feature = "object-pool-region")]
     pub(crate) region: Option<crate::session_region::SessionRegion>,
 }
 
@@ -641,13 +641,13 @@ impl ConfigState {
             addr_of_mut!((*at).link_settings).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
-            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            #[cfg(feature = "multi-thread")]
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "entity-link-table")]
             addr_of_mut!((*at).entity_links).write(crate::link_table::LinkTable::EMPTY);
             #[cfg(feature = "key-set-closed")]
             addr_of_mut!((*at).key_set).write(None);
-            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            #[cfg(feature = "object-pool-region")]
             addr_of_mut!((*at).region).write(None);
             return;
         };
@@ -664,13 +664,13 @@ impl ConfigState {
             link_settings,
             #[cfg(feature = "time-base")]
             time_base,
-            #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+            #[cfg(feature = "multi-thread")]
             drive,
             #[cfg(feature = "entity-link-table")]
             entity_links,
             #[cfg(feature = "key-set-closed")]
             key_set,
-            #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+            #[cfg(feature = "object-pool-region")]
             region,
         } = from;
         entries.write_copy(addr_of_mut!((*at).entries));
@@ -683,13 +683,13 @@ impl ConfigState {
         addr_of_mut!((*at).link_settings).write(link_settings.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
-        #[cfg(all(feature = "multi-thread", not(feature = "engine-tokio")))]
+        #[cfg(feature = "multi-thread")]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]
         addr_of_mut!((*at).entity_links).write(entity_links.clone());
         #[cfg(feature = "key-set-closed")]
         addr_of_mut!((*at).key_set).write(*key_set);
-        #[cfg(all(feature = "object-pool-region", not(feature = "engine-tokio")))]
+        #[cfg(feature = "object-pool-region")]
         addr_of_mut!((*at).region).write(*region);
     }
 }
@@ -1366,7 +1366,6 @@ mod tests {
     }
 
     /// With the process pools, a config and its clone are each a slot of them, not the heap's.
-    #[cfg(wz_process_pools)]
     #[test]
     fn a_config_and_its_clone_lie_in_the_process_pools() {
         let config = Config::new();

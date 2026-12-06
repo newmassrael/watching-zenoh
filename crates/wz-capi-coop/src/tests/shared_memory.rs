@@ -20,7 +20,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionApi, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 use wz_session_core::link::RxBytes;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::sink::SampleRef;
@@ -438,4 +438,80 @@ fn a_link_one_end_of_which_offers_none_runs_without_shared_memory() {
             "{what}"
         );
     }
+}
+
+/// A client of a protocol of its own that attaches nothing: a storage that holds it lists the
+/// protocol, and maps no segment of it.
+#[derive(Debug)]
+struct Unattached(wz_shm_host::shm_reader::ProtocolID);
+
+impl wz_shm_host::shm_reader::WithProtocolID for Unattached {
+    fn id(&self) -> wz_shm_host::shm_reader::ProtocolID {
+        self.0
+    }
+}
+
+impl wz_shm_host::shm_reader::ShmClient for Unattached {
+    fn attach(
+        &self,
+        _segment: wz_shm_host::shm_reader::SegmentID,
+    ) -> wz_shm_host::shm_reader::ZResult<Arc<dyn wz_shm_host::shm_reader::ShmSegment>> {
+        Err("this client attaches nothing".into())
+    }
+}
+
+/// A client's config that offers shared memory read through a storage of the program's: the
+/// default client set where `default_set`, and a client of a protocol of its own.
+fn offering_over_clients(default_set: bool) -> CoopConfig {
+    use wz_shm_host::shm_reader::{ShmClient, ShmClientStorage};
+    let clients = [Arc::new(Unattached(9)) as Arc<dyn ShmClient>];
+    let builder = ShmClientStorage::builder();
+    let storage = Arc::new(if default_set {
+        builder
+            .with_default_client_set()
+            .with_clients(&clients)
+            .build()
+    } else {
+        builder.with_clients(&clients).build()
+    });
+    CoopConfig {
+        shared_memory: Some(
+            SessionShm::over_clients(storage).expect("two protocols fit an auth segment"),
+        ),
+        ..client_config()
+    }
+}
+
+/// A session that reads shared memory through a storage of the program's lists exactly that
+/// storage's protocols to its peers: a listener whose storage maps no POSIX segment is put a POSIX
+/// buffer as its bytes, though the link negotiated shared memory. The CONTROL is the listener whose
+/// storage holds the default client set beside the same client, which is put the buffer's
+/// descriptor. Turned red by an offer that lists POSIX whatever the storage maps (the first is
+/// then sent a descriptor it cannot read, and nothing is heard).
+#[test]
+fn a_session_over_a_storage_of_its_own_lists_the_protocols_it_maps() {
+    assert_eq!(
+        send_buffer(
+            offering_over_clients(true),
+            offering(),
+            SEEDS[0],
+            Sends::Put
+        ),
+        Buffered::handed(false),
+        "CONTROL: the storage maps POSIX"
+    );
+    assert_eq!(
+        linked(offering_over_clients(false), offering(), SEEDS[0]),
+        Ends::each(true),
+        "the link negotiated shared memory all the same"
+    );
+    assert_eq!(
+        send_buffer(
+            offering_over_clients(false),
+            offering(),
+            SEEDS[0],
+            Sends::Put
+        ),
+        Buffered::handed(true)
+    );
 }

@@ -311,25 +311,22 @@ pub(crate) unsafe fn now_ms32_into(
 
 /// The clock a session of the cooperative engine runs on: the host's, or the time base the
 /// program supplies (`wz_capi_coop::time_base`, which every C ABI over the engine shares).
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) type SessionClock = wz_capi_coop::time_base::TimeBaseClock<crate::coop_host::Clock>;
 
 /// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
 /// none.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
     SessionClock::of(time_base, crate::coop_host::clock())
 }
 
 /// What tells a read of a cooperative session on a time base that its clock moved on.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) use wz_capi_coop::time_base::clock_moves;
 
 /// The sleep of its time base that the opens of a cooperative session over the program's
 /// transport wait on: one wait, in the slot the session set aside in the time base when it opened,
 /// armed again in this one place by each open, so an open after the session's (a dial again, a
 /// group joined again) takes no memory.
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 struct TimeBaseOpenSleep {
     /// The armed wait, none between two opens. Declared before `room`, so that it leaves the time
     /// base before the room gives its slot back.
@@ -338,7 +335,7 @@ struct TimeBaseOpenSleep {
     time: wz_node_time::time_base::TimeBaseRef,
 }
 
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
     fn arm(&self, ms: u64) {
         let deadline_ns = self
@@ -375,7 +372,7 @@ impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
 ///
 /// The slot of that sleep is set aside in the time base here, at the open, as the watch of
 /// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
-#[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+#[cfg(feature = "app-transport")]
 pub(crate) fn open_bound(
     time_base: Option<&TimeBaseHold>,
 ) -> Result<Option<wz_capi_coop::app_link::OpenBound>, wz_node_time::time_base::RoomRefused> {
@@ -670,7 +667,7 @@ mod tests {
     /// sleep of the time base made for an open, as an open bound that made one each time would,
     /// takes memory. Turned red by an open bound that makes its sleep when armed, or whose sleep
     /// lies in no slot the open set aside.
-    #[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
+    #[cfg(feature = "app-transport")]
     #[test]
     fn the_opens_of_a_session_on_a_time_base_wait_on_one_sleep_with_no_memory_taken() {
         const OPENS: usize = 16;

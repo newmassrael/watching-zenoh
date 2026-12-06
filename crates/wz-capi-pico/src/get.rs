@@ -135,7 +135,6 @@ use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::Refusal;
 // The cooperative engine is its own type, so its operations are the trait's methods in scope; the
 // tokio engine is a trait object, whose methods need no import.
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_port::SessionApi as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -147,8 +146,6 @@ use wz_session_core::session_zid::SessionZid;
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
-#[cfg(feature = "engine-tokio")]
-use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::option_fields::{field, field_at};
@@ -708,7 +705,6 @@ pub(crate) unsafe fn marshal_reply(
 ///
 /// # Safety
 /// [`crate::callbacks::PicoReply::c`]'s.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(always)]
 unsafe fn held_reply(
     call: Option<wz_capi_port::CCall>,
@@ -718,23 +714,6 @@ unsafe fn held_reply(
 ) -> crate::session::Reply {
     // SAFETY: the caller's.
     unsafe { crate::callbacks::PicoReply::c(call, context, drop, then) }
-}
-
-/// A C reply closure's parts as the tokio engine's get holds them: the port's callback, with the
-/// reply marshal beside them.
-///
-/// # Safety
-/// `wz_capi_port::ReplyCallback::c`'s, with `marshal_reply` as its marshal.
-#[cfg(feature = "engine-tokio")]
-#[inline(always)]
-unsafe fn held_reply(
-    call: Option<wz_capi_port::CCall>,
-    context: *mut c_void,
-    drop: Option<wz_capi_port::CDrop>,
-    then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Reply {
-    // SAFETY: the caller's.
-    unsafe { wz_capi_port::ReplyCallback::c(marshal_reply, call, context, drop, then) }
 }
 
 /// The C function of a reply closure, its first argument erased as the port holds it.
@@ -1707,7 +1686,6 @@ pub(crate) unsafe fn get_family(
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
             // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
-            #[cfg(not(feature = "engine-tokio"))]
             if engine.write_unlinked() {
                 return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }
@@ -1882,7 +1860,7 @@ pub(crate) type IssueGet<'a> =
     dyn FnMut(&str, Option<TokenRef>, crate::session::Reply) -> Result<usize, Refusal> + 'a;
 
 // Its tests ask a session of the cooperative engine that listens.
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1965,7 +1943,6 @@ pub(crate) fn fan_get_told(
     let _ = ext;
     // The token is the get's, handed to the engine, which registers the get's fan on it before
     // any leg is asked and keeps it with its own record of the get, after its callback.
-    #[cfg(not(feature = "engine-tokio"))]
     let issued = {
         // The get's row is all of it, a told one's end in its callback: no place of `kind`.
         let _ = (engine, kind);
@@ -1976,34 +1953,6 @@ pub(crate) fn fan_get_told(
         };
         issue(keyexpr, token, callback)
     };
-    #[cfg(all(feature = "engine-tokio", feature = "get-options"))]
-    let told = door.is_some();
-    #[cfg(all(feature = "engine-tokio", not(feature = "get-options")))]
-    let told = false;
-    #[cfg(feature = "engine-tokio")]
-    let issued = if !told {
-        // Nothing of the get is the door's to keep: its callback is all of it.
-        issue(keyexpr, token, callback)
-    } else {
-        let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        // SAFETY: the place is sized and aligned for a record and holds none, and a whole one is
-        // written there.
-        let place = unsafe {
-            slot.fill_in_place(|at| {
-                at.write(GetRecord {
-                    program: core::mem::ManuallyDrop::new(GetPlace {
-                        callback,
-                        #[cfg(feature = "get-options")]
-                        told: door.map(crate::get_end::DoorTold::placed_end),
-                    }),
-                });
-            })
-        };
-        // SAFETY: the place was filled just above, and its one callback is made here.
-        issue(keyexpr, token, unsafe { get_callback(place) })
-    };
     // R2959 — a declared key goes out as its alias where the leg can name one, and the row's
     // reply gate still matches the literal. The engine drops the callback once the get is over,
     // within the call for one that reached nobody or was refused: nothing of the get is read
@@ -2013,121 +1962,6 @@ pub(crate) fn fan_get_told(
         Ok(_) => Z_OK,
         Err(refused) => refusal_code(refused, Door::Get),
     }
-}
-
-/// The record of one get the program issued with a told end on the tokio engine, the program's
-/// kind of its row's (`GetRecord::program`), held by the callback over it ([`get_callback`]),
-/// whose drop at the get's end gives the row back: the get's one callback is dropped, its C
-/// `drop(context)` runs, and the get is over.
-#[cfg(feature = "engine-tokio")]
-pub(crate) struct GetPlace {
-    callback: crate::session::Reply,
-    /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
-    #[cfg(feature = "get-options")]
-    told: Option<crate::get_end::ToldEnd>,
-}
-
-/// The callback the tokio engine is handed over a get's place: the port's, over the place as its
-/// context, which hands each reply the get's row admitted to the get's one callback, and whose
-/// drop, the get's end, gives the place back ([`end_get`]).
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind ([`GetPlace`]) no callback of which was
-/// made: the one made here is what gives it back.
-#[cfg(feature = "engine-tokio")]
-unsafe fn get_callback(place: *mut GetRecord) -> crate::session::Reply {
-    /// # Safety
-    /// `context` is a place the callback holds.
-    unsafe fn call(context: *mut c_void, view: &ReplyRef<'_>) {
-        // SAFETY: the caller's.
-        unsafe { hand_place(context.cast::<GetRecord>(), view) }
-    }
-    /// # Safety
-    /// `context` is a place the callback holds.
-    #[cfg(feature = "get-options")]
-    unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
-        // SAFETY: the caller's.
-        unsafe { tell_place(context.cast::<GetRecord>(), end) }
-    }
-    // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
-    // get's callback through a shared borrow, which it admits from any thread
-    // ([`reply_callback`]), and `end_get` runs once, after the last call. `told` runs once,
-    // as the callback is let go of, before `end_get`.
-    #[cfg(feature = "get-options")]
-    if unsafe { told_of(place) }.is_some() {
-        return unsafe {
-            wz_capi_port::ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
-        };
-    }
-    // SAFETY: as above.
-    unsafe { wz_capi_port::ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
-}
-
-/// Hand `view` to the one callback of the get whose place is `place`.
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind, standing for the call.
-#[cfg(feature = "engine-tokio")]
-unsafe fn hand_place(place: *mut GetRecord, view: &ReplyRef<'_>) {
-    // SAFETY: the caller's: the place stands while the callback over it holds it.
-    let get = unsafe { &(*place).program };
-    wz_session_core::callbacks::GetCallback::hand(&get.callback, view);
-}
-
-/// Tell the program whose get's place is `place` how the get ended `end`, when it asked to be
-/// told.
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind, standing for the call; called once, as
-/// the callback over the place is let go of, before [`end_get`] runs the closure's drop.
-#[cfg(all(feature = "engine-tokio", feature = "get-options"))]
-unsafe fn tell_place(place: *mut GetRecord, end: wz_capi_port::GetOutcome) {
-    // SAFETY: the caller's: the place stands while the callback over it holds it.
-    if let Some(told) = unsafe { told_of(place) } {
-        // SAFETY: the caller's: told once, before the closure's drop.
-        unsafe { told.tell(end) };
-    }
-}
-
-/// The end of a program's get: its record, at `context`, dropped where it lies (the C closure
-/// first, then its registration on its token) and its row given back. The one body that does it,
-/// for the callback's drop and for a get refused before its callback was made ([`fan_get_told`]), so
-/// the record's drop is compiled once; out of line, since the callback reaches it through a
-/// pointer whatever the inliner does with the other caller.
-///
-/// # Safety
-/// `context` holds a filled record of the program's kind ([`GetPlace`]) nothing else gives back,
-/// not read after this call.
-#[cfg(feature = "engine-tokio")]
-#[inline(never)]
-unsafe fn end_get(context: *mut c_void) {
-    let place = context.cast::<GetRecord>();
-    // A told get's end was told as its callback was let go of, just before this: the closure's
-    // drop, which the door took off it, runs now, before the rest of the record goes.
-    #[cfg(feature = "get-options")]
-    // SAFETY: the caller's: the place stands until it is given back below.
-    if let Some(told) = unsafe { told_of(place) } {
-        // SAFETY: the port told the end once, before this drop of the callback; this is the
-        // closure's one drop.
-        unsafe { told.drop_closure() };
-    }
-    // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
-    // and the place given back after it.
-    unsafe {
-        core::mem::ManuallyDrop::drop(&mut (*place).program);
-        crate::object_slot::release_entity(place);
-    }
-}
-
-/// How the end of the get whose place is `place` reaches its program, when it was asked to be told.
-///
-/// # Safety
-/// `place` holds a filled record of the program's kind, standing for `'a`.
-#[cfg(all(feature = "engine-tokio", feature = "get-options"))]
-unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
-    // SAFETY: the caller's.
-    let program: &'a GetPlace = unsafe { &(*place).program };
-    program.told.as_ref()
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -3264,7 +3098,7 @@ mod tests {
     /// already answers `Z_ERR_CANCELLED`. Turned red by a session that lays out a get's place, by
     /// a token the engine is not handed or the door registers itself, or by a callback dropped
     /// twice or never.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_get_of_no_told_end_takes_no_place_and_hands_its_token_to_the_engine() {
         use crate::object_slot::{Kind, Slot};
