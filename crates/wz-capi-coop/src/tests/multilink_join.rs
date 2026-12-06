@@ -25,9 +25,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
 use super::multilink_offer::holding;
-#[cfg(any(feature = "session-extqos", feature = "link-admission"))]
-use super::sim::SESSION_HOST;
-use super::sim::{each_seed, HandedSession, Sim};
+use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
 use super::transport_mode::{dialler, hear, listener};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
@@ -103,6 +101,46 @@ fn a_second_link_joins_the_face_where_both_ends_hold_more_links() {
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"over-two-links");
+    });
+}
+
+/// A peer that dials two ports of one listener at its open, each endpoint a peer of its own
+/// (`DialSet::Every`, what a peer's config gives it), dials the second once the first is up, and
+/// that link joins the face the first brought up where both ends hold more than one link to a
+/// peer: each end holds one face and one joined link. Turned red by an open that passes over the
+/// second endpoint (no joined link) or brings its link up as a face of its own (two faces).
+#[test]
+fn a_peer_that_dials_two_ports_of_one_listener_at_its_open_joins_the_second_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                listen: vec![format!("tcp/{SESSION_HOST}:0"); 2],
+                ..holding(2)
+            },
+        );
+        let ports = engine.listening();
+        assert_eq!(ports.len(), 2, "two ports are bound");
+        let listener = sim.hand(engine);
+        let dialler = sim.hand(sim.open_ip_on(
+            CLIENT_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xc1),
+                endpoints: ports,
+                dial_set: crate::DialSet::Every,
+                max_faces: 1,
+                ..holding(2)
+            },
+        ));
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && dialler.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        hold(&listener, &dialler, (1, 1));
     });
 }
 
