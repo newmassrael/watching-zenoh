@@ -3331,6 +3331,61 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
     assert_eq!(*any.lock().unwrap(), [true]);
 }
 
+/// A matching listener of the peers' queryables declared as zenoh's matching status reads them
+/// (`declare_matching_listener_in`) counts one only where its key includes the listener's, and the
+/// one-shot status answers the same, while the listener a querier's filter counts with
+/// (`declare_matching_listener`) counts one whose key reaches the listener's, as a query is
+/// routed: a narrower queryable matches the second alone. The CONTROL is the second, told of the
+/// narrower one. Turned red by `declare_matching_listener_in` declaring its listener by reach
+/// (`declare_matching_listener_on`), or by `matching_status` asking the peers by `declares`.
+#[cfg(all(
+    any(feature = "query", feature = "queryable"),
+    feature = "key-matching-listener"
+))]
+#[test]
+fn a_matching_status_listener_counts_a_peers_queryable_by_inclusion() {
+    use wz_session_core::locality::Locality;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let plane = FilterPlane::Queryables {
+        complete_required: false,
+    };
+    let (sink, including) = heard();
+    engine
+        .declare_matching_listener_in(plane, "demo/m/**", sink, Locality::Remote)
+        .expect("a session with rows left declares");
+    let (sink, reaching) = heard();
+    engine
+        .declare_matching_listener(plane, "demo/m/**", sink, false)
+        .expect("a session with rows left declares");
+    until(&engine, "the router to see the Interests", || {
+        router.seen(|s| s.interests) >= 2
+    });
+
+    router.send(Command::DeclareQueryable(2, "demo/m/a", false));
+    until(&engine, "CONTROL: the listener by reach to match", || {
+        *reaching.lock().unwrap() == [true]
+    });
+    assert!(
+        including.lock().unwrap().is_empty(),
+        "a queryable narrower than the key matches no status"
+    );
+    assert_eq!(
+        engine.matching_status(plane, "demo/m/**", Locality::Remote),
+        Some(false)
+    );
+
+    router.send(Command::DeclareQueryable(3, "demo/**", false));
+    until(&engine, "the listener by inclusion to match", || {
+        *including.lock().unwrap() == [true]
+    });
+    assert_eq!(
+        engine.matching_status(plane, "demo/m/**", Locality::Remote),
+        Some(true)
+    );
+}
+
 /// A matching listener declared once a peer's subscriber already matches is told so once, as it
 /// is declared, as zenoh-pico tells a listener added to a filter that is open. The watch reports
 /// the match as it registers; a second report of it would take the first back, and the listener

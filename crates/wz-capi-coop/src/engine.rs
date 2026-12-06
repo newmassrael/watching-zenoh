@@ -19043,11 +19043,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sink: Abi::Matching,
         locality: Locality,
     ) -> Result<MatchId, Declined> {
-        if locality.allows_remote() {
-            return self.declare_matching_listener(plane, keyexpr, sink, locality.allows_local());
-        }
         if !counts(plane) {
             return Err(Declined::NotBuilt);
+        }
+        // The peers' queryables count by the inclusion of the key, as zenoh's router counts them
+        // for a matching status (`zenoh/src/net/routing/hat/broker/queries.rs` @
+        // `ke.includes(key_expr)`), and not by the reach a querier's filter counts them by.
+        if locality.allows_remote() {
+            return self.matching_declared(|core| {
+                tables_mut(&mut core.session.app).declare_including_matching_listener_on(
+                    plane_of(plane),
+                    keyexpr,
+                    counts_own(plane, locality.allows_local(), &core.engine.policy),
+                    ListenerRow::listening(sink),
+                )
+            });
         }
         self.matching_declared(|core| {
             tables_mut(&mut core.session.app).declare_local_matching_listener_on(
@@ -19062,8 +19072,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's [`SessionApi::matching_status`].
     // Read as its listener reads it (`Self::declare_matching_listener_in`): the session's own
     // entities, whatever their origin, where `locality` admits them and the session delivers to
-    // itself, and what the
-    // peers declared to it where `locality` admits them. zenoh's reads its own first and the
+    // itself, and what the peers declared to it where `locality` admits them, a queryable by the
+    // inclusion of the key. zenoh's reads its own first and the
     // peers' only where its own match nothing (`zenoh/src/api/session.rs` @
     // `let local_match = self.matching_status_local(key_expr, matching_type);`).
     #[cfg(feature = "key-matching-listener")]
@@ -19092,7 +19102,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(remote) = routed {
             return Some(own || remote);
         }
-        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+        Some(
+            own || (locality.allows_remote()
+                && core.peers().declares_including(plane_of(plane), keyexpr)),
+        )
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].
