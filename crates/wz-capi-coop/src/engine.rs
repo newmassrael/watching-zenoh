@@ -3989,7 +3989,7 @@ impl RoomTable {
     fn held_of<'t>(
         &'t mut self,
         set: &'t DroppedOn,
-    ) -> impl Iterator<Item = &'t mut RoomPlace> + 't {
+    ) -> impl Iterator<Item = (usize, &'t mut RoomPlace)> + 't {
         #[cfg(not(wz_on_use))]
         let places = self.places.iter_mut().map(Option::as_mut);
         #[cfg(wz_on_use)]
@@ -4000,7 +4000,60 @@ impl RoomTable {
         places
             .enumerate()
             .filter(move |(at, _)| set.contains(*at))
-            .filter_map(|(_, place)| place)
+            .filter_map(|(at, place)| place.map(|place| (at, place)))
+    }
+
+    /// Count `line`'s send into the line of each face of `set` that held its place at the line's
+    /// mark and whose line it is not in yet. One that would count past [`LINE_SENDS`] on a face is
+    /// counted out of every line and waits outside them.
+    #[cfg(wz_behind_waiters)]
+    fn join(&mut self, line: &mut Line, set: &DroppedOn) {
+        if !line.lined {
+            return;
+        }
+        let mut full = false;
+        for (at, place) in self.held_of(set) {
+            if place.since > line.mark || line.joined.contains(at) {
+                continue;
+            }
+            let Some(second) = place.line.join() else {
+                full = true;
+                break;
+            };
+            line.joined.insert(at);
+            if second {
+                line.second.insert(at);
+            }
+        }
+        if full {
+            self.leave(line, None);
+            line.lined = false;
+        }
+    }
+
+    /// Count `line`'s send out of the line of each face it counts in but those of `kept`. A place
+    /// let go of since holds none of its counts, nor one a later face took.
+    #[cfg(wz_behind_waiters)]
+    fn leave(&mut self, line: &mut Line, kept: Option<&DroppedOn>) {
+        let joined = line.joined;
+        let mut still = DroppedOn::none(line.mark);
+        let mut second = DroppedOn::none(line.mark);
+        for (at, place) in self.held_of(&joined) {
+            if place.since > line.mark {
+                continue;
+            }
+            let in_second = line.second.contains(at);
+            if kept.is_some_and(|kept| kept.contains(at)) {
+                still.insert(at);
+                if in_second {
+                    second.insert(at);
+                }
+            } else {
+                place.line.leave(in_second);
+            }
+        }
+        line.joined = still;
+        line.second = second;
     }
 
     /// Free every place, a place made on use kept for its next face.
@@ -4053,10 +4106,152 @@ pub(crate) struct RoomPlace {
         wz_behind_waiters
     ))]
     since: u64,
-    /// How many blocking sends wait for the face's room with nothing of the session held
-    /// (`LinkRooms::waiting_on`).
+    /// The line of the blocking sends that wait for the face's room with nothing of the session
+    /// held (`LinkRooms::waiting_on`).
     #[cfg(wz_behind_waiters)]
-    waiting: u16,
+    line: FaceLine,
+}
+
+/// The word one generation of a face's line counts its sends in (`FaceLine`). A host's threads
+/// are as many as its program starts, so a host counts in a wider word than an image whose
+/// kernel's threads are its own build's few.
+#[cfg(all(wz_behind_waiters, any(unix, windows)))]
+pub(crate) type LineCount = u16;
+
+/// See the host's form.
+#[cfg(all(wz_behind_waiters, not(any(unix, windows))))]
+pub(crate) type LineCount = u8;
+
+/// The most blocking sends one generation of a face's line counts: a send that would count one
+/// more waits outside every line (`Line::lined`), as a blocking send waited before there were
+/// lines.
+#[cfg(wz_behind_waiters)]
+pub(crate) const LINE_SENDS: LineCount = LineCount::MAX;
+
+/// The line of the blocking sends that wait for one face's room with nothing of the session held:
+/// two generations, each a count of its sends, and the one served. A send that joins while the
+/// served one counts sends joins the other, and is passed over on the face until every send of
+/// the served one has gone, by its send, its expiry or the session's end in whatever order, when
+/// the other is served. So a send that came later never takes the room a waiting one is owed, and
+/// none waits past more than the one generation before its own, which never takes a send in while
+/// another waits behind it.
+#[cfg(wz_behind_waiters)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FaceLine {
+    first: LineCount,
+    second: LineCount,
+    /// Whether the second generation is served.
+    second_served: bool,
+}
+
+#[cfg(wz_behind_waiters)]
+impl FaceLine {
+    /// The count of the generation `second` names.
+    fn count(&mut self, second: bool) -> &mut LineCount {
+        if second {
+            &mut self.second
+        } else {
+            &mut self.first
+        }
+    }
+
+    /// Whether a send waits in the line: the served generation is never empty while the other
+    /// counts a send.
+    const fn waited(&self) -> bool {
+        if self.second_served {
+            self.second != 0
+        } else {
+            self.first != 0
+        }
+    }
+
+    /// Count a send in: in the served generation where no send waits, else in the other. The
+    /// generation it joined (`true`: the second), or `None` where that one counts
+    /// [`LINE_SENDS`] already.
+    fn join(&mut self) -> Option<bool> {
+        let second = self.second_served != self.waited();
+        let count = self.count(second);
+        if *count == LINE_SENDS {
+            return None;
+        }
+        *count = count.saturating_add(1);
+        Some(second)
+    }
+
+    /// Count a send of the generation `second` names out; the other is served once the served one
+    /// is empty.
+    fn leave(&mut self, second: bool) {
+        let count = self.count(second);
+        *count = count.saturating_sub(1);
+        let emptied = *count == 0;
+        if second == self.second_served && emptied {
+            self.second_served = !second;
+        }
+    }
+
+    /// Whether the generation `second` names is served.
+    const fn serves(&self, second: bool) -> bool {
+        second == self.second_served
+    }
+}
+
+/// A blocking send's places in the lines of the faces it waits on for their room with nothing of
+/// the session held (`LinkRooms::waiting_on`).
+#[cfg(wz_behind_waiters)]
+#[derive(Clone, Copy)]
+pub(crate) struct Line {
+    /// The faces whose lines it counts in.
+    joined: DroppedOn,
+    /// Of those, the faces where it counts in the second generation.
+    second: DroppedOn,
+    /// The table's mark when it first joined: a place whose face came later holds none of its
+    /// counts.
+    mark: u64,
+    /// Whether it waits in the lines: a send that would have counted past [`LINE_SENDS`] on a
+    /// face counts in none.
+    lined: bool,
+}
+
+#[cfg(wz_behind_waiters)]
+impl Line {
+    /// Whether the send is passed over on the face at place `at`, whose place is `place`, for
+    /// another's wait ahead of it: in the face's line, behind the served generation where its own
+    /// is the other; in no line of the face, behind any send that waits there; outside every line,
+    /// behind none.
+    fn behind_at(&self, at: usize, place: &RoomPlace) -> bool {
+        if !self.lined {
+            return false;
+        }
+        if self.joined.contains(at) && place.since <= self.mark {
+            !place.line.serves(self.second.contains(at))
+        } else {
+            place.line.waited()
+        }
+    }
+}
+
+/// What a pass of a send that may not be dropped is handed of the passes before it
+/// (`CoopEngine::until_room`): the faces the last one found no room on, the only ones it sends
+/// to, and, where other threads send, the send's places in those faces' lines.
+#[derive(Clone, Copy)]
+pub(crate) struct Again {
+    faces: DroppedOn,
+    #[cfg(wz_behind_waiters)]
+    line: Line,
+}
+
+impl Again {
+    /// The faces the pass before found no room on.
+    #[cfg(wz_face_places)]
+    pub(crate) const fn faces(&self) -> &DroppedOn {
+        &self.faces
+    }
+
+    /// Whether the pass before found no room on the face at place `at`.
+    #[cfg(not(wz_face_places))]
+    pub(crate) fn contains(&self, at: usize) -> bool {
+        self.faces.contains(at)
+    }
 }
 
 /// What a droppable publish that found the session held is told of the faces it would be sent
@@ -4065,24 +4260,49 @@ pub(crate) struct RoomPlace {
 pub(crate) type Room = face_send::Room<DroppedOn>;
 
 /// A blocking send's wait for the room of the faces of a set with nothing held
-/// (`LinkRooms::waiting_on`), each face of it unmarked as it ends.
+/// (`LinkRooms::waiting_on`): what its passes are handed, and its places in the faces' lines,
+/// each counted out as it ends, by a send, an expiry or the session's end.
 #[cfg(wz_behind_waiters)]
 pub(crate) struct WaitingOnSet<'r, W: LinkWaits> {
     rooms: &'r LinkRooms<W>,
-    set: DroppedOn,
-    /// The table's mark when the faces were marked: a place whose face came later is no mark's.
-    mark: u64,
+    again: Again,
+}
+
+#[cfg(wz_behind_waiters)]
+impl<W: LinkWaits> core::ops::Deref for WaitingOnSet<'_, W> {
+    type Target = Again;
+
+    fn deref(&self) -> &Again {
+        &self.again
+    }
+}
+
+#[cfg(wz_behind_waiters)]
+impl<W: LinkWaits> WaitingOnSet<'_, W> {
+    /// A pass found no room on `no_room`: the lines of the faces it took room on or left are
+    /// counted out of, and those of the faces it found none on first counted in.
+    pub(crate) fn went_on(&mut self, no_room: &DroppedOn) {
+        let mut rooms = lock(&self.rooms.rooms);
+        rooms.leave(&mut self.again.line, Some(no_room));
+        rooms.join(&mut self.again.line, no_room);
+        self.again.faces = *no_room;
+    }
+
+    /// How many faces of `set` the send is passed over on for a wait ahead of it
+    /// (`Line::behind_at`).
+    pub(crate) fn behind_on(&self, set: &DroppedOn) -> usize {
+        let line = &self.again.line;
+        lock(&self.rooms.rooms)
+            .held_of(set)
+            .filter(|(at, place)| line.behind_at(*at, place))
+            .count()
+    }
 }
 
 #[cfg(wz_behind_waiters)]
 impl<W: LinkWaits> Drop for WaitingOnSet<'_, W> {
     fn drop(&mut self) {
-        let mut rooms = lock(&self.rooms.rooms);
-        for place in rooms.held_of(&self.set) {
-            if place.since <= self.mark {
-                place.waiting = place.waiting.saturating_sub(1);
-            }
-        }
+        lock(&self.rooms.rooms).leave(&mut self.again.line, None);
     }
 }
 
@@ -4120,7 +4340,7 @@ impl BehindWaiters {
         held_drop: HeldDrop,
         at: usize,
     ) -> bool {
-        if !self.droppable || !rooms.waited(at) {
+        if !self.droppable || !rooms.behind(at, None) {
             return false;
         }
         let holder = Holder::Sending(mark_of_place(at));
@@ -4252,7 +4472,7 @@ impl<W: LinkWaits> LinkRooms<W> {
             ))]
             since: mark,
             #[cfg(wz_behind_waiters)]
-            waiting: 0,
+            line: FaceLine::default(),
         });
         rooms.mark = mark;
     }
@@ -4280,13 +4500,17 @@ impl<W: LinkWaits> LinkRooms<W> {
     pub(crate) fn waiting_on(&self, set: &DroppedOn) -> WaitingOnSet<'_, W> {
         let mut rooms = lock(&self.rooms);
         let mark = rooms.mark;
-        for place in rooms.held_of(set) {
-            place.waiting = place.waiting.saturating_add(1);
-        }
+        let mut line = Line {
+            joined: DroppedOn::none(mark),
+            second: DroppedOn::none(mark),
+            mark,
+            lined: true,
+        };
+        rooms.join(&mut line, set);
+        drop(rooms);
         WaitingOnSet {
             rooms: self,
-            set: *set,
-            mark,
+            again: Again { faces: *set, line },
         }
     }
 
@@ -4294,17 +4518,39 @@ impl<W: LinkWaits> LinkRooms<W> {
     /// with nothing to wait on of its links looks at (`CoopEngine::look_for_room`).
     #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
     pub(crate) fn wait_of_first(&self, set: &DroppedOn) -> Option<WaitOn> {
-        lock(&self.rooms).held_of(set).next().map(|place| place.on)
+        lock(&self.rooms)
+            .held_of(set)
+            .next()
+            .map(|(_, place)| place.on)
     }
 
-    /// Whether a blocking publish waits for the room of the face at place `at` with nothing of
-    /// the session held (`Self::waiting_on`).
+    /// Whether a send standing in the faces' lines as `line` says, `None` for one in no line (a
+    /// droppable send, or the first pass of one that may not be dropped), is passed over on the
+    /// face at place `at` for another's wait ahead of it there (`Line::behind_at`): the one rule
+    /// a droppable send is dropped by (`BehindWaiters`) and a blocking one stands back by.
     #[cfg(wz_behind_waiters)]
-    pub(crate) fn waited(&self, at: usize) -> bool {
+    #[inline(never)]
+    pub(crate) fn behind(&self, at: usize, line: Option<&Line>) -> bool {
+        let Some(place) = lock(&self.rooms).place(at).flatten() else {
+            return false;
+        };
+        line.map_or(place.line.waited(), |line| line.behind_at(at, &place))
+    }
+
+    /// The line of the face at place `at`, as a test reads it: the counts of its first and second
+    /// generations and whether the second is served; zeros where no face holds the place.
+    #[cfg(all(test, wz_behind_waiters))]
+    pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {
         lock(&self.rooms)
             .place(at)
             .flatten()
-            .is_some_and(|place| place.waiting > 0)
+            .map_or((0, 0, false), |place| {
+                (
+                    place.line.first,
+                    place.line.second,
+                    place.line.second_served,
+                )
+            })
     }
 
     /// The set of place `at` alone, as the table stands now: every face when no face holds the
@@ -4878,9 +5124,10 @@ struct Fan<'s> {
     /// The faces a publish handed to the session was dropped on, passed over
     /// (`LinkRooms::skips`).
     skip: Option<&'s DroppedOn>,
-    /// The faces the pass before found no room on, the only ones sent to; `None` on a put's
-    /// first pass.
-    again: Option<&'s DroppedOn>,
+    /// What the passes before found (`CoopEngine::until_room`): the faces the last found no room
+    /// on, the only ones sent to, and the send's places in their lines; `None` on a put's first
+    /// pass.
+    again: Option<&'s Again>,
     /// Where each face this pass finds no room on is put, which the pass's wait is for.
     no_room: Option<&'s mut DroppedOn>,
 }
@@ -15413,13 +15660,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let Some(alone) = tx.alone_wire() else {
                         return Ok(0);
                     };
+                    let at = tx.leg_place().unwrap_or(0);
+                    if self.passes_over(at, again) {
+                        no_room.insert(at);
+                        return Ok(0);
+                    }
                     let mut sent = Ok(0);
                     if self.send_alone(leg, alone, how, &mut sent) {
-                        no_room.insert(tx.leg_place().unwrap_or(0));
+                        no_room.insert(at);
                     }
                     sent
                 };
-                let pass = self.on_face_legs(false, take, again, &mut on);
+                let pass = self.on_face_legs(false, take, again.map(Again::faces), &mut on);
                 if pass.is_err() {
                     outcome = pass;
                 }
@@ -15977,6 +16229,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_one_lock)]
             if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
+            }
+            // A pass of a put that may not be dropped stands back from a face another's wait for
+            // its room stands ahead of it on, as from one with no room (`Self::passes_over`).
+            if let Some(no_room) = fan.no_room.as_deref_mut() {
+                if self.passes_over(at, fan.again) {
+                    no_room.insert(at);
+                    continue;
+                }
             }
             let place = mark_of_place(at);
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
