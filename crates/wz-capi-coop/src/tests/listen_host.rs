@@ -2735,15 +2735,23 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     // What the open and the declarations left owed is settled by the first trips, which also
     // give each side's face to its owner: the first that turns no face whole and makes no pass
     // of the seat on either side begins the steady run.
+    let mut unsteady = Vec::new();
     let settled = (0..SETTLING).any(|_| {
         let (asked, answered) = trip();
-        asked == ONE_OWNED_TRIP && answered == ONE_OWNED_TRIP
+        let steady = asked == ONE_OWNED_TRIP && answered == ONE_OWNED_TRIP;
+        if !steady {
+            unsteady.push((asked, answered));
+        }
+        steady
     });
     assert!(
         owning(&ping) && owning(&pong),
         "CONTROL: each side's face owned by a thread of its team"
     );
-    assert!(settled, "none of {SETTLING} round trips was steady");
+    assert!(
+        settled,
+        "none of {SETTLING} round trips was steady: {unsteady:?}"
+    );
     for n in 0..TRIPS {
         let (asked, answered) = trip();
         assert_eq!(asked, ONE_OWNED_TRIP, "trip {n}: the asking side");
