@@ -577,6 +577,11 @@ where
             .try_borrow()
             .is_ok_and(|answering| answering.is_none())
     }
+
+    // An accept begins answering the invitation it read.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.

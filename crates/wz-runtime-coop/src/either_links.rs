@@ -635,6 +635,10 @@ where
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.accept_may_start_work())
+    }
+
     #[cfg(feature = "secure-stream")]
     fn waits_for_room(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.waits_for_room())

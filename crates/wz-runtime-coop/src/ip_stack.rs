@@ -1262,6 +1262,12 @@ where
     fn asked_when_ready(&self) -> bool {
         self.port.holds_fresh() == Some(false)
     }
+
+    // An accept sorts everything the socket holds, so a source past the one it takes waits in
+    // the book, which the wait the port named no longer finds.
+    fn accept_may_start_work(&self) -> bool {
+        true
+    }
 }
 
 /// The listener a stream port takes its connections from, as its locator named it: the stack's
@@ -1341,6 +1347,14 @@ where
         }
     }
 
+    // A secure channel's accept begins handshakes of its own; a plain stream's takes the queued
+    // connection and leaves nothing under way. A build that links no secure channel has a
+    // handshake under way on no port, whose answer no accept changes.
+    #[cfg(feature = "secure-stream")]
+    fn accept_may_start_work(&self) -> bool {
+        matches!(self.listener, PortListener::Tls(_))
+    }
+
     #[cfg(feature = "secure-stream")]
     fn waits_for_room(&self) -> bool {
         match &self.listener {
@@ -1403,6 +1417,10 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_port!(self, port => port.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_port!(self, port => port.accept_may_start_work())
     }
 
     #[cfg(feature = "secure-stream")]
@@ -4921,6 +4939,10 @@ mod tests {
         assert!(matches!(tcp, LinkPort::Stream(_)));
         assert_eq!(tcp.local(), Locator::tcp(SocketAddr::new(NODE, 7447)));
         assert!(tcp.asked_when_ready(), "a stream port is asked when ready");
+        assert!(
+            !tcp.accept_may_start_work(),
+            "a plain stream port's accept leaves nothing under way"
+        );
         assert!(matches!(tcp.accept(), Ok(None)), "no connection queued");
         let udp = links
             .open_listener(Locator::udp(SocketAddr::new(NODE, 0)))
@@ -4930,6 +4952,10 @@ mod tests {
         assert!(
             udp.asked_when_ready(),
             "a datagram port with no source waiting is asked when ready"
+        );
+        assert!(
+            udp.accept_may_start_work(),
+            "a datagram port's accept sorts sources past the one it takes"
         );
     }
     /// A stream port's listener whose connections are secure channels, as far as the stack sees
@@ -5040,6 +5066,15 @@ mod tests {
         assert_eq!(tcp.local(), Locator::tcp(LISTENING));
         assert_eq!(tls.local(), Locator::tls(LISTENING));
         assert!(tcp.asked_when_ready(), "a plain port is asked when ready");
+        assert!(
+            !tcp.accept_may_start_work(),
+            "a plain port's accept leaves nothing under way"
+        );
+        assert_eq!(
+            tls.accept_may_start_work(),
+            cfg!(feature = "secure-stream"),
+            "a secure port's accept begins handshakes, where the build links a channel"
+        );
         assert!(
             !tls.asked_when_ready(),
             "a secure port answers as its listener, whose handshake is under way"

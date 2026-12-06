@@ -3635,8 +3635,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         let accepted = listening.listener.accept();
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
-        // gathered anew reads it, which a read on its kept set would not gather.
-        if listening.on.is_some() && !listening.listener.asked_when_ready() {
+        // gathered anew reads it, which a read on its kept set would not gather. A port whose
+        // accept starts no work is not asked again (`LinkListener::accept_may_start_work`).
+        if listening.listener.accept_may_start_work()
+            && listening.on.is_some()
+            && !listening.listener.asked_when_ready()
+        {
             listening.on = None;
             self.moves = self.moves.wrapping_add(1);
         }
@@ -6075,9 +6079,10 @@ mod tests {
 
     /// A network whose ports are each waited on by `Socket(9)`, asked only when ready while no work
     /// of their own is under way (`.0`), and never hold a connection: an accept starts such work
-    /// when `.1` says so.
+    /// when `.1` says so, and the port says an accept may start it
+    /// (`LinkListener::accept_may_start_work`) as `.2` does.
     #[cfg(feature = "listen")]
-    struct WorkingPorts(Rc<Cell<bool>>, bool);
+    struct WorkingPorts(Rc<Cell<bool>>, bool, bool);
 
     #[cfg(feature = "listen")]
     impl SessionLinks for WorkingPorts {
@@ -6100,13 +6105,13 @@ mod tests {
         }
 
         fn open_listener(&self, _at: Locator) -> Result<WorkingPort, LinkOpenError> {
-            Ok(WorkingPort(self.0.clone(), self.1))
+            Ok(WorkingPort(self.0.clone(), self.1, self.2))
         }
     }
 
     /// A port of [`WorkingPorts`].
     #[cfg(feature = "listen")]
-    struct WorkingPort(Rc<Cell<bool>>, bool);
+    struct WorkingPort(Rc<Cell<bool>>, bool, bool);
 
     #[cfg(feature = "listen")]
     impl LinkListener<OwnedHeapLink> for WorkingPort {
@@ -6129,6 +6134,10 @@ mod tests {
             !self.0.get()
         }
 
+        fn accept_may_start_work(&self) -> bool {
+            self.2
+        }
+
         // The work under way waits for room on the port's socket.
         #[cfg(feature = "secure-stream")]
         fn waits_for_room(&self) -> bool {
@@ -6146,7 +6155,7 @@ mod tests {
         for starts in [true, false] {
             let busy = Rc::new(Cell::new(false));
             let mut faces: Supervised<WorkingPorts> = Supervised::new(
-                WorkingPorts(busy.clone(), starts),
+                WorkingPorts(busy.clone(), starts, true),
                 TestFace {
                     life: idle_life(),
                     id: 100,
@@ -6188,16 +6197,19 @@ mod tests {
     /// A port whose accept, asked once a wait found it ready, set work of its own under way is
     /// asked at every step from then on, before any wait reads it again: what the work waits for
     /// is no wait the port named, and a read on its kept set gathers none anew. CONTROL: a port
-    /// whose accept starts nothing is asked again only once a wait finds it ready. Turned red by
-    /// an `accept_at` that leaves the port named by the wait it was found ready by
-    /// (`Listening::on` kept), whose work then waits for a wait gathered anew.
+    /// whose accept starts nothing is asked again only once a wait finds it ready, and so is one
+    /// that says no accept of its starts work (`LinkListener::accept_may_start_work`), which is not
+    /// asked how it stands after an accept. Turned red by an `accept_at` that leaves the port named
+    /// by the wait it was found ready by (`Listening::on` kept), whose work then waits for a wait
+    /// gathered anew, or by one that asks again a port that says its accept starts nothing.
     #[cfg(feature = "listen")]
     #[test]
     fn a_port_whose_accept_starts_work_is_asked_at_every_step_from_then_on() {
-        for starts in [true, false] {
+        for (starts, says) in [(true, true), (false, true), (true, false)] {
+            let asked_again = starts && says;
             let busy = Rc::new(Cell::new(false));
             let mut faces: Supervised<WorkingPorts> = Supervised::new(
-                WorkingPorts(busy.clone(), starts),
+                WorkingPorts(busy.clone(), starts, says),
                 TestFace {
                     life: idle_life(),
                     id: 100,
@@ -6222,14 +6234,15 @@ mod tests {
             assert_eq!(busy.get(), starts);
             assert_eq!(
                 faces.ports_to_ask(),
-                starts,
+                asked_again,
                 "a port whose accept started work is asked at every step; \
-                 CONTROL: one that started none waits to be found ready"
+                 CONTROL: one that started none waits to be found ready \
+                 ({starts}, {says})"
             );
             assert_eq!(
                 faces.moves() != moves,
-                starts,
-                "a port that came to be asked at every step is a move"
+                asked_again,
+                "a port that came to be asked at every step is a move ({starts}, {says})"
             );
         }
     }

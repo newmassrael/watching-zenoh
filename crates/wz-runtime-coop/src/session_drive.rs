@@ -2143,6 +2143,15 @@ pub trait LinkListener<
         false
     }
 
+    /// Whether an accept may leave work of the port's own under way that no wait it named finds:
+    /// a handshake the accept begins, or sources its read sorted past the one it took. The node
+    /// reads [`Self::asked_when_ready`] again after each accept of such a port, and asks it at
+    /// every step once the answer turned. The provided answer is no, for a port whose answer no
+    /// accept changes, so a build whose ports all answer no asks nothing after an accept.
+    fn accept_may_start_work(&self) -> bool {
+        false
+    }
+
     /// Whether the port's wait ([`Self::input_wait`]) ends for room on what it names as well as
     /// for its input: a secure channel's handshake under way whose flight the stream below had no
     /// room for, which only room moves on. The provided form waits for input alone, as does every
@@ -2266,6 +2275,13 @@ where
         }
     }
 
+    fn accept_may_start_work(&self) -> bool {
+        match self {
+            Self::Stack(port) => port.accept_may_start_work(),
+            Self::Own(port) => port.accept_may_start_work(),
+        }
+    }
+
     #[cfg(feature = "secure-stream")]
     fn waits_for_room(&self) -> bool {
         match self {
@@ -2318,6 +2334,10 @@ impl<P: SharedPump<N>, N: crate::link_cells::CountKind, T: LinkListener<P, N> + 
 
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        (**self).accept_may_start_work()
     }
 
     #[cfg(feature = "secure-stream")]

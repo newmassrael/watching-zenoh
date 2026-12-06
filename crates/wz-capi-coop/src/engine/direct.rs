@@ -3441,8 +3441,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         )
         .after_step(took);
         // A new source the read took off the socket its port shares waits for the port, which a
-        // pass on the kept set would not ask (`Self::pass_on_kept`).
-        #[cfg(feature = "udp-listen")]
+        // pass on the kept set would not ask (`Self::pass_on_kept`): told only where a read keeps
+        // a set, since a pass gathered whole asks the port's book itself.
+        #[cfg(all(feature = "udp-listen", feature = "threads"))]
         if wz_runtime_coop::session_drive::SessionDatagramLink::holds_port_source(link) {
             facts.tell_port_source();
         }
