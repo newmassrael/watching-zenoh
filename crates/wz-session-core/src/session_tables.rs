@@ -5528,7 +5528,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
     /// zenoh's matching status counts its own session's (`zenoh/src/api/session.rs` @
     /// `fn matching_status_local(`): a subscriber whose key meets `key`, a queryable as
-    /// [`answers`] reads it. [`Self::local_declares`] counts only those that hear what the
+    /// `answers` reads it. [`Self::local_declares`] counts only those that hear what the
     /// session itself sends, which is what a write reads to know whether it is delivered.
     #[cfg(feature = "key-matching-listener")]
     pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
