@@ -12475,7 +12475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The entities the session's admin space lists, each with the nodes it is sourced from, this
     /// node named `own_zid_hex`: none once the session is closed.
     #[cfg(feature = "admin-space")]
-    pub fn admin_declarations(
+    pub(crate) fn admin_declarations(
         &self,
         own_zid_hex: &str,
     ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
@@ -12488,7 +12488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// it (`wz_session_core::extbound::admin_region`): read off this node's role, the peer's and
     /// the bound the peer announced as its link came up. A member of a group is beside `None`.
     #[cfg(feature = "admin-space")]
-    pub fn admin_faces(&self) -> Vec<(FaceSnapshot, Option<String>)> {
+    pub(crate) fn admin_faces(&self) -> Vec<(FaceSnapshot, Option<String>)> {
         self.live().map_or_else(Vec::new, |core| {
             let mode = core.0.engine.config.whatami;
             core.0

@@ -553,9 +553,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "(`ScoutAnswerAsk` is an empty enum of the same name without it, so "
         "`CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico "
         "preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own "
-        "`tests::scout_answer` runs against the engine's own scout over loopback",
+        "`tests::scout_answer` runs against the engine's own scout over loopback; "
+        "`admin-space` gates `admin_space` (`AdminSpace`, `COMPLETE`), the runtime admin space "
+        "a session answers on `@/<zid>/<whatami>/**`, off by default as upstream's is, which the "
+        "zenoh-c ABI's cooperative session declares at its open where its config enables it, and "
+        "which the crate's own `admin_space` tests and the C ABI crate's admin space tests run "
+        "between a peer and a client over loopback",
         frozenset(
             {
+                "admin-space",
                 "advanced-cache",
                 "app-transport",
                 "auth-pubkey",
