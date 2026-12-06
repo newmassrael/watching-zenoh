@@ -4049,6 +4049,176 @@ mod lent_control_order {
     }
 }
 
+/// A batch a send place keeps because its link could not begin it is offered to the link once more
+/// as the link closes, ahead of the link's Close, as upstream's transmit task drains its pipeline
+/// and writes every batch left before its link closes. Turned red by a link closed with the batch
+/// still kept (the offer before `close_blocking` in `carry_link_intents` taken out), which sends
+/// the Close alone.
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "transport-batching",
+    feature = "transport-qos",
+    feature = "codec-push",
+    feature = "codec-close",
+    feature = "alloc"
+))]
+mod kept_at_close {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    use super::{params, NoEntropy, PlainRuntime, StillClock};
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::session_actions::{SessionActionsBinding, SessionLinkActions};
+    use crate::session_fsm_unicast::SessionFsmUnicastActions;
+
+    /// A link of one slot that cannot begin a frame while `busy`, and keeps its Close apart as
+    /// its last write until no batch is kept for it or it closes, as a stream link does.
+    struct KeepingLink {
+        lent: AtomicBool,
+        busy: AtomicBool,
+        slot: Mutex<Vec<u8>>,
+        last: Mutex<Option<Vec<u8>>>,
+        sent: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl KeepingLink {
+        fn write_last(&self) {
+            if let Some(close) = self.last.lock().expect("the last").take() {
+                self.sent.lock().expect("the sends").push(close);
+            }
+        }
+    }
+
+    impl BoxedLinkDriver for KeepingLink {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {
+            self.write_last();
+        }
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            if self.lent.swap(true, Ordering::SeqCst) {
+                return None;
+            }
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.sent.lock().expect("the sends").push(written);
+            self.lent.store(false, Ordering::SeqCst);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_offer(
+            &self,
+            slot: TxSlot,
+            start: usize,
+            len: usize,
+            reliability: Reliability,
+            priority: Priority,
+        ) -> Option<LinkSendOutcome> {
+            if self.busy.load(Ordering::SeqCst) {
+                return None;
+            }
+            Some(self.tx_slot_send(slot, start, len, reliability, priority))
+        }
+
+        fn tx_last(
+            &self,
+            close: &[u8],
+            _reliability: Reliability,
+            _at_once: bool,
+        ) -> LinkSendOutcome {
+            *self.last.lock().expect("the last") = Some(close.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_kept_none(&self) {
+            self.write_last();
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.lent.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_batch_kept_as_its_link_closes_leaves_ahead_of_the_close() {
+        let link = Arc::new(KeepingLink {
+            lent: AtomicBool::new(false),
+            busy: AtomicBool::new(true),
+            slot: Mutex::new(alloc::vec![0; 2048]),
+            last: Mutex::new(None),
+            sent: Mutex::new(Vec::new()),
+        });
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(actions.batch_start(), Ok(()));
+        let key = crate::named_key::NamedKey::literal("home/order").expect("a key");
+        let put = actions.send_plain_put_qos(
+            key,
+            b"v",
+            None,
+            super::super::SendAs {
+                reliable: true,
+                express: false,
+                priority: Priority::DEFAULT,
+            },
+        );
+        assert_eq!(put, Some(Ok(())));
+        let mut binding =
+            SessionActionsBinding::<PlainRuntime, StillClock>::new(Arc::clone(&actions), NoEntropy);
+        binding.send_close_frame_with_reason();
+        assert!(
+            link.sent.lock().expect("the sends").is_empty(),
+            "CONTROL: the batch is kept and the Close held behind it"
+        );
+        link.busy.store(false, Ordering::SeqCst);
+        binding.release_link();
+        binding.carry_link_intents();
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 2, "the kept batch, then the Close: {sent:?}");
+        assert_eq!(
+            sent[0][0] & 0x1F,
+            wz_codecs::wire_const::T_MID_FRAME,
+            "the data first"
+        );
+        assert_eq!(
+            sent[1][0] & 0x1F,
+            wz_codecs::wire_const::T_MID_CLOSE,
+            "the Close behind it"
+        );
+    }
+}
+
 /// The channel an encoded frame was sent on, read from its header's R flag.
 #[cfg(all(
     feature = "transport-batching",

@@ -4782,6 +4782,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn carry_link_intents(&self) {
         for intent in self.link.intents.take().in_order() {
+            // The batches the send places keep for the link are offered to it once more before it
+            // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
+            // cancelled, drains its pipeline and writes every batch left
+            // (`io/zenoh-transport/src/unicast/universal/link.rs:370-371`, `// Drain the
+            // transmission pipeline and write remaining bytes on the wire`). The link takes what
+            // its stream takes without waiting, as it writes what it owes.
+            #[cfg(wz_link_keeps)]
+            if matches!(intent, crate::link_intent::LinkIntent::Close) {
+                self.route().offer_kept();
+            }
             // A link retired under the session is neither opened nor closed through it.
             let Some(link) = self.link.tx.hold() else {
                 continue;

@@ -192,6 +192,12 @@ Out of scope:
   write in every profile, the lend-only one included. Upstream's close pushes a Close on every
   link (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`); the unresponsive case
   is the difference above.
+- When the link closes (`carry_link_intents`, `LinkIntent::Close`), the batches the places
+  still keep are offered to it once more before `close_blocking`, ahead of its Close. Upstream's
+  transmit task, cancelled, drains its pipeline and writes every batch left
+  (`io/zenoh-transport/src/unicast/universal/link.rs:370-371`), each within the keep-alive
+  period. The coop link writes what its stream takes without waiting, as it writes what it owes
+  at close; a batch the stream does not take is lost, as upstream's is on its flush timeout.
 
 ### The depth of a place
 
