@@ -1111,7 +1111,26 @@ impl<const N: usize> JoinedPorts<N> {
         group: &wz_session_core::group_locator::UdpGroup,
         apart: bool,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-        port_of_in(&self.0, group, apart)
+        let endpoint = group.endpoint().as_bytes();
+        let named = group.group().port();
+        let mut shared = false;
+        let mut free = false;
+        for joined in self.0.borrow().iter() {
+            if joined.len == 0 {
+                free = true;
+            } else if joined.endpoint() == endpoint {
+                return Ok(Some(joined.port));
+            } else {
+                shared |= joined.port == named;
+            }
+        }
+        if shared && named != 0 && !apart {
+            return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
+        }
+        if !free {
+            return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
+        }
+        Ok(None)
     }
 
     /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
@@ -1121,38 +1140,8 @@ impl<const N: usize> JoinedPorts<N> {
     }
 }
 
-// The two bodies read the table as places of no stated count: one body for every table, which no
-// count unrolls and no opener of a group takes in.
-
-/// [`JoinedPorts::port_of`] over `places`.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-fn port_of_in(
-    places: &core::cell::RefCell<[JoinedPort]>,
-    group: &wz_session_core::group_locator::UdpGroup,
-    apart: bool,
-) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-    let endpoint = group.endpoint().as_bytes();
-    let named = group.group().port();
-    let mut shared = false;
-    let mut free = false;
-    for joined in places.borrow().iter() {
-        if joined.len == 0 {
-            free = true;
-        } else if joined.endpoint() == endpoint {
-            return Ok(Some(joined.port));
-        } else {
-            shared |= joined.port == named;
-        }
-    }
-    if shared && named != 0 && !apart {
-        return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
-    }
-    if !free {
-        return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
-    }
-    Ok(None)
-}
+// The keep reads the table as places of no stated count: one body for every table, which no count
+// unrolls. The lookup stays in the opener of a group that asks it, which knows what it asks.
 
 /// [`JoinedPorts::keep`] over `places`.
 #[cfg(feature = "alloc")]
