@@ -102,7 +102,7 @@ use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
     KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retracting, Retraction,
-    RowCallbacks, RowKey, SessionTables, WatchedRow, Watching, WriteFilterHandle,
+    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -7074,6 +7074,18 @@ fn filter_rank<Abi: EngineCallbacks>(
     filters.rank_of(handle)
 }
 
+/// The write filter the matching listener `row` names owns, declared on a key with it, which goes
+/// with it: read while the listener stands. `None` for a listener on an entity's filter and for
+/// a row of any other kind.
+#[cfg(feature = "key-matching-listener")]
+fn owned_filter<Abi: EngineCallbacks>(
+    tables: &CoopTables<Abi>,
+    row: DeclaredRow,
+) -> Option<WriteFilterHandle> {
+    let listener = tables.kept_matching_listener(row.handle()?)?;
+    listener.owns_filter().then(|| listener.filter())
+}
+
 /// The session's tables whose rows hold a program's callback, which its close lets go of. The one
 /// table of entities holds every kind of them, so one walk of its slots lets go of each.
 const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
@@ -8959,6 +8971,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, legs);
         self.retract_keyexpr(named_place, undeclared.named, legs);
         Some(undeclared.taken)
+    }
+
+    /// Undeclare the write filter `filter` once no matching listener is declared on it: its row
+    /// leaves the tables, then the links are told the end of its Interest, at the place it held in
+    /// the replay's order, the groups it asked are told the asking ended, and the declaration its
+    /// key was named by is given back as a holder's is. `None` when the tables held no such filter,
+    /// `Some(None)` once it went, and the listener declared on it while one is, nothing done.
+    // Out of line: a filter's undeclaration and that of a listener that owns its filter end the
+    // filter by this one body.
+    #[inline(never)]
+    fn unwatch_filter(
+        &mut self,
+        filter: WriteFilterHandle,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Option<Option<MatchingListenerHandle>> {
+        // The place, the set its Interest was told through and the id the groups were asked by
+        // are read while the filter stands.
+        let (place, links) = {
+            let tables = tables(&self.session.app);
+            if let Some(listener) = tables.listener_on(filter) {
+                return Some(Some(listener));
+            }
+            (
+                filter_rank(tables, filter),
+                tables.links_of(DeclaredRow::of(filter)),
+            )
+        };
+        // A listener's own filter asked no group; an entity's asked each group by the id its row
+        // spent, whether or not the links were asked an Interest by it.
+        #[cfg(feature = "group")]
+        let asked_groups = tables(&self.session.app)
+            .kept_write_filter(filter)
+            .and_then(|row| row.group_ask_id());
+        #[cfg(not(feature = "group"))]
+        let asked_groups = None;
+        let gone = tables_mut(&mut self.session.app).unwatch(filter)?;
+        // The row went before the links are told: a send never finds the tables borrowed.
+        self.end_interest(gone.interest_final, asked_groups, place, links, legs);
+        // The key expressions come first in the replay's order, so the Interest's end moved no
+        // place of theirs.
+        if let Some(held) = gone.held {
+            self.let_go_of_keyexpr(held, legs);
+        }
+        Some(None)
     }
 
     /// Give back one hold of the declaration `row` names, the last retracting it: its place read
@@ -13205,66 +13261,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|(_, matching, call)| (matching, call))
     }
 
-    /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
-    /// row kept retired for a call of it that runs is let go of as that call returns, which this
-    /// waits for, as an entity's undeclaration does. Answers whether the tables held it.
-    fn undeclare_listener(&self, handle: MatchingListenerHandle) -> bool {
-        self.unwatch_joined(WatchedRow::Listener(handle))
-    }
-
-    /// Undeclare the write filter or the matching listener `what` names (`Self::unwatch`), then
-    /// return once each listener that went is let go of: a listener's undeclaration takes its own
-    /// row, a filter's takes its listeners one an unwatch and itself by the unwatch that finds none
-    /// left. Answers whether the tables held `what`.
-    // Out of line: the port's undeclarations of filters and of listeners and the entity's
-    // undeclaration of a listener are this one loop, which each held a copy of with its join.
-    #[inline(never)]
-    fn unwatch_joined(&self, what: WatchedRow) -> bool {
-        let mut found = false;
-        while let Some((listener, deferred)) = self.unwatch(what) {
-            found = true;
-            // A filter's unwatch that hands back no listener took the filter itself.
-            let Some(listener) = listener else {
-                break;
-            };
-            // A listener's calls never run two at once, and its callback is out of the row for
-            // the one that runs: that is its pin, so the join reads the row it keeps retired for
-            // the call under the session's lock until the call that returns lets it go.
-            if deferred {
-                self.join_listener(listener);
-            }
-            if matches!(what, WatchedRow::Listener(_)) {
-                break;
-            }
-        }
-        found
-    }
-
-    /// Return once the row of the matching listener `handle`, kept retired for a call of its
-    /// callback that ran as it was undeclared, was let go of by that call as it returned.
-    fn join_listener(&self, handle: MatchingListenerHandle) {
-        self.join(&mut || {
-            let guard = self.core.lock_called();
-            tables(&guard.0.session.app)
-                .matching_listeners()
-                .holds_slot(handle)
-        });
-    }
-
-    /// Undeclare the matching listener whose handle's word is `word` (`Handle::to_word`), as
-    /// [`Self::undeclare_listener`] does, and answer what it found as an entity's undeclaration
-    /// does.
-    // Inlined into its one caller, the undeclaration of every entity, so the retirement is one
-    // body there and not a second function that repeats its entry and its answer.
-    #[inline(always)]
-    fn retract_listener(&self, word: u32) -> wz_capi_port::Retraction {
-        // The word is the handle's own 32 bits, as its declaration wrote them, so it is read back
-        // as they are, with no range to check.
-        let listener = NonZeroU32::new(word).and_then(Handle::from_bits);
-        let found = listener.is_some_and(|listener| self.undeclare_listener(listener));
-        wz_capi_port::Retraction::found(found, || wz_capi_port::SessionApi::is_closed(self))
-    }
-
     /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an
     /// entity's undeclaration does. Answers whether the table held it.
     #[cfg(any(
@@ -15072,73 +15068,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.tell_let_go();
     }
 
-    /// Undeclare the write filter or the matching listener `what` names, by one body: its row
-    /// leaves the tables, then the links are told the end of the Interest of the filter that went
-    /// with it, at the place that filter held in the replay's order, and the declaration its key
-    /// was named by is given back as a holder's is. The groups a filter asked are told the asking
-    /// ended. A listener's row is let go of after the lock, nothing it was owed handed; a filter a
-    /// listener is declared on loses that listener alone, and goes by the unwatch that finds none
-    /// left on it. Answers `None` when the tables held no such row, and otherwise the listener
-    /// that went, if one did, and whether its row stays retired until a call of its callback that
-    /// runs returns, which lets it go.
-    // Out of line: the port's undeclarations of filters and listeners are this one call.
+    /// Undeclare the write filter `filter` once no matching listener is declared on it
+    /// (`Core::unwatch_filter`): `None` when the tables held no such filter, `Some(None)` once it
+    /// went, and the listener still declared on it, which goes first, as an entity's
+    /// undeclaration, while one is.
+    // Out of line: the port's undeclaration of a filter is a loop over this call.
     #[inline(never)]
-    fn unwatch(&self, what: WatchedRow) -> Option<(Option<MatchingListenerHandle>, bool)> {
-        let gone = match self.planned(|core, legs| {
-            // The place and the set its Interest was told through are read while the filter
-            // stands.
-            let (place, links) = {
-                let tables = tables(&core.session.app);
-                let filter = tables.ending_filter(what);
-                let links = filter.map_or(RowLinks::ANY, |filter| {
-                    tables.links_of(DeclaredRow::of(filter))
-                });
-                (filter.and_then(|filter| filter_rank(tables, filter)), links)
-            };
-            let unwatched = tables_mut(&mut core.session.app).unwatch(what)?;
-            // The row went before the links are told: a send never finds the tables borrowed.
-            // A listener's own filter asked no group; a filter asked each group by the id its
-            // row spent, whether or not the links were asked an Interest by it.
-            #[cfg(feature = "group")]
-            let asked_groups = match what {
-                WatchedRow::Filter(_) => unwatched.spent,
-                WatchedRow::Listener(_) => None,
-            };
-            #[cfg(not(feature = "group"))]
-            let asked_groups = None;
-            core.end_interest(unwatched.interest_final, asked_groups, place, links, legs);
-            // The key expressions come first in the replay's order, so the Interest's end
-            // moved no place of theirs.
-            if let Some(held) = unwatched.held {
-                core.let_go_of_keyexpr(held, legs);
-            }
-            Some((unwatched.listener, unwatched.row))
-        }) {
+    fn unwatch(&self, filter: WriteFilterHandle) -> Option<Option<MatchingListenerHandle>> {
+        match self.planned(|core, legs| core.unwatch_filter(filter, legs)) {
             Some(gone) => gone,
-            // On a session a step ended the row goes all the same, with nothing told, and the
+            // On a session a step ended the filter goes all the same, with nothing told, and the
             // declaration it held is given back in the tables alone ([`Self::unreleased`]), as
-            // zenoh-pico's listener leaves its filter's callbacks whatever its session
-            // (`vendor/zenoh-pico/src/net/matching.c` @
-            // `_z_write_filter_ctx_remove_callback(_Z_RC_IN_VAL(&write_filter), listener->_id);`)
-            // and its filter drops its listeners' callbacks with it
+            // zenoh-pico's filter drops its listeners' callbacks with it whatever its session
             // (`vendor/zenoh-pico/src/net/filtering.c` @
             // `_z_write_filter_ctx_remove_callbacks(_Z_RC_IN_VAL(&filter->ctx));`).
             None => self.unreleased().and_then(|mut core| {
                 let tables = tables_mut(&mut core.0.session.app);
-                let unwatched = tables.unwatch(what)?;
-                if let Some(held) = unwatched.held {
+                if let Some(listener) = tables.listener_on(filter) {
+                    return Some(Some(listener));
+                }
+                let gone = tables.unwatch(filter)?;
+                if let Some(held) = gone.held {
                     let _ = tables.undeclare_keyexpr(held);
                 }
-                Some((unwatched.listener, unwatched.row))
+                Some(None)
             }),
-        };
-        // A listener that went with no row handed back: its callback is out for a call, whose end
-        // lets the row go.
-        gone.map(|(listener, row)| {
-            let deferred = listener.is_some() && row.is_none();
-            drop(row);
-            (listener, deferred)
-        })
+        }
     }
 
     /// Declare the entity `order` names on `keyexpr`, of any kind, its key named on the wire as
@@ -15448,7 +15403,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let joined = joins
                 .then(|| join_latch(tables(&core.session.app).join_entity(row)))
                 .flatten();
+            #[cfg(feature = "key-matching-listener")]
+            let owned = owned_filter(tables(&core.session.app), row);
             let removed = core.remove_row(row, true, legs);
+            // A listener declared on a key takes the filter it owns with it, its Interest ended.
+            #[cfg(feature = "key-matching-listener")]
+            if let Some(filter) = owned {
+                core.unwatch_filter(filter, legs);
+            }
             // A row that stood in no slot changed nothing more.
             if removed.is_some() {
                 // A listener that counted it may now match no more.
@@ -15463,9 +15425,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             None => self.unreleased().map(|mut core| {
                 let tables = tables_mut(&mut core.0.session.app);
                 let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                tables
-                    .undeclare_row(row)
-                    .map(|undeclared| (undeclared.taken, joined))
+                #[cfg(feature = "key-matching-listener")]
+                let owned = owned_filter(tables, row);
+                let undeclared = tables.undeclare_row(row);
+                #[cfg(feature = "key-matching-listener")]
+                if let Some(gone) = owned.and_then(|filter| tables.unwatch(filter)) {
+                    if let Some(held) = gone.held {
+                        let _ = tables.undeclare_keyexpr(held);
+                    }
+                }
+                undeclared.map(|undeclared| (undeclared.taken, joined))
             }),
         };
         let retraction = match found {
@@ -17801,8 +17770,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionApi::undeclare_matching_listener`].
     pub fn undeclare_matching_listener(&self, id: MatchId) {
-        if let Some(handle) = row_of(id) {
-            self.undeclare_listener(handle);
+        if let Some(handle) = row_of::<kind::MatchingListener>(id) {
+            self.undeclare_row(DeclaredRow::of(handle));
         }
     }
 
@@ -17880,9 +17849,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub fn undeclare_write_filter(&self, id: FilterId) {
         if let Some(handle) = row_of(id) {
-            // Its listeners go first, each as its own undeclaration lets it go: its callback let go
-            // of after the lock and waited for, as zenoh-pico's filter takes its callbacks with it.
-            self.unwatch_joined(WatchedRow::Filter(handle));
+            // Its listeners go first, each as an entity's undeclaration lets it go: its callback
+            // let go of after the lock and waited for, as zenoh-pico's filter takes its callbacks
+            // with it.
+            while let Some(Some(listener)) = self.unwatch(handle) {
+                self.undeclare_row(DeclaredRow::of(listener));
+            }
         }
     }
 
@@ -17978,12 +17950,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::SessionApi::is_closed(self)
             });
         }
-        // A matching listener is a row of its own table, retired as its filter's callback and
-        // named by its handle's word; it is no declaration, so no table of declarations names it.
+        // A matching listener is a row of the one table of entities named by its handle's word
+        // under a tag of its own, which the port keeps; the word is the handle's 32 bits
+        // (`Handle::to_word`), so only those are read, with no range to check.
         if let Some(word) = row.as_matching() {
-            // The word is the handle's 32 bits (`Handle::to_word`), so only those are handed on and
-            // the tag above them is never cleared.
-            return self.retract_listener(word as u32);
+            return match NonZeroU32::new(word as u32)
+                .and_then(Handle::<kind::MatchingListener>::from_bits)
+            {
+                Some(handle) => self.undeclare_row(DeclaredRow::of(handle)),
+                None => wz_capi_port::Retraction::Unknown,
+            };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.

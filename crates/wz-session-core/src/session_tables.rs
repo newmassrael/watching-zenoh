@@ -2875,8 +2875,6 @@ pub struct Unwatched<R> {
     /// The row, for the caller to drop where it holds no lock; `None` while a call of its
     /// callback runs, whose last unpin hands it back.
     pub row: Option<R>,
-    /// The matching listener that went; `None` where a write filter went, none being left on it.
-    pub listener: Option<MatchingListenerHandle>,
     /// The id of the Interest it held last, whose Final goes on the wire.
     pub interest_final: Option<EntityId>,
     /// The id the filter that went spent, which the session's groups were asked by
@@ -2887,16 +2885,6 @@ pub struct Unwatched<R> {
     /// holder's is ([`SessionTables::undeclare_keyexpr`]), so a key's last hold is let go of, and
     /// its retraction sent, by one body whoever held it.
     pub held: Option<KeyexprHandle>,
-}
-
-/// A row whose going may end a write filter's Interest ([`SessionTables::unwatch`]): the filter
-/// itself, or a matching listener, which takes with it the filter it owns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatchedRow {
-    /// A write filter, with the listeners declared on it.
-    Filter(WriteFilterHandle),
-    /// A matching listener.
-    Listener(MatchingListenerHandle),
 }
 
 /// What ending one leg of a get left of it.
@@ -4059,12 +4047,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: SubscriberHandle,
     ) -> Option<RetractedUndeclared<SubscriberCallback<F>, P::Key>> {
+        // A listener is counted on its filter's row, read before it goes.
+        let filter = self
+            .subscriber(handle)
+            .and_then(listener_of::<F, P>)
+            .map(|listener| listener.filter);
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let (entities, keyexprs) = self.entities_and_keyexprs();
         let undeclared = undeclare_retracted::<_, _, P>(entities, keyexprs, handle);
         if undeclared.is_some() {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
+            if let Some(row) = filter.and_then(|filter| self.kept_write_filter_mut(filter)) {
+                row.listeners = row.listeners.saturating_sub(1);
+            }
         }
         undeclared
     }
@@ -5237,50 +5233,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
     }
 
-    /// The write filter whose Interest ends when `what` goes, read while it stands: the filter
-    /// named, or the one a listener declared on a key owns. `None` for a listener on an entity's
-    /// filter, which ends none, and for a row that stands no more.
-    pub fn ending_filter(&self, what: WatchedRow) -> Option<WriteFilterHandle> {
-        match what {
-            // A filter a listener is declared on stands while the unwatch takes the listener.
-            WatchedRow::Filter(handle) => (self.kept_write_filter(handle).is_some()
-                && self.listener_on(handle).is_none())
-            .then_some(handle),
-            WatchedRow::Listener(handle) => {
-                let row = self.kept_matching_listener(handle)?;
-                row.owns_filter().then_some(row.filter)
-            }
+    /// Undeclare the write filter `handle` names once no matching listener is declared on it, as
+    /// [`Self::undeclare_write_filter`] does: its row dropped where it lies, the id of its
+    /// Interest handed back, whose Final goes on the wire, and its hold of the declaration its key
+    /// is named by handed to the caller. `None` for a filter the tables do not hold, and for one a
+    /// listener is still declared on ([`Self::listener_on`]), whose undeclaration, an entity's,
+    /// comes first.
+    pub fn unwatch(&mut self, handle: WriteFilterHandle) -> Option<FilterUnwatched> {
+        if self.listener_on(handle).is_some() {
+            return None;
         }
-    }
-
-    /// Undeclare the write filter or the matching listener `what` names, as its own undeclaration
-    /// does ([`Self::undeclare_write_filter`], [`Self::undeclare_matching_listener`]): one answer
-    /// for both, so one body ends either. A filter's unwatch takes the listeners declared on it
-    /// first, one a call, each handed back as its own unwatch hands it, so its callback is let go
-    /// of by the caller, and the filter once none is left, which hands back no row of its own, its
-    /// row dropped where it lies; a listener's filter holds no declaration of its key.
-    pub fn unwatch(&mut self, what: WatchedRow) -> Option<Unwatched<Matching<F>>> {
-        let listener = match what {
-            WatchedRow::Listener(handle) => handle,
-            WatchedRow::Filter(handle) => match self.listener_on(handle) {
-                Some(listener) => listener,
-                None => {
-                    return self.discard_write_filter(handle).map(|gone| Unwatched {
-                        row: None,
-                        listener: None,
-                        interest_final: gone.interest_final,
-                        spent: gone.spent,
-                        held: gone.held,
-                    });
-                }
-            },
-        };
-        self.undeclare_matching_listener(listener)
+        self.discard_write_filter(handle)
     }
 
     /// A matching listener declared on the write filter `filter`, the first the one table of
     /// entities holds; none for a filter whose row counts none, or that the tables do not hold.
-    fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
+    pub fn listener_on(&self, filter: WriteFilterHandle) -> Option<MatchingListenerHandle> {
         if self.kept_write_filter(filter)?.listeners == 0 {
             return None;
         }
@@ -5304,7 +5272,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A filter declared on a key holds no declaration of it.
         Some(Unwatched {
             row,
-            listener: Some(handle),
             interest_final: gone.and_then(|gone| gone.interest_final),
             spent: gone.and_then(|gone| gone.spent),
             held: None,
@@ -5322,10 +5289,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let row = self.kept_matching_listener(handle)?;
             (row.filter, row.owns_filter())
         };
+        // Its filter counts it no more as it goes ([`Self::undeclare_listener`]).
         let undeclared = self.undeclare_listener(handle.tag())?;
-        if let Some(row) = self.kept_write_filter_mut(filter) {
-            row.listeners = row.listeners.saturating_sub(1);
-        }
         let row = undeclared
             .taken
             .and_then(Listener::into_matching)

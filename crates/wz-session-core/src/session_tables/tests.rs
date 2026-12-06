@@ -9368,67 +9368,45 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
-/// A write filter and a matching listener go by one undeclaration: a filter's unwatch takes the
-/// listeners on it first, one a call, each handed back, and the filter, whose Interest ends with
-/// it, once none is left; a listener on an entity's filter ends none and leaves the filter
-/// standing.
+/// A write filter's unwatch takes the filter alone, once no listener is declared on it: it is
+/// refused while one stands, which goes first as an entity's row goes (`undeclare_row`), numbered
+/// by no id and counted on its filter no more, and the filter's Interest then ends with it.
 ///
 /// # Control
 ///
-/// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
-/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`; a filter's
-/// unwatch that took the filter with a listener on it reds `its listener goes first`.
+/// The filter standing while its listener does is the CONTROL. An unwatch that took the filter
+/// with a listener on it reds `refused while a listener stands`; an entity's undeclaration that
+/// left the listener counted on its filter reds `counted no more`.
 #[test]
-fn a_filter_and_a_listener_go_by_one_unwatch() {
+fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
     let asked = filter.interest.expect("a new Interest").id;
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Listener(listener)),
-        None,
-        "ends"
+    assert!(
+        tables.unwatch(filter.handle).is_none(),
+        "refused while a listener stands"
     );
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        None,
-        "a listener on it keeps it"
-    );
-    let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
-    assert_eq!(gone.interest_final, None);
-    assert!(gone.row.is_some());
     assert!(
         tables.write_filters().get(filter.handle).is_some(),
-        "stands"
+        "CONTROL: the filter stands"
     );
-    let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
+    assert_eq!(tables.listener_on(filter.handle), Some(listener));
+    let gone = tables.undeclare_row(DeclaredRow::of(listener)).unwrap();
+    assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
+    assert_eq!(gone.id, 0, "a listener is numbered by no id");
     assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        None,
-        "a filter a listener is on stands while its unwatch takes the listener"
+        tables.kept_write_filter(filter.handle).unwrap().listeners,
+        0,
+        "counted no more"
     );
-    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
-    assert_eq!(gone.listener, Some(again), "its listener goes first");
-    assert_eq!(gone.interest_final, None);
-    assert!(gone.row.is_some(), "the listener's row is handed back");
-    assert!(tables.matching_listeners().get(again).is_none());
-    assert!(
-        tables.write_filters().get(filter.handle).is_some(),
-        "the filter stands until no listener is left"
-    );
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        Some(filter.handle)
-    );
-    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
-    assert_eq!(gone.listener, None);
+    assert_eq!(tables.listener_on(filter.handle), None);
+    let gone = tables.unwatch(filter.handle).unwrap();
     assert_eq!(gone.interest_final, Some(asked));
-    assert!(gone.row.is_none(), "a filter hands back no row of its own");
     assert!(tables.write_filters().get(filter.handle).is_none());
-    assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
-    assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
+    assert!(tables.unwatch(filter.handle).is_none());
 }
 
 /// A write filter's undeclaration hands back the id it spent, which the session's groups were
@@ -9457,7 +9435,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         )
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(
         gone.interest_final,
         Some(asking.id),
@@ -9469,7 +9447,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         .declare_entity("demo/s", KeyForm::default(), filter(None))
         .unwrap();
     let handle: WriteFilterHandle = spending.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(gone.interest_final, None, "no Interest");
     assert_eq!(gone.spent, Some(spending.id), "spent");
 
