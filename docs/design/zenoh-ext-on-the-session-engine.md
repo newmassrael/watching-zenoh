@@ -62,17 +62,24 @@ A hidden module, `zenoh::internal::advanced_host`, under `internal` and a new fe
 - `pub type EngineHold`: the holder of this build's engine, `Arc<PortEngine>` on the tokio engine and
   the cooperative engine's `EngineHold` on the other. One type per build, because a build runs one
   engine (`crates/wz-zenoh/Cargo.toml:50-53`).
-- `pub fn engine_of(session: &Session) -> ZResult<EngineHold>`: refused for a session that is closed.
-- `pub fn with_node_clock<R>(session: &Session, f: impl FnOnce(NodeHlcRef<'_>) -> R) -> R`: the node
-  clock the session stamps with, lent for one call, which the publisher's block stamps by
-  (`PublisherBlock::put_with`).
+- `pub struct SessionHost`, made by `SessionHost::of(&Session) -> ZResult<SessionHost>` and refused
+  for a session that is closed: the session's engine (`engine()`), the zid it stamps with (`zid()`)
+  and its node clock, lent for one use (`clock() -> NodeHlcRef<'_>`), which the publisher's block
+  stamps by (`PublisherBlock::put_with`). On the tokio engine a session runs on the registry or, as
+  a router or a peer others route through, on the node (`Engine::Router`); both lend themselves as
+  the port's engine (`SharedSession::as_engine`, `RouterState::as_engine`) with the clock they keep,
+  as the zenoh-c ABI hosts its advanced entities on either. A peer that listens runs on the node
+  outside the crate's own unit tests, so the crate's integration tests run on it.
+- `stamps_of`, `encoding_hint`, `engine_priority`, `engine_congestion`: the readings between the
+  crate's types and the engine's that a hosted put and a cache's configuration need, the ones
+  `port_glue` makes for the session's own publications.
 - `pub fn sample_of(view: &SampleRef<'_>) -> ZResult<Sample>`: the conversion the crate's own
-  subscribers deliver with (`crates/wz-zenoh/src/api/session/port_glue.rs:410`).
+  subscribers deliver with (`crates/wz-zenoh/src/api/session/port_glue.rs:410`), with step (3).
 
 `advanced-host` turns on `internal` and, on the engine the build takes, what the zenoh-c ABI's
 `advanced` turns on for it (`crates/wz-capi-c/Cargo.toml:330-356`): the engine's `advanced`, its
 requesting end (`query`) and, on the cooperative engine, its periodic jobs (`ticker`).
-`coop_engine.rs` gains one accessor of its engine's holder and of its clock and nothing else: rows 2
+`coop_engine.rs` gains one accessor of its engine's holder, which lends its clock too, and nothing else: rows 2
 and 13 of section 3.8 edit that file.
 
 ## 4. The crate
@@ -83,10 +90,11 @@ and 13 of section 3.8 edit that file.
   (`THIRD_PARTY.md:288-300`); it is added to that section's list of crates.
 - Features as upstream's (`zenoh-ext/Cargo.toml`: `default = ["zenoh/default"]`, `internal`,
   `unstable`). `unstable` turns on `zenoh/unstable`, `zenoh/internal`, `zenoh/advanced-host` and
-  `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names: `engine-host`,
-  `advanced-publisher`, `contract-zenoh`, `periodic-jobs-per-source`, `number-after-time`,
-  `ext-pubsub-sample-miss-detection`. Without `unstable` the crate has none of section 5's items, as
-  upstream's has none (`zenoh-ext/src/lib.rs:39-58`).
+  `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names for its publisher:
+  `publisher-host` (which brings `advanced-publisher` and `ext-pubsub-sample-miss-detection`),
+  `contract-zenoh`, `number-after-time`; the subscriber's `engine-host` and
+  `periodic-jobs-per-source` come with step (3). Without `unstable` the crate has none of section
+  5's items, as upstream's has none (`zenoh-ext/src/lib.rs:39-58`).
 - The facade names it in the family's list of `wz/Cargo.toml` (optional, by path), in
   `api-compat-rust`, and in a feature of its own that a build with `zenoh-engine-coop` takes
   (`zenoh-ext-advanced`); it is re-exported as `wz::zenoh_family::zenoh_ext`.
@@ -150,6 +158,14 @@ These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate add
 - A sample of a publisher whose node holds no clock is stamped with the wall clock
   (`proposed_stamp`), where upstream sends it unstamped (`zenoh-ext/src/advanced_publisher.rs:585`):
   every sample the cache keeps is stamped.
+- A put's sample is stamped (its timestamp, and with sample miss detection its number) by the
+  publisher when the put is waited on, and a timestamp given to the put's builder is replaced by the
+  publisher's, as `ze_advanced_publisher_put` replaces the caller's
+  (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`); upstream's Rust publisher takes the
+  builder's timestamp when it was given one.
+- An entity the session's engine refuses at declaration is reported by its name ("the session's
+  engine refused its liveliness token"), as the host names it, where upstream returns the error of the
+  declaration that failed.
 - The subscriber's query target is `All` on every get, as upstream's default
   (`zenoh-ext/src/advanced_subscriber.rs:205`); upstream has no setter of it either
   (`zenoh-ext/src/advanced_subscriber.rs:312`).
@@ -158,6 +174,6 @@ These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate add
 
 | step | what lands | tests |
 |---|---|---|
-| (2) the publisher | the seam's `EngineHold`, `engine_of` and `with_node_clock`; the publisher host moved out of `CPlane`, `wz-capi-c` calling it; the crate with section 5's publisher items | the builder's mapping onto the plan's options; on each engine, a publisher's cache answering a plain get on its `@adv` key with its samples, stamped and numbered, and its token answering a liveliness get |
+| (2) the publisher | the seam's `EngineHold` and `SessionHost`; the publisher host moved out of `CPlane`, `wz-capi-c` calling it; the crate with section 5's publisher items | the builder's mapping onto the plan's options; on each engine, a publisher's cache answering a plain get on its `@adv` key with its samples, stamped and numbered, and its token answering a liveliness get |
 | (3) the subscriber | the seam's `sample_of`; section 5's subscriber items | the options' mapping and the refusals upstream makes (a zero bound); on each engine, a late subscriber's history, and a miss told and recovered between two sessions |
 | (4) the demo | `advanced_publish` and `advanced_subscribe` written over the session port and played by both engines, the row of the refusals table removed | one document key read into the same options on both engines, and the same lines |
