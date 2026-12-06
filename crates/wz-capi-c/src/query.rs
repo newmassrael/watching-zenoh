@@ -122,7 +122,7 @@ fn reply_buffer(
     match payload {
         Outbound::Chunk(chunk) => Some(chunk.send_handle()),
         Outbound::Bytes(_) => promotion?.promote(
-            wz_capi_core::session_defaults::PromotedMessage::Reply,
+            wz_open_plan::session_defaults::PromotedMessage::Reply,
             payload,
         ),
     }
@@ -2179,7 +2179,7 @@ mod tests {
     ))]
     #[test]
     fn a_large_reply_is_copied_into_the_sessions_provider_as_the_configuration_says() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let replies = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,
@@ -2218,7 +2218,7 @@ mod tests {
     ))]
     #[test]
     fn a_queryables_marshal_copies_its_large_replies_and_its_escaped_copy_keeps_the_promotion() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let promotion = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,

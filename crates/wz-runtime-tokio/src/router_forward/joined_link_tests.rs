@@ -22,6 +22,7 @@
 
 use super::*;
 use crate::multilink::{join_link, JoinOutcome};
+use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::recording_actions_over;
 use wz_session_core::link::LinkKind;
 

@@ -17,20 +17,15 @@
 //! and the bytes it asked are left in the record, so a program sizes its region by an open that
 //! asks.
 
-#[cfg(not(feature = "engine-tokio"))]
 use core::alloc::Layout;
 use core::ffi::c_void;
 use core::mem::size_of;
-#[cfg(not(feature = "engine-tokio"))]
 use core::ptr::NonNull;
-#[cfg(not(feature = "engine-tokio"))]
 use core::sync::atomic::AtomicPtr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::abi::z_loaned_config_t;
 use crate::ffi::guarded;
-#[cfg(feature = "engine-tokio")]
-use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -61,7 +56,6 @@ pub(crate) struct RegionHead {
     /// What a session's arena holds of the region, the head among its bytes; 0 when none does.
     held: AtomicUsize,
     /// The region's first byte as the program handed it, which the arena's block is lent from.
-    #[cfg(not(feature = "engine-tokio"))]
     origin: AtomicPtr<u8>,
 }
 
@@ -141,7 +135,6 @@ impl RegionHead {
 
     /// Take the region that starts at `origin` for one open, stating its `len`: `None` while
     /// another open or a session holds it.
-    #[cfg(not(feature = "engine-tokio"))]
     fn claim(&'static self, origin: NonNull<u8>, len: usize) -> Option<RegionClaim> {
         self.tag
             .compare_exchange(MARK, MARK | OPEN, Ordering::AcqRel, Ordering::Acquire)
@@ -152,7 +145,6 @@ impl RegionHead {
     }
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl wz_capi_coop::arena::ArenaMemory for RegionHead {
     /// The bytes after the head, aligned as `layout` asks, when the region holds them and an open
     /// has claimed it; what that took of the region is recorded either way.
@@ -190,12 +182,10 @@ impl wz_capi_coop::arena::ArenaMemory for RegionHead {
 
 /// An open's hold on a region, from its claim until the open ends: then the region is held by the
 /// session's arena where one lies there, and free otherwise.
-#[cfg(not(feature = "engine-tokio"))]
 pub(crate) struct RegionClaim {
     head: &'static RegionHead,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl Drop for RegionClaim {
     fn drop(&mut self) {
         self.head.tag.fetch_and(!OPEN, Ordering::AcqRel);
@@ -203,7 +193,6 @@ impl Drop for RegionClaim {
 }
 
 /// A region a config names (`zext_config_set_session_region`).
-#[cfg(not(feature = "engine-tokio"))]
 #[derive(Clone, Copy)]
 pub(crate) struct SessionRegion {
     head: &'static RegionHead,
@@ -214,13 +203,10 @@ pub(crate) struct SessionRegion {
 
 // SAFETY: the region is the program's memory handed to the library (`zext_config_set_session_region`),
 // reached through the record's atomics and, for the arena's block, by the one open that claims it.
-#[cfg(not(feature = "engine-tokio"))]
 unsafe impl Send for SessionRegion {}
 // SAFETY: as for `Send`: a shared region is read only through the record's atomics.
-#[cfg(not(feature = "engine-tokio"))]
 unsafe impl Sync for SessionRegion {}
 
-#[cfg(not(feature = "engine-tokio"))]
 impl SessionRegion {
     /// The memory the open's arena is reserved from, the region taken for that open: `None`
     /// while another open or a session holds it.
@@ -253,12 +239,6 @@ pub unsafe extern "C" fn zext_config_set_session_region(
         if config.is_null() || (*config).handle.is_null() || base.is_null() {
             return Z_ERR_NULL;
         }
-        #[cfg(feature = "engine-tokio")]
-        {
-            let _ = len;
-            ZEXT_ERR_UNSUPPORTED
-        }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             if len <= ZEXT_SESSION_REGION_HEAD_BYTES {
                 return Z_EINVAL;
@@ -397,12 +377,6 @@ mod tests {
                 zext_config_set_session_region(config, core::ptr::null_mut(), len),
                 Z_ERR_NULL
             );
-            #[cfg(feature = "engine-tokio")]
-            assert_eq!(
-                zext_config_set_session_region(config, base, len),
-                ZEXT_ERR_UNSUPPORTED
-            );
-            #[cfg(not(feature = "engine-tokio"))]
             {
                 assert_eq!(
                     zext_config_set_session_region(config, base.wrapping_byte_add(8), len - 8),
@@ -448,7 +422,6 @@ mod tests {
     /// head. The CONTROL is the same region with that byte zero, which the door takes. Turned red
     /// by an adoption that reads the mark word alone, which took the program's bytes as the
     /// record's.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_head_zero_in_its_mark_word_alone_is_not_taken() {
         let mut cfg: crate::abi::z_owned_config_t = unsafe { core::mem::zeroed() };
@@ -494,7 +467,6 @@ mod tests {
     /// asked recorded either way; the region is free again only once both the open has ended and
     /// the arena is given back, in either order. Turned red by an open's end that frees a region
     /// whose arena still lies there.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_region_holds_one_arena_and_is_free_once_open_and_arena_end() {
         use wz_capi_coop::arena::ArenaMemory;

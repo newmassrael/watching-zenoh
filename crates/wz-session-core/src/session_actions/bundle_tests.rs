@@ -4308,7 +4308,8 @@ mod facts_lock {
     }
 
     /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
-    /// and is none before the peer's zid is known.
+    /// and is none before the peer's zid is known. The conduits are then seeded at it under their
+    /// own locks, after the facts' hold is let go (`reseed_tx_sn`, measured alone here).
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     #[test]
     fn the_open_origin_reads_the_ring_and_the_zid_in_one_hold() {
@@ -4318,7 +4319,14 @@ mod facts_lock {
         actions.fact_remote_peer_zid(|slot| *slot = Some(peer.into()));
         let mut origin = None;
         let holds = holds_in(|| origin = actions.open_initial_sn());
-        assert_eq!(holds, 1, "the ring and the zid are read in one hold");
+        let mut reseeded = None;
+        let seeding = holds_in(|| reseeded = actions.reseed_tx_sn(origin));
+        assert_eq!(reseeded, origin, "the seeding hands the origin on");
+        assert_eq!(
+            holds,
+            1 + seeding,
+            "the ring and the zid are read in one hold, beside the conduits' seeding"
+        );
         let mask = actions.negotiated_sn_mask();
         assert_eq!(
             origin,
@@ -4384,10 +4392,30 @@ mod facts_lock {
         assert_eq!(lease, Some(5), "the lease the OpenSyn advertised");
     }
 
-    /// An Init whose region does not read is refused before its patch is taken; one whose region
-    /// reads writes the region and caps the patch at the peer's level. A session that does not
-    /// read the region extensions takes no region and refuses none, and caps the patch alike.
-    /// Turned red by an admission that judges a region it does not read.
+    /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "alloc",
+            all(feature = "codec-frame", feature = "session-slot")
+        )
+    ))]
+    fn init_ack() -> crate::inbound::InitFacts<'static> {
+        crate::inbound::InitFacts {
+            is_ack: true,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: crate::WhatAmI::Router.to_wire(),
+            zid: Some(crate::session_zid::SessionZid::from_array([0x0C; 4])),
+            s: None,
+            cookie: None,
+        }
+    }
+
+    /// An Init whose region does not read is refused before anything of it is taken; one whose
+    /// region reads writes the region and caps the patch at the peer's level. A session that does
+    /// not read the region extensions takes no region and refuses none, and caps the patch alike.
+    /// Turned red by an admission that judges a region it does not read, or that records the
+    /// Init's facts before it judges its region.
     #[cfg(all(
         feature = "codec-init-body",
         any(
@@ -4398,14 +4426,15 @@ mod facts_lock {
     #[test]
     fn an_init_whose_region_does_not_read_takes_no_patch() {
         use crate::extregion::{RegionName, RegionNameError};
+        let init = init_ack();
         let (actions, _link) = super::bundle_reading_regions(false);
         assert!(
-            actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            actions.admit_init_with(&init, Err(RegionNameError::Empty), 0),
             "a session that does not read the regions refuses no region"
         );
         assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
         let south = RegionName::new("south").expect("a valid region name");
-        assert!(actions.admit_init_region_and_patch(Ok(Some(south)), 0));
+        assert!(actions.admit_init_with(&init, Ok(Some(south)), 0));
         assert!(
             actions.fact_peer_region(|slot| slot.is_none()),
             "a session that does not read the regions takes none"
@@ -4418,7 +4447,7 @@ mod facts_lock {
         let earlier = RegionName::new("south").expect("a valid region name");
         actions.fact_peer_region(|slot| *slot = Some(earlier));
         assert!(
-            !actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            !actions.admit_init_with(&init, Err(RegionNameError::Empty), 0),
             "a region that does not read refuses the Init"
         );
         assert_eq!(
@@ -4430,8 +4459,13 @@ mod facts_lock {
             actions.fact_peer_region(|slot| slot.is_some()),
             "a refused Init writes no region"
         );
+        assert_eq!(
+            actions.peer_session_zid(),
+            None,
+            "and records none of its facts"
+        );
         assert!(
-            actions.admit_init_region_and_patch(Ok(None), 0),
+            actions.admit_init_with(&init, Ok(None), 0),
             "a peer that announces no region is admitted"
         );
         let (region_none, patch) = actions.with_facts(|facts| {
@@ -4445,6 +4479,84 @@ mod facts_lock {
             "the region is what the admitted Init announced"
         );
         assert_eq!(patch, Some(0), "the patch is capped at the peer's level");
+        assert_eq!(
+            actions.peer_session_zid(),
+            init.zid,
+            "with the Init's own facts"
+        );
+    }
+
+    /// The admission of an Init records its facts, its region and its patch level in the holds its
+    /// facts alone take (`admit_init`, the CONTROL, which takes at least one): one hold of the
+    /// facts for the whole Init. A refused region takes none. Turned red by a region or a patch
+    /// written in a hold of its own.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "alloc",
+            all(feature = "codec-frame", feature = "session-slot")
+        )
+    ))]
+    #[test]
+    fn an_admitted_init_and_its_extensions_take_the_facts_once() {
+        use crate::extregion::{RegionName, RegionNameError};
+        use crate::inbound::ControlFacts;
+        let init = init_ack();
+        let (actions, _link) = bundle();
+        let alone = holds_in(|| actions.admit_init(&ControlFacts::Init(init)));
+        assert!(alone >= 1, "CONTROL: the Init's facts take the facts' lock");
+        let (actions, _link) = bundle();
+        let south = RegionName::new("south").expect("a valid region name");
+        let mut admitted = false;
+        let holds = holds_in(|| admitted = actions.admit_init_with(&init, Ok(Some(south)), 0));
+        assert!(admitted);
+        assert_eq!(
+            holds, alone,
+            "the region and the patch take no hold of their own"
+        );
+        assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
+        assert_eq!(actions.peer_session_zid(), init.zid);
+        if actions.reads_handshake_regions() {
+            let (actions, _link) = bundle();
+            let mut admitted = true;
+            let holds = holds_in(|| {
+                admitted = actions.admit_init_with(&init, Err(RegionNameError::Empty), 0)
+            });
+            assert!(!admitted);
+            assert_eq!(holds, 0, "a refused region takes no hold");
+        }
+    }
+
+    /// How a link names a key is read with the peer's role in one hold of the facts: a peer that
+    /// announced no role is told the dictionary's id, and a router the declared form, the CONTROL
+    /// that the role is read at all. Turned red by a role read in a hold of its own.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_keys_wire_form_reads_the_peers_role_in_the_one_hold() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
+        let (actions, _link) = bundle();
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        let mut wire = KeyWire::Literal;
+        let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
+        assert_eq!(holds, 1, "the keys and the role in one hold");
+        assert_eq!(
+            wire,
+            KeyWire::Shared {
+                id: 40,
+                suffix: Some("/alpha")
+            },
+            "a peer that is no router is told the id"
+        );
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
+        assert_eq!(holds, 1, "the keys and the role in one hold");
+        assert_eq!(
+            wire,
+            KeyWire::Declared,
+            "CONTROL: a router is told the declared form, so the role was read"
+        );
     }
 }
 
@@ -7734,6 +7846,34 @@ mod namespace_egress {
     }
 }
 
+/// A session no handshake authenticated has no name for an ACL subject. Turned red by a reading
+/// that answers a name it was never given.
+#[test]
+fn a_session_no_one_authenticated_has_no_acl_username() {
+    let (actions, _link) = bundle();
+    assert_eq!(actions.peer_acl_username(), None);
+}
+
+/// The name an ACL subject reads is the authenticated principal's UTF-8 text, cleared with it,
+/// and none for bytes that are not text. Turned red by a reading that keeps a cleared name or
+/// takes the bytes lossily.
+#[cfg(feature = "session-extauth")]
+#[test]
+fn a_session_s_acl_username_is_the_text_its_peer_authenticated_as() {
+    use crate::auth_dispatch::AuthIdentity;
+    let (actions, _link) = bundle();
+    actions.set_peer_auth_id(Some(AuthIdentity(b"alice".to_vec())));
+    assert_eq!(actions.peer_acl_username().as_deref(), Some("alice"));
+    actions.set_peer_auth_id(Some(AuthIdentity(vec![0xff, 0xfe])));
+    assert_eq!(
+        actions.peer_acl_username(),
+        None,
+        "bytes that are not UTF-8 name no one"
+    );
+    actions.set_peer_auth_id(None);
+    assert_eq!(actions.peer_acl_username(), None, "a cleared principal");
+}
+
 /// The wire and the bytes of a link's conduit as a send place reads them (`transport_tx::link_place`),
 /// over a group's one link, which lends slots as a test asks: where a batch is written, what its
 /// link is handed, and what each batch is counted as.
@@ -8038,5 +8178,165 @@ mod link_place {
             1,
             "the slot lent with a room no frame took went back with the wire"
         );
+    }
+}
+
+/// An Init that reaches a session outside the step that awaits it merges none of its extensions,
+/// as it records none of its facts: here an InitAck at patch level 0, under
+/// `handshake-stray-message = fail`, which lets it through to the session past its establishment.
+#[cfg(all(
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    not(feature = "tx-lend-only")
+))]
+mod stray_init {
+    use alloc::sync::Arc;
+
+    use super::{params, BoxedLinkDriver, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
+    use crate::policy::HandshakeStrayMessage;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+    use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// A dialled session under `handshake-stray-message = fail`, taken through `steps` of its
+    /// machine; `None` where the build's domain leaves the value out.
+    fn failing_after(steps: impl IntoIterator<Item = E>) -> Option<(Arc<Actions>, Machine)> {
+        let mut params = params();
+        params
+            .policy
+            .select_handshake_stray_message(HandshakeStrayMessage::Fail)
+            .ok()?;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let actions = Actions::new_generic(sink, params, StillClock).expect("the heap has room");
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in steps {
+            step_session(&mut engine, event);
+        }
+        Some((actions, engine))
+    }
+
+    /// An InitAck that names a 2-byte zid and carries a 3-byte cookie and no patch extension: a
+    /// peer at patch level 0.
+    const INIT_ACK: [u8; 9] = [
+        T_MID_INIT | FLAG_T_INIT_A,
+        PROTOCOL_VERSION,
+        0x12,
+        0xAA,
+        0xBB,
+        0x03,
+        0x01,
+        0x02,
+        0x03,
+    ];
+
+    /// `INIT_ACK` delivered to the session, and the outcome of its dispatch, `None` where none
+    /// was told.
+    fn deliver(actions: &Actions, engine: &mut Machine) -> Option<bool> {
+        let mut reader = DatagramReader::default();
+        let mut advanced = None;
+        dispatch_datagram(
+            &INIT_ACK,
+            actions,
+            engine,
+            &mut reader,
+            0,
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(outcome) = event {
+                    advanced = Some(matches!(outcome, DriverLoopOutcome::AdvancedFsm));
+                }
+            },
+        );
+        advanced
+    }
+
+    /// Each capability an Init's extensions merge, set as a session that negotiated it holds it:
+    /// `INIT_ACK` offers none of them, so a merge of it takes each one off.
+    fn negotiated_everything(actions: &Actions) {
+        actions.fact_negotiated_patch(|slot| *slot = Some(CURRENT_PATCH));
+        #[cfg(feature = "transport-qos")]
+        actions.fact_is_qos(|slot| *slot = true);
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        actions.fact_is_compression(|slot| *slot = true);
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        actions.fact_is_shm(|slot| *slot = true);
+    }
+
+    /// Whether each capability `negotiated_everything` set is still held, by name.
+    fn still_negotiated(actions: &Actions) -> alloc::vec::Vec<(&'static str, bool)> {
+        // Mutable for the capabilities a build negotiates beside the patch level.
+        #[cfg_attr(
+            not(any(
+                feature = "transport-qos",
+                all(feature = "session-extcompression", feature = "transport-compression"),
+                all(feature = "session-extshm", feature = "transport-shm")
+            )),
+            allow(unused_mut)
+        )]
+        let mut held = alloc::vec![(
+            "patch",
+            actions.fact_negotiated_patch(|slot| *slot) == Some(CURRENT_PATCH)
+        )];
+        #[cfg(feature = "transport-qos")]
+        held.push(("qos", actions.fact_is_qos(|slot| *slot)));
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        held.push(("compression", actions.fact_is_compression(|slot| *slot)));
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        held.push(("shm", actions.fact_is_shm(|slot| *slot)));
+        held
+    }
+
+    /// The InitAck the step awaits merges every extension of it, taking each capability it does
+    /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
+    /// established session is handed to the machine, ends nothing and merges nothing, so the
+    /// session keeps every capability and the patch level it negotiated. Turned red by any merge
+    /// of an Init the step does not take (`drive::decide_admitted`).
+    #[test]
+    fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
+        let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        negotiated_everything(&actions);
+        deliver(&actions, &mut engine);
+        assert_eq!(
+            actions.fact_negotiated_patch(|slot| *slot),
+            Some(NO_PATCH),
+            "CONTROL: the InitAck its step awaits caps the level at the peer's"
+        );
+        for (capability, held) in still_negotiated(&actions).into_iter().skip(1) {
+            assert!(!held, "CONTROL: the awaited InitAck merges {capability}");
+        }
+
+        let Some((actions, mut engine)) = failing_after([
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ]) else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::Established);
+        negotiated_everything(&actions);
+        assert_eq!(
+            deliver(&actions, &mut engine),
+            Some(true),
+            "the InitAck is handed to the machine"
+        );
+        assert_eq!(
+            engine.get_current_state(),
+            S::Established,
+            "CONTROL: under fail the InitAck ends nothing"
+        );
+        for (capability, held) in still_negotiated(&actions) {
+            assert!(held, "the session keeps the {capability} it negotiated");
+        }
     }
 }

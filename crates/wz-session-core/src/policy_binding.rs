@@ -366,21 +366,6 @@ impl<T: PolicyValue> Domain<T> {
         Self::with_bits(domain.bits & 1)
     }
 
-    /// This domain, or the value at `index` of [`PolicyValue::ALL`] alone where `fixed`: the
-    /// domain of a policy in a build whose sessions run on an engine that runs the behaviour one
-    /// way whatever is stated (the session core's `fixed-by-engine-<engine>` feature), so that a
-    /// statement of another value is refused rather than run as something the engine does not do.
-    pub const fn engine_fixed(self, fixed: bool, index: usize) -> Self {
-        if !fixed {
-            return self;
-        }
-        assert!(
-            index < T::ALL.len(),
-            "an engine runs a value its policy does not have"
-        );
-        Self::with_bits(1u32 << index)
-    }
-
     const fn with_bits(bits: u32) -> Self {
         Self {
             bits,
@@ -1167,26 +1152,6 @@ mod tests {
             Domain::<Mode>::from_stated_carried(&[None, None, Some("on")], 0, true, true),
             Domain::from_allowed(&[true, false, true])
         );
-    }
-
-    /// A build whose engine runs the policy one way allows that value alone, whatever domain it
-    /// states, the one-value domain of a build without the capability included; any other build
-    /// keeps the domain it states. Red on an engine's value that leaves the domain as stated.
-    #[test]
-    fn an_engine_that_runs_a_policy_one_way_allows_that_value_alone() {
-        let stated = Domain::<Mode>::full();
-        assert_eq!(stated.engine_fixed(false, 2), stated);
-        let fixed = stated.engine_fixed(true, 2);
-        assert_eq!(fixed.only(), Some(Mode::High));
-        assert_eq!(fixed.held(), 0);
-        let uncarried = Domain::<Mode>::from_stated_carried(&[None, None, None], 0, false, false);
-        assert_eq!(uncarried.engine_fixed(true, 2).only(), Some(Mode::High));
-    }
-
-    #[test]
-    #[should_panic(expected = "a value its policy does not have")]
-    fn an_engine_value_past_the_policys_values_is_refused() {
-        Domain::<Mode>::full().engine_fixed(true, 3);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! A forwarder's machines read the snapshot its creator handed [`RouterForwarder::for_node`], not
 //! the build: each test selects every value the build's domain allows and observes it.
 
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use wz_session_core::link_admission::judge_second_link_by;
 use wz_session_core::policy::{LinkTieOrder, SessionPolicy};
@@ -51,7 +52,7 @@ fn a_second_link_is_judged_by_the_tie_order_of_the_snapshot() {
         }
         let fwd = router(LOCAL, &policy);
         assert_eq!(
-            FaceForwarder::judge_second_link(&fwd, true, false, REMOTE),
+            SessionFaces::judge_second_link(&fwd, true, false, REMOTE),
             Some(judge_second_link_by(order, true, false, LOCAL, REMOTE)),
             "{order:?}"
         );

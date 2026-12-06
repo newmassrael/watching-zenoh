@@ -16,7 +16,6 @@ The forms this document covers:
 | form | what it is today | reference it is held to |
 |---|---|---|
 | pico preset, std | `wz-capi-pico` with its default features: `std`, `engine-coop`, `multi-thread` | zenoh-pico, the same C library on libc |
-| pico preset, tokio | `engine-tokio` named without the default features | none: it leaves the C library in phase P5 (`docs/c-abi-engine-and-memory.md`) and is given no budget |
 | zenoh-c preset | `wz-capi-c` over `wz-capi-core`, the tokio engine | zenoh-c (contract); zenoh-pico for the features both have (goal) |
 | zenoh preset (Rust API) | `wz-zenoh`, default `engine-tokio` | upstream zenoh 1.10.2 (contract); zenoh-pico for pub/sub (goal) |
 | heap form of any of them | the open's arena taken from the system allocator (`GlobalAlloc`, `malloc`) instead of a static region | as its preset |

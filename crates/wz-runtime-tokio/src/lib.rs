@@ -2569,15 +2569,9 @@ pub mod routing_policy;
 ))]
 pub mod session_lifecycle_open;
 
-// R2702 — who is on the other end of a link: the validated routing identity and
-// the authenticated name, read off the handshake the session ran. Gated on the
-// UNION of its two consumers rather than on either, because that is what it is:
-// routing keys its graph on the zid and the §5.16 enforcer reads both as ACL
-// subject axes, and while the readers lived inside the routing module the
-// enforcer could not exist without one. The routing consumer is the region-hat forwarder, which a
-// peer node is as well since the single-net forwarder retired (open-debt item 751 step 7), so the
-// gate names it and not `routing-peer`, which a build can have with no forwarder to read them.
-#[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
+// Who is on the other end of a client session's link, as the §5.16 enforcer reads it. A router's
+// faces read the same through the router core (`wz_router_core::face`).
+#[cfg(feature = "access-acl")]
 pub(crate) mod peer_identity;
 
 // R311y108 — §5.21 router-hat slice 1a: the DUAL-mesh router forwarder. A 4th

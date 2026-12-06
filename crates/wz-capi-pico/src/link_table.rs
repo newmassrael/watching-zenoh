@@ -363,7 +363,6 @@ mod tests {
     /// Sessions of the cooperative engine opened from a config that holds a table, read back by
     /// the doors of `link-set-reads`.
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits",

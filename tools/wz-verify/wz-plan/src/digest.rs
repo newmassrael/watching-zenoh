@@ -2308,7 +2308,7 @@ pub const GUARD_KEYED: &[&str] = &[
     "scripts/lib/no_allocator_link_gate.py --zephyr-build-values",
     "scripts/lib/offline_build.py --firmware-field mcu-admin-node target",
     "scripts/lib/fuzz_seeds.py --reads pcap",
-    "scripts/lib/wz_config.py --build-cargo-args tokio",
+    "scripts/lib/wz_config.py --build-cargo-args coop",
     "scripts/lib/wz_config.py --resolve-build pico",
 ];
 /// The runs `check` holds keyless: what each prints is the machine's (its environment), which no

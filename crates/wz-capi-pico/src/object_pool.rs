@@ -112,9 +112,9 @@ pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
-/// The entity counts (`keyexprs`, `gets` and `liveliness_gets`) are per session; the rest are for
-/// all sessions together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
-/// `liveliness_subscribers`, `queriers`, `matching_listeners`, `decl_watches`,
+/// The entity counts (`gets` and `liveliness_gets`) are per session; the rest are for all sessions
+/// together, but for `publishers`, `subscribers`, `queryables`, `liveliness_tokens`,
+/// `liveliness_subscribers`, `queriers`, `keyexprs`, `matching_listeners`, `decl_watches`,
 /// `transport_events_listeners`, `link_events_listeners` and `bytes`, which are of no effect.
 /// Zero is read as the module says: the bound of the session's limit where one bounds
 /// the object, none where none does. Every field is a `usize`, so the struct has no padding and a
@@ -173,8 +173,11 @@ pub struct zext_object_pool_counts_t {
     /// being its engine and its write filter, whose row its `MAX_QUERIERS` bounds. Kept so that a
     /// program's struct keeps its layout and a program that states it is not refused.
     pub queriers: usize,
-    /// Key expressions of each session the program holds declared (`z_declare_keyexpr`), at most
-    /// its `MAX_DECLARED_KEYEXPRS`.
+    /// Accepted with any value and of no effect: a declared key expression takes no slot of the
+    /// pools, being the words of the program's own `z_owned_keyexpr_t`, its text in its session's
+    /// key arena, and its declaration a row of its session's table, which `MAX_DECLARED_KEYEXPRS`
+    /// bounds. Kept so that a program's struct keeps its layout and a program that states it is
+    /// not refused.
     pub keyexprs: usize,
     /// Encodings (`z_owned_encoding_t`), each with room for a schema of
     /// `MAX_ENCODING_SCHEMA_BYTES`, from `z_encoding_from_str` or `z_encoding_clone` to its move
@@ -264,7 +267,6 @@ impl zext_object_pool_counts_t {
             queries: self.queries,
             configs: self.configs,
             hellos: self.hellos,
-            keyexprs: self.keyexprs,
             payload_blocks: [
                 self.small_payload_blocks,
                 self.medium_payload_blocks,
@@ -638,7 +640,6 @@ mod tests {
                 queries: 9,
                 configs: 11,
                 hellos: 12,
-                keyexprs: 15,
                 payload_blocks: [23, 24, 25],
                 encodings: 16,
                 gets: 17,
@@ -650,10 +651,10 @@ mod tests {
     }
 
     /// The counts of payloads, publishers, subscribers, queryables, liveliness tokens, liveliness
-    /// subscribers, queriers, matching listeners, declaration watches and transport and link events
-    /// listeners are accepted whatever they are and change nothing the counts make: none of those
-    /// takes a slot. The CONTROL is the count of declared key expressions, which does. Turned red
-    /// by a `counts` that reads any of the eleven into a count.
+    /// subscribers, queriers, declared key expressions, matching listeners, declaration watches and
+    /// transport and link events listeners are accepted whatever they are and change nothing the
+    /// counts make: none of those takes a slot. The CONTROL is the count of encodings, which does.
+    /// Turned red by a `counts` that reads any of the twelve into a count.
     #[test]
     fn the_counts_of_objects_that_take_no_slot_change_nothing() {
         let none = zext_object_pool_counts_t {
@@ -664,6 +665,7 @@ mod tests {
             liveliness_tokens: 0,
             liveliness_subscribers: 0,
             queriers: 0,
+            keyexprs: 0,
             matching_listeners: 0,
             decl_watches: 0,
             transport_events_listeners: 0,
@@ -678,6 +680,7 @@ mod tests {
             liveliness_tokens: usize::MAX,
             liveliness_subscribers: usize::MAX,
             queriers: usize::MAX,
+            keyexprs: usize::MAX,
             matching_listeners: usize::MAX,
             decl_watches: usize::MAX,
             transport_events_listeners: usize::MAX,
@@ -685,12 +688,12 @@ mod tests {
             ..none
         };
         assert_eq!(most.counts(), none.counts());
-        let more_keyexprs = zext_object_pool_counts_t {
-            keyexprs: none.keyexprs + 1,
+        let more_encodings = zext_object_pool_counts_t {
+            encodings: none.encodings + 1,
             ..none
         };
         assert_ne!(
-            more_keyexprs.counts(),
+            more_encodings.counts(),
             none.counts(),
             "CONTROL: a count of an object that takes a slot is read"
         );
@@ -930,7 +933,6 @@ mod tests {
             );
             assert_eq!(out.in_use, 7, "nothing written for {gap}");
         }
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let mut out = zext_object_pool_kind_t::default();
             // SAFETY: `out` is a live struct of this build's size.
@@ -979,7 +981,8 @@ mod tests {
         );
         assert_eq!(
             pool(ZEXT_OBJECT_POOL_KIND_KEYEXPR),
-            Ok(Kind::Keyexpr as usize)
+            Err(KindNotReported::NotKept),
+            "a declared key lies in the program's own struct"
         );
         assert_eq!(
             pool(ZEXT_OBJECT_POOL_KIND_ENCODING),
@@ -989,14 +992,6 @@ mod tests {
         assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_REPLY), Ok(Kind::Reply as usize));
         #[cfg(feature = "queryable")]
         assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_QUERY), Ok(Kind::Query as usize));
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_GET), Ok(Kind::Get as usize));
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        assert_eq!(
-            pool(ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER),
-            Ok(Kind::AdvancedPublisher as usize)
-        );
-        #[cfg(not(feature = "engine-tokio"))]
         for in_arena in [
             ZEXT_OBJECT_POOL_KIND_SESSION,
             ZEXT_OBJECT_POOL_KIND_GET,
