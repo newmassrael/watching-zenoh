@@ -63,7 +63,6 @@ use wz_runtime_tokio::startup_phase::{
 };
 use wz_runtime_tokio::startup_phase::{drive_connect_phase_on, endpoint_schedule, PhaseBudget};
 
-use crate::caller_span::CallerSpan;
 #[cfg(feature = "peer")]
 use crate::faces::{CApiForwarder, GossipSetup};
 use crate::faces::{OpenShmClients, SessionResources, SharedSession, DIAL_FACE_ID};
@@ -73,6 +72,7 @@ use crate::handoff::{handoff, Reporter};
 use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
+use wz_platform::caller_span::CallerSpan;
 
 // How an open's two phases treat an endpoint that fails is the document's, read by the open plan
 // (`wz-open-plan`); the phases are run here and by the runtime.

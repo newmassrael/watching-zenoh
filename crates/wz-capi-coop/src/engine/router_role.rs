@@ -82,9 +82,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, 
     // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
     // a blocking thread. The router keeps one chain at a time for each destination and lane.
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
+        // In the span the read that moves it off runs in, as the read's own work is.
+        let caller = wz_platform::caller_span::CallerSpan::current();
         std::thread::Builder::new()
             .name("wz-router-chain".into())
-            .spawn(send)
+            .spawn(move || caller.in_scope(send))
             .map(drop)
     }
 
