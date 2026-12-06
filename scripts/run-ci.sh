@@ -28054,8 +28054,11 @@ layer_e12_apfull_adminspace_pico() {
 # (C1cd, on the job that has zenohd), and two copies of an arm selection is two
 # places for the cdylib to be built for the wrong header. `$1` is the lane name,
 # for the message only.
+# `$2` names the engine: unset, the manifest's default build on the tokio engine; `coop`, the
+# default's features the cooperative engine runs, on `os-host` (`wz_config.py --default-on-engine`),
+# the build every Kconfig-derived zenoh-c build is on once its capabilities leave the tokio engine.
 _runci_build_capi_c_for_oracle() {
-    local lane="$1"
+    local lane="$1" engine="${2:-tokio}" engine_args=""
     local zc_configure="${WZ_ZENOH_C_PREFIX:-$HOME/.local}/include/zenoh_configure.h"
     # TWO axes, not one (R311y540 measured the second). `Z_FEATURE_UNSTABLE_API`
     # moves 2 of the types wz declares and `Z_FEATURE_SHARED_MEMORY` moves 8, so
@@ -28091,8 +28094,15 @@ _runci_build_capi_c_for_oracle() {
     # library. `segment-sender`, `rx-callback-offload` and `time-base` are in the plane for the
     # same reason, so their doors are in the library the arm graded.
     local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    if [[ "$engine" == coop ]]; then
+        engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+        echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
+    elif [[ "$engine" != tokio ]]; then
+        echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
+        return 1
+    fi
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-c $capi_c_args --features "$plane" --quiet)
+    (cd crates && cargo build -p wz-capi-c $engine_args $capi_c_args --features "$plane" --quiet)
 }
 
 # THE SHARED-MEMORY LEGS NEED LOCKABLE MEMORY, as E18's do and for the same reason: a session's
@@ -28167,7 +28177,10 @@ layer_c1cc_api_compat_c() {
     # with default features and so replaced the cdylib the footprint test reads
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
-    _runci_build_capi_c_for_oracle C1cc || return 1
+    # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
+    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
+    # engine runs, which the end of the lane runs on that engine's build.
+    _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
     c_e2e_out="$("${CC:-cc}" -std=c11 -Wall -Wextra -Werror \
@@ -28652,6 +28665,180 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}the_shared_memory_mode_decides_whether_the_open_maps_the_subsystem_on_wz_and_libzenohc" \
         || return 1
+    # R3069 -- WHERE a delivery a session makes to itself runs: inside the call that causes it, on
+    # the calling thread, in the real library's order. A put's subscriber, a publisher's put, a
+    # delete, a put from inside a callback (the inner callback runs between the outer's first
+    # and last event), a get with its query, reply and final, a get from inside a callback and a
+    # subscriber declared from inside one. wz staged them for its drive thread and every row came
+    # out after the call returned. Needs only the oracle, not the SHM arm.
+    wz_test_args wz-integration-tests zenoh_c_local_delivery_inline_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
+        || return 1
+    wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
+    _runci_guarded_test \
+        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
+        || return 1
+    # R3061 -- what `z_bytes_to_string` does with bytes that are not text, one C program on
+    # both libraries: refused with `-1` by the real library, which wz copied until this round.
+    # Needs only the oracle, not the SHM arm.
+    wz_test_args wz-integration-tests zenoh_c_bytes_to_string_twice_and_diff
+    _runci_guarded_test \
+        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
+        || return 1
+    # R2970 — what a session's links OFFER, read from its config: QoS by
+    # default, lowlatency and compression when asked, qos+lowlatency refused at
+    # the open, on the dialling and the accepting side alike. Before this round
+    # the session offered nothing on either side (`qos=0` where upstream says
+    # `1`). The shared-memory column was a held pin (open-debt item 823) until
+    # R3059, which found it already equal to the real library's and compares it as
+    # it stands. Needs the unstable arm; SKIPs without it.
+    wz_test_args wz-integration-tests zenoh_c_session_offer_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
+        || return 1
+    # `transport/link/tx/queue/batching/enabled`, read off the link a C session writes through
+    # a tap: with the key off no batch carries two puts, with it on a burst shares batches. The
+    # real library must show both first. Needs only the oracle, not the unstable arm.
+    wz_test_args wz-integration-tests zenoh_c_tx_batching_twice_and_diff
+    _runci_guarded_test \
+        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
+        || return 1
+    # R311y500 — the CROSS-IMPL half, and it is a different question from the
+    # three legs above. Those establish that upstream's program LINKS wz and that
+    # wz's answers match the real `libzenohc.so`; every byte on their wire was
+    # still produced and consumed by wz, which is why Layer A4 refused a proof
+    # annotation on that file and `api-compat-c` sat UNPROVEN. These two put a
+    # REAL zenoh-pico CLI on the far side, so the counterparty is a foreign
+    # implementation that shares no code with either end.
+    #
+    # They need the pico CLIs as well as the zenoh-c oracle; ci.yml builds them
+    # ahead of this lane (moved there in this same commit for exactly that
+    # reason). The oracle guard above covers the zenoh-c half and returns before
+    # reaching here when it is absent. The CLIs are this lane's own precondition
+    # too: a run of the lane alone (a fleet run, a red re-run) has no earlier job
+    # to build them, and judged a missing program as a failed leg. Build them
+    # when absent, as the other pico-CLI layers do, so the lane judges the same
+    # tree wherever it runs.
+    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
+        bash scripts/build-zenoh-pico-cli.sh || return 1
+    fi
+    for leg in \
+        upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
+        upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
+        upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub \
+        upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match \
+        upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico \
+        upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go \
+        upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget \
+        upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable \
+        upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread \
+        upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring \
+        upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong \
+        upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc \
+        upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico \
+        upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico \
+        a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc \
+        a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+    # R3100 — a zenoh peer that dials a pico LISTENER, the listener compiled once
+    # against the real zenoh-pico and once against `wz-capi-pico`. It stood in
+    # Layer E first, and Layer E runs in the `e2e-demo-pico` job (it ran in
+    # `e2e-demo` until item 898), which provisions no
+    # zenoh-c: the dialler is a real zenoh-c peer, so the row failed there for an
+    # oracle its job never had (run 37737894987, job 113186640039). This job
+    # provisions the oracle and the precheck above turns an absent one into a
+    # failure. The pico cdylib is built here under the rule the demo is: never
+    # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
+    # directory the test reads.
+    pico_build_default || return 1
+    wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
+    _runci_guarded_test "C1cc a pico listener ends what it replays" 1 \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico" \
+        || return 1
+    # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
+    # C1ce while that lane was believed to hold the only SHM header. It does not
+    # and never did: `install-zenoh-c.sh` unpacks upstream's published archive
+    # and R2278 measured that archive as `unstable-shm`, so THIS lane's oracle
+    # declares `Z_FEATURE_SHARED_MEMORY` and C1ce's re-aimed one does not.
+    # `z_pub_shm` and `z_get_shm` do not compile against a no-SHM header at all
+    # (`cc -fsyntax-only`, measured); `z_sub_shm` does, and belongs with them
+    # because its subject is the SHM buffer type.
+    for leg in \
+        upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms \
+        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms \
+        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_memory_publisher \
+        upstream_z_get_shm_on_wz_capi_c_runs_on_neither_arm_at_the_pinned_version \
+        a_shm_allocated_query_payload_reaches_a_real_pico_queryable_identically_on_wz_capi_c_and_libzenohc \
+        upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory \
+        a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
+        a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
+        a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
+        a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_capi_c \
+        a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory_on_wz_capi_c \
+        a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi_c \
+        a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
+        a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c \
+        upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+    # REPORTED, never enforced — see the script's own header for why a ratchet
+    # needs a committed baseline and is a separate decision.
+    python3 scripts/lib/capi_c_coverage.py || return 1
+    # R311y540 — the OTHER ABI arm. Everything above measures wz against the
+    # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
+    # arm this machine did NOT provision is measured by nothing at all. That is
+    # where a 40-byte `z_owned_bytes_t` survived from R311y498 to R311y540.
+    #
+    # Behind a flag because a COLD run builds the zenoh dependency graph twice
+    # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
+    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
+    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
+    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
+    # provisions it.
+    if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
+        bash scripts/check-capi-c-opaque-arms.sh || return 1
+        # R2239 (open-debt item 586) — WHY each of those numbers is that number.
+        # Run HERE and not on its own because the script above is what leaves
+        # the four generator tables on disk, and this gate refuses a partial
+        # read of them: the moving-type population is derived from all four.
+        python3 scripts/lib/capi_c_abi_provenance.py || return 1
+    fi
+    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
+    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
+    # last, so the library the lanes after this one read is the tokio build they read before.
+    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -28682,20 +28869,6 @@ layer_c1cc_api_compat_c() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}two_peers_that_dial_each_other_keep_one_link_identically_on_wz_and_libzenohc" \
-        || return 1
-    # R3069 -- WHERE a delivery a session makes to itself runs: inside the call that causes it, on
-    # the calling thread, in the real library's order. A put's subscriber, a publisher's put, a
-    # delete, a put from inside a callback (the inner callback runs between the outer's first
-    # and last event), a get with its query, reply and final, a get from inside a callback and a
-    # subscriber declared from inside one. wz staged them for its drive thread and every row came
-    # out after the call returned. Needs only the oracle, not the SHM arm.
-    wz_test_args wz-integration-tests zenoh_c_local_delivery_inline_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_delivery_a_session_makes_to_itself_runs_inside_the_call_on_wz_and_libzenohc" \
         || return 1
     # R3070 -- a session that SCOUTS: `z_open` of a config that states no endpoint and leaves
     # multicast scouting on, which every shipped example does without `-e` and which wz refused.
@@ -28996,14 +29169,6 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_node_scouting_by_an_interface_list_or_name_behaves_identically_on_wz_and_libzenohc" \
         || return 1
-    wz_test_args wz-integration-tests zenoh_c_advanced_publisher_declare_twice_and_diff
-    _runci_guarded_test \
-        "C1cc an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}an_advanced_subscriber_of_the_publishers_own_session_hears_it_on_wz_and_libzenohc" \
-        || return 1
     # R3064 -- which nodes hold a clock: a peer holds none unless the config says so, a router
     # holds one unless it says not, and `false` wins over a router's default, spelled as the key
     # a C program names or as the `timestamping/enabled` document. Nine rows, five of them
@@ -29016,154 +29181,6 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
-    # R3061 -- what `z_bytes_to_string` does with bytes that are not text, one C program on
-    # both libraries: refused with `-1` by the real library, which wz copied until this round.
-    # Needs only the oracle, not the SHM arm.
-    wz_test_args wz-integration-tests zenoh_c_bytes_to_string_twice_and_diff
-    _runci_guarded_test \
-        "C1cc bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}bytes_that_are_not_utf8_are_refused_by_to_string_on_wz_and_libzenohc" \
-        || return 1
-    # R2970 — what a session's links OFFER, read from its config: QoS by
-    # default, lowlatency and compression when asked, qos+lowlatency refused at
-    # the open, on the dialling and the accepting side alike. Before this round
-    # the session offered nothing on either side (`qos=0` where upstream says
-    # `1`). The shared-memory column was a held pin (open-debt item 823) until
-    # R3059, which found it already equal to the real library's and compares it as
-    # it stands. Needs the unstable arm; SKIPs without it.
-    wz_test_args wz-integration-tests zenoh_c_session_offer_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_sessions_transport_capabilities_follow_its_config_on_wz_and_libzenohc" \
-        || return 1
-    # `transport/link/tx/queue/batching/enabled`, read off the link a C session writes through
-    # a tap: with the key off no batch carries two puts, with it on a burst shares batches. The
-    # real library must show both first. Needs only the oracle, not the unstable arm.
-    wz_test_args wz-integration-tests zenoh_c_tx_batching_twice_and_diff
-    _runci_guarded_test \
-        "C1cc a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_session_without_batching_writes_each_put_in_a_batch_of_its_own_on_wz_and_libzenohc" \
-        || return 1
-    # R311y500 — the CROSS-IMPL half, and it is a different question from the
-    # three legs above. Those establish that upstream's program LINKS wz and that
-    # wz's answers match the real `libzenohc.so`; every byte on their wire was
-    # still produced and consumed by wz, which is why Layer A4 refused a proof
-    # annotation on that file and `api-compat-c` sat UNPROVEN. These two put a
-    # REAL zenoh-pico CLI on the far side, so the counterparty is a foreign
-    # implementation that shares no code with either end.
-    #
-    # They need the pico CLIs as well as the zenoh-c oracle; ci.yml builds them
-    # ahead of this lane (moved there in this same commit for exactly that
-    # reason). The oracle guard above covers the zenoh-c half and returns before
-    # reaching here when it is absent. The CLIs are this lane's own precondition
-    # too: a run of the lane alone (a fleet run, a red re-run) has no earlier job
-    # to build them, and judged a missing program as a failed leg. Build them
-    # when absent, as the other pico-CLI layers do, so the lane judges the same
-    # tree wherever it runs.
-    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        bash scripts/build-zenoh-pico-cli.sh || return 1
-    fi
-    for leg in \
-        upstream_z_sub_on_wz_capi_c_receives_from_a_real_pico_zput \
-        upstream_z_put_on_wz_capi_c_reaches_a_real_pico_zsub \
-        upstream_z_delete_on_wz_capi_c_is_decoded_by_a_real_pico_zsub \
-        upstream_z_pub_on_wz_capi_c_reaches_a_real_pico_zsub_and_sees_it_match \
-        upstream_z_liveliness_on_wz_capi_c_is_seen_alive_by_real_pico \
-        upstream_z_sub_liveliness_on_wz_capi_c_sees_a_real_pico_token_come_and_go \
-        upstream_z_queryable_on_wz_capi_c_answers_a_real_pico_zget \
-        upstream_z_get_on_wz_capi_c_is_answered_by_a_real_pico_queryable \
-        upstream_z_queryable_with_channels_on_wz_capi_c_answers_from_its_own_thread \
-        upstream_z_pull_on_wz_capi_c_pulls_a_real_pico_sample_out_of_a_ring \
-        upstream_z_ping_on_wz_capi_c_round_trips_against_a_real_pico_pong \
-        upstream_z_bytes_on_wz_capi_c_prints_identically_to_real_libzenohc \
-        upstream_z_pub_on_wz_capi_c_carries_its_put_encoding_to_a_real_pico \
-        upstream_z_pub_thr_on_wz_capi_c_carries_its_publisher_qos_to_a_real_pico \
-        a_wz_capi_c_queryable_reply_encoding_reaches_a_real_pico_as_it_does_on_libzenohc \
-        a_wz_capi_c_get_encoding_reaches_a_real_pico_queryable_as_it_does_on_libzenohc; do
-        wz_test_args wz-integration-tests zenoh_c_capi_c_pico_interop
-        _runci_guarded_test "C1cc $leg" 1 \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
-    # R3100 — a zenoh peer that dials a pico LISTENER, the listener compiled once
-    # against the real zenoh-pico and once against `wz-capi-pico`. It stood in
-    # Layer E first, and Layer E runs in the `e2e-demo-pico` job (it ran in
-    # `e2e-demo` until item 898), which provisions no
-    # zenoh-c: the dialler is a real zenoh-c peer, so the row failed there for an
-    # oracle its job never had (run 37737894987, job 113186640039). This job
-    # provisions the oracle and the precheck above turns an absent one into a
-    # failure. The pico cdylib is built here under the rule the demo is: never
-    # SKIP (or crash) on a wz artifact we can just build. It is the default build, in the
-    # directory the test reads.
-    pico_build_default || return 1
-    wz_test_args wz-integration-tests pico_initial_interest_twice_and_diff
-    _runci_guarded_test "C1cc a pico listener ends what it replays" 1 \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}a_zenoh_peer_that_dials_a_pico_listener_is_not_left_waiting_on_wz_and_zenoh_pico" \
-        || return 1
-    # R2281 (open-debt item 617) — the SHARED-MEMORY legs, which lived on Layer
-    # C1ce while that lane was believed to hold the only SHM header. It does not
-    # and never did: `install-zenoh-c.sh` unpacks upstream's published archive
-    # and R2278 measured that archive as `unstable-shm`, so THIS lane's oracle
-    # declares `Z_FEATURE_SHARED_MEMORY` and C1ce's re-aimed one does not.
-    # `z_pub_shm` and `z_get_shm` do not compile against a no-SHM header at all
-    # (`cc -fsyntax-only`, measured); `z_sub_shm` does, and belongs with them
-    # because its subject is the SHM buffer type.
-    for leg in \
-        upstream_z_pub_shm_on_wz_capi_c_publishes_the_same_shm_chunk_on_both_arms \
-        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_on_both_arms \
-        upstream_z_sub_shm_on_wz_capi_c_reports_the_same_buffer_type_for_a_shared_memory_publisher \
-        upstream_z_get_shm_on_wz_capi_c_runs_on_neither_arm_at_the_pinned_version \
-        a_shm_allocated_query_payload_reaches_a_real_pico_queryable_identically_on_wz_capi_c_and_libzenohc \
-        upstream_z_pub_shm_on_wz_capi_c_reaches_a_real_z_sub_shm_as_shared_memory \
-        a_chunk_put_on_a_declared_keyexpr_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
-        a_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
-        a_querier_get_whose_value_is_a_chunk_reaches_a_real_z_queryable_shm_as_shared_memory_on_wz_capi_c \
-        a_c_queryable_is_handed_a_value_from_shared_memory_as_shared_memory_on_wz_capi_c \
-        a_c_queryable_reply_that_is_a_chunk_reaches_a_real_z_get_shm_as_shared_memory_on_wz_capi_c \
-        a_c_getter_is_handed_a_real_z_queryable_shm_reply_as_shared_memory_on_wz_capi_c \
-        a_chunk_put_through_an_advanced_publisher_reaches_a_real_z_sub_shm_as_shared_memory_on_wz_capi_c \
-        a_cache_only_advanced_publisher_reaches_a_real_z_sub_shm_on_wz_capi_c \
-        upstream_two_shared_memory_slices_reach_wz_capi_c_as_two_slices_as_on_libzenohc; do
-        wz_test_args wz-integration-tests zenoh_c_shm_and_advanced_on_wz_capi_c
-        _runci_guarded_test "C1cc $leg" 1 \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
-    # REPORTED, never enforced — see the script's own header for why a ratchet
-    # needs a committed baseline and is a separate decision.
-    python3 scripts/lib/capi_c_coverage.py || return 1
-    # R311y540 — the OTHER ABI arm. Everything above measures wz against the
-    # INSTALLED header, which exists for exactly one `Z_FEATURE_*` set, so the
-    # arm this machine did NOT provision is measured by nothing at all. That is
-    # where a 40-byte `z_owned_bytes_t` survived from R311y498 to R311y540.
-    #
-    # Behind a flag because a COLD run builds the zenoh dependency graph twice
-    # (minutes, and it needs network for zenoh-c's git dependency on zenoh) — the
-    # same on-demand shape `build-zenohd.sh` has. Re-runs are incremental. The
-    # script SKIPs loudly without zenoh-c's SOURCE checkout, and
-    # WZ_CAPI_C_ARMS_REQUIRE=1 turns that skip into a failure on a job that
-    # provisions it.
-    if [[ -n "${WZ_C1CC_OPAQUE_ARMS:-}" ]]; then
-        bash scripts/check-capi-c-opaque-arms.sh || return 1
-        # R2239 (open-debt item 586) — WHY each of those numbers is that number.
-        # Run HERE and not on its own because the script above is what leaves
-        # the four generator tables on disk, and this gate refuses a partial
-        # read of them: the moving-type population is derived from all four.
-        python3 scripts/lib/capi_c_abi_provenance.py || return 1
-    fi
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────

@@ -3889,10 +3889,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     /// with nothing held but what the refusal kept. The place stays where it is: a put that hands
     /// it on hands a pointer to it, not its fields made again into a value of their own.
     fn number(&mut self) -> Result<EntityId, (RegisterError, HeldKeyexprs)> {
-        number_and_hold(
-            self.ids.as_deref_mut(),
-            core::mem::replace(&mut self.holds, [None, None]),
-        )
+        number_and_hold(self.ids.as_deref_mut(), core::mem::take(&mut self.holds))
     }
 
     /// Write the row `make` builds of the entity's id `id`, which [`Self::number`] gave it, and
