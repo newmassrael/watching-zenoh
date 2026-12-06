@@ -767,14 +767,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wz-dgram-dest"
-version = "0.1.0"
-dependencies = [
- "libc",
- "windows-sys",
-]
-
-[[package]]
 name = "wz-eth-mac-cyt4bf"
 version = "0.1.0"
 dependencies = [
