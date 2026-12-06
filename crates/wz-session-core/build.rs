@@ -74,6 +74,12 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+    // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
+    // (`link-quic-datagram`), for a dependent whose match of the tags names each.
+    println!(
+        "cargo:quic_datagram={}",
+        u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
@@ -148,6 +154,34 @@ fn main() {
         && on("CARGO_FEATURE_STORAGE_PROFILE");
     if group_frames {
         println!("cargo:rustc-cfg=wz_group_frames");
+    }
+
+    // Whether the build compiles more than one send place: a group's, and a link's, which exists
+    // where a data send does. Only then is the places' one body compiled once over `dyn`
+    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
+    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
+    // indirect calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
+    let data_send = [
+        "CARGO_FEATURE_CODEC_PUSH",
+        "CARGO_FEATURE_CODEC_REQUEST",
+        "CARGO_FEATURE_CODEC_RESPONSE",
+        "CARGO_FEATURE_CODEC_RESPONSE_FINAL",
+        "CARGO_FEATURE_DECLARE_KEYEXPR",
+        "CARGO_FEATURE_DECLARE_SUBSCRIBER",
+        "CARGO_FEATURE_DECLARE_QUERYABLE",
+        "CARGO_FEATURE_DECLARE_TOKEN",
+        "CARGO_FEATURE_DECLARE_INTEREST",
+        "CARGO_FEATURE_LIVELINESS_TOKEN",
+    ]
+    .iter()
+    .any(|feature| on(feature));
+    if on("CARGO_FEATURE_SESSION_MULTICAST")
+        && session_unicast
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && data_send
+    {
+        println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
     // Whether a link's owner can install the egress gate of everything the link sends

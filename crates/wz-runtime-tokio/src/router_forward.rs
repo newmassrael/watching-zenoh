@@ -483,6 +483,9 @@ pub type RouterForwarder = FaceRouter<TokioFace>;
 #[cfg(test)]
 mod egress_tests;
 mod face_runtime;
+// Each face's rate limits, which the shared chains cannot hold.
+#[cfg(feature = "access-downsampling")]
+mod face_rates;
 mod face_table;
 #[cfg(test)]
 mod face_watch_tests;
@@ -3369,6 +3372,15 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// through the `admit_outbound` gate, so every egress path of the router
     /// passes the same chain.
     egress_interceptors: L::RwLock<InterceptorChain>,
+    /// The rate limits of the installed policy, a downsampler of each face's own for each flow
+    /// (`face_rates`), which the two chains above leave out: a rate is a face's, as upstream's
+    /// downsampler is a transport's. Dropped with its face in
+    /// [`deregister`](FaceForwarder::deregister).
+    #[cfg(feature = "access-downsampling")]
+    face_rates: L::Lock<face_rates::FaceRates>,
+    /// Whether `face_rates` holds a rule, read by every message before it takes their lock.
+    #[cfg(feature = "access-downsampling")]
+    rate_limited: std::sync::atomic::AtomicBool,
     /// The monotonic version every
     /// [`set_interceptors`](Self::set_interceptors) stamps, read by the
     /// `routing-interceptor-hotreload` verdict cache, so a table computed
@@ -5655,6 +5667,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             #[cfg(feature = "session-extauth")]
             session_auth: L::rw_lock(None),
             egress_interceptors: L::rw_lock(InterceptorChain::new()),
+            #[cfg(feature = "access-downsampling")]
+            face_rates: L::mutex(face_rates::FaceRates::default()),
+            #[cfg(feature = "access-downsampling")]
+            rate_limited: std::sync::atomic::AtomicBool::new(false),
             interceptor_version: LockCell::new(0),
             watchers: std::sync::atomic::AtomicUsize::new(0),
             face_watchers: L::mutex(FaceWatches::default()),
@@ -6426,6 +6442,19 @@ impl<
         // config as the chains so the two cannot be changed apart.
         #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
         self.mcast_governed.set(config.govern_multicast);
+        // The rate limits go to each face's own downsamplers, and the shared chains hold the rest.
+        #[cfg(feature = "access-downsampling")]
+        let config = {
+            let mut config = config;
+            let rules = core::mem::take(&mut config.downsampling);
+            let limits = L::with(&self.face_rates, |face_rates| {
+                face_rates.replace(rules, version);
+                face_rates.limits()
+            });
+            self.rate_limited
+                .store(limits, std::sync::atomic::Ordering::Release);
+            config
+        };
         L::write(&self.ingress_interceptors, |ingress_interceptors| {
             *ingress_interceptors = config.build_chain_versioned(InterceptorFlow::Ingress, version)
         });
@@ -6447,11 +6476,8 @@ impl<
         let governed = self.mcast_governed.get();
         #[cfg(not(feature = "access-acl-multicast"))]
         let governed = false;
-        let policy_installed = !L::read(&self.ingress_interceptors, |ingress_interceptors| {
-            ingress_interceptors.is_empty()
-        }) || !L::read(&self.egress_interceptors, |egress_interceptors| {
-            egress_interceptors.is_empty()
-        });
+        let policy_installed =
+            self.governs(InterceptorFlow::Ingress) || self.governs(InterceptorFlow::Egress);
         if let Some(notice) = crate::interceptor::group_policy_notice(
             !L::read(&self.mcast_groups, |mcast_groups| mcast_groups.is_empty()),
             policy_installed,
@@ -6492,7 +6518,7 @@ impl<
             InterceptorFlow::Ingress => L::read_guard(&self.ingress_interceptors),
             InterceptorFlow::Egress => L::read_guard(&self.egress_interceptors),
         };
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return true;
         }
         let link = L::read_guard(&self.mcast_link);
@@ -6501,11 +6527,69 @@ impl<
             Some(keyexpr) => crate::interceptor::GroupContext::resolved(&link, keyexpr, L::now),
             None => crate::interceptor::GroupContext::of_facts(&link, &facts, L::now),
         };
-        let verdict = chain.admit(&ctx, &facts);
+        // The group is one transport, with downsamplers of its own.
+        #[cfg(feature = "access-downsampling")]
+        let limited = L::with(&self.face_rates, |face_rates| {
+            face_rates.admit_group(flow, &ctx, &facts)
+        });
+        #[cfg(not(feature = "access-downsampling"))]
+        let limited = InterceptorVerdict::Admit;
+        let verdict = if limited.is_admitted() {
+            chain.admit(&ctx, &facts)
+        } else {
+            limited
+        };
         if !verdict.is_admitted() {
             self.interceptor_dropped.bump();
         }
         verdict.is_admitted()
+    }
+
+    /// Whether the installed policy governs `flow`: its shared chain holds an interceptor, or a
+    /// rate limit is installed, which each face's downsamplers keep.
+    #[cfg(any(feature = "router-multicast-faces", not(feature = "pubsub-ts-stack")))]
+    fn governs(&self, flow: InterceptorFlow) -> bool {
+        let chained = match flow {
+            InterceptorFlow::Ingress => {
+                !L::read(&self.ingress_interceptors, |chain| chain.is_empty())
+            }
+            InterceptorFlow::Egress => {
+                !L::read(&self.egress_interceptors, |chain| chain.is_empty())
+            }
+        };
+        chained || self.rate_limits()
+    }
+
+    /// Whether a rate limit is installed.
+    fn rate_limits(&self) -> bool {
+        #[cfg(feature = "access-downsampling")]
+        {
+            self.rate_limited.load(std::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(feature = "access-downsampling"))]
+        {
+            false
+        }
+    }
+
+    /// The verdict of the face `id`'s downsamplers on the message of `facts` on `flow`, asked
+    /// ahead of the shared chain, as upstream asks its downsamplers first
+    /// (`zenoh/src/net/routing/interceptor/mod.rs` @
+    /// `res.extend(downsampling_interceptor_factories(config.downsampling())?);`).
+    #[cfg(feature = "access-downsampling")]
+    fn face_rate(
+        &self,
+        id: FaceId,
+        flow: InterceptorFlow,
+        ctx: &dyn InterceptorContext,
+        facts: &JudgedFacts<'_>,
+    ) -> InterceptorVerdict {
+        if !self.rate_limits() {
+            return InterceptorVerdict::Admit;
+        }
+        L::with(&self.face_rates, |face_rates| {
+            face_rates.admit(id, flow, ctx, facts)
+        })
     }
 
     /// The number of messages ANY interceptor has dropped so far (ACL denial on
@@ -6535,7 +6619,7 @@ impl<
         facts: impl FnOnce() -> JudgedFacts<'m>,
     ) -> InterceptorVerdict {
         let chain = L::read_guard(&self.ingress_interceptors);
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return InterceptorVerdict::Admit;
         }
         let facts = facts();
@@ -6545,6 +6629,16 @@ impl<
             return InterceptorVerdict::Admit;
         };
         let ctx = RouterFaceContext { face, known: None };
+        #[cfg(feature = "access-downsampling")]
+        {
+            let limited = self.face_rate(id, InterceptorFlow::Ingress, &ctx, &facts);
+            if !limited.is_admitted() {
+                return limited;
+            }
+        }
+        if chain.is_empty() {
+            return InterceptorVerdict::Admit;
+        }
         // `routing-interceptor-hotreload`: serve this (face, keyexpr)'s
         // precomputed verdict table while the chain that produced it is still
         // installed, recomputing when the version says otherwise, so the chain
@@ -6589,10 +6683,20 @@ impl<
         #[cfg(not(feature = "routing-interceptor-hotreload"))]
         let _ = id;
         let chain = L::read_guard(&self.egress_interceptors);
-        if chain.is_empty() {
+        if chain.is_empty() && !self.rate_limits() {
             return InterceptorVerdict::Admit;
         }
         let facts = JudgedFacts::of_message(msg, reliable);
+        #[cfg(feature = "access-downsampling")]
+        {
+            let limited = self.face_rate(id, InterceptorFlow::Egress, ctx, &facts);
+            if !limited.is_admitted() {
+                return limited;
+            }
+        }
+        if chain.is_empty() {
+            return InterceptorVerdict::Admit;
+        }
         // R2348 — the EGRESS half, and the router's most-consulted seam: this
         // runs once per message PER DESTINATION FACE across `fan_out_tier`, so an
         // uncached chain is re-evaluated fan-out-width times for one publish.
@@ -7355,11 +7459,7 @@ impl<
     /// rewrite its QoS for one destination.
     #[cfg(not(feature = "pubsub-ts-stack"))]
     fn sends_shared(&self, relay: &RelayPush<'_>, reliable: bool) -> bool {
-        reliable
-            && self.held_relay_lane(relay).is_some()
-            && L::read(&self.egress_interceptors, |egress_interceptors| {
-                egress_interceptors.is_empty()
-            })
+        reliable && self.held_relay_lane(relay).is_some() && !self.governs(InterceptorFlow::Egress)
     }
 
     /// With `pubsub-ts-stack` a router records its routing on the message once for each destination
@@ -7381,9 +7481,7 @@ impl<
             return false;
         }
         relay.qos().congestion() == wz_session_core::qos::CongestionControl::Drop
-            && L::read(&self.egress_interceptors, |egress_interceptors| {
-                egress_interceptors.is_empty()
-            })
+            && !self.governs(InterceptorFlow::Egress)
     }
 
     /// With `pubsub-ts-stack` no two faces are sent the same bytes (`Self::sends_shared`).
@@ -15252,6 +15350,9 @@ impl<
         // its face could serve a NEW peer a verdict computed for the OLD peer's
         // subject — the one way a cache built to save work could change one. Two
         // maps means two sweeps; nothing but a test keeps the pair in step.
+        // A face's downsamplers go with it, for the reason its verdicts do.
+        #[cfg(feature = "access-downsampling")]
+        L::with(&self.face_rates, |face_rates| face_rates.forget(id));
         #[cfg(feature = "routing-interceptor-hotreload")]
         {
             L::with(&self.ingress_keyexpr_cache, |ingress_keyexpr_cache| {

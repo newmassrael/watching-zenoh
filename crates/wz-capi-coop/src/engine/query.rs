@@ -114,6 +114,18 @@ impl<Q: QueryableCallback> QueryableCall<Q> {
         RowCallback::begin(row).map(|call| Self { call })
     }
 
+    /// The call a pin of the one table of entities began on a queryable's row, as the pin holds
+    /// it beside the calls of the other kinds (`ListenerCall::Queries`).
+    pub(super) fn of(call: super::RowCall<Q>) -> Self {
+        Self { call }
+    }
+
+    /// The call as a pin of the one table of entities holds it, beside the calls of the other
+    /// kinds: [`Self::of`] takes it back.
+    pub(super) fn into_row_call(self) -> super::RowCall<Q> {
+        self.call
+    }
+
     /// The row, where it lies.
     fn row(&self) -> &super::LatchedRow<Q> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has

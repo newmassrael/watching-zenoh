@@ -4048,8 +4048,8 @@ mod tests {
     /// A client's liveliness get through the doors is asked of the peer its link reaches and ends:
     /// the call answers `Z_OK` and the get's closure is let go of once, within the get's deadline
     /// and a bound that only names a stall. Whether the peer answers with its tokens is the
-    /// answering end's (`interest-answer`), which this build's peer does not carry, so no count of
-    /// replies is read. Turned red by a get the engine refuses, or one whose end never comes.
+    /// answering end's (`interest-answer`, the test after this one), so no count of replies is
+    /// read. Turned red by a get the engine refuses, or one whose end never comes.
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn a_clients_liveliness_get_is_asked_of_its_peer_and_ends() {
@@ -4086,6 +4086,90 @@ mod tests {
             assert_eq!(asked.ended.load(SeqCst), 1, "the get ended once");
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A client's liveliness get is answered with no token where its peer's open states the
+    /// `interest-answer` policy off, the CONTROL, as zenoh-pico's unicast session answers no
+    /// Interest, and with the one token the peer holds on the key where its open states nothing,
+    /// as zenoh-c's peer answers the Interest the get asks; the get ends once either way. Both in
+    /// this binary, the policy and not a build choosing. Turned red by an engine that leaves a
+    /// link's Interest unanswered under the policy on (no reply), or answers it past the policy
+    /// off (a reply).
+    #[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
+    #[test]
+    fn a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
+            z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::liveliness::{z_liveliness_declare_token, z_liveliness_undeclare_token};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let held = CString::new("wz/coop/answered/a").unwrap();
+        let asked = CString::new("wz/coop/answered/**").unwrap();
+        for (stated, replies) in [
+            (Some(r#"{ policies: { "interest-answer": "off" } }"#), 0),
+            (None, 1),
+        ] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ];
+            if let Some(object) = stated {
+                entries.push(("zext", object.to_owned()));
+            }
+            let answered: &'static Answered = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move; the get's context is 'static.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{stated:?}: the peer listens");
+                let mut on: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut on, held.as_ptr()), Z_OK);
+                let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+                assert_eq!(
+                    z_liveliness_declare_token(
+                        z_session_loan(&peer),
+                        &mut token,
+                        z_view_keyexpr_loan(&on),
+                        std::ptr::null()
+                    ),
+                    Z_OK
+                );
+                let (code, mut client) = open_stating(&[
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ]);
+                assert_eq!(code, Z_OK, "{stated:?}: the client reaches the peer");
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, asked.as_ptr()), Z_OK);
+
+                assert_eq!(
+                    get_tokens(&client, z_view_keyexpr_loan(&view), answered),
+                    Z_OK
+                );
+                assert!(
+                    within_stall(|| answered.ended.load(SeqCst) == 1),
+                    "{stated:?}: the get ended"
+                );
+                assert_eq!(answered.replies.load(SeqCst), replies, "{stated:?}");
+
+                assert_eq!(
+                    z_liveliness_undeclare_token(
+                        (&mut token as *mut z_owned_liveliness_token_t)
+                            .cast::<z_moved_liveliness_token_t>()
+                    ),
+                    Z_OK
+                );
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
         }
     }
 
@@ -4736,6 +4820,115 @@ mod tests {
                 ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
                 ("transport/auth/usrpwd/user", "\"alice\""),
                 ("transport/auth/usrpwd/password", "\"secret\""),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::Security))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
+    /// The two entries that state an RSA identity inline, made fresh; `{:?}` writes each PEM as a
+    /// JSON5 string with its line breaks escaped.
+    #[cfg(feature = "auth_pubkey")]
+    fn pubkey_identity() -> Vec<(&'static str, String)> {
+        use wz_auth::pubkey::generate_keypair;
+        use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+        use wz_auth::pubkey::rsa::RsaPublicKey;
+
+        let key = generate_keypair(512).expect("a 512-bit test key");
+        let public = RsaPublicKey::from(&key)
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("public PEM");
+        let private = key
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("private PEM")
+            .to_string();
+        vec![
+            (
+                "transport/auth/pubkey/public_key_pem",
+                format!("{public:?}"),
+            ),
+            (
+                "transport/auth/pubkey/private_key_pem",
+                format!("{private:?}"),
+            ),
+        ]
+    }
+
+    /// A config's RSA identity is the session's on both sides of its links, as upstream's is: a
+    /// peer that states one asks a key of the clients that dial it and admits none, since the set
+    /// of peer keys a config builds is empty, whether the client presents a key or none; and a
+    /// client that states one presents it, so a peer that asks none is not reached. The CONTROL,
+    /// neither stating one, opens. Turned red by an open that leaves the document's identity out
+    /// of the engine's config (every pair opens), or that admits every key it is shown.
+    #[cfg(feature = "auth_pubkey")]
+    #[test]
+    fn a_pubkey_identity_is_asked_and_presented_on_the_sessions_links() {
+        use crate::abi::z_moved_session_t;
+
+        // SAFETY: every session is a local of the test's, dropped by move.
+        unsafe {
+            for (listens, dials, expected, what) in [
+                (false, false, Z_OK, "CONTROL: neither states an identity"),
+                (true, false, Z_ENETWORK, "a client that presents no key"),
+                (
+                    true,
+                    true,
+                    Z_ENETWORK,
+                    "a key the peer's empty set does not hold",
+                ),
+                (false, true, Z_ENETWORK, "a peer that asks no key"),
+            ] {
+                let endpoint = format!(
+                    "[\"tcp/127.0.0.1:{}\"]",
+                    wz_runtime_tokio_test_support::free_port()
+                );
+                let mut entries = vec![
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ];
+                if listens {
+                    entries.extend(pubkey_identity());
+                }
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{what}: the peer listens");
+                let mut entries = vec![
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ];
+                if dials {
+                    entries.extend(pubkey_identity());
+                }
+                let (code, mut client) = open_stating(&entries);
+                assert_eq!(code, expected, "{what}");
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A build without `auth_pubkey` refuses a config that states an RSA identity, by the key,
+    /// `Z_EINVAL`, rather than dial without presenting it. Turned red by a build whose engine says
+    /// it carries the method without carrying it.
+    #[cfg(not(feature = "auth_pubkey"))]
+    #[test]
+    fn a_build_without_pubkey_refuses_a_config_that_states_an_identity() {
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                (
+                    "transport/auth/pubkey/public_key_file",
+                    "\"/nonexistent/wz-pub.pem\"",
+                ),
+                (
+                    "transport/auth/pubkey/private_key_file",
+                    "\"/nonexistent/wz-priv.pem\"",
+                ),
             ]),
             NO_SHM_CLIENTS,
         )

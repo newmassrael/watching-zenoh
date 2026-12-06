@@ -76,7 +76,7 @@ pub struct LinkstatepeerInterest<V> {
     /// present only while at least one peer is interested: the last peer's
     /// [`remove_peer`](Self::remove_peer) / [`withdraw`](Self::withdraw) prunes
     /// the entry. A lookup matches a published / queried key against these keys by
-    /// keyexpr INTERSECTION ([`matching_peers`](Self::matching_peers)), so a
+    /// keyexpr INTERSECTION (`matching_peers`), so a
     /// `demo/**` key attracts a `demo/data` lookup.
     ///
     /// R2908 — [`Versioned`], so every change to the table moves
@@ -238,10 +238,10 @@ impl<V> LinkstatepeerInterest<V> {
     /// Every `(declaration-keyexpr, interested-peer, declared value V)` tuple
     /// whose declaration keyexpr INTERSECTS `target`, optionally excluding
     /// `exclude` (this node's own zid) — the VALUE-BEARING twin of
-    /// [`matching_peers`](Self::matching_peers). BestMatching needs the per-peer
+    /// `matching_peers`. BestMatching needs the per-peer
     /// `V` ([`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo)) AND
     /// the matched DECLARATION keyexpr (to test query-inclusion), both of which
-    /// the value-agnostic [`matching_peers`](Self::matching_peers) / route filter
+    /// the value-agnostic `matching_peers` / route filter
     /// discards. A peer that matches via several declarations yields one tuple
     /// PER declaration — no dedup (the per-declaration value is the point),
     /// mirroring zenoh's per-`(matched-resource, qabl)` iteration in

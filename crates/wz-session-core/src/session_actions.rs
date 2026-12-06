@@ -397,7 +397,7 @@ use crate::declare::local_token::build_token_reply;
 // R2386 — the SAME claim survived in this file's TWELVE OTHER `any(..)` gates,
 // which R311y350 did not sweep: the send plumbing (`send_wire`, `emit_on_link`,
 // `select_link`, `session_send_available`, `dispatch_network_message_at`,
-// `emit_frame_or_fragments`, `FrameEmit`, the fragment-credit taker and the two
+// the frame-or-chain writer, `FrameEmit`, the fragment-credit taker and the two
 // outbound `Declare` match arms) each listed `declare-final` as a feature that
 // ORIGINATES an outbound message. None of them did after 138f842 — the deletion
 // left the feature naming a send seam it can no longer reach, which is the same
@@ -1064,8 +1064,7 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
-    /// this is refused at
-    /// `emit_frame_or_fragments`
+    /// this is refused by the conduit's send place
     /// with [`SendWireError::ExceedsReassemblyCap`] instead of being emitted
     /// into a receiver that will drop it mid-stage.
     ///
@@ -2881,7 +2880,8 @@ enum Dispatched {
     #[cfg(feature = "alloc")]
     NoRoom,
     /// A probe met a message that is a chain of fragments the lane cannot hold, and sent
-    /// nothing: a sender that may not wait cannot send one (`UnicastPush::Chain`).
+    /// nothing: a sender that may not wait cannot send one
+    /// (`crate::transport_tx::Pushed::ChainPutDown`).
     #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
@@ -5223,25 +5223,41 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn abort_lent_batches(&self) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            ))]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let Some(open) = batch.stage.lent.take() else {
-                    return;
-                };
-                batch.stage.count = 0;
-                self.route().with_batch_holder(idx, open.slot(), |found| {
-                    // A slot no link records went back with the link that lent it.
-                    if let Some(link) = found {
-                        let _ = link
-                            .batch_slots
-                            .get(idx)
-                            .and_then(crate::transport_tx::LentRecord::take);
-                        // A link retired under the session took its slots with it.
-                        if let Some(driver) = link.hold() {
-                            open.abort(&*driver);
-                        }
-                    }
-                });
+                batch.count = 0;
+                // A slot no link records went back with the link that lent it, and a link retired
+                // under the session took its slots with it.
+                let route = self.route();
+                batch
+                    .place
+                    .discard(&crate::transport_tx::LinkWire::new(&route));
             });
+            #[cfg(not(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )))]
+            let _ = priority;
         }
     }
 
@@ -5253,53 +5269,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn move_lent_batches_off(&self, link: &crate::transport_tx::LinkTx<R>) {
         for idx in 0..crate::transport_tx::TX_CONDUITS {
             let priority = crate::transport_tx::TxConduits::<R>::conduit_priority(idx);
+            // A build that sends no network message opens no batch.
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            ))]
             self.tx.conduits.with_conduit(priority, |batch| {
-                let open = match batch.stage.lent.take() {
-                    Some(open)
-                        if link
-                            .batch_slots
-                            .get(idx)
-                            .is_some_and(|record| record.holds(open.slot())) =>
-                    {
-                        open
-                    }
-                    // No frame is open in a lent slot, or it is in another link's.
-                    other => {
-                        batch.stage.lent = other;
-                        return;
-                    }
-                };
-                let _ = link
-                    .batch_slots
-                    .get(idx)
-                    .and_then(crate::transport_tx::LentRecord::take);
-                let Some(driver) = link.hold() else {
-                    // The link was retired with its slots, the frame in this one among them.
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    return;
-                };
-                // SAFETY: `link` recorded the slot for this conduit until the line above, and
-                // every send or abort of a conduit's lent slot clears the record first, under the
-                // conduit's lock, which is held here.
-                let slot = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
-                // The frame is copied to the heap stage, and the lease's drop gives the slot back.
-                #[cfg(not(feature = "tx-lend-only"))]
-                {
-                    batch.stage.buf = slot.as_slice().to_vec();
-                    batch.lend.moved_to_heap = batch.lend.moved_to_heap.wrapping_add(1);
-                }
-                // Fixed-memory step S4 -- there is no heap stage to move the
-                // frame to: the frame is given up (the lease's drop gives its
-                // slot back), counted lost and as a refusal.
-                #[cfg(feature = "tx-lend-only")]
-                {
-                    drop(slot);
-                    batch.stage.count = 0;
-                    batch.lend.lost = batch.lend.lost.wrapping_add(1);
-                    let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
+                let len = batch.place.batch_len();
+                if !batch.place.lend_mut().move_off(link, len, &self.tx) {
+                    batch.count = 0;
+                    batch.place.lose_batch();
                 }
             });
+            #[cfg(not(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )))]
+            let _ = (priority, link);
         }
     }
 
@@ -5310,9 +5312,38 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// one conduit.
     #[cfg(feature = "transport-batching")]
     pub fn batch_staged_messages(&self, priority: Priority) -> usize {
-        self.tx
-            .conduits
-            .with_conduit(priority, |batch| batch.stage.count)
+        // A build that sends no network message opens no frame.
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        {
+            self.tx.conduits.with_conduit(priority, |batch| batch.count)
+        }
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        {
+            let _ = priority;
+            0
+        }
     }
 
     /// ARCHITECTURE section 9.1 -- where this session's batch frames were
@@ -5804,7 +5835,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`LinkDropCause::NoTxSlot`](crate::link::LinkDropCause::NoTxSlot),
     /// counted ([`Self::tx_refusals`]). Every control message is reliable.
     ///
-    /// The link is this binding's own, as `send_wire_this_link`'s is and
+    /// The link is this binding's own, as `TxRoute::send_unframed`'s is and
     /// `send_wire`'s is for a session that does not aggregate links, which the
     /// lend-only profile is (`transport-multilink` is not covered by it). The
     /// lend is the one a lean frame takes (`TxRoute::send_lent_on`),
@@ -6136,11 +6167,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());
-            self.route().send_wire_this_link(
-                &bytes,
-                crate::reliability::Reliability::Reliable,
-                Priority::Background,
-            );
+            self.route()
+                .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
         }
         #[cfg(feature = "tx-lend-only")]
         let _ = self.send_close_lent(reason);
@@ -7723,6 +7751,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_multilink_pubkey(|slot| slot.clone())
     }
 
+    /// Whether this link ran the multilink extension with its peer: the peer's key is latched
+    /// ([`Self::multilink_pubkey`]), read without copying it.
+    #[cfg(feature = "transport-multilink")]
+    pub fn multilink_negotiated(&self) -> bool {
+        self.fact_multilink_pubkey(|slot| slot.is_some())
+    }
+
     /// R2943 — write this link's DECLARED reliability class, the egress twin of
     /// [`Self::set_link_priority_range`]: the negotiation's outcome is what
     /// writes it (`settle_qos_link`), and `None` returns the link to its
@@ -7984,11 +8019,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
         let bytes = crate::handshake_encode::encode_close(reason, /*session=*/ false);
-        self.route().send_wire_this_link(
-            &bytes,
-            crate::reliability::Reliability::Reliable,
-            Priority::Background,
-        );
+        self.route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::Close);
     }
 
     /// R311y839 — the SCOPE a teardown on THIS link should announce: `true` for a
@@ -10329,7 +10361,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_frame_admission
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
+        // A link that ran the multilink extension asks as one of the session's links: the
+        // extension's stages ran before this question at both ends (`drive::decide_admitted`).
+        #[cfg(feature = "transport-multilink")]
+        let joining = self.multilink_negotiated();
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
+            #[cfg(feature = "transport-multilink")]
+            Some(lease) if joining => lease.reserve_joining(remote_zid),
             Some(lease) => lease.reserve(remote_zid),
             None => true,
         })
@@ -10475,7 +10513,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
             let bytes = encode_close(reason as u8, self.close_scope_is_session());
             self.route()
-                .send_wire_urgent_this_link(&bytes, crate::reliability::Reliability::Reliable);
+                .send_unframed(&bytes, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(
             feature = "codec-close",
@@ -11012,20 +11050,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 _count.class(),
             );
         }
-        // R311y215 — the ext_qos this Frame/Fragment carries: `Some` ONLY for a
-        // non-DEFAULT priority (zenoh writes `ext_qos` iff `!= DEFAULT`, so a
-        // DEFAULT frame stays byte-identical to a pre-QoS frame). Computed once
-        // and threaded into every framing path (batch open / immediate /
-        // fragment) below. Without `transport-qos` there are no per-priority
-        // conduits and no ext — always `None`.
-        #[cfg(feature = "transport-qos")]
-        let ext_qos: Option<Priority> = if priority != Priority::DEFAULT {
-            Some(priority)
-        } else {
-            None
-        };
-        #[cfg(not(feature = "transport-qos"))]
-        let ext_qos: Option<Priority> = None;
         // F2 — transport-availability gate (pico
         // `_Z_ERR_TRANSPORT_NOT_AVAILABLE` parity): before the link is first
         // established, and inside the RECONNECTING window (link released / reset
@@ -11264,7 +11288,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
-        // Room is asked where a frame opens (`TxRoute::write_n_msg`), and, with a heap and the
+        // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).
         // A control-plane message (a declaration, an OAM) is a BARRIER between the data staged
@@ -11364,6 +11388,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(not(feature = "alloc"))]
         let take = crate::transport_tx::ConduitTake::Wait;
+        use crate::transport_tx::Pushed;
+        use crate::tx_deadline::PushOutcome;
         let pushed = self.route().push(
             take,
             crate::transport_tx::PushOn {
@@ -11372,8 +11398,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 reserved,
             },
             crate::transport_tx::FrameEmit {
-                ext_qos,
-                sn: 0,
                 reliable,
                 mtu,
                 sn_mask,
@@ -11385,15 +11409,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             encode_body,
         );
         #[cfg(feature = "alloc")]
-        let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
-        let push = match pushed {
-            crate::transport_tx::Pushed::Written(push) => push,
-            #[cfg(feature = "alloc")]
-            crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
-            crate::transport_tx::Pushed::NotTaken => {
-                Ok(crate::transport_tx::UnicastPush::Congested)
-            }
-        };
+        let held_dropped = matches!(pushed, Pushed::NotTaken);
+        #[cfg(feature = "alloc")]
+        if probing && held_dropped {
+            return Ok(Dispatched::NoRoom);
+        }
         // The window is the link's (`set_auto_batching`): a frame may now be open in
         // a conduit, and the link's writer flushes it when it has nothing else to
         // write. Told here, once the conduit's lock is released, because the writer's
@@ -11407,7 +11427,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // mark raised over an empty conduit, which costs the next sender an empty drain.
             #[cfg(feature = "transport-qos")]
             if priority == Priority::Control
-                && matches!(push, Ok(crate::transport_tx::UnicastPush::Pushed))
+                && matches!(pushed, Pushed::Written(Ok(PushOutcome::Pushed)))
             {
                 self.tx.conduits.leave_control_open();
             }
@@ -11432,7 +11452,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
             }
         }
-        match push {
+        match pushed {
             // R2923 — upstream's `handle_push_result`
             // (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`):
             // a message that found no room is a congestion drop; a blocking one
@@ -11445,7 +11465,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // A probe is not that decision: it asked once and without waiting, so it did not
             // give up on a deadline. Nothing is counted and nothing is closed, and the message
             // is the caller's to send again when the link has room.
-            Ok(crate::transport_tx::UnicastPush::Congested) => {
+            // A lane held by another sender is a congestion drop, as no room is.
+            Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
                 #[cfg(feature = "alloc")]
                 if probing {
                     return Ok(Dispatched::NoRoom);
@@ -11461,18 +11482,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 Ok(Dispatched::Sent)
             }
-            // A probe met a chain of fragments and sent nothing (see `UnicastPush::Chain`): not
-            // counted as a message sent and not a congestion drop, the message is the caller's.
+            // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
+            // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
-            Ok(crate::transport_tx::UnicastPush::Chain) => Ok(Dispatched::Chain),
+            Pushed::ChainPutDown => Ok(Dispatched::Chain),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
             // and the refusal was counted where it was raised (`TransportTx::refuse`).
             #[cfg(feature = "tx-lend-only")]
-            Err(refused @ SendWireError::LinkRefused(_)) => Err(refused),
-            // A typed refusal past the room check (the reassembly cap) keeps
-            // the count it had before R2923: only a congestion drop leaves it.
-            pushed => {
+            Pushed::Written(Err(refused @ SendWireError::LinkRefused(_))) => Err(refused),
+            // A typed refusal past the room check (the reassembly cap, or the message's body)
+            // keeps the count it had before R2923: only a congestion drop leaves it.
+            Pushed::Written(Ok(PushOutcome::Refused(refused))) => {
+                count_pushed();
+                Err(SendWireError::Codec(refused))
+            }
+            Pushed::Written(pushed) => {
                 count_pushed();
                 pushed.map(|_| Dispatched::Sent)
             }
@@ -17235,7 +17260,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // keepalive. And not queued behind the data in a lane either: the keepalive is the one
         // frame whose lateness costs the peer its lease, so it takes the link's urgent path
         // ([`BoxedLinkDriver::send_urgent`]).
-        self.route().send_wire_urgent_this_link(&bytes, class);
+        self.route()
+            .send_unframed(&bytes, crate::transport_tx::Unframed::KeepAlive(class));
     }
 
     /// A4 — record one declaration for replay and send it, as ONE step: `entry` goes at the end of

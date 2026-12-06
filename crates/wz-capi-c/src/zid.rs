@@ -47,7 +47,7 @@
 //!
 //! ## The peers/routers SPLIT is made here, at the ABI boundary
 //!
-//! [`peer_identities`](wz_capi_core::faces::SharedSession::peer_identities)
+//! `wz_capi_core::faces::SharedSession::peer_identities`
 //! reports each face's `(zid, whatami)` with `whatami` in its raw 2-bit wire form
 //! (0 Router, 1 Peer, 2 Client). Upstream exports the split as two functions, so
 //! the partition is applied here rather than in the shared core — the core serves

@@ -968,7 +968,7 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
 
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
-        self.head.facts.links
+        self.head.links()
     }
 }
 
@@ -1002,9 +1002,13 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {
-    /// What a holder reads at the row's address, first in the head so that the address of the
-    /// count is the address of the facts whatever `Len` is ([`KeyexprCount::facts`]).
-    facts: KeyexprFacts,
+    // The head's first fields are the facts' ([`KeyexprFacts`]), in their order, so a holder reads
+    // them at the count's address whatever `Len` is (the offsets are asserted below). They are
+    // fields of the head and not one field of its own: a struct of them is padded to its alignment,
+    // which would push the length past the word it shares with them when no links are kept.
+    count: KeyexprCount,
+    id: ExprId,
+    links: RowLinks,
     /// The length of the declared key, in bytes, in the integer of the table's policy
     /// ([`Storage::KeyLen`]).
     key_len: Len,
@@ -1016,6 +1020,8 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
 /// count of holders, first, which the holder takes and gives back its hold at, then the id the wire
 /// names it by and the links it was told to. None of them changes while the row holds the
 /// declaration, so a holder keeps the address alone and reads the rest here.
+///
+/// It is never made apart: it is read over the first fields of a row's head ([`KeyexprHead`]).
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprFacts {
@@ -1046,6 +1052,21 @@ impl KeyexprFacts {
     }
 }
 
+// Every field of the facts lies at the same offset in the head as in the facts, for each integer a
+// policy keeps a key's length in, which is what makes the facts' read over the head sound.
+const _: () = {
+    use core::mem::offset_of;
+    macro_rules! leads {
+        ($len:ty) => {
+            assert!(offset_of!(KeyexprHead<$len>, count) == offset_of!(KeyexprFacts, count));
+            assert!(offset_of!(KeyexprHead<$len>, id) == offset_of!(KeyexprFacts, id));
+            assert!(offset_of!(KeyexprHead<$len>, links) == offset_of!(KeyexprFacts, links));
+        };
+    }
+    leads!(u16);
+    leads!(u32);
+};
+
 impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
     /// The head of a declaration of `id` on a key of `key_len` bytes told to `links` in the tables
     /// at `table`. It is held by none until the table takes its first hold at the generation of the
@@ -1053,11 +1074,9 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
     /// takes and gives back nothing in between.
     fn new(id: ExprId, key_len: Len, links: RowLinks, table: usize) -> Self {
         Self {
-            facts: KeyexprFacts {
-                count: KeyexprCount(AtomicU32::new(0)),
-                id,
-                links,
-            },
+            count: KeyexprCount(AtomicU32::new(0)),
+            id,
+            links,
             key_len,
             table,
         }
@@ -1065,12 +1084,12 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The id the wire names the declaration by.
     pub fn id(&self) -> ExprId {
-        self.facts.id
+        self.id
     }
 
     /// Its holders now.
     pub fn holds(&self) -> KeyexprHolds {
-        self.facts.count.holds()
+        self.count.holds()
     }
 
     /// How many bytes of a key the declaration covers: the length of its own key, which every key
@@ -1081,12 +1100,18 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The count of the declaration's holders, where a holder takes and gives back its hold.
     pub fn count(&self) -> &KeyexprCount {
-        &self.facts.count
+        &self.count
     }
 
     /// What a holder reads at the row's address ([`KeyexprFacts`]).
     pub fn facts(&self) -> &KeyexprFacts {
-        &self.facts
+        // SAFETY: the count is this head's, its first field.
+        unsafe { self.count.facts() }
+    }
+
+    /// The links the declaration is told to: every link for one declared on none.
+    fn links(&self) -> RowLinks {
+        self.links
     }
 }
 
@@ -1111,9 +1136,12 @@ impl KeyexprCount {
     ///
     /// # Safety
     /// `self` is a count of a row's head, which every count is: a count is made only as the first
-    /// field of a head's facts ([`KeyexprHead`]), and each lies first in its `#[repr(C)]` struct.
+    /// field of a `#[repr(C)]` head ([`KeyexprHead`]), whose first fields are the facts'.
     pub unsafe fn facts(&self) -> &KeyexprFacts {
-        // SAFETY: the caller's: the count is the first field of its facts, at their address.
+        // The facts' bytes past their last field may be the head's key length, which no one
+        // writes while the row stands, so the shared read over them aliases no write.
+        // SAFETY: the caller's: the count leads its head, whose first fields lie where the facts'
+        // do (asserted beside `KeyexprHead::new`).
         unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
     }
 
@@ -1870,7 +1898,7 @@ pub struct MatchingRow<Cb> {
     #[cfg(feature = "key-matching-listener")]
     owns_filter: bool,
     /// The status its callback was last handed: one apart from its filter's is owed to it
-    /// ([`SessionTables::take_owed_matching`]), so a change and the change back before the first
+    /// (`SessionTables::owed_status`), so a change and the change back before the first
     /// was handed owe it nothing.
     told: Cell<bool>,
     callback: Cb,
@@ -2828,39 +2856,14 @@ impl<F: RowCallbacks> TakenRow<F> {
     }
 }
 
-/// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): its kind the
-/// variant, and what its row keeps beside its key the variant's fields, so a declaration of any
-/// kind is one call.
+/// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): what its row
+/// keeps beside its key, so a declaration of any kind is one call.
 pub enum EntityAsk<'a, F: RowCallbacks> {
-    /// A subscriber taking what `origin` admits.
-    Subscriber {
-        /// The origin of the traffic it takes.
-        origin: Locality,
-        /// Its callback.
-        callback: F::Subscriber,
-    },
-    /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
-    /// `history`.
-    Queryable {
-        /// The origin of the queries it answers.
-        origin: Locality,
-        /// Whether it answers the whole of its key.
-        complete: bool,
-        /// Whether it answers for a history cache, which takes a row the open kept for caches
-        /// while the session's share of them has one ([`SessionTables::share_history_queryables`]).
-        history: bool,
-        /// Its callback.
-        callback: F::Queryable,
-    },
+    /// An entity whose row keeps a callback, made as its row keeps it
+    /// ([`Self::subscriber`], [`Self::queryable`], [`Self::liveliness_subscriber`]).
+    Listener(ListenerAsk<F>),
     /// A liveliness token, which calls nothing.
     Token,
-    /// A liveliness subscriber, asking for the tokens alive now with `history`.
-    LivelinessSubscriber {
-        /// Whether it is handed the tokens alive when it is declared.
-        history: bool,
-        /// Its callback.
-        callback: F::LivelinessSubscriber,
-    },
     /// The write filter of a publisher or a querier, counting what `plane` does, the session's
     /// own entities too with `count_local`, holding an Interest named as `ask` says, or none for
     /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
@@ -2878,6 +2881,60 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
         /// `None` for none.
         schema: Option<&'a [u8]>,
     },
+}
+
+// The row's facts and its callback are made here, once, as the row keeps them: the declaration
+// then moves one value of every kind, where an ask per kind was taken apart and made again.
+impl<F: RowCallbacks> EntityAsk<'_, F> {
+    /// A subscriber taking what `origin` admits.
+    pub fn subscriber(origin: Locality, callback: F::Subscriber) -> Self {
+        Self::Listener(ListenerAsk {
+            facts: RowFacts::of_origin(ListenerKind::Samples, origin),
+            callback: Listener::Samples(callback),
+        })
+    }
+
+    /// A queryable answering what `origin` admits, the whole of its key with `complete`, a
+    /// history cache's with `history`, which takes a row the open kept for caches while the
+    /// session's share of them has one ([`SessionTables::share_history_queryables`]).
+    pub fn queryable(
+        origin: Locality,
+        complete: bool,
+        history: bool,
+        callback: F::Queryable,
+    ) -> Self {
+        Self::Listener(ListenerAsk {
+            facts: RowFacts {
+                kind: ListenerKind::Queries,
+                origin,
+                complete,
+                history,
+                links: RowLinks::ANY,
+            },
+            callback: Listener::Queries(callback),
+        })
+    }
+
+    /// A liveliness subscriber, handed the tokens alive when it is declared with `history`.
+    pub fn liveliness_subscriber(history: bool, callback: F::LivelinessSubscriber) -> Self {
+        Self::Listener(ListenerAsk {
+            facts: RowFacts {
+                kind: ListenerKind::Tokens,
+                origin: Locality::Any,
+                complete: false,
+                history,
+                links: RowLinks::ANY,
+            },
+            callback: Listener::Tokens(callback),
+        })
+    }
+}
+
+/// The ask of an entity whose row keeps a callback ([`EntityAsk::Listener`]): the row's facts
+/// and its callback, of one kind, made only by [`EntityAsk`]'s constructors.
+pub struct ListenerAsk<F: RowCallbacks> {
+    facts: RowFacts,
+    callback: SubscriberCallback<F>,
 }
 
 /// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
@@ -3813,32 +3870,45 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     /// its key names, each held once, here. Refused, with `carried` handed back, the id given back
     /// and nothing held but what [`Refused::kept`] names, where a count is full ([`take_holds`]).
     fn put<X>(
-        self,
+        mut self,
         carried: X,
         make: impl FnOnce(EntityId, EntityKey<P::Key>, X) -> R,
     ) -> Result<Declared<K>, Refused<X>> {
-        let Self {
-            vacant,
-            ids,
-            key,
-            holds,
-        } = self;
-        let id = match number_and_hold(ids, holds) {
-            Ok(id) => id,
-            Err((why, kept)) => {
-                return Err(Refused {
-                    why,
-                    callback: carried,
-                    kept,
-                })
-            }
-        };
-        let (handle, row) = vacant.insert(make(id, key, carried));
-        Ok(Declared {
+        match self.number() {
+            Ok(id) => Ok(self.write(id, |id, key| make(id, key, carried))),
+            Err((why, kept)) => Err(Refused {
+                why,
+                callback: carried,
+                kept,
+            }),
+        }
+    }
+
+    /// Number the entity and hold the declarations its key names, its row yet to be written
+    /// ([`Self::write`]), which can no longer be refused; or why not, as [`Self::put`] is refused,
+    /// with nothing held but what the refusal kept. The place stays where it is: a put that hands
+    /// it on hands a pointer to it, not its fields made again into a value of their own.
+    fn number(&mut self) -> Result<EntityId, (RegisterError, HeldKeyexprs)> {
+        number_and_hold(
+            self.ids.as_deref_mut(),
+            core::mem::replace(&mut self.holds, [None, None]),
+        )
+    }
+
+    /// Write the row `make` builds of the entity's id `id`, which [`Self::number`] gave it, and
+    /// its key.
+    fn write(
+        self,
+        id: EntityId,
+        make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R,
+    ) -> Declared<K> {
+        let Self { vacant, key, .. } = self;
+        let (handle, row) = vacant.insert(make(id, key));
+        Declared {
             handle,
             id,
             key: row.row_key(),
-        })
+        }
     }
 }
 
@@ -3895,38 +3965,62 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// table's insert is one body. A subscriber's moves the epoch a sample's match cache is read
     /// under; no other kind's row is reached by a sample. A refusal hands `carried` back.
     fn put_listener<X>(
-        self,
+        mut self,
         carried: X,
         into: impl FnOnce(X) -> SubscriberCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<X>> {
+        match self.place.number() {
+            Ok(id) => Ok(self.write_listener(id, into(carried))),
+            Err((why, kept)) => Err(Refused {
+                why,
+                callback: carried,
+                kept,
+            }),
+        }
+    }
+
+    /// Write the row of the place's facts calling `callback` once the entity is numbered `id`:
+    /// what every kind's put shares past its refusal, which alone hands back the callback as its
+    /// caller handed it. The place is handed whole, where its caller holds it.
+    // Out of line: the row's write and the table's insert are then one body for every kind's put,
+    // each put keeping only its refusal, of its caller's type.
+    #[inline(never)]
+    fn write_listener(
+        self,
+        id: EntityId,
+        callback: SubscriberCallback<F>,
+    ) -> Declared<kind::Subscriber> {
+        let Self {
+            place,
+            facts,
+            epoch,
+            declared,
+        } = self;
         let RowFacts {
             kind,
             origin,
             complete,
             history,
             links,
-        } = self.facts;
-        let declared = self.place.put(carried, |id, key, carried| {
-            let callback = into(carried);
-            debug_assert_eq!(callback.kind(), kind, "admitted as another kind");
-            SubscriberRow {
-                facts: KeyFacts::of(key.as_str()),
-                id,
-                key,
-                origin,
-                complete,
-                history,
-                history_complete: Cell::new(false),
-                loan: KeyLoan::zero(),
-                links,
-                callback,
-            }
-        })?;
+        } = facts;
+        debug_assert_eq!(callback.kind(), kind, "admitted as another kind");
+        let written = place.write(id, |id, key| SubscriberRow {
+            facts: KeyFacts::of(key.as_str()),
+            id,
+            key,
+            origin,
+            complete,
+            history,
+            history_complete: Cell::new(false),
+            loan: KeyLoan::zero(),
+            links,
+            callback,
+        });
         if kind == ListenerKind::Samples {
-            *self.epoch = self.epoch.wrapping_add(1);
+            *epoch = epoch.wrapping_add(1);
         }
-        *self.declared = self.declared.wrapping_add(1);
-        Ok(declared)
+        *declared = declared.wrapping_add(1);
+        written
     }
 
     /// Write the row `callback` is the callback of, as [`Self::put_listener`] does, named by the
@@ -4645,25 +4739,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         links: RowLinks,
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
         let (facts, callback) = match ask {
-            EntityAsk::Subscriber { origin, callback } => (
-                RowFacts::of_origin(ListenerKind::Samples, origin),
-                Listener::Samples(callback),
-            ),
-            EntityAsk::Queryable {
-                origin,
-                complete,
-                history,
-                callback,
-            } => (
-                RowFacts {
-                    kind: ListenerKind::Queries,
-                    origin,
-                    complete,
-                    history,
-                    links: RowLinks::ANY,
-                },
-                Listener::Queries(callback),
-            ),
+            EntityAsk::Listener(ListenerAsk { facts, callback }) => (facts, callback),
             // Tables that keep no token have no room for one.
             EntityAsk::Token => match <F::LivelinessPresence as Presence>::uncalled() {
                 Some(uncalled) => (
@@ -4672,16 +4748,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 ),
                 None => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
-            EntityAsk::LivelinessSubscriber { history, callback } => (
-                RowFacts {
-                    kind: ListenerKind::Tokens,
-                    origin: Locality::Any,
-                    complete: false,
-                    history,
-                    links: RowLinks::ANY,
-                },
-                Listener::Tokens(callback),
-            ),
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
@@ -5716,44 +5782,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         None
     }
 
-    /// The first matching listener at or after `cursor` whose callback is owed its filter's status
-    /// (the one [`Self::next_matching_change`] recorded, not handed to the callback yet) and runs
-    /// no call: a call begun on its row, made once the tables are let go, with the listener and
-    /// the status, now recorded as handed. A listener whose call runs stays owed, for the walk
-    /// its caller makes after that call ends to find, so two calls of one never overlap and each
-    /// is told the status it is owed last. End the call with [`RowCallback::end`]; when that says
-    /// it was the last of a row undeclared meanwhile, let the row go with
-    /// [`Self::release_entity_over`].
-    pub fn take_owed_matching(
-        &self,
-        cursor: &mut usize,
-    ) -> Option<(
-        MatchingListenerHandle,
-        bool,
-        <F::Matching as RowCallback>::Call,
-    )> {
-        const {
-            assert!(row_may_lie_in::<F::Matching, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        // Tables that keep no write filter keep no matching listener.
-        self.write_filters_table()?;
-        loop {
-            let (handle, row) = self.next_entity(cursor)?;
-            let Some(listener) = listener_of::<F, P>(row) else {
-                continue;
-            };
-            let now = self
-                .kept_write_filter(listener.filter)
-                .is_some_and(|filter| filter.matching.get());
-            if listener.told.get() == now || listener.callback.running() {
-                continue;
-            }
-            let Some(call) = listener.callback.begin() else {
-                continue;
-            };
-            listener.told.set(now);
-            return Some((handle.tag(), now, call));
-        }
+    /// The status the matching listener `row` is owed, `None` for a row of another kind, one owed
+    /// nothing, or one a call of which runs: owed is its filter's status (the one
+    /// [`Self::next_matching_change`] recorded) when it is not the one it was last told. A
+    /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
+    /// find, so two calls of one never overlap and each is told the status it is owed last.
+    fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {
+        let listener = listener_of::<F, P>(row)?;
+        let now = self
+            .kept_write_filter(listener.filter)
+            .is_some_and(|filter| filter.matching.get());
+        (listener.told.get() != now && !listener.callback.running()).then_some((listener, now))
     }
 
     // ---- pending gets ----------------------------------------------------------------------
@@ -6419,50 +6458,85 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(move |(_, row)| keyexpr_intersects(text(&row.key.key), key))
     }
 
-    /// Every row `fan` reaches from its place on, each with a call begun on its row, in one hold
-    /// of the tables: the calls pushed to `calls` in the table's order, each of its row's kind. A
-    /// message's fan reaches the subscribers, matched by the rule every walk of them keeps
-    /// (`row_reaches`), a peer's message put to the key gate once, at the walk's first pin, by the
-    /// rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan ([`PinnedFanOut::token`]) reaches the liveliness
-    /// subscribers, by the rule every token fan keeps (`token_reaches`). One walk of the one table
-    /// serves both, as zenoh-pico's one trigger of its subscriptions takes the kind as data
-    /// (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// Every row `reach` reaches from its place on, each with a call begun on its row's callback
+    /// by `begin`, in one hold of the tables: the calls put in `calls` (any room a pin takes,
+    /// `bounded::PinRoom`) in the table's order. The one pin of the one table of entities,
+    /// whatever its record: a row is taken only when its kind's calls are handed the record
+    /// `reach` pins for ([`KindFacts::record`]), and then only when the rule every walk of that
+    /// record keeps matches it: a message's fan reaches the subscribers by `row_reaches`, a peer's
+    /// message put to the key gate once, at the walk's first pin, by the rule
+    /// [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan
+    /// ([`PinnedFanOut::token`]) reaches the liveliness subscribers by `token_reaches`; a peer's
+    /// query reaches the queryables by the rule of every fan-out of a peer's query; a verdict's
+    /// reach takes one matching listener a pin, the first owed its filter's status
+    /// (`Self::owed_status`), recorded as told as it is taken. One walk of
+    /// the one table serves them all, as zenoh-pico's one trigger of its subscriptions takes the
+    /// kind as data (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
-    /// Whether the walk reached the table's end; `false` only when `calls` had no room for a row
-    /// reached, where `fan` is left so that the next pin begins with that row. The calls are what
-    /// the message or the token is handed to once the tables are let go: a row declared after this
-    /// pin is not among them, and a row undeclared after it keeps its slot until its call here has
-    /// ended. End each call with [`RowCallback::end`]; when it was the last call of a row
-    /// undeclared meanwhile, let the row go with [`Self::release_drained_row`].
+    /// `begin` answers none for a row it passes. Whether the walk reached the table's end;
+    /// `false` when `calls` had no room for a row reached, where `reach` is left so that the
+    /// next pin begins with that row, or when a verdict's listener was taken (`PinReach::whole`). The calls are what the record is handed to once the
+    /// tables are let go: a row declared after this pin is not among them, and a row undeclared
+    /// after it keeps its slot until its call here has ended. End each call with
+    /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
+    /// go with [`Self::release_drained_row`].
+    pub fn pin<C>(
+        &mut self,
+        mut reach: PinReach<'_, '_>,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        const {
+            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        if !self.reach_admitted(&mut reach) {
+            return true;
+        }
+        let mut cursor = reach.next();
+        loop {
+            let place = cursor;
+            let Some((_, row)) = self.next_entity(&mut cursor) else {
+                reach.resume_at(cursor);
+                return reach.whole();
+            };
+            if !reach.reaches(self, row) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                reach.resume_at(place);
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+        }
+    }
+
+    /// [`Self::pin`] of a message's or a peer token's fan, each row's call begun by its own
+    /// callback.
     pub fn pin_subscribers(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
         calls: &mut impl crate::bounded::PinRoom<<SubscriberCallback<F> as RowCallback>::Call>,
     ) -> bool {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        if !self.fan_admitted(fan) {
-            return true;
-        }
-        let mut cursor = fan.next;
-        loop {
-            let place = cursor;
-            let Some((_, row)) = self.next_entity(&mut cursor) else {
-                fan.next = cursor;
-                return true;
-            };
-            if !fan_reaches(fan, row) {
-                continue;
-            }
-            if calls.room_left() == 0 {
-                fan.next = place;
-                return false;
-            }
-            if let Some(call) = row.callback.begin() {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
+        self.pin(
+            PinReach::Fan(fan),
+            calls,
+            <SubscriberCallback<F> as RowCallback>::begin,
+        )
+    }
+
+    /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at
+    /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep
+    /// no queryable, and a verdict none in tables that keep no write filter, which keep no
+    /// matching listener.
+    fn reach_admitted(&mut self, reach: &mut PinReach<'_, '_>) -> bool {
+        match reach {
+            PinReach::Fan(fan) => self.fan_admitted(fan),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            PinReach::Query(_) => Self::QUERYABLE_ROWS,
+            PinReach::Verdict { .. } => self.write_filters_table().is_some(),
         }
     }
 
@@ -6480,68 +6554,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         !fan.reaches_none
-    }
-
-    /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
-    /// callback handed to `begin`, which begins a call on it and answers the call, or none for a
-    /// row it passes: the calls put in `calls` (any room a pin takes, `bounded::PinRoom`) in the
-    /// table's order, matched by the rule every
-    /// fan-out of a peer's query keeps. The one pinned walk a sample's and a token's take
-    /// ([`Self::pin_subscribers`]), as zenoh-pico takes the queryables a query reaches under its
-    /// lock and calls each after it (`vendor/zenoh-pico/src/session/queryable.c` @
-    /// `_Z_SET_IF_OK(ret, __unsafe_z_get_session_queryables_by_key(zn, key, is_remote, _Z_RC_IN_VAL(qle_infos)));`):
-    /// a row declared after this pin is not among the calls, and a row undeclared after it keeps
-    /// its slot until its call here has ended. Whether the walk reached the table's end; `false`
-    /// only when `calls` had no room for a row reached, where `query` is left so that the next
-    /// pin begins with that row.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    pub fn pin_queryables<C>(
-        &self,
-        query: &mut crate::query::pinned::PinnedQuery<'_>,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&F::Queryable) -> Option<C>,
-    ) -> bool {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        if !Self::QUERYABLE_ROWS {
-            return true;
-        }
-        let mut cursor = query.reached_from();
-        loop {
-            let place = cursor;
-            let Some((_, row)) = self.next_entity(&mut cursor) else {
-                query.resume_at(cursor);
-                return true;
-            };
-            let Some(callback) = row.callback.queries() else {
-                continue;
-            };
-            let found = QueryableRef {
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "declare-queryable",
-                    any(feature = "liveliness-token", feature = "declare-subscriber")
-                ))]
-                id: u64::from(row.id),
-                pattern: text(&row.key.key),
-                facts: row.facts,
-                origin: row.origin,
-                links: row.links,
-                complete: row.complete,
-            };
-            if !query.reaches(found) {
-                continue;
-            }
-            if calls.room_left() == 0 {
-                query.resume_at(place);
-                return false;
-            }
-            if let Some(call) = begin(callback) {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
-        }
     }
 
     /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
@@ -7518,14 +7530,21 @@ pub struct PinnedFanOut<'k> {
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 
-/// The most rows of one kind the subscribers' one table holds: what one pin takes at once
+/// The most rows of one kind one pin reaches in the one table of entities: the subscribers a
+/// message reaches, the liveliness subscribers a token reaches, or the queryables a query reaches
+/// (a query's pin, [`SessionTables::pin`], fills the same room). What one pin takes at once
 /// ([`PinnedSubscribers`]).
-pub const PINNED_ROWS: usize =
-    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > caps::MAX_SUBSCRIPTIONS {
-        caps::MAX_LIVELINESS_SUBSCRIPTIONS
-    } else {
-        caps::MAX_SUBSCRIPTIONS
-    };
+pub const PINNED_ROWS: usize = {
+    let mut most = caps::MAX_SUBSCRIPTIONS;
+    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > most {
+        most = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
+    }
+    let queryables = caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES);
+    if QUERYABLE_ROWS_BUILT && queryables > most {
+        most = queryables;
+    }
+    most
+};
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
 /// intersects the key, and, of a historical token, only one that asked for history. Whether the
@@ -7551,15 +7570,26 @@ enum FanReach {
     Tokens { historical: bool },
 }
 
-/// Whether `fan` reaches `row`: a row of the fan's kind, matched by the rule every walk of that
-/// kind keeps (`row_reaches` for a message, `token_reaches` for a peer token).
+/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
+/// reach asks it in the arm that names its record, not once before the walk: a record read ahead
+/// of the walk is a loop invariant the walk would be compiled again for, once per record.
+fn handed<Key: KeyBacking, S, L, T, Q, M>(
+    row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
+    record: KindRecord,
+) -> bool {
+    row.callback.kind().facts().record == record
+}
+
+/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
+/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
+/// peer token).
 fn fan_reaches<Key: KeyBacking, S, L, T, Q, M>(
     fan: &PinnedFanOut<'_>,
     row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
 ) -> bool {
     match fan.reach {
         FanReach::Samples { remote, facts } => {
-            row.callback.samples().is_some()
+            handed(row, KindRecord::Sample)
                 && row_reaches(
                     &RowRef {
                         pattern: text(&row.key.key),
@@ -7573,9 +7603,92 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q, M>(
                 )
         }
         FanReach::Tokens { historical } => {
-            row.callback.tokens().is_some()
+            handed(row, KindRecord::Token)
                 && row.links.admits(fan.face)
                 && token_reaches(row, fan.key, historical)
+        }
+    }
+}
+
+/// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
+/// a peer token's fan, a peer's query, or the verdicts the matching listeners are owed. Each says the record its rows' calls are handed
+/// ([`KindRecord`]), the rule a row of that record is matched by, and the place the next row is
+/// looked for from, which it keeps across the pins of one walk.
+pub enum PinReach<'w, 'k> {
+    /// A message's or a peer token's fan.
+    Fan(&'w mut PinnedFanOut<'k>),
+    /// A peer's query.
+    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    Query(&'w mut crate::query::pinned::PinnedQuery<'k>),
+    /// The verdicts the matching listeners are owed, one listener a pin, so each call is told the
+    /// status its own pin found: `now`, the status the listener taken is owed, which its call is
+    /// told; `taken`, whether this pin took one, `false` as each pin begins.
+    Verdict {
+        /// The status the listener taken is owed.
+        now: &'w mut bool,
+        /// Whether this pin took a listener.
+        taken: bool,
+    },
+}
+
+impl PinReach<'_, '_> {
+    /// The place the next row is looked for from. A verdict's walk looks from the table's first
+    /// row at every pin, so a listener owed again while its call ran is found once it ended.
+    fn next(&self) -> usize {
+        match self {
+            Self::Fan(fan) => fan.next,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.reached_from(),
+            Self::Verdict { .. } => 0,
+        }
+    }
+
+    /// The walk goes on from `place`.
+    fn resume_at(&mut self, place: usize) {
+        match self {
+            Self::Fan(fan) => fan.next = place,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.resume_at(place),
+            Self::Verdict { .. } => {}
+        }
+    }
+
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
+    /// listener is pinned again, for the next listener owed.
+    fn whole(&self) -> bool {
+        !matches!(self, Self::Verdict { taken: true, .. })
+    }
+
+    /// Whether the walk reaches `row` of `tables`: a row of the kind its record is handed to
+    /// ([`handed`]), matched by its record's rule; a verdict's reaches the first listener owed a
+    /// status and no row after it, the status recorded as told as the listener is taken, as its
+    /// call is told it.
+    // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
+    // being the same at every row.
+    #[inline(never)]
+    fn reaches<F: RowCallbacks, P: Storage>(
+        &mut self,
+        tables: &SessionTables<F, P>,
+        row: &Subscriber<F, P>,
+    ) -> bool {
+        match self {
+            Self::Fan(fan) => fan_reaches(fan, row),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => {
+                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
+            }
+            Self::Verdict { now, taken } => {
+                if *taken {
+                    return false;
+                }
+                let Some((listener, owed)) = tables.owed_status(row) else {
+                    return false;
+                };
+                listener.told.set(owed);
+                **now = owed;
+                *taken = true;
+                true
+            }
         }
     }
 }

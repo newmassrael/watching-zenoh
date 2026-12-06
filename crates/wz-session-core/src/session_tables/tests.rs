@@ -1905,9 +1905,10 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
-/// listener never overlap. Turned red by a walk that hands a verdict twice, that hands a change
-/// undone before it was handed, or that begins a call beside one that runs (`take_owed_matching`
-/// reading no `running`).
+/// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
+/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::reaches` recording
+/// no `told`), that hands a change undone before it was handed, or that begins a call beside one
+/// that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -1918,19 +1919,26 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let listener = tables
         .declare_matching_listener(filter, latched(3))
         .unwrap();
-    let owed = |tables: &LatchedTables| {
-        tables
-            .take_owed_matching(&mut 0)
-            .map(|(handle, matching, call)| {
-                let number = call.call;
-                assert!(
-                    !ended::<CClosure<u32>>(call),
-                    "a standing row is not let go"
-                );
-                (handle, matching, number)
-            })
+    let owed = |tables: &mut LatchedTables| {
+        let mut matching = false;
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let reach = PinReach::Verdict {
+            now: &mut matching,
+            taken: false,
+        };
+        let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call, ListenerCall::Matching(_))),
+            "a verdict pins a matching listener alone"
+        );
+        let taken = numbers(&calls);
+        assert_eq!(whole, taken.is_empty(), "one listener a pin");
+        assert!(!end_all(&mut calls), "a standing row is not let go");
+        taken.first().map(|&number| (matching, number))
     };
-    assert_eq!(owed(&tables), None, "nothing moved");
+    assert_eq!(owed(&mut tables), None, "nothing moved");
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
@@ -1938,17 +1946,17 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     let running = begun(&tables, listener).unwrap();
-    assert_eq!(owed(&tables), None, "a call of it runs");
+    assert_eq!(owed(&mut tables), None, "a call of it runs");
     assert!(
         !ended::<CClosure<u32>>(running),
         "a standing row is not let go"
     );
     assert_eq!(
-        owed(&tables),
-        Some((listener, true, 3)),
+        owed(&mut tables),
+        Some((true, 3)),
         "still owed once its call ended"
     );
-    assert_eq!(owed(&tables), None, "handed once");
+    assert_eq!(owed(&mut tables), None, "handed once");
     peers.declares.set(false);
     peers.written.set(1);
     assert_eq!(
@@ -1962,7 +1970,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     assert_eq!(
-        owed(&tables),
+        owed(&mut tables),
         None,
         "a change undone before it was handed owes nothing"
     );
@@ -3562,12 +3570,7 @@ fn declare_queryable_as(
         .declare_entity(
             key,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: cache,
-                callback,
-            },
+            EntityAsk::queryable(Locality::Any, false, cache, callback),
         )
         .map(|declared| declared.row)
         .map_err(|refused| refused.why)
@@ -3866,21 +3869,10 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     let used = space.counts().used;
     let long = "k".repeat(64);
     let asks: [EntityAsk<'_, Calls>; 4] = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: false,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, false, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     for ask in asks {
         let refused = tables
@@ -3926,14 +3918,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/b",
-            named,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
-        )
+        .declare_entity("demo/b", named, EntityAsk::subscriber(Locality::Any, 2))
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
@@ -3947,14 +3932,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/c/x",
-            handed,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 3,
-            },
-        )
+        .declare_entity("demo/c/x", handed, EntityAsk::subscriber(Locality::Any, 3))
         .unwrap_err();
     assert_eq!(refused.kept, (None, None));
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
@@ -7435,7 +7413,19 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
     assert_eq!(
-        DeclaredRow::from_bits((6 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
+        DeclaredRow::from_bits(
+            (u64::from(DeclaredTable::MatchingListeners as u8) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        )
+        .map(|read| read.table),
+        Some(DeclaredTable::MatchingListeners),
+        "CONTROL: the last table's code names it"
+    );
+    assert_eq!(
+        DeclaredRow::from_bits(
+            ((u64::from(DeclaredTable::MatchingListeners as u8) + 1) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        ),
         None,
         "a code past the last table's"
     );
@@ -8579,6 +8569,55 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
     assert_eq!(tables.key_gate_refused().peer_not_allowed, 1);
 }
 
+/// The one pin takes the rows of the kind its record is handed to and no other: a message's fan
+/// on a key a subscriber and a queryable both declare pins the subscriber alone, and a peer
+/// token's fan the liveliness subscriber alone, though each other row's pattern meets the key and
+/// its origin admits the record. The CONTROL is every kind's row standing in the one table.
+/// Turned red by a reach that matches a row by its pattern alone (`handed` dropped from the arm
+/// of `fan_reaches` that reads `KindRecord::Sample`).
+#[test]
+fn one_pin_takes_the_rows_of_its_records_kind_alone() {
+    use crate::row_callback::ListenerKind;
+    let mut tables = latched_tables();
+    tables
+        .declare_subscriber("demo/k", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    tables
+        .declare_queryable(
+            "demo/k",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(2),
+        )
+        .unwrap();
+    tables
+        .declare_liveliness_subscriber("demo/k", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let kinds = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
+        let mut calls = BoundedVec::<ListenerKind, 8, Static>::new_static();
+        assert!(tables.pin(PinReach::Fan(&mut fan), &mut calls, |callback| {
+            Some(callback.kind())
+        }));
+        calls.iter().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tables.entity_rows().count(),
+        3,
+        "CONTROL: every kind's row stands in the one table"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::local("demo/k")),
+        std::vec![ListenerKind::Samples],
+        "a message pins the subscriber alone"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::token("demo/k", false)),
+        std::vec![ListenerKind::Tokens],
+        "a token pins the liveliness subscriber alone"
+    );
+}
+
 /// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
 /// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
 /// historical token only the rows that asked for history, each call of the liveliness kind; a
@@ -8822,12 +8861,15 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
 
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
 /// policy the narrowest the build's bound on a key's length fits, so the row's head is as small as
-/// its fields allow, and on the growable one `u32`, which takes every key the wire can name.
+/// its fields allow, and on the growable one `u32`, which takes every key the wire can name. The
+/// head's fields are the facts a holder reads (the count, the id, the links), then the length in
+/// the first bytes they leave, then the tables' address.
 ///
 /// # Control
 ///
 /// A `KeyLen` chosen apart from the bound reds the width assertion; a bounded policy that keeps
-/// the growable one's integer reds the size of its head.
+/// the growable one's integer, or facts kept as one field of the head, which pads them to their
+/// alignment, reds the size of its head on a build that keeps no links.
 #[test]
 fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
     let width = if caps::MAX_KEYEXPR_BYTES <= usize::from(u16::MAX) {
@@ -8836,11 +8878,14 @@ fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
         4
     };
     assert_eq!(core::mem::size_of::<caps::KeyLen>(), width);
+    let links = crate::link_restriction::RowLinks::ANY;
+    let facts_end = (4_usize + 2).next_multiple_of(core::mem::align_of_val(&links))
+        + core::mem::size_of_val(&links);
     assert_eq!(
         core::mem::size_of::<KeyexprHead<<Static as Storage>::KeyLen>>(),
-        (4 + 2 + width).next_multiple_of(core::mem::size_of::<usize>())
+        (facts_end.next_multiple_of(width) + width).next_multiple_of(core::mem::size_of::<usize>())
             + core::mem::size_of::<usize>(),
-        "the count, the id and the length share the word before the tables' address"
+        "the length takes the first bytes the facts leave, before the tables' address"
     );
 }
 
@@ -9274,21 +9319,10 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
 fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     let mut tables = Tables::new();
     let asks = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: true,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, true, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     let declared: Vec<DeclaredEntity> = asks
         .into_iter()
@@ -9323,12 +9357,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         .declare_entity(
             &long,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: false,
-                callback: 5,
-            },
+            EntityAsk::queryable(Locality::Any, false, false, 5),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
@@ -9765,10 +9794,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: the table takes the first subscriber");
     assert_eq!(first.row.table, DeclaredTable::Subscribers);
@@ -9776,10 +9802,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s2",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
+            EntityAsk::subscriber(Locality::Any, 2),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
@@ -9791,12 +9814,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/q",
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Remote,
-                complete: true,
-                history: false,
-                callback: 3,
-            },
+            EntityAsk::queryable(Locality::Remote, true, false, 3),
         )
         .unwrap();
     assert_eq!(qbl.id, first.id + 1, "no id spent");
@@ -9814,10 +9832,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/l",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: true,
-                callback: 4,
-            },
+            EntityAsk::liveliness_subscriber(true, 4),
         )
         .unwrap();
     let handle = live
@@ -9894,10 +9909,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity(
             "s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: a subscriber");
     assert_eq!(subscriber.id, 1, "no id spent");
@@ -10112,10 +10124,7 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: latched(1),
-            },
+            EntityAsk::subscriber(Locality::Any, latched(1)),
             only(2),
         )
         .unwrap();
@@ -10159,10 +10168,7 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
         .declare_entity_on(
             "demo/t",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: false,
-                callback: latched(1),
-            },
+            EntityAsk::liveliness_subscriber(false, latched(1)),
             only(0),
         )
         .unwrap();
@@ -10195,10 +10201,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
             only(1),
         )
         .unwrap();

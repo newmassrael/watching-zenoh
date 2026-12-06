@@ -271,8 +271,7 @@ fn qos_entry(
 
 /// R311jq — write the FRAME prefix (header byte + `VLE(sn)`) into `buf`.
 /// The single home of the prefix wire format, shared by the
-/// immediate-path [`encode_frame_envelope`] and the batching open-frame
-/// writer in `SessionLinkActions`. The prefix is the Frame header, written by
+/// frame a send place opens and the fixed-buffer [`encode_frame_envelope_into`]. The prefix is the Frame header, written by
 /// its document (`sources/codecs/transport_frame_header.scxml`): the SN is the
 /// codec's VLE, at most nine bytes, as upstream reads it.
 ///
@@ -290,8 +289,8 @@ fn qos_entry(
 /// (a pool slot's storage) returns [`CodecError::BufferOverflow`] if even the
 /// prefix, at most 13 bytes, does not fit.
 // The union of its callers: see [`frame_flags`].
-// Its readers: [`encode_frame_envelope_into`], the unicast batching stage on the heap, and the
-// fragment and QoS tests.
+// Its readers: a send place's frame, [`encode_frame_envelope_into`], and the frame, fragment,
+// compose and QoS tests.
 #[cfg(all(
     any(
         feature = "alloc",
@@ -308,44 +307,8 @@ fn qos_entry(
     ),
     any(
         all(
-            feature = "alloc",
-            any(
-                all(test, feature = "transport-qos"),
-                all(
-                    feature = "storage-profile",
-                    feature = "session-unicast",
-                    not(feature = "tx-lend-only"),
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "declare-interest",
-                        feature = "liveliness-token"
-                    )
-                ),
-                all(
-                    feature = "session-multicast",
-                    feature = "codec-frame",
-                    feature = "storage-profile",
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "liveliness-token",
-                        feature = "declare-subscriber"
-                    )
-                )
-            )
-        ),
-        all(
             feature = "storage-profile",
-            feature = "session-unicast",
-            feature = "transport-tx-lend",
+            any(feature = "session-unicast", feature = "session-multicast"),
             any(
                 feature = "codec-push",
                 feature = "codec-request",
@@ -358,13 +321,6 @@ fn qos_entry(
                 feature = "declare-interest",
                 feature = "liveliness-token"
             )
-        ),
-        all(
-            feature = "session-multicast",
-            feature = "codec-frame",
-            feature = "storage-profile",
-            feature = "codec-push",
-            feature = "transport-tx-lend"
         ),
         all(test, feature = "codec-push"),
         all(test, feature = "transport-fragmentation"),
@@ -431,39 +387,6 @@ pub(crate) fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
     wz_codecs::transport_frame_header::TransportFrameHeaderWire::encode_form(&head, w)
 }
 
-/// R311jq — derive the link-driver [`Reliability`] of an already-encoded
-/// outbound `T_MID_FRAME` from its header's R flag. Two callers: (1) the
-/// batch flush paths re-emit a frame that was opened by an earlier
-/// message, so the channel must come from the frame bytes, not from the
-/// currently-dispatched message; (2) R311y222 — the batch reopen check
-/// reads the OPEN frame's R flag through this to detect a reliability
-/// change and flush+reopen, so wz keeps each batch frame homogeneous in
-/// (priority, reliability). This is where wz DIVERGES from vendored
-/// zenoh-pico, which appends mixed-reliability messages into whatever
-/// frame is open (`tx.c _z_transport_tx_send_n_msg_inner` mints the header
-/// only when the buffer is empty, then blind-appends); wz instead follows
-/// zenoh's per-(priority, reliability) frame boundary.
-///
-/// Gated as its consumers are: the batch flush and the open batch's
-/// close in `transport_tx`, which a unicast session and a multicast
-/// group both send through, so a batching build with neither session
-/// carries no dead symbol (`-D warnings` C1h lanes) and a group-only
-/// one still has it.
-#[cfg(all(
-    feature = "transport-batching",
-    any(feature = "session-unicast", feature = "session-multicast")
-))]
-pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliability {
-    let reliable = bytes
-        .first()
-        .is_some_and(|h| h & wz_codecs::wire_const::FLAG_T_FRAME_R != 0);
-    if reliable {
-        crate::reliability::Reliability::Reliable
-    } else {
-        crate::reliability::Reliability::BestEffort
-    }
-}
-
 /// R121h-perf-bump-3 — single-allocation transport-envelope encode.
 /// Composes the parent-flags byte, `VLE(sn)`, and a sink-encoded
 /// payload into one growable `Vec`, eliminating the prior
@@ -475,30 +398,8 @@ pub(crate) fn frame_wire_reliability(bytes: &[u8]) -> crate::reliability::Reliab
 /// ceiling.
 /// R311jq lifts the prefix write into [`begin_frame`] so the batching
 /// open-frame writer shares the same bytes-producing code.
-// Its readers: the heap frame of the walk a link and a group send with, and the QoS wire tests.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        all(test, feature = "transport-qos"),
-        all(
-            feature = "storage-profile",
-            any(feature = "session-unicast", feature = "session-multicast"),
-            not(feature = "tx-lend-only"),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token"
-            )
-        )
-    )
-))]
+// Its readers: the QoS wire tests; a send frames its message where its place writes it.
+#[cfg(all(feature = "alloc", test, feature = "transport-qos"))]
 ///
 /// # Errors
 ///
@@ -555,8 +456,7 @@ fn owned_frame(
 /// already written stay in the buffer, so the caller rolls back with
 /// [`TxBuf::truncate`] to the length it saw before the call.
 // The union of its callers: see [`frame_flags`].
-// Its readers: [`encode_frame_envelope`], a lent unicast frame, a group's frame in a slot its
-// transmit state's driver lends, and the fixed-buffer tests.
+// Its readers: [`encode_frame_envelope`] and the fixed-buffer tests.
 #[cfg(all(
     any(
         feature = "alloc",
@@ -573,27 +473,7 @@ fn owned_frame(
     ),
     any(
         all(test, feature = "codec-push"),
-        all(feature = "alloc", test, feature = "transport-qos"),
-        all(
-            feature = "storage-profile",
-            any(feature = "session-unicast", feature = "session-multicast"),
-            any(
-                all(feature = "alloc", not(feature = "tx-lend-only")),
-                feature = "transport-tx-lend"
-            ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token"
-            )
-        )
+        all(feature = "alloc", test, feature = "transport-qos")
     )
 ))]
 pub(crate) fn encode_frame_envelope_into<P>(
@@ -963,9 +843,8 @@ pub fn encode_frame_with_push_qos(
 // a FRAME's network-message tail behind the 1-byte header + `VLE(sn)` prefix that
 // `encode_frame_envelope` wrote, by the codec crate's one count of the encoder's bytes.
 //
-// cfg = fragmentation only (R311ko): the codec-agnostic `multicast_frame_or_fragments`
-// body-slice joined the unicast `emit_frame_or_fragments` as a consumer, so the former
-// wire-emit codec union (R311jq) no longer bounds where the symbol is live: any fragmentation
+// cfg = fragmentation only: the codec-agnostic `multicast_frame_or_fragments` body-slice is
+// its consumer, so no wire-emit codec union bounds where the symbol is live: any fragmentation
 // build slices.
 #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
 use wz_codecs::vle::zint_len as vle_width;
@@ -973,9 +852,8 @@ use wz_codecs::vle::zint_len as vle_width;
 /// R311kq — the network-message body of an already-encoded outbound
 /// `T_MID_FRAME`: the tail behind the 1-byte header + `VLE(sn)` prefix
 /// [`encode_frame_envelope`] wrote. The single home of the FRAME-prefix
-/// offset contract — both fragmentation re-framers (the unicast
-/// `emit_frame_or_fragments` and [`multicast_frame_or_fragments`]) slice
-/// through this instead of each re-deriving `1 + vle_width(sn)`.
+/// offset contract — the fragmentation re-framer ([`multicast_frame_or_fragments`]) slices
+/// through this instead of re-deriving `1 + vle_width(sn)`.
 ///
 /// R311y215 — a QoS Frame additionally carries a 2-byte `ext_qos`
 /// ([`QOS_EXT_WIRE_BYTES`], `[0x31][VLE(priority)]`) between `VLE(sn)` and the
@@ -1356,6 +1234,13 @@ impl FragmentPlan {
         self.len = len;
     }
 
+    /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
+    /// ([`Self::measured_by_first`]) that has not been told the message's length, so the write
+    /// of its next span is the one that measures it.
+    pub fn awaits_measure(&self) -> bool {
+        self.len == usize::MAX
+    }
+
     /// Fragments not yet yielded.
     pub fn remaining_fragments(&self) -> usize {
         if self.done {
@@ -1492,6 +1377,28 @@ pub fn write_fragment(
         return Err(CodecError::BufferOverflow);
     }
     Ok(reached)
+}
+
+/// Write the stop fragment at `sn` ([`FragmentSpan::stop`]) into `buf`: its head alone, as it
+/// carries none of the message, so the bytes [`write_fragment`] writes for that span without
+/// the message's writer.
+#[cfg(feature = "transport-fragmentation")]
+pub fn write_stop_fragment(
+    buf: &mut EncodeBuf<'_>,
+    sn: crate::sn::Sn,
+    reliable: bool,
+    ext_qos: Option<Priority>,
+) -> Result<(), CodecError> {
+    let span = FragmentSpan::stop(sn);
+    write_fragment_head(
+        buf,
+        crate::sn::to_wire(span.sn),
+        reliable,
+        span.more,
+        span.first,
+        span.drop_marker,
+        ext_qos,
+    )
 }
 
 /// A destination that keeps only the bytes of `[start, end)` of what is written
@@ -1718,7 +1625,10 @@ pub fn build_fragment_wire(
 ///
 /// On a fixed buffer a head that does not fit is an
 /// `Err(CodecError::BufferOverflow)`.
+// Out of line: a chain's fragments and its stop fragment write this head, and inlined into each
+// writer it cost more than the call.
 #[cfg(all(feature = "codec-fragment", feature = "reassembly"))]
+#[inline(never)]
 pub fn write_fragment_head(
     buf: &mut EncodeBuf<'_>,
     sn: u64,
@@ -1849,7 +1759,7 @@ pub fn build_frame_wire(
 /// re-frames as a `T_MID_FRAGMENT` chain (zenoh-pico
 /// `_z_transport_tx_send_n_msg_inner` -> `_z_transport_tx_send_fragment`,
 /// common/tx.c — multicast rides the same common TX path). The multicast
-/// twin of `TxRoute::emit_frame_or_fragments`, hosted here
+/// twin of a send place's chain, hosted here
 /// (pure, driver-free) so the AP drive loop and a future MCU multicast
 /// loop share one egress SSOT — the TX mirror of
 /// the group's fragment ingest (`multicast_dispatch::ingest_multicast_fragment_in_place`).
@@ -1858,10 +1768,8 @@ pub fn build_frame_wire(
 /// oversize frame's already-minted `sn` IS the first fragment SN, and
 /// each further fragment mints the channel's next — the drive loop owns
 /// `tx_sn` exclusively, so the chain stays ring-consecutive by
-/// construction and no SN is ever skipped. The unicast
-/// `emit_frame_or_fragments` twin mirrors this SN policy (R311y206 made it
-/// reuse the oversize frame's `sn` as the first fragment SN + reserve only the
-/// `count - 1` follow-ons, closing the prior 1-SN gap). The follow-on mints
+/// construction and no SN is ever skipped. A send place's chain keeps the
+/// same SN policy. The follow-on mints
 /// advance `tx_sn`, so the next JOIN beacon advertises the post-chain `next_*`.
 ///
 /// Without `transport-fragmentation` the frame passes through whatever
@@ -2647,11 +2555,39 @@ mod chain_frames_tests {
 #[cfg(all(test, feature = "transport-fragmentation", feature = "alloc"))]
 mod fragment_tests {
     use super::{
-        build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count, FragmentChain,
+        build_fragment_drop_wire, build_fragment_wire, fragment_body, fragment_count,
+        write_fragment, write_stop_fragment, FragmentBody, FragmentChain, FragmentSpan,
     };
     use crate::inbound::{parse_inbound, InboundFrame};
+    use crate::qos::Priority;
     use alloc::vec::Vec;
     use wz_codecs::wire_const;
+
+    /// The stop fragment's writer writes the bytes the fragment writer writes for the stop span,
+    /// on both channels, with and without `ext_qos`, at numbers that take one VLE byte and more.
+    /// Turned red by a stop fragment whose head differs from its span's in any marker or flag.
+    #[test]
+    fn the_stop_fragment_is_the_fragment_of_the_stop_span() {
+        for sn in [0, 1, 0x7f, 0x80, 0x3fff] {
+            for reliable in [false, true] {
+                for ext_qos in [None, Some(Priority::InteractiveHigh)] {
+                    let mut stop = Vec::new();
+                    write_stop_fragment(&mut stop, sn, reliable, ext_qos)
+                        .expect("a stop fragment encodes");
+                    let mut want = Vec::new();
+                    write_fragment(
+                        &mut want,
+                        &FragmentSpan::stop(sn),
+                        FragmentBody::Bytes(&[]),
+                        reliable,
+                        ext_qos,
+                    )
+                    .expect("the stop span encodes");
+                    assert_eq!(stop, want, "sn {sn}, reliable {reliable}, {ext_qos:?}");
+                }
+            }
+        }
+    }
 
     /// `fragment_count` ceils the body over `mtu - FRAG_HEADER_BUDGET`
     /// (1 header byte + the 10-byte max-VLE SN budget = 11), so the count is
@@ -3473,7 +3409,13 @@ mod qos_wire_tests {
                     }
                     assert_eq!(written, Ok(len), "the write answers the whole message");
                     assert_eq!(first, known_first, "the first span of {len} bytes");
+                    assert!(measured.awaits_measure(), "unmeasured past its first span");
+                    assert!(
+                        !known.awaits_measure(),
+                        "a plan of a known length waits on none"
+                    );
                     measured.measure(len);
+                    assert!(!measured.awaits_measure(), "measured once told the length");
                     let rest: Vec<FragmentSpan> =
                         core::iter::from_fn(|| measured.next_span()).collect();
                     let want: Vec<FragmentSpan> =
@@ -3495,7 +3437,7 @@ mod qos_wire_tests {
     /// payloads are the NetworkMessage batch ALONE, not `[0x31][priority] +
     /// batch`. Exercises the `frame_wire_body(Some(priority)) -> fragment_body`
     /// path the immediate / batch oversize emit takes
-    /// (`session_actions::emit_frame_or_fragments`). Before the fix the frame's
+    /// (a send place's chain). Before the fix the frame's
     /// 2 stale ext bytes prepended to the reassembled batch and broke the peer's
     /// `parse_frame_payload` (`0x31 & 0x1F` is not a valid network MID).
     #[cfg(feature = "transport-fragmentation")]

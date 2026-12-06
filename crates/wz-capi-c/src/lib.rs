@@ -86,8 +86,6 @@ macro_rules! tokio_only {
     )*};
 }
 tokio_only!(
-    "interest-answer",
-    "interest-future",
     "multicast-transport",
     "router-node",
     "transport_tls",
@@ -95,7 +93,6 @@ tokio_only!(
     "transport_quic",
     "transport_quic_datagram",
     "transport_multilink",
-    "auth_pubkey",
     "transport_vsock"
 );
 // The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on

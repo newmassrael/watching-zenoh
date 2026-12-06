@@ -6266,6 +6266,53 @@ mod member_interest {
         }
     }
 }
+/// A member of a compressing group learns another from its JOIN and hears it leave by its Close
+/// before any lease runs out, as a member of a plain group does (CONTROL): each leaves through the
+/// group's send place in a batch of its own, the `BatchHeader` in front, as the group's data does.
+/// Turned red by a JOIN or a Close the send place sends bare (`SendPlace::send_unframed`), which
+/// the other member drops.
+#[cfg(feature = "transport-compression")]
+#[test]
+fn a_member_of_a_compressing_group_hears_another_leave_before_its_lease() {
+    use wz_session_core::wire_const::T_MID_CLOSE;
+    for compression in [false, true] {
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = compression;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+
+        // The lease is ten seconds and the wait five: the first hears the Close.
+        SessionDrive::close(&*second);
+        eventually("the first member to lose the second", || {
+            first.group_member_zids().is_empty()
+        });
+        let departure = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(member, _)| *member == 2)
+            .map(|(_, datagram)| datagram.clone())
+            .expect("the second sent its Close");
+        let written: &[u8] = if compression {
+            &[0x00, T_MID_CLOSE, 0x00]
+        } else {
+            &[T_MID_CLOSE, 0x00]
+        };
+        assert_eq!(departure, written, "compression {compression}");
+        SessionDrive::close(&*first);
+    }
+}
 
 /// A group of shared memory: one whose join says the session's transports on it are
 /// (`GroupJoin::is_shm`), in a session that holds shared memory. A put of a buffer of shared memory
