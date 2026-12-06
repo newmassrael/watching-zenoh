@@ -3704,14 +3704,14 @@ mod tests {
     }
 
     /// What the replies of a get carried, as text, and how many of its gets ended.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
     #[derive(Default)]
     struct Texts {
         texts: std::sync::Mutex<Vec<String>>,
         ended: std::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
     unsafe extern "C" fn take_text(
         reply: *mut crate::abi::z_loaned_reply_t,
         context: *mut std::ffi::c_void,
@@ -3745,7 +3745,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
     unsafe extern "C" fn end_texts(context: *mut std::ffi::c_void) {
         // SAFETY: the context is a leaked `Texts` of the test's.
         unsafe { &*(context as *const Texts) }
@@ -3754,7 +3754,7 @@ mod tests {
     }
 
     /// The texts the replies to one get of `key` on `session` carried, once the get ended.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
     unsafe fn texts_of_get(session: &z_owned_session_t, key: &str) -> Vec<String> {
         use crate::abi::{z_moved_closure_reply_t, z_owned_closure_reply_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -3799,7 +3799,7 @@ mod tests {
     }
 
     /// The zid of `session` as zenoh prints it, which its admin space's keys carry.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
     fn zid_text(session: &z_owned_session_t) -> String {
         // SAFETY: the session is the test's, live for the call.
         let zid = unsafe { crate::zid::z_info_zid(z_session_loan(session)) };
