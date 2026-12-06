@@ -783,12 +783,14 @@ fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
                     // The read that counted the loss lets the session's lock go and waits for
                     // this place to let the link go.
                     std::thread::sleep(Duration::from_millis(50));
-                    Some(engine.joined_links())
+                    Some(engine.rows_holding_joined_links())
                 })
             });
             holds.recv().expect("the holder holds the place");
             sim.end_stream_at(second);
-            sim.turns_until("the joined link to go", || listener.joined_links() == 0);
+            sim.turns_until("the joined link to go", || {
+                listener.rows_holding_joined_links() == 0
+            });
             assert_eq!(
                 holder.join().expect("the holder"),
                 Some(Some(1)),
