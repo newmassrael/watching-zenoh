@@ -11437,7 +11437,7 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# E10, M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
 # (`pico_library_dir reference`): its features with the host's secure channel
 # (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
 # (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
@@ -27841,11 +27841,17 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 # The pico count is printed and deliberately NOT gated -- asserting it is a
 # 15%-red lane, which is the trap this comment exists to keep shut.
 layer_e10_close_frame_on_teardown() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _pico_cli_unavailable "Layer E10" || return 1
         return 0
     fi
+    # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
+    # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
+    # that read a library an earlier lane of its job left behind would judge nothing on its own.
+    pico_build_coop_reference || return 1
     wz_test_args wz-integration-tests close_frame_on_teardown
     _runci_guarded_test "E10 close frame on teardown" 1 \
         cargo test -p wz-integration-tests \
