@@ -120,6 +120,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
         keep_alive || paced
     }
 
+    fn looks_first(&self) -> bool {
+        true
+    }
+
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         let now_ms = self.now_ms.get();
         if matches!(
@@ -152,6 +156,30 @@ std::thread_local! {
 #[cfg(all(test, feature = "std"))]
 pub(crate) fn beside_next_look(beside: impl FnOnce() + 'static) {
     BESIDE_LOOK.with(|next| *next.borrow_mut() = Some(std::boxed::Box::new(beside)));
+}
+
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// What a test runs once a turn holds a face's send place and before it looks at the face's
+    /// link, on the turn's thread: taken by the first such hold.
+    static BESIDE_HOLD: core::cell::RefCell<Option<std::boxed::Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
+/// Run `beside` once the next turn of the keep-alives on this thread holds a face's send place,
+/// before its look at the face's link: what a test of a put in that moment runs.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn beside_next_hold(beside: impl FnOnce() + 'static) {
+    BESIDE_HOLD.with(|next| *next.borrow_mut() = Some(std::boxed::Box::new(beside)));
+}
+
+/// Run what a test left to run once this thread's turn holds a face's send place
+/// ([`BESIDE_HOLD`]).
+#[cfg(all(test, feature = "std"))]
+pub(super) fn beside_hold() {
+    if let Some(beside) = BESIDE_HOLD.with(|beside| beside.borrow_mut().take()) {
+        beside();
+    }
 }
 
 /// Run what a test left to run inside this thread's next look ([`BESIDE_LOOK`]).

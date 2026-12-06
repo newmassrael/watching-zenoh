@@ -219,6 +219,13 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     fn owed_on(&self, _actions: &LinkActions<C, D>) -> bool {
         true
     }
+
+    /// Whether [`Self::owed_on`] looks at the link before any write: its holder marks the face's
+    /// send place as a look from before it takes it (`CoopEngine::write_leg`). Not by default.
+    #[cfg(feature = "lease-beside-read")]
+    fn looks_first(&self) -> bool {
+        false
+    }
 }
 
 /// What the sends an operation makes now mark the session's holder with while each is made

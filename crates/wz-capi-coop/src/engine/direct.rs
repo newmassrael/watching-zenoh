@@ -10314,6 +10314,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         spent: bool,
         wait: bool,
     ) -> LegWrite {
+        // Begun before the place is taken, so it is never held for the look unmarked.
+        #[cfg(feature = "lease-beside-read")]
+        let look = super::place_looks::HolderLook::new(
+            &face.looks,
+            own.is_some_and(|own| own.looks_first()),
+        );
         // SAFETY: the leg reaches the send part only as the link's actions or the group's send
         // part, a borrow of the hold that ends before it, and what it sends is the plan's.
         let held = if wait {
@@ -10328,8 +10334,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Empty => None,
             Lend::Lent(send) => Some(send),
         };
-        #[cfg(feature = "lease-beside-read")]
-        let look = super::place_looks::HolderLook::new(&face.looks);
+        #[cfg(all(test, feature = "std", feature = "lease-beside-read"))]
+        if look.begun() {
+            super::lease_turn::beside_hold();
+        }
         let tx = send.as_mut().and_then(|send| send.tx());
         let stopped = self.write_leg_on(
             face,

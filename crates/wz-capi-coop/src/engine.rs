@@ -433,7 +433,7 @@ mod lease_turn;
 #[cfg(all(feature = "lease-beside-read", wz_plans))]
 mod place_looks;
 #[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
-pub(crate) use lease_turn::beside_next_look;
+pub(crate) use lease_turn::{beside_next_hold, beside_next_look};
 #[cfg(feature = "lease-beside-read")]
 pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 // The thread an ABI runs those turns on, where the host has `std`'s threads.

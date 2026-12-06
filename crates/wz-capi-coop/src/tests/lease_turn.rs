@@ -547,6 +547,58 @@ mod beside_the_turn {
         (arm, inside, go)
     }
 
+    /// What holds the turn once it holds the face's send place and before it looks at the face's
+    /// link, set on the turn's thread.
+    #[cfg(wz_plans)]
+    fn held_before_its_look() -> (impl FnOnce() + Send, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (inside_tx, inside) = mpsc::channel();
+        let (go, gone) = mpsc::channel::<()>();
+        let arm = move || {
+            crate::engine::beside_next_hold(move || {
+                inside_tx.send(()).expect("the test waits for the hold");
+                gone.recv().expect("the test lets the hold go");
+            });
+        };
+        (arm, inside, go)
+    }
+
+    /// Where each face's send place is held apart from the session's lock: CONTROL first, a put
+    /// made inside a turn's write of the KeepAlive it owes is dropped and told. Then a turn at the
+    /// same instant holds the face and has not looked at its link yet: the put made in that
+    /// moment is not dropped, is sent once the turn lets go of the face, and arrives. Turned red
+    /// by a turn that marks its look only once it holds the place (`HolderLook::new` beginning
+    /// nothing, or `SendTo::looks_first` left false for the turn).
+    #[cfg(wz_plans)]
+    #[test]
+    fn under_picos_profile_a_put_beside_a_turn_that_holds_the_face_before_it_looks_is_sent() {
+        super::super::sim::each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let engine = owing_a_keep_alive(&sim);
+            let (inside, go) = held_in_its_write(&sim);
+            let (answer, _, turn) = put_beside(&engine, || {}, &inside, go, 0);
+            assert_eq!(
+                turn.sent, 1,
+                "CONTROL: the turn wrote the KeepAlive it owed"
+            );
+            assert_eq!(
+                answer,
+                Err(FanoutError::HeldConduit),
+                "CONTROL: the put inside the write was dropped and told"
+            );
+            let (arm, inside, go) = held_before_its_look();
+            let (answer, after, turn) = put_beside(&engine, arm, &inside, go, 1);
+            assert_eq!(turn.sent, 0, "a tick is ended once");
+            assert!(
+                answer.is_ok(),
+                "the put beside the turn's hold was sent: {answer:?}"
+            );
+            assert!(after, "the put went once the turn let go of the face");
+            sim.rest(&engine);
+            assert_eq!(received(&router), vec![payload(1)]);
+        });
+    }
+
     /// Where each face's send place is held apart from the session's lock: CONTROL first, a turn
     /// that owes a KeepAlive holds the face to write it, and the put made inside that write is
     /// dropped and told. Then a turn at the same instant owes nothing and holds the face only to
