@@ -3944,6 +3944,7 @@ dependencies = [
  "wz-ext-pubsub",
  "wz-node-time",
  "wz-open-plan",
+ "wz-router-core",
  "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
