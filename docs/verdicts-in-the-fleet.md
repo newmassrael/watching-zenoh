@@ -246,6 +246,38 @@ same `nightly-verdict` job prints its reds on the next push run, under the lane 
 Its runs that a push started ended failure on all 14 read; moving it does not repay that red,
 which is attributed as debt of its own.
 
+Lane 0 (rustfmt over every workspace, shellcheck, actionlint) runs once a night too, in
+`ci.yml`'s `preflight-lints` job:
+
+| lane | what a push still judges of it | moved |
+|---|---|---|
+| 0 | every `.rs` a landing adds or changes is formatted, read from the commit for main (pre-push gate 1c), as each commit's staged `.rs` is (pre-commit); a workflow file GitHub cannot read fails the push run it starts, before any job runs; each staged shell script passes `bash -n` (pre-commit) | 2026-12-07 |
+
+Its rustfmt half took about 650 s of an 863 s step (run 47576409937) with no output, because
+each workspace ran `cargo fmt --all`, which also formats every path dependency: every workspace
+that path-depends on crates/ re-checked crates/ and vendor/sce, 4,939 files for one whose own
+are 7. Each
+workspace now checks its own members (24 s for all of them on a workstation), and a tracked
+source no member holds is checked by path as before.
+
+## What the landing judge already judges, and where each check runs once
+
+The local tier (docs/design/two-tier-verification.md, section 11) is judged before a landing
+reaches main. A push run does not run it again, except where the row says so:
+
+| check | where it runs once | on a push run |
+|---|---|---|
+| Cargo.toml and Cargo.lock pairing | pre-commit | not run (Layer L resolves every lock, another check) |
+| rustfmt of each commit's staged `.rs` | pre-commit | not run |
+| rustfmt of each `.rs` a landing adds or changes, its merge included | pre-push gate 1c, the landing judge | not run (the whole tree, lane 0, once a night) |
+| identity and home paths a commit publishes | pre-commit, then pre-push 0b, 0b2, 0c on the pushed range | not run (C0i drives these gates only as fixtures) |
+| confidential vocabulary | pre-push gate 0 | not run |
+| `COMMIT_FORMAT.md` | commit-msg | not run |
+| one writer of main, the queue's refs | pre-push 0p, 0q | not run |
+| schema and tool pin | pre-commit, then pre-push gate 1 on each pushed commit | not run |
+| no pending ABI record on main | pre-push gate 1b | not run (C0 runs `abi_register.py --check`, the register's consistency, which is another check) |
+| SSOT, `validate-workspace` | pre-commit, then pre-push gate 2 on the landed tree | run again by Layer A (`validate-codegen`), 5 s: kept, because the mnemosyne-cli install it would save (163 s) is needed by A3, A4 and C0i in the same job |
+
 ## What this does not decide
 
 - How the account's hosted slots are shared between repositories. Once stage 5

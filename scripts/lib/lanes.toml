@@ -36,6 +36,7 @@ id = "0"
 fn = "layer_0_preflight_lints"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs shellcheck and actionlint, programs the machine provides and the key does not hold"
 
 [[lane]]
