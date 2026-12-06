@@ -265,6 +265,12 @@ pub struct FaceSnapshot {
     pub is_shm: bool,
     /// This face's physical links, one entry each.
     pub links: Vec<LinkSnapshot>,
+    /// In the snapshot of a face's departure, whether its transport was closed whole (by this
+    /// side, by the peer's Close of the session, by a sender that found no room) rather than lost
+    /// with its last link: upstream deletes no link of a transport it closes
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`) and deletes a lost last
+    /// link before the transport it ends (`:185-219`). `false` for a face that stands.
+    pub closed_whole: bool,
 }
 
 impl FaceSnapshot {
@@ -278,6 +284,7 @@ impl FaceSnapshot {
             is_multicast: row.is_multicast,
             is_shm: row.is_shm,
             links: Vec::new(),
+            closed_whole: row.closed_whole,
         }
     }
 
@@ -352,6 +359,7 @@ impl FaceSnapshot {
             is_multicast: false,
             is_shm,
             links,
+            closed_whole: actions.closed_whole(),
         })
     }
 }
@@ -804,6 +812,10 @@ pub struct FaceLinkRow {
     /// Why the link went, in a row of a face's departure; unstated in a row of a link that stands,
     /// and where nothing said why.
     pub cause: crate::link::LinkCause,
+    /// In a row of a face's departure, whether its transport was closed whole rather than lost
+    /// with its last link ([`FaceSnapshot::closed_whole`]); `false` in a row of a face that
+    /// stands.
+    pub closed_whole: bool,
 }
 
 impl FaceLinkRow {
@@ -829,6 +841,7 @@ impl FaceLinkRow {
             mtu: link.mtu,
             group,
             cause: link.cause,
+            closed_whole: face.closed_whole,
         };
         Some((row, texts))
     }
@@ -849,6 +862,7 @@ impl FaceLinkRow {
             kind: None,
             mtu: 0,
             group: None,
+            closed_whole: face.closed_whole,
         }
     }
 
@@ -1016,6 +1030,7 @@ impl FaceLinkRow {
             mtu,
             group: None,
             cause: crate::link::LinkCause::UNSTATED,
+            closed_whole: false,
         })
     }
 }
@@ -1093,6 +1108,7 @@ impl FaceLinkRow {
             mtu: 0,
             group: Some(group),
             cause: crate::link::LinkCause::UNSTATED,
+            closed_whole: false,
         }
     }
 }
@@ -1461,6 +1477,7 @@ impl FaceSnapshot {
                 reliable: None,
                 cause: crate::link::LinkCause::UNSTATED,
             }],
+            closed_whole: false,
         }
     }
 }
@@ -1485,6 +1502,7 @@ mod tests {
                     link
                 })
                 .collect(),
+            closed_whole: false,
         }
     }
 
@@ -1664,6 +1682,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024)],
+            closed_whole: false,
         };
         let (row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let facts = SnapshotFacts {
@@ -1708,6 +1727,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![tcp, member],
+            closed_whole: false,
         }
     }
 

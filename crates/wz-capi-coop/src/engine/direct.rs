@@ -3378,6 +3378,15 @@ fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     })
 }
 
+/// Whether the link's session closed its transport whole, read off the read's own handle on its
+/// actions as [`end_cause_of`] reads why it ended; `false` while no pump is written.
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+) -> bool {
+    records_of(read).is_some_and(|records| records.actions.closed_whole())
+}
+
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
@@ -8087,7 +8096,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let established = established_of(slot) || face.carried.load(Ordering::Acquire);
         #[cfg(not(wz_face_joins))]
         let established = established_of(slot);
-        core.end_closed_facts(face.at(), established, end_cause_of(slot));
+        core.end_closed_facts(
+            face.at(),
+            established,
+            end_cause_of(slot),
+            closed_whole_of(slot),
+        );
         if let Some(wait) = wait {
             self.tell_found(core, wait);
         }

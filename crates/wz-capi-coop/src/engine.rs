@@ -8821,12 +8821,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// own handle on the link's actions: called by that read under the session's lock and before
     /// it lets go of it, so a face stands for a reader of the session exactly while its link's
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
-    /// Its facts stay until the loss is taken, which is told by them.
+    /// Its facts stay until the loss is taken, which is told by them, whether its transport was
+    /// closed whole (`closed_whole`) with them.
     fn end_closed_facts(
         &mut self,
         at: usize,
         established: bool,
         cause: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         // Looked at in place first: a face reached to be written counts as a move of the links,
         // which a look that ended no session must not make.
@@ -8850,9 +8852,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             if let Some(row) = facts.row.as_mut() {
                 row.cause = cause;
+                row.closed_whole = closed_whole;
             }
             #[cfg(not(feature = "connectivity"))]
-            let _ = cause;
+            let _ = (cause, closed_whole);
         }
     }
 
@@ -21082,6 +21085,7 @@ mod up_facts_tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
+            closed_whole: false,
         };
         let (mut row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         row.links = links;

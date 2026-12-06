@@ -816,6 +816,17 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         *to_engine = Some(event);
         return DriverLoopOutcome::LinkRefused;
     }
+    // A Close at session scope on an established session closes its transport whole, which
+    // the face's departure tells apart from a link that is lost, as upstream does
+    // (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`).
+    #[cfg(feature = "codec-close")]
+    if matches!(
+        facts,
+        crate::inbound::ControlFacts::Close { session: true, .. }
+    ) && actions.is_established()
+    {
+        actions.note_closed_whole();
+    }
     // A Close at session scope on an established session deletes the whole transport:
     // this link takes it as a peer Close, and the links beside it are told through the
     // session (see `SessionLinkActions::peer_deleted_transport`).
@@ -2884,6 +2895,7 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
+        actions.note_closed_whole();
         step_session(engine, E::SessionClose);
         true
     } else {
@@ -2918,6 +2930,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     // before and which, as zenoh 1.10.2 deletes the transport, sends no Close frame.
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::TxCongestionExhaust);
         return true;
     }
@@ -2926,6 +2939,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "transport-multilink")]
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        actions.note_closed_whole();
         step_session(engine, E::PeerClose);
         return true;
     }

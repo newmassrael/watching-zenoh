@@ -2793,6 +2793,7 @@ mod tests {
             is_multicast: true,
             is_shm: false,
             links: vec![snapshot],
+            closed_whole: false,
         };
         assert!(passes(None, &member));
         assert!(passes(Some(([5u8; 16], true)), &member));
@@ -3025,6 +3026,7 @@ mod tests {
                 is_multicast: false,
                 is_shm: false,
                 links: Vec::new(),
+                closed_whole: false,
             }
         }
         fn closure() -> z_owned_closure_transport_event_t {

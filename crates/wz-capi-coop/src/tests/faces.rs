@@ -293,3 +293,66 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
         );
     });
 }
+
+/// Whether each departure of a face the session was told said its transport was closed whole.
+fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>>> {
+    let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let into = told.clone();
+    engine
+        .watch_faces(wz_session_core::face::FaceEventSink::of_arc(Arc::new(
+            move |kind: FaceEventKind, face: &FaceSnapshot| {
+                if kind.of_face() && !kind.is_arrival() {
+                    into.lock().unwrap().push(face.closed_whole);
+                }
+            },
+        )))
+        .expect("an open session watches its faces");
+    told
+}
+
+/// A face the peer closes with a Close of the session departs closed whole, as upstream's
+/// session closes a transport on such a Close and deletes none of its links
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`). Turned red by a session that takes
+/// the peer's Close of the session as a link it lost.
+#[test]
+fn a_face_the_peer_closes_whole_departs_closed_whole() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.send(Command::Close);
+        sim.reads_until(&engine, "the face to go", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [true]);
+    });
+}
+
+/// A face whose lease runs out departs lost with its link, not closed whole, as upstream deletes
+/// the link whose read failed and then the transport it was the last of
+/// (`io/zenoh-transport/src/unicast/universal/link.rs:242-246`). The CONTROL of the test above:
+/// turned red by a session that tells every departure as closed whole.
+#[test]
+fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            lease_ms: 600,
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let told = departures(&engine);
+        router.freeze();
+        sim.steps_with_time(&engine, 10, "the lease to run out", || {
+            !told.lock().unwrap().is_empty()
+        });
+        assert_eq!(*told.lock().unwrap(), [false]);
+    });
+}
