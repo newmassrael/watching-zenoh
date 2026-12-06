@@ -271,6 +271,12 @@ met when the reply arrives on a face of another partition. A wait whose reply ca
 own partition, and every wait in a build with one reader, is refused with a named error, as D4
 already requires.
 
+T7 starts on form B: `wz-zenoh`'s `engine-coop` opens a session with the read task and the
+keep-alive thread `wz-capi-coop` runs beside it, and the API's futures are completed by callbacks
+and channels as they are on the tokio arm. Form C is a remaining step of T7: the engine hands out the
+handles a driver waits on (each face's readiness and the next timer), so that a task of the program's
+executor, or the `wz-driver-tokio` crate of 2.5, steps the session in place of the read task.
+
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
 engine.

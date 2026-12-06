@@ -102,12 +102,12 @@ pub(crate) const ANY_LINKS: Links = Links;
 
 /// The policies of the session an entity is declared on: the snapshot its engine was opened
 /// with, which decides what an entity may state.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) type Policy = wz_session_core::policy::SessionPolicy;
 
 /// The policies of the session an entity is declared on. A build with no engine opens no
 /// session, so there is no snapshot to hold.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) type Policy = std::convert::Infallible;
 
 /// Whether the session whose snapshot is `policy` lets an entity be limited to `links`: an

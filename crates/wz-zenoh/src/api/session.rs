@@ -391,8 +391,9 @@ pub(crate) struct QuerierDeclaration<'a> {
 
 /// What a session is run by: the engine that holds its faces, its declarations and its clock.
 ///
-/// One engine is selected by a feature of the build (decision D5). A build that selects none has no
-/// engine to open a session on, and its [`Session::open`] says so; the type is then empty.
+/// One engine is selected by a feature of the build (decision D5): the tokio engine, or the
+/// cooperative one where it is selected alone. A build that selects none has no engine to open a
+/// session on, and its [`Session::open`] says so; the type is then empty.
 enum Engine {
     /// Boxed, as the router is: the engine is one pointer whatever the session's state grows to
     /// hold.
@@ -409,6 +410,10 @@ enum Engine {
     /// cost.
     #[cfg(feature = "engine-tokio")]
     Router(Box<RouterEngine>),
+    /// A session on the cooperative engine, in a build that selects it alone (`build.rs`). Boxed
+    /// for the reason the router is: the enum is one pointer whatever the session holds.
+    #[cfg(wz_engine_coop)]
+    Coop(Box<coop_engine::CoopSession>),
 }
 
 /// The router node and the counter of the entity ids it hands out.
@@ -1859,7 +1864,7 @@ impl Engine {
     }
 }
 
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 impl Engine {
     fn open(
         _config: &Config,
@@ -1867,7 +1872,9 @@ impl Engine {
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
     ) -> ZResult<(Engine, ZenohId)> {
-        bail!("this build of zenoh selects no engine: enable the feature `engine-tokio`")
+        bail!(
+            "this build of zenoh selects no engine: enable the feature `engine-tokio` or `engine-coop`"
+        )
     }
 
     fn is_closed(&self) -> bool {
@@ -2040,14 +2047,192 @@ impl Engine {
     }
 }
 
+/// The cooperative engine (`engine-coop`, in a build that does not select the tokio engine too):
+/// each operation it does not carry for this crate is refused by name, and one that holds nothing
+/// to refuse (an undeclaration of what was never declared) does nothing.
+#[cfg(wz_engine_coop)]
+impl Engine {
+    /// Open a session on this engine, from the document the configuration is, under `snapshot`,
+    /// the policies and the limits the open resolved (`Config::resolve_policies`).
+    fn open(
+        config: &Config,
+        snapshot: wz_session_core::policy_document::Resolved,
+        #[cfg(feature = "shared-memory")] _shm_clients: Option<
+            Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
+        >,
+    ) -> ZResult<(Engine, ZenohId)> {
+        let (session, zid) = coop_engine::CoopSession::open(config, snapshot)?;
+        Ok((Engine::Coop(Box::new(session)), zid))
+    }
+
+    /// The session the engine is: the one variant a build that selects this engine alone has.
+    fn coop(&self) -> &coop_engine::CoopSession {
+        let Engine::Coop(coop) = self;
+        coop
+    }
+
+    fn is_closed(&self) -> bool {
+        self.coop().is_closed()
+    }
+
+    fn session_policy(&self) -> &Policy {
+        self.coop().policy()
+    }
+
+    fn publisher_qos_overwrite(&self, _key_expr: &str) -> PublisherQoSConfig {
+        PublisherQoSConfig::default()
+    }
+
+    fn close(&self) {
+        self.coop().close()
+    }
+
+    fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
+        self.coop().acquire_keyexpr(keyexpr)
+    }
+
+    fn release_keyexpr(&self, hold: PrefixHold) {
+        self.coop().release_keyexpr(hold)
+    }
+
+    fn next_entity_id(&self) -> Option<Id> {
+        self.coop().next_entity_id()
+    }
+
+    fn peer_identities(&self) -> Vec<(Vec<u8>, u8)> {
+        self.coop().peer_identities()
+    }
+
+    /// The faces are listed through the engine's connectivity, which this build of it does not
+    /// hold; a watch of them is refused by name.
+    #[cfg(feature = "unstable")]
+    fn faces(&self) -> Vec<Face> {
+        Vec::new()
+    }
+
+    fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
+        None
+    }
+
+    #[cfg(feature = "internal")]
+    fn node_hlc(&self) -> Option<NodeHlc> {
+        None
+    }
+
+    #[cfg(feature = "unstable")]
+    fn records_routing(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "unstable")]
+    fn install_interception_source(&self, _timestamps: &Arc<TimestampSource>) {}
+
+    #[cfg(feature = "unstable")]
+    fn node_clock(&self) -> Box<dyn Fn() -> Option<uhlc::Timestamp> + Send + Sync> {
+        Box::new(|| None)
+    }
+
+    #[cfg(any(feature = "unstable", feature = "internal"))]
+    fn listen_locators(&self) -> Vec<String> {
+        self.coop().listen_locators()
+    }
+
+    #[cfg(feature = "unstable")]
+    fn watch_faces(&self, _sink: FaceSink) -> ZResult<u64> {
+        Err(coop_engine::not_carried("a watch of its faces"))
+    }
+
+    #[cfg(feature = "unstable")]
+    fn unwatch_faces(&self, _id: u64) {}
+
+    fn publish(&self, _publication: &Publication<'_>) -> ZResult<()> {
+        Err(coop_engine::not_carried("a publication"))
+    }
+
+    fn declare_subscriber(&self, _subscription: Subscription<'_>) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a subscriber"))
+    }
+
+    fn undeclare_subscriber(&self, _id: Id) {}
+
+    fn declare_publisher(&self, _publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a publisher"))
+    }
+
+    fn undeclare_publisher(&self, _id: Id) {}
+
+    fn declare_queryable(&self, _queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a queryable"))
+    }
+
+    fn undeclare_queryable(&self, _id: Id) {}
+
+    fn query(&self, _request: QueryRequest<'_>) -> ZResult<()> {
+        Err(coop_engine::not_carried("a query"))
+    }
+
+    fn cancel_gets_of(&self, _owner: GetsOwner) {}
+
+    fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a querier"))
+    }
+
+    fn undeclare_querier(&self, _id: Id) {}
+
+    fn declare_matching_listener(
+        &self,
+        _kind: MatchingStatusType,
+        _key: &str,
+        _destination: Locality,
+        _callback: Callback<MatchingStatus>,
+        _notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a matching listener"))
+    }
+
+    fn undeclare_matching_listener(&self, _id: Id) {}
+
+    fn declare_liveliness_token(
+        &self,
+        _key: &str,
+        _scope: ExprId,
+        _suffix: Option<String>,
+        _links: Links,
+    ) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a liveliness token"))
+    }
+
+    fn undeclare_liveliness_token(&self, _id: Id) {}
+
+    fn declare_liveliness_subscriber(
+        &self,
+        _subscription: LivelinessSubscription<'_>,
+    ) -> ZResult<Id> {
+        Err(coop_engine::not_carried("a liveliness subscriber"))
+    }
+
+    fn liveliness_query(&self, _request: LivelinessRequest<'_>) -> ZResult<()> {
+        Err(coop_engine::not_carried("a liveliness query"))
+    }
+
+    fn matching_status(
+        &self,
+        _kind: MatchingStatusType,
+        _key: &str,
+        _destination: Locality,
+    ) -> ZResult<bool> {
+        Err(coop_engine::not_carried("a matching status"))
+    }
+}
+
 /// The reading of a configuration for the tokio engine: its role, its endpoints, the document its
 /// plan is made from, and the words an open that cannot be carried out is refused in.
 /// What the plan of an open reads from the configuration, and the refusals an open makes of it
 /// before any engine is asked: the same for every engine a build selects.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 mod open_document {
-    use wz_capi_core::open_plan::{key_state, EngineBuild, KeyState, OpenRefusal, SessionReach};
-    use wz_capi_core::runtime::zenoh_config::SESSION_HONOURED_KEYS;
+    use wz_open_plan::open_plan::{key_state, EngineBuild, KeyState, OpenRefusal, SessionReach};
+    use wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS;
     use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::core::{EndPoints, WhatAmI};
@@ -2376,6 +2561,10 @@ mod open_document {
             .map_or_else(|| "[]".to_owned(), |peers| format!("{peers:?}"))
     }
 }
+
+// The cooperative engine's session, which a build that selects it alone opens (`build.rs`).
+#[cfg(wz_engine_coop)]
+mod coop_engine;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
@@ -5738,11 +5927,11 @@ impl RuntimeCore {
         >,
     ) -> ZResult<RuntimeCore> {
         // The one place an open of this crate decides its policies; a refusal opens nothing.
-        #[cfg(feature = "engine-tokio")]
+        #[cfg(wz_engine)]
         let policies = config.resolve_policies()?;
         let (engine, zid) = Engine::open(
             config,
-            #[cfg(feature = "engine-tokio")]
+            #[cfg(wz_engine)]
             policies,
             #[cfg(feature = "shared-memory")]
             shm_clients.clone(),
