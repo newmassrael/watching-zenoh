@@ -2111,7 +2111,7 @@ impl Engine {
     }
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
-        None
+        self.coop().node_timestamp()
     }
 
     #[cfg(feature = "internal")]
@@ -2145,15 +2145,17 @@ impl Engine {
     #[cfg(feature = "unstable")]
     fn unwatch_faces(&self, _id: u64) {}
 
-    fn publish(&self, _publication: &Publication<'_>) -> ZResult<()> {
-        Err(coop_engine::not_carried("a publication"))
+    fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
+        self.coop().publish(publication)
     }
 
-    fn declare_subscriber(&self, _subscription: Subscription<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a subscriber"))
+    fn declare_subscriber(&self, subscription: Subscription<'_>) -> ZResult<Id> {
+        self.coop().declare_subscriber(subscription)
     }
 
-    fn undeclare_subscriber(&self, _id: Id) {}
+    fn undeclare_subscriber(&self, id: Id) {
+        self.coop().undeclare_subscriber(id)
+    }
 
     fn declare_publisher(&self, _publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
         Err(coop_engine::not_carried("a publisher"))

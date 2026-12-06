@@ -69,6 +69,12 @@ engine-coop = [
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
+    # the subscriber Interest a client of it asks, as upstream's peer does.
+    "wz-capi-coop/local-subscriber",
+    "wz-session-core/carries-local-subscriber",
+    "wz-capi-coop/interest-answer",
+    "wz-session-core/carries-interest-answer",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
@@ -143,6 +149,10 @@ unstable = [
     "zenoh-keyexpr/unstable",
     "zenoh-protocol/unstable",
     "wz-runtime-tokio?/pubsub-ts-stack",
+    # The same records and a put's source info on the cooperative engine's session, which reads
+    # them where the session core does.
+    "wz-session-core?/pubsub-ts-stack",
+    "wz-session-core?/pubsub-source-info",
 ]
 # Upstream's `tracing-instrument` forwards to `zenoh-runtime` and to `zenoh-task`. It carries the
 # caller's tracing span onto the runtime a future is handed to: every spawn this facade makes
