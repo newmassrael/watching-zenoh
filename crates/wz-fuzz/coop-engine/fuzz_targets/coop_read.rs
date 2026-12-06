@@ -205,6 +205,7 @@ fn config() -> CoopConfig {
         max_links: None,
         traffic_policy: None,
         shared_memory: None,
+        scout_answer: None,
     }
 }
 
