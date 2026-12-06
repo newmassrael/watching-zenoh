@@ -571,6 +571,16 @@ mod tests {
                 .callback(callback)
                 .wait()
                 .expect("declares");
+            // A subscriber that stays declared: what it is handed after the undeclaration was
+            // sent after the put to the undeclared one, over the same link, so it is read after.
+            let marker = format!("{key}/marker");
+            let (marker_callback, marker_received) = heard();
+            let _marker = to
+                .declare_subscriber(marker.as_str())
+                .callback(marker_callback)
+                .wait()
+                .expect("declares");
+            assert!(put_until_heard(from, &marker, "ready", &marker_received).is_some());
             assert_eq!(
                 put_until_heard(from, key, "one", &received).as_deref(),
                 Some(format!("{key} Put one").as_str())
@@ -586,11 +596,20 @@ mod tests {
             }
             assert!(deleted, "the delete reached the subscriber of {key}");
             subscriber.undeclare().wait().expect("undeclares");
-            std::thread::sleep(Duration::from_millis(200));
-            while received.try_recv().is_ok() {}
             from.put(key, "two").wait().expect("puts");
-            assert!(
-                received.recv_timeout(Duration::from_millis(500)).is_err(),
+            from.put(marker.as_str(), "after").wait().expect("puts");
+            let after = format!("{marker} Put after");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut marked = false;
+            while !marked && Instant::now() < deadline {
+                if let Ok(heard) = marker_received.recv_timeout(Duration::from_millis(100)) {
+                    marked = heard == after;
+                }
+            }
+            assert!(marked, "the put after the undeclaration reached {marker}");
+            assert_eq!(
+                received.try_recv().ok(),
+                None,
                 "an undeclared subscriber was handed a sample"
             );
         }
@@ -616,15 +635,26 @@ mod tests {
             .callback(remote_only)
             .wait()
             .expect("declares");
+        let (marker_callback, marker_received) = heard();
+        let _marker = session
+            .declare_subscriber("lab/marker")
+            .callback(marker_callback)
+            .wait()
+            .expect("declares");
         session.put("lab/self", "mine").wait().expect("puts");
+        // The session's own puts are delivered in the order they were put, so once the one after
+        // it is delivered, every subscriber has been offered this one.
+        session.put("lab/marker", "after").wait().expect("puts");
         assert_eq!(
-            received.recv_timeout(Duration::from_secs(2)).as_deref(),
-            Ok("lab/self Put mine")
+            marker_received
+                .recv_timeout(Duration::from_secs(2))
+                .as_deref(),
+            Ok("lab/marker Put after")
         );
-        assert!(
-            remote_received
-                .recv_timeout(Duration::from_millis(300))
-                .is_err(),
+        assert_eq!(received.try_recv().as_deref(), Ok("lab/self Put mine"));
+        assert_eq!(
+            remote_received.try_recv().ok(),
+            None,
             "a subscriber of remote samples was handed the session's own"
         );
     }
