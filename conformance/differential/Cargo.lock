@@ -3621,6 +3621,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "wz-ext-pubsub"
 version = "0.1.0"
 dependencies = [
@@ -3701,6 +3709,7 @@ dependencies = [
  "log",
  "socket2 0.6.5",
  "windows-sys 0.61.2",
+ "wz-dgram-dest",
 ]
 
 [[package]]

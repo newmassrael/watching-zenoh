@@ -731,8 +731,17 @@ unixpipe-host = ["dep:wz-runtime-posix", "wz-runtime-posix/unixpipe"]
 # that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
 # before anything is built, and a face attached to a session that joined a group is refused the
 # same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
-# either, so its library leaves it off.
+# either, so its library leaves it off. Two of a session's groups on one port are refused by the
+# later group's row at its join, by the links (`LinkOpenError::GroupPortShared`), unless they
+# tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
+# wildcard hands it every group joined on that port.
 multicast-beside-unicast = []
+# `group-shared-port`: two groups of a session on one port, each group's link over the host's
+# sockets keeping the datagrams sent to its own group by the address each was sent to, which the
+# host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
+# upstream build has it, a later group on an earlier one's port is refused, and nothing of the
+# reading is linked. The program's transport tells no destination, so over it the refusal stands.
+group-shared-port = ["multicast-beside-unicast", "wz-runtime-posix?/group-destinations"]
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
 # `wz_runtime_posix::raweth`'s sockets. Linux only, where zenoh-pico has its raweth transport.

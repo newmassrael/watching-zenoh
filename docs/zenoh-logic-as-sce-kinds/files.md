@@ -527,6 +527,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-command-seal/src/reply.rs` | S6 | |
 | `crates/wz-command-seal/src/ring_es256.rs` | S6 | |
 | `crates/wz-command-seal/src/tests.rs` | excluded: test | The crate's tests, by the file's name. |
+| `crates/wz-dgram-dest/src/lib.rs` | S9 | |
+| `crates/wz-dgram-dest/src/posix.rs` | S9 | |
+| `crates/wz-dgram-dest/src/windows.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/an1760.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/config.rs` | S9 | |
 | `crates/wz-eth-lan865x/src/identity.rs` | S9 | |
