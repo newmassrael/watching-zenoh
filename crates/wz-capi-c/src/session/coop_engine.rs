@@ -445,7 +445,7 @@ mod lookup {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
-    use super::{open_planned, plan_of, CoopBuild, NotOpened, SessionHandle};
+    use super::{open_planned, plan_of, CoopBuild, LeaseBesideRead, NotOpened, SessionHandle};
     use crate::config::ConfigState;
 
     /// Scout as `scouting` says, under `policy`, and open a session to the first node that
@@ -454,11 +454,13 @@ mod lookup {
     /// `if self.connect(&hello.zid, &hello.locators).await {`); a node none of whose locators
     /// opens, or that turns out to be another node than the one that answered, is passed over and
     /// the lookup goes on. A lookup that outlives `scouting/timeout` fails the open, as zenoh's
-    /// does, as a session that could not be established.
+    /// does, as a session that could not be established. Each session sends its keep-alives where
+    /// `lease` says.
     pub(super) fn open_first(
         cfg: &ConfigState,
         scouting: &ScoutingPlan,
         policy: &SessionPolicy,
+        lease: Option<LeaseBesideRead>,
     ) -> Result<SessionHandle, NotOpened> {
         let ask = ScoutAsk::under(
             (scouting.group, scouting.port),
@@ -469,21 +471,25 @@ mod lookup {
         );
         let mut opened = None;
         super::survey(ask, crate::scout::sockets_of(scouting, policy), |hello| {
-            opened = open_to(cfg, hello);
+            opened = open_to(cfg, hello, lease);
             opened.is_none()
         });
         opened.ok_or(NotOpened::NoneFound)
     }
 
     /// The session `cfg` states, opened to the node `hello` names over its locators, or `None`
-    /// when none reaches it.
-    pub(super) fn open_to(cfg: &ConfigState, hello: &ScoutedHello) -> Option<SessionHandle> {
+    /// when none reaches it, sending its keep-alives where `lease` says.
+    pub(super) fn open_to(
+        cfg: &ConfigState,
+        hello: &ScoutedHello,
+        lease: Option<LeaseBesideRead>,
+    ) -> Option<SessionHandle> {
         if hello.locators.is_empty() {
             return None;
         }
         let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
         plan.connect = hello.locators.clone();
-        let session = open_planned(plan, super::ConfigKeeps::of(cfg)).ok()?;
+        let session = open_planned(plan, super::ConfigKeeps::of(cfg), lease).ok()?;
         // zenoh opens to a scouted node expecting its zid, and closes a link another node
         // answers (`open_transport_unicast_with_zid`); this session closes as it is dropped.
         session
@@ -589,11 +595,11 @@ fn open_keeping(
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     #[cfg(feature = "scout")]
     if let Some(scouting) = lookup_of(&plan) {
-        return lookup::open_first(&cfg, &scouting, &plan.session_policy);
+        return lookup::open_first(&cfg, &scouting, &plan.session_policy, lease);
     }
     let keeps = ConfigKeeps::of(&cfg);
     drop(cfg);
-    open_planned(plan, keeps)
+    open_planned(plan, keeps, lease)
 }
 
 /// What an open reads off its config beside the plan: the time base the config names, which the
@@ -615,8 +621,13 @@ impl ConfigKeeps {
     }
 }
 
-/// Open the session `plan` states over the host, with what `keeps` kept of its config.
-fn open_planned(plan: OpenPlan, keeps: ConfigKeeps) -> Result<SessionHandle, NotOpened> {
+/// Open the session `plan` states over the host, with what `keeps` kept of its config, its
+/// keep-alives sent where `lease` says.
+fn open_planned(
+    plan: OpenPlan,
+    keeps: ConfigKeeps,
+    lease: Option<LeaseBesideRead>,
+) -> Result<SessionHandle, NotOpened> {
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
         time_base,
@@ -875,14 +886,19 @@ mod tests {
         };
         let cfg = stating(&[("mode", "\"client\"")]);
         assert!(
-            lookup::open_to(&cfg, &hello(&other, vec![endpoint.clone()])).is_none(),
+            lookup::open_to(
+                &cfg,
+                &hello(&other, vec![endpoint.clone()]),
+                Some(LeaseBesideRead)
+            )
+            .is_none(),
             "another node answers at the locator"
         );
         assert!(
-            lookup::open_to(&cfg, &hello(&zid, Vec::new())).is_none(),
+            lookup::open_to(&cfg, &hello(&zid, Vec::new()), Some(LeaseBesideRead)).is_none(),
             "no locator to open to"
         );
-        let found = lookup::open_to(&cfg, &hello(&zid, vec![endpoint]))
+        let found = lookup::open_to(&cfg, &hello(&zid, vec![endpoint]), Some(LeaseBesideRead))
             .expect("the node that answered is opened to");
         assert_eq!(found.peer_identities().len(), 1);
         drop(found);
