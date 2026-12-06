@@ -15364,14 +15364,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The declaration states no choice about the timestamp, so a subscriber takes the
                 // session's `entity-timestamp-opt-in`, as the policy the session was opened under
                 // resolves it.
-                RowOrder::Subscriber { wire, origin, sink } => {
-                    let callback = SubscriberRow::<Abi>::new(
+                RowOrder::Subscriber { wire, origin, sink } => EntityAsk::subscriber(
+                    origin,
+                    SubscriberRow::<Abi>::new(
                         wire.into_anchor(),
                         sink,
                         exposed_by(&core.engine.policy),
-                    );
-                    EntityAsk::Subscriber { origin, callback }
-                }
+                    ),
+                ),
                 #[cfg(feature = "queryable")]
                 RowOrder::Queryable {
                     wire,
@@ -15379,12 +15379,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     complete,
                     history,
                     sink,
-                } => EntityAsk::Queryable {
+                } => EntityAsk::queryable(
                     origin,
                     complete,
                     history,
-                    callback: QueryableRow::<Abi>::new(wire.into_anchor(), sink),
-                },
+                    QueryableRow::<Abi>::new(wire.into_anchor(), sink),
+                ),
                 // The token's row holds the declaration its key is named by, so the key the ABI
                 // named it by is not kept.
                 #[cfg(feature = "liveliness")]
@@ -15397,10 +15397,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wire,
                     history,
                     sink,
-                } => {
-                    let callback = LivelinessRow::<Abi>::new(wire.into_anchor(), sink);
-                    EntityAsk::LivelinessSubscriber { history, callback }
-                }
+                } => EntityAsk::liveliness_subscriber(
+                    history,
+                    LivelinessRow::<Abi>::new(wire.into_anchor(), sink),
+                ),
                 // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
                 // querier's MAX_QUERIERS, in the one table lent for both), a key the session
                 // cannot hold, or an Interest it cannot hold or number refuses the filter,

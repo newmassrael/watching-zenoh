@@ -3522,12 +3522,7 @@ fn declare_queryable_as(
         .declare_entity(
             key,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: cache,
-                callback,
-            },
+            EntityAsk::queryable(Locality::Any, false, cache, callback),
         )
         .map(|declared| declared.row)
         .map_err(|refused| refused.why)
@@ -3826,21 +3821,10 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     let used = space.counts().used;
     let long = "k".repeat(64);
     let asks: [EntityAsk<'_, Calls>; 4] = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: false,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, false, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     for ask in asks {
         let refused = tables
@@ -3886,14 +3870,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/b",
-            named,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
-        )
+        .declare_entity("demo/b", named, EntityAsk::subscriber(Locality::Any, 2))
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
@@ -3907,14 +3884,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/c/x",
-            handed,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 3,
-            },
-        )
+        .declare_entity("demo/c/x", handed, EntityAsk::subscriber(Locality::Any, 3))
         .unwrap_err();
     assert_eq!(refused.kept, (None, None));
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
@@ -9158,21 +9128,10 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
 fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     let mut tables = Tables::new();
     let asks = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: true,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, true, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     let declared: Vec<DeclaredEntity> = asks
         .into_iter()
@@ -9207,12 +9166,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         .declare_entity(
             &long,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: false,
-                callback: 5,
-            },
+            EntityAsk::queryable(Locality::Any, false, false, 5),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
@@ -9649,10 +9603,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: the table takes the first subscriber");
     assert_eq!(first.row.table, DeclaredTable::Subscribers);
@@ -9660,10 +9611,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s2",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
+            EntityAsk::subscriber(Locality::Any, 2),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
@@ -9675,12 +9623,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/q",
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Remote,
-                complete: true,
-                history: false,
-                callback: 3,
-            },
+            EntityAsk::queryable(Locality::Remote, true, false, 3),
         )
         .unwrap();
     assert_eq!(qbl.id, first.id + 1, "no id spent");
@@ -9698,10 +9641,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/l",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: true,
-                callback: 4,
-            },
+            EntityAsk::liveliness_subscriber(true, 4),
         )
         .unwrap();
     let handle = live
@@ -9778,10 +9718,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity(
             "s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: a subscriber");
     assert_eq!(subscriber.id, 1, "no id spent");
@@ -9996,10 +9933,7 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: latched(1),
-            },
+            EntityAsk::subscriber(Locality::Any, latched(1)),
             only(2),
         )
         .unwrap();
@@ -10043,10 +9977,7 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
         .declare_entity_on(
             "demo/t",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: false,
-                callback: latched(1),
-            },
+            EntityAsk::liveliness_subscriber(false, latched(1)),
             only(0),
         )
         .unwrap();
@@ -10079,10 +10010,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
             only(1),
         )
         .unwrap();
