@@ -1945,9 +1945,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     // Held whole to the end, as the value handed back holds it; the state's tables, which the
     // open moves into what it makes one by one, are taken apart at once instead: a table held as
     // a field of a set partly moved out would need its own drop on each refusal below.
-    #[cfg(all(not(wz_on_use), not(feature = "growing-chains")))]
+    #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
     let transport = plan.transport().lent_from(&mut lend);
-    #[cfg(all(not(wz_on_use), feature = "growing-chains"))]
+    #[cfg(all(not(wz_on_use), feature = "grow-with-peers"))]
     let transport = plan
         .transport()
         .lent_from(&mut lend, plan.transport().growing_chains()?);

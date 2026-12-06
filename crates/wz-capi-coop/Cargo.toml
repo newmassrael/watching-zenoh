@@ -230,14 +230,21 @@ concurrent-reads = ["threads"]
 # fragment that finds no buffer free closes the session. The pico ABI's capability of the same
 # name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
 reassembly-router = []
-# `growing-chains`: the session's reassembly chains take their buffers of the allocator, each
-# grown as its chain is written up to the session's `transport/link/rx/max_message_size`, whatever
-# policy the tables are of, and no chain is ended by time: upstream's defragmentation
-# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), which the
-# zenoh-c preset on a host keeps. Off, a chain is held to the build's `PICO_FRAG_MAX_BYTES` in a
-# buffer the open lent or a chain took whole, as zenoh-pico holds one (docs/c-abi-engine-and-memory.md
-# section 3).
-growing-chains = ["std", "wz-runtime-coop/growing-chains"]
+# `grow-with-peers`: what a remote peer adds to the session grows on the allocator past the rows
+# the build fixes, up to the bound the session states, whatever policy the tables are of (one
+# choice, `crate::PeerGrowth`, since the peers add them all). The reassembly chains take their
+# buffers of the allocator, each grown as its chain is written up to the session's
+# `transport/link/rx/max_message_size`, and no chain is ended by time: upstream's defragmentation
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`). A
+# group's member table admits members past `MAX_GROUP_MEMBERS` up to its `max_sessions`, as
+# upstream's multicast transport holds its peers in a map, and the members' fragment buffers and
+# their rows among the faces' peers grow with it. What the zenoh-c preset on a host keeps. Off, a
+# chain is held to the build's `PICO_FRAG_MAX_BYTES` in a buffer the open lent or a chain took
+# whole, as zenoh-pico holds one (docs/c-abi-engine-and-memory.md section 3), and a group to its
+# fixed rows, a `max_sessions` above them refused when the group is joined.
+grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
+# `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
+growing-chains = ["grow-with-peers"]
 # `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
 # leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
 # face leaves the next face it owes a turn to the read that leads the next pass, so the faces of

@@ -1525,9 +1525,12 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
     # tables the registry and the session's own gets make. Not measured on a build host yet.
     "wz-capi-coop|hook|tables-on-use|"
-    # Chains that grow to the session's message bound (`growing-chains`): the arena lays out no
-    # reassembly table (`tests::arena::`).
-    "wz-capi-coop|hook|growing-chains|tests::arena::"
+    # What the peers add grows past the build's rows (`grow-with-peers`): chains to the session's
+    # message bound, so the arena lays out no reassembly table (`tests::arena::`), and a group's
+    # members let go of for a gap kept as many as its member table holds
+    # (`engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table`).
+    "wz-capi-coop|hook|grow-with-peers|tests::arena::"
+    "wz-capi-coop|hook|grow-with-peers,group|engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table"
     # The read task as a team of threads that lead and follow each other (`read-team`, the zenoh-c
     # preset's), on a listening session that answers queries, as `tests::listen_host` is built:
     # two peers' callbacks at once, each peer's order, the stop and the start of the team, a
