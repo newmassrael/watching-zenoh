@@ -6939,16 +6939,33 @@ mod tests {
     ))]
     #[test]
     fn two_groups_on_one_port_over_the_programs_transport_are_refused() {
-        let groups = std::sync::Arc::new(wz_capi_port::test_groups::Groups::default());
+        use std::sync::{Arc, Mutex};
+        use wz_runtime_tokio::app_link::{host_transport, AppPort};
+        use wz_session_core::app_link_table::{AppLinkKind, LinkHandle, ProgramOpen, ProgramSend};
+
+        /// A program's stack that notes each open it is asked for and makes none.
+        struct Asked(Arc<Mutex<Vec<String>>>);
+        impl AppPort for Asked {
+            fn open(&self, _link: LinkHandle, _kind: AppLinkKind, locator: &str) -> ProgramOpen {
+                self.0.lock().unwrap().push(locator.into());
+                ProgramOpen::Refused
+            }
+            fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
+                ProgramSend::Closed
+            }
+            fn close(&self, _link: LinkHandle) {}
+        }
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let opened = open_blocking(
             Vec::new(),
             Vec::new(),
-            CapiTlsConfig::default(),
+            SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
             OpenStance {
                 groups: groups_on_one_port("239.7.7.1", "239.7.7.2", 7451),
-                app_transport: Some(groups.transport(1)),
+                app_transport: Some(host_transport(Box::new(Asked(Arc::clone(&asked))))),
                 ..peer_stance()
             },
         );
@@ -6957,7 +6974,11 @@ mod tests {
             "{:?}",
             opened.as_ref().err()
         );
-        assert!(groups.opened_by(1).is_empty(), "no group was opened");
+        assert!(
+            asked.lock().unwrap().is_empty(),
+            "no group was opened: {:?}",
+            asked.lock().unwrap()
+        );
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
