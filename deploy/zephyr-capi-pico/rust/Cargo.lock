@@ -853,6 +853,7 @@ dependencies = [
  "tokio",
  "wz-capi-port",
  "wz-codecs",
+ "wz-open-plan",
  "wz-platform",
  "wz-runtime-core",
  "wz-runtime-tokio",
@@ -882,8 +883,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
@@ -976,6 +975,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "wz-codecs",
+ "wz-node-time",
+ "wz-router-core",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -986,6 +995,10 @@ dependencies = [
 [[package]]
 name = "wz-router-core"
 version = "0.1.0"
+dependencies = [
+ "wz-node-time",
+ "wz-session-core",
+]
 
 [[package]]
 name = "wz-runtime-coop"
@@ -1026,6 +1039,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-router-core",
  "wz-runtime-core",
  "wz-session-core",
