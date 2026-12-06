@@ -3636,11 +3636,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather.
-        let started = listening.on.is_some() && !listening.listener.asked_when_ready();
-        if started {
+        if listening.on.is_some() && !listening.listener.asked_when_ready() {
             listening.on = None;
+            self.moves = self.moves.wrapping_add(1);
         }
-        let accepted = match accepted {
+        Some(match accepted {
             Ok(Some(opened)) => Accepted::Link(
                 opened,
                 listening.endpoint.map(DialEndpoint::Port),
@@ -3656,11 +3656,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 self.listeners.remove(at);
                 Accepted::Broken
             }
-        };
-        if started {
-            self.moves = self.moves.wrapping_add(1);
-        }
-        Some(accepted)
+        })
     }
 
     /// Give the face at `at` the link `link`, in place of the one it holds, which is let go of
@@ -4330,7 +4326,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let on = listening.listener.input_wait();
             let was = listening.on;
             let was_asleep = listening.asleep();
-            let asked = listening.listener.asked_when_ready();
+            // A port that names no wait is asked how it stands only where it may sleep.
+            let asked = (on.is_some() || wakes_ports) && listening.listener.asked_when_ready();
             listening.on = on.filter(|_| asked);
             listening.sleep(on.is_none() && asked && wakes_ports);
             if (listening.on.is_none() && was.is_some()) || (was_asleep && !listening.asleep()) {

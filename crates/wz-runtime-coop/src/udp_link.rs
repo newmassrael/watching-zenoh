@@ -1918,7 +1918,9 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     }
 
     /// Whether a source whose `InitSyn` opened a link waits for the listener to take it; `None`
-    /// while another holder has the book, which the listener reads as a source that may.
+    /// while another holder has the book, which the listener reads as a source that may. One body
+    /// for the port's asks and its peers' links' tells, each of which a read inlines.
+    #[inline(never)]
     pub(crate) fn holds_fresh(&self) -> Option<bool> {
         self.try_with_book(|book| book.rows.holds_fresh(self.id))
     }
