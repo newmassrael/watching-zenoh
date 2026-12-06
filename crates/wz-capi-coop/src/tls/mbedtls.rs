@@ -18,6 +18,7 @@
 //!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
 //!   next handshake and not accepted for as long as the program lives.
 
+use core::convert::Infallible;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
@@ -203,6 +204,7 @@ pub struct MbedTls;
 
 impl HostChannel for MbedTls {
     type Error = TlsError;
+    type Material = Infallible;
     type Identity = Identity;
     type Roots = Trust;
     type Policy = MbedPolicy;

@@ -14,7 +14,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::danger::ClientCertVerifier;
-use rustls::server::{ParsedCertificate, WebPkiClientVerifier};
+use rustls::server::{ParsedCertificate, VerifierBuilderError, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::RootCertStore;
@@ -22,6 +22,66 @@ use wz_runtime_coop::tls_stream::Zid;
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 use crate::RustlsError;
+
+/// Which PEM of an end's material could not be read into what it states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialPart {
+    /// The certificate chain an end presents.
+    Chain,
+    /// The private key an end proves.
+    Key,
+    /// The roots a peer's chain is verified against.
+    Roots,
+}
+
+/// Why a PEM of an end's material makes nothing, each as the reader that found it states it.
+#[derive(Debug)]
+pub enum MaterialCause {
+    /// The PEM did not parse, or held no section of the kind read, as the PEM reader states it.
+    Pem(rustls::pki_types::pem::Error),
+    /// The roots' PEM parsed and held no certificate.
+    NoCertificate,
+    /// What the PEM held is not usable as asked, as rustls refused it: a key that is not the end
+    /// certificate's or of no kind it signs with, or a certificate that is no authority.
+    Unusable(rustls::Error),
+    /// The roots made no verifier of a client's chain, as rustls refused them.
+    Verifier(VerifierBuilderError),
+}
+
+/// Why an end's material ([`Identity::from_pem`], [`Roots::of`]) could not be made: the PEM and
+/// the cause, kept whole so that a caller can say what its own original says of it.
+#[derive(Debug)]
+pub struct MaterialError {
+    /// The PEM that made nothing.
+    pub part: MaterialPart,
+    /// Why.
+    pub cause: MaterialCause,
+}
+
+impl MaterialError {
+    fn of(part: MaterialPart, cause: MaterialCause) -> Self {
+        Self { part, cause }
+    }
+}
+
+impl fmt::Display for MaterialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.cause {
+            MaterialCause::Pem(error) => write!(f, "{:?}: {error}", self.part),
+            MaterialCause::NoCertificate => write!(f, "{:?}: no certificate", self.part),
+            MaterialCause::Unusable(error) => write!(f, "{:?}: {error}", self.part),
+            MaterialCause::Verifier(error) => write!(f, "{:?}: {error}", self.part),
+        }
+    }
+}
+
+/// Every material error is the channel's `NoTrust` to a caller that reads only whether a policy
+/// can be made.
+impl From<MaterialError> for RustlsError {
+    fn from(_: MaterialError) -> Self {
+        RustlsError::NoTrust
+    }
+}
 
 /// The crypto provider every config is built on: upstream zenoh's, `ring`
 /// (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `rustls::crypto::ring::default_provider()`,
@@ -71,18 +131,24 @@ pub struct Identity {
 
 impl Identity {
     /// The identity of the PEM certificates `chain` (the end's first) and the PEM private key
-    /// `key`: refused ([`RustlsError::NoTrust`]) when either holds none, or when the key is not
-    /// the one the end certificate names, which a handshake would otherwise find only at its end.
-    pub fn from_pem(chain: &[u8], key: &[u8]) -> Result<Self, RustlsError> {
+    /// `key`, read in that order, as zenoh's TLS listener reads its pair: refused with the PEM
+    /// and the cause ([`MaterialError`]) when either does not parse or the key PEM holds no key,
+    /// and then as rustls refuses the pair, the chain when it holds no certificate and the key
+    /// when it is not the one the end certificate names, which a handshake would otherwise find
+    /// only at its end.
+    pub fn from_pem(chain: &[u8], key: &[u8]) -> Result<Self, MaterialError> {
         let chain = CertificateDer::pem_slice_iter(chain)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| RustlsError::NoTrust)?;
-        if chain.is_empty() {
-            return Err(RustlsError::NoTrust);
-        }
-        let key = PrivateKeyDer::from_pem_slice(key).map_err(|_| RustlsError::NoTrust)?;
-        CertifiedKey::from_der(chain.clone(), key.clone_key(), &provider())
-            .map_err(|_| RustlsError::NoTrust)?;
+            .map_err(|error| MaterialError::of(MaterialPart::Chain, MaterialCause::Pem(error)))?;
+        let key = PrivateKeyDer::from_pem_slice(key)
+            .map_err(|error| MaterialError::of(MaterialPart::Key, MaterialCause::Pem(error)))?;
+        CertifiedKey::from_der(chain.clone(), key.clone_key(), &provider()).map_err(|error| {
+            let part = match error {
+                rustls::Error::NoCertificatesPresented => MaterialPart::Chain,
+                _ => MaterialPart::Key,
+            };
+            MaterialError::of(part, MaterialCause::Unusable(error))
+        })?;
         Ok(Self { chain, key })
     }
 
@@ -127,10 +193,11 @@ pub struct Roots {
 
 impl Roots {
     /// The roots the PEM certificates `pem` name, or the public authorities alone without it.
-    /// PEM that holds no certificate, or one that is no authority, is refused
-    /// ([`RustlsError::NoTrust`]): a config that names roots and gets none is a mistake, not the
-    /// public posture.
-    pub fn of(pem: Option<&[u8]>) -> Result<Self, RustlsError> {
+    /// PEM that does not parse, holds no certificate, or holds one that is no authority, is
+    /// refused with the cause ([`MaterialError`] of [`MaterialPart::Roots`]): a config that names
+    /// roots and gets none is a mistake, not the public posture.
+    pub fn of(pem: Option<&[u8]>) -> Result<Self, MaterialError> {
+        let refused = |cause| MaterialError::of(MaterialPart::Roots, cause);
         let mut servers = RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
@@ -139,17 +206,20 @@ impl Roots {
             Some(pem) => {
                 let mut own = RootCertStore::empty();
                 for cert in CertificateDer::pem_slice_iter(pem) {
-                    let cert = cert.map_err(|_| RustlsError::NoTrust)?;
-                    own.add(cert.clone()).map_err(|_| RustlsError::NoTrust)?;
-                    servers.add(cert).map_err(|_| RustlsError::NoTrust)?;
+                    let cert = cert.map_err(|error| refused(MaterialCause::Pem(error)))?;
+                    own.add(cert.clone())
+                        .map_err(|error| refused(MaterialCause::Unusable(error)))?;
+                    servers
+                        .add(cert)
+                        .map_err(|error| refused(MaterialCause::Unusable(error)))?;
                 }
                 if own.is_empty() {
-                    return Err(RustlsError::NoTrust);
+                    return Err(refused(MaterialCause::NoCertificate));
                 }
                 let verifier =
                     WebPkiClientVerifier::builder_with_provider(Arc::new(own), provider())
                         .build()
-                        .map_err(|_| RustlsError::NoTrust)?;
+                        .map_err(|error| refused(MaterialCause::Verifier(error)))?;
                 Some(verifier)
             }
         };

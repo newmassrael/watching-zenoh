@@ -11,7 +11,7 @@
 //! The connections are `std`'s: a build with this links it, and an image has none of it.
 
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_tls_rustls::{RustlsError, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{MaterialError, RustlsError, RustlsTrust, WALL_CLOCK};
 
 use crate::tls::{HostChannel, HostTlsError, RustlsTls};
 
@@ -42,7 +42,9 @@ pub fn with_quic<S, U: DatagramSocket + 'static>(
 /// listener's half from the `listen_*` pair, requiring a client chain the roots vouch for under
 /// mutual TLS. A role whose material is not whole is not carried, and its open is refused as
 /// `Unsupported`; material that cannot make a half refuses the value, as a `tls/` link's does.
-pub fn quic_tls(config: &CapiTlsConfig) -> Result<QuicTls, HostTlsError<RustlsError>> {
+pub fn quic_tls(
+    config: &CapiTlsConfig,
+) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
     let mutual = config.require_client_auth;
     let dial_roots = match config.root_ca_pem.as_deref() {
         Some(bundle) => Some(RustlsTls::roots(bundle)?),

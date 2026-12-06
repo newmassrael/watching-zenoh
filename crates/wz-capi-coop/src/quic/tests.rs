@@ -133,3 +133,52 @@ fn a_role_the_config_gives_no_material_for_is_refused() {
     };
     assert!(matches!(quic_tls(&mutual), Err(HostTlsError::Config(_))));
 }
+
+/// A PEM of the material that makes nothing is refused with which PEM it is and its reader's own
+/// error, apart from the library's refusal: a chain cut before its end, a key PEM that holds no
+/// key, and roots cut before their end; the whole material is the control. Turned red by
+/// `RustlsTls::identity` or `RustlsTls::roots` folding a material error into `HostTlsError::Tls`.
+#[test]
+fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
+    use wz_tls_rustls::{MaterialCause, MaterialPart};
+
+    let ours = pem();
+    assert!(
+        quic_tls(&config(Some(&ours), Some(&ours))).is_ok(),
+        "CONTROL"
+    );
+    let cut = |pem: &[u8]| {
+        let text = core::str::from_utf8(pem).expect("PEM text");
+        text[..text.rfind("-----END").expect("an end marker")]
+            .as_bytes()
+            .to_vec()
+    };
+    let refused = |config: &CapiTlsConfig| match quic_tls(config) {
+        Err(HostTlsError::Material(error)) => Some((error.part, error.cause)),
+        _ => None,
+    };
+    let chain = CapiTlsConfig {
+        listen_cert_pem: Some(cut(&ours.chain)),
+        ..config(Some(&ours), Some(&ours))
+    };
+    assert!(matches!(
+        refused(&chain),
+        Some((MaterialPart::Chain, MaterialCause::Pem(_)))
+    ));
+    let key = CapiTlsConfig {
+        listen_key_pem: Some(ours.chain.clone()),
+        ..config(Some(&ours), Some(&ours))
+    };
+    assert!(matches!(
+        refused(&key),
+        Some((MaterialPart::Key, MaterialCause::Pem(_)))
+    ));
+    let roots = CapiTlsConfig {
+        root_ca_pem: Some(cut(&ours.root)),
+        ..config(Some(&ours), Some(&ours))
+    };
+    assert!(matches!(
+        refused(&roots),
+        Some((MaterialPart::Roots, MaterialCause::Pem(_)))
+    ));
+}

@@ -22,8 +22,8 @@ use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::{
-    Clock, Identity, QuicTls, Roots, RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust,
-    WALL_CLOCK,
+    Clock, Identity, MaterialCause, MaterialError, MaterialPart, QuicTls, Roots, RustlsChannel,
+    RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
 };
 
 /// A certificate authority: a P-256 key and its self-signed root.
@@ -441,18 +441,75 @@ fn a_policy_opens_only_the_ends_its_material_makes() {
     let cert = end.cert.pem();
     assert!(matches!(
         Identity::from_pem(b"", key.as_bytes()),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Chain,
+            cause: MaterialCause::Unusable(rustls::Error::NoCertificatesPresented)
+        })
     ));
     let other = ca.server().key.serialize_pem();
     assert!(matches!(
         Identity::from_pem(cert.as_bytes(), other.as_bytes()),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Unusable(_)
+        })
     ));
     assert!(matches!(
         Roots::of(Some(b"no PEM here")),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::NoCertificate
+        })
     ));
     assert!(Roots::of(None).is_ok());
+}
+
+/// Material that does not parse is refused with the PEM it was read from and the PEM reader's own
+/// error, kept whole: a chain cut before its end, a key PEM that holds no key and one cut before
+/// its end, and roots cut before their end; the whole material is the control. Turned red by a
+/// cause folded into one error (`Identity::from_pem`, `Roots::of`), or a PEM named for another.
+#[test]
+fn material_that_does_not_parse_names_its_pem_and_the_readers_error() {
+    use rustls::pki_types::pem::Error as PemError;
+
+    let ca = Authority::new();
+    let end = ca.server();
+    let cert = end.cert.pem();
+    let key = end.key.serialize_pem();
+    assert!(
+        Identity::from_pem(cert.as_bytes(), key.as_bytes()).is_ok(),
+        "CONTROL"
+    );
+    let cut = |pem: &str| String::from(&pem[..pem.rfind("-----END").expect("an end marker")]);
+    assert!(matches!(
+        Identity::from_pem(cut(&cert).as_bytes(), key.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Chain,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+    assert!(matches!(
+        Identity::from_pem(cert.as_bytes(), cert.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Pem(PemError::NoItemsFound)
+        })
+    ));
+    assert!(matches!(
+        Identity::from_pem(cert.as_bytes(), cut(&key).as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+    assert!(Roots::of(Some(ca.cert.pem().as_bytes())).is_ok(), "CONTROL");
+    assert!(matches!(
+        Roots::of(Some(cut(&ca.cert.pem()).as_bytes())),
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
 }
 
 /// A QUIC connection's TLS makes the halves its trust holds, as a policy does: a dial's client

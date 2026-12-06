@@ -231,6 +231,7 @@ fn read_identity(
     let mut key = vec![0u8; IDENTITY_FILE_BYTES_MAX + 1];
     let zid = match file::read_secret(private_key, &mut key) {
         Ok(key_text) => wz_tls_rustls::Identity::from_pem(chain_text, key_text.to_bytes())
+            .map_err(wz_tls_rustls::RustlsError::from)
             .and_then(|identity| identity.zid())
             .map_err(|_| refused(Some(IdentityFile::PrivateKey), NOT_ITS_KEY)),
         Err(why) => Err(refused(Some(IdentityFile::PrivateKey), why.reason())),

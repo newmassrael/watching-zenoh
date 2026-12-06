@@ -17,7 +17,8 @@
 
 #[cfg(feature = "event-ring")]
 use core::cell::Cell;
-use core::fmt::Debug;
+use core::convert::Infallible;
+use core::fmt::{Debug, Display};
 use core::net::SocketAddr;
 
 use alloc::boxed::Box;
@@ -49,27 +50,31 @@ pub type DefaultChannel = MbedTls;
 #[cfg(all(feature = "tls-rustls", not(feature = "tls-mbedtls")))]
 pub type DefaultChannel = RustlsTls;
 
-/// Why a [`HostTls`] could not be made.
+/// Why a [`HostTls`] could not be made: `E` the library's error, `M` why a PEM made nothing where
+/// the library says so apart from `E` ([`HostChannel::Material`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostTlsError<E> {
+pub enum HostTlsError<E, M = Infallible> {
     /// The config states material that cannot make a channel, for this reason.
     Config(&'static str),
     /// The library refused the material or could not start.
     Tls(E),
+    /// A PEM of the material made nothing, which PEM and why as the library's reader found it.
+    Material(M),
 }
 
-impl<E: Debug> core::fmt::Display for HostTlsError<E> {
+impl<E: Debug, M: Display> Display for HostTlsError<E, M> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Config(why) => write!(f, "tls config: {why}"),
             Self::Tls(e) => write!(f, "tls library: {e:?}"),
+            Self::Material(m) => write!(f, "tls material: {m}"),
         }
     }
 }
 
-impl<E: Debug> core::error::Error for HostTlsError<E> {}
+impl<E: Debug, M: Debug + Display> core::error::Error for HostTlsError<E, M> {}
 
-impl<E> From<E> for HostTlsError<E> {
+impl<E, M> From<E> for HostTlsError<E, M> {
     fn from(e: E) -> Self {
         Self::Tls(e)
     }
@@ -79,6 +84,10 @@ impl<E> From<E> for HostTlsError<E> {
 pub trait HostChannel: 'static {
     /// Why the library refused material or could not start.
     type Error: Copy + Debug;
+    /// Why a PEM of the material made nothing, where the library tells it apart from [`Self::Error`]
+    /// (which PEM and its reader's own error), so that a caller can say what its original says of
+    /// it; `Infallible` for a library that does not.
+    type Material: Debug + Display;
     /// A certificate chain and its key, as the library holds them.
     type Identity: Sync + 'static;
     /// The roots a peer's chain verifies against, as the library holds them.
@@ -94,15 +103,18 @@ pub trait HostChannel: 'static {
     fn identity(
         chain: &[u8],
         key: &[u8],
-    ) -> Result<&'static Self::Identity, HostTlsError<Self::Error>>;
+    ) -> Result<&'static Self::Identity, HostTlsError<Self::Error, Self::Material>>;
 
     /// The roots made from the PEM bundle `roots`, made once for each distinct bundle and lent
     /// for the program.
-    fn roots(roots: &[u8]) -> Result<&'static Self::Roots, HostTlsError<Self::Error>>;
+    fn roots(
+        roots: &[u8],
+    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>>;
 
     /// The roots a dial verifies a server against when its config names none: `None` for a
     /// library that trusts only what a config names, so such a dial is refused.
-    fn public_roots() -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error>>;
+    fn public_roots(
+    ) -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error, Self::Material>>;
 
     /// The chain-verified policy that presents `identity` and verifies the peer against `roots`:
     /// under `mutual` both ends present a chain, and a dialer under `verify_name` checks the
@@ -114,7 +126,7 @@ pub trait HostChannel: 'static {
         roots: Option<&'static Self::Roots>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<Self::Policy, HostTlsError<Self::Error>>;
+    ) -> Result<Self::Policy, HostTlsError<Self::Error, Self::Material>>;
 
     /// State the time of a dial or an accept about to verify a chain against `roots`.
     fn state_the_time(roots: &'static Self::Roots);
@@ -226,7 +238,7 @@ fn has_material(config: &CapiTlsConfig) -> bool {
 }
 
 /// Start the library `H`, once.
-fn ensure_started<H: HostChannel>() -> Result<(), HostTlsError<H::Error>> {
+fn ensure_started<H: HostChannel>() -> Result<(), HostTlsError<H::Error, H::Material>> {
     H::start().map_err(HostTlsError::Tls)
 }
 
@@ -250,7 +262,7 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error>> {
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
         if has_material(config) {
             ensure_started::<H>()?;
         }
@@ -277,7 +289,7 @@ where
         tls: &SessionTls,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error>> {
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
         let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
             if has_material(&own.tls) {
@@ -310,7 +322,10 @@ where
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
-    fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, HostTlsError<H::Error>> {
+    fn dial_of(
+        inner: D,
+        config: &CapiTlsConfig,
+    ) -> Result<DialHalf<D, H>, HostTlsError<H::Error, H::Material>> {
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots the config names, or the library's own
@@ -342,7 +357,7 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Option<OwnListen<D, C, H>>, HostTlsError<H::Error>> {
+    ) -> Result<Option<OwnListen<D, C, H>>, HostTlsError<H::Error, H::Material>> {
         let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
