@@ -1158,6 +1158,7 @@ mod routed_queries {
             let (hub, hub_at) = hub(&sim);
             let b = client(&sim, 3, 0xb2, &hub_at);
             sim.turns_until("the hub to hold B", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds B's face");
             b.declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
