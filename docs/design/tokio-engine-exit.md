@@ -546,6 +546,12 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
   an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
   refuses today; the test of it waits on that reading.
+- **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
+  build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
+  `router` off), and its open refuses a `max_links` above one by name
+  (`OpenError::RouterMultiLink`): a join's sends are made under the session's one lock, while the
+  router writes a face's legs through the other faces' own send places with nothing of the session
+  held (`docs/design/t5-router-on-coop.md` section 2), which the one-lock form has none of.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and

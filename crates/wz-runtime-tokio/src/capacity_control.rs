@@ -45,6 +45,7 @@ use crate::accept_loop::SessionCeiling;
 use crate::config::WzConfig;
 use crate::keepalive_pacer::keepalive_timer_lateness_since_last_read;
 use crate::router_forward::{ShedBatch, ShedRegistry};
+use crate::sync::PlainLocks;
 
 /// How often the loop reads the node, in milliseconds. The lateness it reacts to grows by most of a
 /// second each second, so it asks as often as is cheap.
@@ -69,7 +70,7 @@ pub struct Reading {
 pub fn govern_once<F: FaceIo>(
     control: &mut AdmissionControl,
     reading: Reading,
-    registry: &ShedRegistry<F>,
+    registry: &ShedRegistry<F, PlainLocks>,
     ceiling: &SessionCeiling,
 ) -> AdmissionStep {
     let Reading {
@@ -131,7 +132,7 @@ fn close_in_the_background<F: FaceIo>(batch: ShedBatch<F>) {
 /// `registry`, and whose admission `ceiling` is. The thread lives as long as the process.
 pub fn spawn_capacity_control<F: FaceIo>(
     config: WzConfig,
-    registry: Arc<ShedRegistry<F>>,
+    registry: Arc<ShedRegistry<F, PlainLocks>>,
     ceiling: SessionCeiling,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
@@ -175,7 +176,7 @@ mod tests {
     /// has its ceiling lifted again.
     #[test]
     fn a_cut_caps_the_ceiling_and_counts_what_it_closed_and_calm_lifts_it() {
-        let registry = ShedRegistry::<crate::router_forward::TokioFace>::default();
+        let registry = ShedRegistry::<crate::router_forward::TokioFace, PlainLocks>::default();
         let ceiling = SessionCeiling::new(|| 1_100);
         let mut control = AdmissionControl::new();
         assert_eq!(ceiling.get(), 1_100);

@@ -46,10 +46,10 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::session_actions::Unsent;
 
 use super::Tables;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
-use wz_router_core::router_locks::RouterLocks;
-use wz_router_core::tables_hold::TablesHold;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
+use crate::router_locks::RouterLocks;
+use crate::tables_hold::TablesHold;
 
 /// A send the publisher still owes: the destination, and the message that found no room.
 pub(super) struct Owed<F: FaceIo> {
