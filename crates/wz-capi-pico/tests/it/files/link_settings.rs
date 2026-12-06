@@ -80,25 +80,6 @@ unsafe fn open_answer(mut cfg: z_owned_config_t) -> i8 {
     code
 }
 
-/// The tokio engine opens every link with the session's width, origin and carrier, so a config
-/// that states any link apart is refused at the open, a well-formed statement included. Turned
-/// red by an engine that reads the statement and opens the link otherwise.
-#[cfg(feature = "engine-tokio")]
-#[test]
-fn the_tokio_engine_refuses_a_link_stated_apart() {
-    let _program = crate::programs::admit();
-    let dial = loopback(free_port());
-    unsafe {
-        let mut cfg = config_of(&[(Z_CONFIG_CONNECT_KEY, &dial)]);
-        assert_eq!(
-            state_for(&mut cfg, &dial, ZEXT_SN_RESOLUTION_BITS_16, Some(1)),
-            Z_OK
-        );
-        assert_eq!(open_answer(cfg), wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED);
-    }
-}
-
-#[cfg(not(feature = "engine-tokio"))]
 mod cooperative {
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};

@@ -402,15 +402,10 @@ session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_ar
     # `admin-space` joins with the pico admin space: its unit tests and the
     # `admin_space_roundtrip` target are reached only by that feature.
     #
-    # The leg is the TOKIO engine's build. `transport-link-quic`, `transport-link-tls` and
-    # `transport-link-ws` select `engine-tokio`, and `src/lib.rs` refuses each beside the
-    # crate's default `os-host` by name, so the same list over the default features is a
-    # build that never compiles. The features are the crate's default list with `os-host`
-    # replaced by the tokio option's of deploy/wz-config.toml (`wz_config.py --build-cargo-args
-    # tokio` prints them), spelled out because a leg's field is cargo features. The cooperative
-    # engine's serial and unixpipe links are the legs after this one; its admin space is the
-    # `resource-snapshot,peer,query,admin-space` leg's.
-    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
+    # `transport-link-quic`'s connections link `std`, which `src/lib.rs` refuses beside
+    # `os-host` alone, so the leg is the host's explicit `host-std` build. The features are the
+    # crate's default list with the links, spelled out because a leg's field is cargo features.
+    "wz-capi-pico|hook|-default,os-host,host-std,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -418,10 +413,10 @@ transport-link-ws|"
     # The merged test executable `it` requires the pools' door (`object-pool`), its harness
     # reserving through it the share of the programs it runs in one process (the crate's
     # `Cargo.toml`), so a whole-crate leg leaves it out and tests the library in the form that
-    # ships. These legs run it whole with the door, on each engine, the tokio one over the list of
-    # the row above; a leg that names a file of it names the door too.
+    # ships. These legs run it whole with the door, over the default list and over the list of the
+    # row above; a leg that names a file of it names the door too.
     "wz-capi-pico|hook|object-pool|--test-target=it"
-    "wz-capi-pico|hook|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|hook|-default,os-host,host-std,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,conformance-digest,device-requires,config-limits,\
 admin-space,transport-link-quic,transport-link-serial,transport-link-tls,transport-link-unixpipe,\
@@ -438,57 +433,54 @@ transport-link-ws,object-pool|--test-target=it"
     # `link-event-cause`): the kinds' numbers are the table's and the struct is laid out as the
     # header states it.
     "wz-capi-pico|hook|link-event-cause,app-transport|link_cause::tests::"
-    # The tests of the tokio engine alone beside a door the two whole-crate legs above do not
-    # name. The crate's default build is the cooperative engine's (`os-host`), so a leg of the
-    # door over the default features builds none of them: each is named here over the tokio
-    # engine's list of those legs, with the door its file or module requires. Each is a build of
-    # its own, so they are the lane's and not the hook's.
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    # The tests beside a door the two whole-crate legs above do not name: each is named here over
+    # the default list with the multi-threaded arm and the advanced plane, with the door its file
+    # or module requires. Each is a build of its own, so they are the lane's and not the hook's.
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,clock-source|--test=clock_source_stamps"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,object-pool|files::decl_watch_doors::"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,time-base,object-pool|files::get_roundtrip::c_get_on_a_time_base"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,shared-key-ids,object-pool|files::key_ids::"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,replay-cache,config-policy,outbound-key-canon,object-pool|\
 files::replay_cache_doors::"
-    # A session's outbound key policy at its door and at its faces on the tokio engine
+    # A session's outbound key policy at its door and at its faces
     # (`files::outbound_key_policy_faces::`): the whole-crate legs above name neither the gate nor,
     # beside it, the policy's selection, so the file is named here with both. NOT YET MEASURED.
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-policy,outbound-key-canon,object-pool|\
 files::outbound_key_policy_faces::"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,placed-channels,object-pool|placed_channel"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,config-document,shared-key-ids|\
 key_ids::tests::one_document_gives_the_key_ids_the_zenoh_reader_gives"
     # A get addressed to one peer through its door (`files::get_to_peer_door::`, the file behind
-    # `get-to-peer` and the tokio engine), the door that answers none where the callbacks are
-    # refused (`ffi::tests::`, its test behind `callbacks-refused` and the tokio engine), and the
-    # door of what an open asks of the operating system held against the open of a document over
-    # the program's transport (`device_requires::`, its test behind `device-requires`,
-    # `app-transport`, `config-document` and a backend that reads TLS material, here the tokio
-    # engine's `transport-link-tls`: without one the material resolves to none and the test has
-    # no order to hold). 2, 5 and 9 passed in 26 s, 8 s and 77 s through bx on a 32-core
-    # host, the builds included (2026-12-03).
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    # `get-to-peer`), the door that answers none where the callbacks are refused (`ffi::tests::`,
+    # its test behind `callbacks-refused`), and the door of what an open asks of the operating
+    # system held against the open of a document over the program's transport
+    # (`device_requires::`, its test behind `device-requires`, `app-transport`,
+    # `config-document` and a backend that reads TLS material, here rustls's
+    # `transport-link-tls`: without one the material resolves to none and the test has no order
+    # to hold).
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,get-to-peer,object-pool|files::get_to_peer_door::"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,callbacks-refused|ffi::tests::"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,device-requires,app-transport,config-document,transport-link-tls|\
 device_requires::"
@@ -675,12 +667,11 @@ object-pool|files::ext_handles_across_threads::"
     # the build included (2026-12-03).
     "wz-capi-pico|lane|app-transport,link-event-cause,object-pool|files::app_transport_doors::link_cause::"
     # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
-    # engine: here on the cooperative engine of the default build, the one the library ships, with
-    # the dictionary and the pools' door its target requires; the tokio engine's leg of the same
-    # file is the lane's, over that engine's list (above). Loopback only.
+    # engine: here on the default build, the one the library ships, with the dictionary and the
+    # pools' door its target requires; the multi-threaded leg of the same file is the lane's (above).
+    # Loopback only.
     "wz-capi-pico|hook|shared-key-ids,object-pool|files::key_ids::"
-    # The same transport on the cooperative engine, with no tokio engine in the build: the
-    # library's unit tests of the door and the file of sessions over the pipe, whose datagram pair
+    # The same transport in the multi-threaded peer: the library's unit tests of the door and the file of sessions over the pipe, whose datagram pair
     # and two-member group (`multicast-transport`) this engine carries too. `multi-thread` gives
     # each session the read task that steps it while the test thread waits. The filter names both
     # module paths.
@@ -738,10 +729,10 @@ object-pool|files::ext_handles_across_threads::"
     # and a listening session that runs on the program's time with its control on the system's
     # (`time_base::`), a silent inbound link held to the accept timeout of the program's time
     # (`files::time_base_accept::`), an open's scouting window of the program's time
-    # (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`) and, on the tokio engine,
-    # a get held to a timeout of the program's time (`files::get_roundtrip::c_get_on_a_time_base_
-    # ...`): every name says `time_base`, which is the filter. The tokio engine first (8), then the
-    # cooperative one (8), where the session's clock itself and its read's word run too.
+    # (`files::open_scouts_for_a_locator::an_open_on_a_time_base_...`) and a get held to a timeout
+    # of the program's time (`files::get_roundtrip::c_get_on_a_time_base_...`): every name says
+    # `time_base`, which is the filter. The default build first, then the multi-threaded peer,
+    # where the session's clock itself and its read's word run too.
     "wz-capi-pico|hook|time-base|time_base"
     # The cooperative opens on a time base waiting on the one sleep each open set aside, over the
     # program's transport: the time base and the program's transport together.
@@ -814,7 +805,7 @@ object-pool|files::ext_handles_across_threads::"
     "wz-capi-pico|hook|message-payload,object-pool|message_payload::"
     "wz-capi-pico|hook|message-payload,proto-text,object-pool|--test=message_payload_doors"
     # The object pools (`zext_object_pool_*`): the unit tests of the doors, of the pools' plan and
-    # layout, which the tokio engine has only with the doors, and of the place an object is taken
+    # layout, and of the place an object is taken
     # from, and the file that reserves, exhausts, reuses and
     # releases the pools through the doors, a process of its own (`object_pool_doors`, which
     # `Cargo.toml` requires the feature for); with the region door, the same file lays the pools
@@ -864,11 +855,11 @@ object-pool|files::ext_handles_across_threads::"
     # go over loopback
     # (`decl_watch_doors`, compiled with either capability). Both capabilities, where each event
     # names its peer and the sync is told; and the first alone, where the sync never is, which is
-    # what the target asserts of a build without `declarations-synced-event`. The target is the
-    # tokio engine's alone, so both of its builds are the lane's, over that engine's list: both
-    # capabilities here, and the first alone with the tokio legs above (`files::decl_watch_doors::`).
+    # what the target asserts of a build without `declarations-synced-event`. Both of the
+    # target's builds are the lane's, over the multi-threaded list: both capabilities here, and the
+    # first alone with the legs above (`files::decl_watch_doors::`).
     "wz-capi-pico|hook|remote-declaration-watch,declarations-synced-event|"
-    "wz-capi-pico|lane|-default,engine-tokio,link-udp,peer,\
+    "wz-capi-pico|lane|-default,os-host,link-udp,peer,\
 multicast-transport,scout,query,queryable,liveliness,liveliness-get,advanced,multi-thread,\
 unstable-api,connectivity,remote-declaration-watch,declarations-synced-event,object-pool|\
 files::decl_watch_doors::"
@@ -1303,12 +1294,6 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
         carries-outbound-key-canon|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
-    # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
-    # that engine, whatever the build carries and selects; the default build defaults upstream's.
-    "wz-session-core|hook|\
-        fixed-by-engine-tokio,policy-selection,carries-dial-in-flight,\
-        carries-dial-address-reader,carries-query-replies-with-final|\
-policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # A session of an ABI that stands in for an original opens at that original's own value of a
     # policy where the build's domain holds it, as a build that selects policies does.
     "wz-session-core|hook|policy-selection|\
@@ -1533,6 +1518,11 @@ tests::arena::"
     # What a link states apart from the session's (`link-settings`): an origin past the session's
     # ring is refused at the open, before anything is dialled (`tests::redial_heap::`).
     "wz-capi-coop|hook|link-settings|tests::redial_heap::"
+    # The keep-alives of a session sent beside its read (`lease-beside-read`,
+    # `CoopEngine::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
+    # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
+    # its read refuses the turn.
+    "wz-capi-coop|hook|lease-beside-read,open-plan|tests::lease_turn::"
     # Links that run the RSA identity (`auth-pubkey`), alone and beside a password (`auth-usrpwd`).
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
@@ -3912,42 +3902,41 @@ SKIPS=(
 the pinned OpenMetrics text describes a build without transport-stats' four counters"
     # The `tls/` link of the COOPERATIVE engine through the pico ABI
     # (`tests/it/files/tls_coop_roundtrip.rs`, `tls-mbedtls`; a module of the merged target `it`,
-    # so a row names its test by the path `-- --list` reports there). They are the cooperative
-    # engine's, which a library names alone: every build of this crate the table spells keeps the
-    # tokio engine on (no leg of it is `-default`), beside which `tls-mbedtls` is refused. The
-    # census lists them in the crate's cooperative feature set. The cooperative engine runs them
-    # in `run-ci.sh`, the lane `C1co tls os-host`, with 12 passed guarded; a row for each.
+    # so a row names its test by the path `-- --list` reports there). Mbed TLS is built from the
+    # pinned submodules, a build no leg of this table spells: those that name a secure channel name
+    # rustls's (`transport-link-tls`), beside which `tls-mbedtls` is refused. `run-ci.sh` runs
+    # them in the lane `C1co tls os-host`, with 12 passed guarded; a row for each.
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_the_listeners_certificate_opens_a_session_that_carries_a_put_each_way|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_trusts_another_certificate_does_not_open|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::the_path_keys_open_the_session_the_base64_keys_open|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_path_that_names_an_empty_file_or_none_refuses_the_open|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_that_states_no_name_check_checks_the_listeners_name|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_own_tls_keys_stand_over_the_sessions|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_listen_locators_own_tls_keys_make_its_listener|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_whose_roots_only_its_locator_names_opens_and_checks_the_name|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_of_a_host_name_checks_the_certificate_against_that_name|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_of_one_address_each_take_their_own_keys|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::two_dial_locators_that_differ_only_in_their_config_each_take_their_own_keys|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     "wz-capi-pico|files::tls_coop_roundtrip::a_dial_locators_mutual_tls_keys_present_its_client_certificate|\
-the cooperative engine's test, run by lane C1co tls os-host (12 passed guarded); this table's builds keep the tokio engine, beside which tls-mbedtls is refused"
+an Mbed TLS build's test, run by lane C1co tls os-host (12 passed guarded); this table's builds that name a secure channel name rustls's, beside which tls-mbedtls is refused"
     # The listener's event for a dropped handshake (`tests/tls_handshake_drop_event.rs`, needs
     # `tls-mbedtls` and `event-ring`): the same cooperative engine, run by lane C1co tls handshake
     # drop event, with 2 passed guarded.
     "wz-capi-pico|a_client_that_is_not_speaking_tls_is_dropped_and_the_event_log_is_told|\
-the cooperative engine's test, run by lane C1co tls handshake drop event; this table's builds keep the tokio engine on"
+an Mbed TLS build's test, run by lane C1co tls handshake drop event; no build of this table names tls-mbedtls"
     "wz-capi-pico|a_client_that_never_speaks_is_dropped_as_a_stall_and_the_event_log_is_told|\
-the cooperative engine's test, run by lane C1co tls handshake drop event; this table's builds keep the tokio engine on"
+an Mbed TLS build's test, run by lane C1co tls handshake drop event; no build of this table names tls-mbedtls"
     # The C ABI's node beside a REAL zenohd (`tests/it/files/router_node_zenohd_interop.rs`, a
     # module of the merged target `it`, named by its path there; needs `router-node`; the last
     # three also need `advanced` and `group`): `#[ignore]` because it

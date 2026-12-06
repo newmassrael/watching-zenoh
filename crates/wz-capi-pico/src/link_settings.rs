@@ -26,7 +26,7 @@ use wz_session_core::policy::{SessionPolicy, SnResolution};
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::guarded;
-#[cfg(any(feature = "engine-tokio", not(feature = "app-transport")))]
+#[cfg(not(feature = "app-transport"))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
 use crate::result::{
     ZResult, ZEXT_ERR_POLICY_OFF, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
@@ -315,13 +315,6 @@ pub(crate) fn admit_at_open(
     {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
-    // The tokio engine opens every link with the session's width, origin and carrier, and a
-    // statement it read and did not honour would open a link otherwise than the program stated.
-    // The cooperative engine opens what each states, over both stacks when the session's links
-    // ride both (`SessionStacks::Both`).
-    #[cfg(feature = "engine-tokio")]
-    return Err(ZEXT_ERR_UNSUPPORTED);
-    #[cfg(not(feature = "engine-tokio"))]
     statements
         .try_clone()
         .map_err(|_| Z_ERR_SYSTEM_OUT_OF_MEMORY)
@@ -689,7 +682,6 @@ mod tests {
             ZEXT_LINK_CARRIER_CONFIG,
         );
         assert_eq!(state(&mut cfg, LISTEN, &raw), Z_OK);
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let held = admitted(&cfg).expect("the cooperative engine opens what is stated");
             assert_eq!(
@@ -702,8 +694,6 @@ mod tests {
             );
             assert_eq!(held.of(DIAL.to_str().ok()), None);
         }
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(admitted(&cfg).err(), Some(ZEXT_ERR_UNSUPPORTED));
     }
 
     /// The stack a link rides: the program's transport stated for a config handed none is refused
@@ -803,7 +793,6 @@ mod tests {
         // One link on the sockets and the other on the transport: both stacks, each link on its
         // own, the dial's whichever of the two names it.
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
-        #[cfg(not(feature = "engine-tokio"))]
         assert!(admitted(&cfg).is_ok(), "the links ride both stacks");
         let open = open_config(&cfg).unwrap();
         assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
@@ -813,7 +802,6 @@ mod tests {
         let open = open_config(&cfg).unwrap();
         assert_eq!(session_stacks(&cfg, &open), SessionStacks::Both);
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
-        #[cfg(not(feature = "engine-tokio"))]
         assert!(admitted(&cfg).is_ok(), "both links on the sockets");
         let open = open_config(&cfg).unwrap();
         assert_eq!(session_stacks(&cfg, &open), SessionStacks::System);

@@ -1402,7 +1402,6 @@ fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
 /// A datagram pair: the listening session listens for datagrams, the program accepts the
 /// dialling session's source on it, and each datagram crosses the pipe whole with its source.
 /// Both engines carry it: the tokio engine with its udp link, the cooperative one in every build.
-#[cfg(any(not(feature = "engine-tokio"), feature = "link-udp"))]
 #[test]
 fn a_datagram_pair_carries_a_put_and_a_get() {
     let _program = crate::programs::admit();
@@ -1470,10 +1469,7 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// and the cooperative one built with `interest-answer` and its policy on. Without it the
 /// cooperative engine answers none, as zenoh-pico's unicast session answers none, which the library's facts name
 /// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
-#[cfg(all(
-    feature = "liveliness-get",
-    any(feature = "interest-answer", feature = "engine-tokio")
-))]
+#[cfg(all(feature = "liveliness-get", feature = "interest-answer"))]
 mod living {
     use super::*;
     use wz_capi_pico::liveliness::{
@@ -1725,7 +1721,6 @@ mod link_cause {
 
     /// The same for a datagram pair, which ends by the same rule as a stream. Turned red by a
     /// datagram link that waits for its lease when the program ended it.
-    #[cfg(any(not(feature = "engine-tokio"), feature = "link-udp"))]
     #[test]
     fn each_end_of_a_failed_datagram_link_is_told_why_it_went() {
         let _program = crate::programs::admit();
