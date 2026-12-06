@@ -2056,7 +2056,8 @@ fn a_read_teams_stop_ends_every_thread_at_once() {
 
 /// With `read-team` a callback refuses to start or stop the read task from any thread of its team,
 /// not only from its first: a stop from a thread of the team would wait for that thread itself.
-/// The callbacks run on each of the team's threads in turn, as the threads lead the passes in turn.
+/// Two peers put in turn, so the callbacks run on both of the team's threads: one thread steps a
+/// face the other does not hold, whether it leads the pass that claims it or watches it.
 /// CONTROL: callbacks ran on two threads. Turned red by a refusal that reads the first thread alone
 /// (`ReadTask::team_runs_here`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
@@ -2093,8 +2094,10 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
             },
         )
         .expect("the listener declares the subscriber");
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
     let threads = || {
         let mut words: Vec<usize> = seen.lock().unwrap().iter().map(|(word, _)| *word).collect();
         words.sort_unstable();
@@ -2102,13 +2105,16 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
         words.len()
     };
     let stalled = Instant::now() + STALL;
-    while threads() < 2 {
+    for peer in peers.iter().cycle() {
+        if threads() >= 2 {
+            break;
+        }
         assert!(Instant::now() < stalled, "STALL: callbacks on two threads");
         let before = seen.lock().unwrap().len();
-        put(&peer);
+        put(peer);
         until("the put heard", || seen.lock().unwrap().len() > before);
     }
-    drop(peer);
+    drop(peers);
     assert!(
         seen.lock().unwrap().iter().all(|(_, refused)| *refused),
         "every thread of the team refused: {:?}",
