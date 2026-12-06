@@ -161,12 +161,23 @@ made, since the router has one user; it is split off when a second one appears.
 | **R8c** | Liveliness and matching: the session's tokens and liveliness subscribers through the router's local tokens, and a write filter's and a matching listener's verdict read off the router's tables |
 | **R8d** | `router_node::engine::port_tests` carried to the cooperative node, the case `capic-router-node-coop` of the C ABI, and the A5 reading of section 3's R8 row |
 
-What R8a and R8b leave, each to the step named: a write filter of the routing session holds nothing
-back and its matching status is not read off the router (R8c); a liveliness get of the routing
-session asks no face (R8c); a put, and a get's value, that lie in shared memory are handed to the
-router as their bytes; a get addressed to one node asks the router nothing; a session's groups are
-told and sent what they were (the group faces are T4's); a face's peer the session told its
-declarations before the router was made keeps them beside the router's.
+What R8a to R8c leave, each to the step named: the routing session's tokens, liveliness
+subscribers and liveliness gets are not the router's (R8c, its second landing); a write filter of
+the routing session holds nothing back, as the tokio router node's does, the router routing each
+write by its own tables, and one addressed to one node matches nothing, the router answering for
+the other nodes together; a put, and a get's value, that lie in shared memory are handed to the
+router as their bytes; a session's groups are told and sent what they were (the group faces are
+T4's); a face's peer the session told its declarations before the router was made keeps them
+beside the router's.
+
+R8c's first landing: the routing session's write filters read what the other nodes declare off
+the router (`FaceRouter::matching`, by the answers `RoutedMatches` keeps per filter key, asked
+outside the session's lock each time the router tells its local face that its tables were
+written), so their verdicts and matching listeners follow the router's tables, and the matching
+status asks the router; a get addressed to one node is sent by the router to that node's face
+alone (`FaceRouter::local_get_to`), a node no face reaches asked nothing. Upstream has no query
+addressed to a node: every Query is routed by its key over each region's queryables
+(`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub fn route_query(&self, msg: &mut Request) {`).
 
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
 place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,
