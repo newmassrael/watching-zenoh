@@ -4352,10 +4352,11 @@ impl BatchTx {
     /// A conduit with nothing staged whose first frame on either channel is numbered
     /// `initial_sn`.
     fn numbered_from(initial_sn: u64) -> Self {
-        Self {
-            sn: ConduitTxSn::new(initial_sn),
-            ..Self::default()
-        }
+        // Seeded on the default conduit rather than written as a literal that takes the rest from
+        // it: a build with neither the stage nor the counts has no rest to take.
+        let mut batch = Self::default();
+        batch.sn.reset(initial_sn);
+        batch
     }
 
     /// The stage back to its initial state and the numbers to `initial_sn`, the counts kept.

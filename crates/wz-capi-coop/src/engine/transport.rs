@@ -23,7 +23,6 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Tra
     type Lock = SessionLock;
     type Links = L;
     type Session = LinkSession<C, SinkOf<L>>;
-    type Wire = FaceLink<C, L, Abi>;
     type Face = Self;
     // The session's one table of its faces, each place holding the face's record beside its
     // row: the table the session's state owns (`SessionParts::Faces`).
