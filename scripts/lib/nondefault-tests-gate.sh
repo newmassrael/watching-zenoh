@@ -1129,6 +1129,10 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
     "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
+    # A session that answers the Scouts of its group (`scout-answer`): who it says it is
+    # (`scout_answer::tests`), a peer found by the engine's own scout over loopback and the refusals
+    # (`tests::scout_answer`), and the document's `listen` key read into the config (`open_plan`).
+    "wz-capi-coop|hook|open-plan,scout-answer|scout_answer"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
