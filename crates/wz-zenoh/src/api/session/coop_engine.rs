@@ -283,16 +283,28 @@ impl CoopSession {
             },
             _ => config,
         };
-        let engine = CoopEngine::open_with_key_ids(
+        // The arena in the system's fresh pages: reserved whole here and resident only as the
+        // session writes it (docs/design/coop-open-memory.md).
+        let engine = CoopEngine::open_in(
             session_links,
             host::clock(),
             host::entropy(),
             config,
             policy,
             key_ids,
+            &wz_capi_coop::arena::HostPages,
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
+        // The session declares its subscribers and publishers under the configuration's
+        // aggregates, as upstream's session reads `aggregation/*` at its open, before the
+        // application can declare anything.
+        if !drive
+            .engine_ref()
+            .set_declaration_aggregation(session.aggregation.clone())
+        {
+            return Err(zerror!("the session closed before it took its aggregates").into());
+        }
         // A session whose read task cannot start is one that could not be established; the
         // drive closes it as it drops.
         drive

@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -168,7 +168,7 @@ fn a_namespaced_get_asks_under_its_namespace_and_reads_its_reply_bare() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace() {
-    use wz_capi_port::QueryableSink;
+    use wz_capi_port::{QueryableSink, SessionApi};
     use wz_session_core::query_sink::AnswerParts;
 
     each_seed(|seed| {

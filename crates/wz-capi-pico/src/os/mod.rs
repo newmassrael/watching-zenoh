@@ -78,13 +78,6 @@ mod windows;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows::*;
 
-// The arena of a session on the cooperative engine, on a host: the system's fresh pages. An image's
-// is its heap's (`wz_capi_coop::arena::AllocatorMemory`).
-#[cfg(all(feature = "os-host", any(unix, windows)))]
-mod pages;
-#[cfg(all(feature = "os-host", any(unix, windows)))]
-pub(crate) use pages::HostPages;
-
 // What a host build without `std` links in its place: the host's heap as the global allocator,
 // and a panic that writes its report and aborts. Compiled where the tests run, which take blocks of
 // it and format reports.

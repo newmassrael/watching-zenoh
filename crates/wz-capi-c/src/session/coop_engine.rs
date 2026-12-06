@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::ArenaRefused;
+use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
@@ -855,6 +855,9 @@ enum NotOpened {
     ShmClients,
     /// The thread that sends the session's keep-alives beside its read did not start.
     LeaseTask,
+    /// The session did not take the aggregates of the document's `aggregation/*`: it closed
+    /// before the program could declare on it.
+    Aggregation,
     /// The session refused the admin space's queryable.
     #[cfg(feature = "queryable")]
     AdminSpace,
@@ -873,8 +876,13 @@ impl NotOpened {
                 refusal_code(*refusal)
             }
             // A capability the document asks of the links and this build does not carry is a
-            // setting the open cannot honour, refused before anything is dialled.
-            Self::Planned(PlanNotOpened::Arena(_) | PlanNotOpened::NotInBuild(_)) => Z_EINVAL,
+            // setting the open cannot honour, refused before anything is dialled, as is one the
+            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            Self::Planned(
+                PlanNotOpened::Arena(_)
+                | PlanNotOpened::NotInBuild(_)
+                | PlanNotOpened::NotOnNode(_),
+            ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
                 | OpenError::Listen(_)
@@ -887,7 +895,8 @@ impl NotOpened {
                 | OpenError::HeapRefused,
             )
             | Self::ReadTask
-            | Self::LeaseTask => Z_ENETWORK,
+            | Self::LeaseTask
+            | Self::Aggregation => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1402,10 +1411,28 @@ fn open_planned(
             .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
-    let engine =
-        CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
-            .map_err(NotOpened::Engine)?;
+    // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
+    // and resident only as the session writes it, so the tables a peer's bounds lay out for links
+    // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    let engine = CoopEngine::open_in(
+        links,
+        clock,
+        host::entropy(),
+        config,
+        policy,
+        key_ids,
+        &HostPages,
+    )
+    .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
+    // The session declares its subscribers and publishers under the document's aggregates, as
+    // the tokio engine's session is handed them, before the program can declare anything.
+    if !drive
+        .engine_ref()
+        .set_declaration_aggregation(defaults.aggregation.clone())
+    {
+        return Err(NotOpened::Aggregation);
+    }
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
