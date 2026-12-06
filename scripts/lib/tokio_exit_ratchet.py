@@ -266,10 +266,18 @@ def cargo_closure(build: Build) -> Mapping[str, frozenset[str]]:
     one fails the reading rather than being rewritten by it."""
     import feature_closure  # the one asker of cargo for a build's features
 
+    return read_closure(build, feature_closure.closure_by_package)
+
+
+def read_closure(build: Build, ask: Callable[..., Mapping[str, frozenset[str]]]
+                 ) -> Mapping[str, frozenset[str]]:
+    """`build`'s closure as `ask` (`feature_closure.closure_by_package`) answers it, its failures
+    said as this gate says them."""
+    import feature_closure  # its failures' types
+
     try:
-        return feature_closure.closure_by_package(build.package, build.features,
-                                                  no_default=build.no_default,
-                                                  workspace=build.workspace, locked=True)
+        return ask(build.package, build.features, no_default=build.no_default,
+                   workspace=build.workspace, locked=True)
     except feature_closure.StaleLock as err:
         where = (build.workspace.relative_to(ROOT).as_posix()
                  if build.workspace.is_relative_to(ROOT) else build.workspace)
@@ -855,17 +863,13 @@ def selftest() -> int:
     import feature_closure
 
     def failed_reading(raised: Exception) -> str:
-        def closure_by_package(*_args, **_kwargs):
+        def ask(*_args, **_kwargs):
             raise raised
-        asked = feature_closure.closure_by_package
-        feature_closure.closure_by_package = closure_by_package
         try:
-            cargo_closure(builds["deploy/mcu-z"])
+            read_closure(builds["deploy/mcu-z"], ask)
             return ""
         except Malformed as err:
             return str(err)
-        finally:
-            feature_closure.closure_by_package = asked
 
     stale = failed_reading(feature_closure.StaleLock("cannot update the lock file"))
     expect("a stale lockfile fails the reading and names the command that writes the lockfiles",
