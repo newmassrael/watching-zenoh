@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
-use wz_routing_graph::AutoConnectStrategies;
+use wz_routing_graph::{AutoConnect, AutoConnectStrategies, Zid};
 
 use crate::node_defaults::scout_multicast_socket;
 use crate::zenoh_config::ZenohNodeConfig;
@@ -154,6 +154,21 @@ impl ScoutingPlan {
         })
     }
 
+    /// Whether a node of zid `own` connects to the node of zid `found` and role `whatami` that
+    /// answered its Scout: the role is one `scouting/multicast/autoconnect` names and the
+    /// tie-break `scouting/multicast/autoconnect_strategy` gives that role passes, as zenoh's
+    /// `AutoConnect::should_autoconnect` decides it (`zenoh/src/net/common.rs` @
+    /// `pub fn should_autoconnect(&self, to: ZenohIdProto, what: WhatAmI) -> bool {`). A node never
+    /// connects to itself, as zenoh's `connect_peer` passes its own zid over
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if zid != &manager.zid() {`).
+    pub fn admits(&self, own: &[u8], found: &[u8], whatami: WhatAmI) -> bool {
+        let own = Zid::from_slice(own);
+        let found = Zid::from_slice(found);
+        own != found
+            && AutoConnect::with_strategies(own, self.matcher, self.strategies)
+                .should_autoconnect(found, whatami)
+    }
+
     /// The Scout's `what` byte: the roles asked for, in the API form
     /// (`Router=1 | Peer=2 | Client=4`).
     pub fn what(&self) -> u8 {
@@ -240,6 +255,32 @@ mod tests {
 
         node.scout_multicast_interface = Some(String::from("auto"));
         assert_eq!(resolved(&node, Role::Peer).interface, None);
+    }
+
+    /// A node connects to a node of a role its autoconnect names, under that role's tie-break, and
+    /// never to itself: `greater-zid` toward peers admits a lesser zid and refuses a greater one,
+    /// `always` toward routers admits either, and a client is refused where the matcher leaves it
+    /// out. Turned red by a tie-break read for the wrong role, a comparison turned around, or a node
+    /// that admits its own Hello.
+    #[test]
+    fn a_found_node_is_connected_to_as_the_autoconnect_keys_say() {
+        let mut node = ZenohNodeConfig::default();
+        node.scout_multicast_autoconnect = Some(WhatAmIMatcher::empty().router().peer());
+        node.scout_multicast_autoconnect_strategy = Some(AutoConnectStrategies::PerTarget {
+            to_router: Some(wz_routing_graph::AutoConnectStrategy::Always),
+            to_peer: Some(wz_routing_graph::AutoConnectStrategy::GreaterZid),
+            to_client: None,
+        });
+        let plan = resolved(&node, Role::Peer);
+        let own = [0x50u8];
+        assert!(plan.admits(&own, &[0x40], Role::Peer));
+        assert!(!plan.admits(&own, &[0x60], Role::Peer));
+        assert!(plan.admits(&own, &[0x60], Role::Router));
+        assert!(!plan.admits(&own, &[0x40], Role::Client));
+        assert!(
+            !plan.admits(&own, &[0x50, 0x00], Role::Router),
+            "a node admitted itself"
+        );
     }
 
     /// An EMPTY autoconnect is an instruction and not an absence: it is what a router's config

@@ -11,6 +11,7 @@
 
 #![cfg(all(feature = "rx-callback-offload", feature = "peer"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -19,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_subscriber_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::{z_bytes_copy_from_buf, z_bytes_len};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -34,7 +35,7 @@ use wz_capi_c::offload::{
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EUNAVAILABLE, Z_OK};
 use wz_capi_c::sample::z_sample_payload;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{
     z_closure_sample, z_declare_subscriber, z_internal_subscriber_check, z_subscriber_loan,
     z_undeclare_subscriber,
@@ -94,7 +95,7 @@ unsafe fn closure_of(ctx: &'static Ctx) -> z_owned_closure_sample_t {
     closure
 }
 
-unsafe fn open_peer() -> z_owned_session_t {
+unsafe fn open_peer() -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in [
@@ -117,12 +118,12 @@ unsafe fn open_peer() -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// Declare an offloaded subscriber on `key`; `overload` `None` passes NULL for the statement.

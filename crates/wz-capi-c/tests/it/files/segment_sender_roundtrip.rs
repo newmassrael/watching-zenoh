@@ -17,6 +17,7 @@
 //! pieces on a real publisher in order, every one with the caller's timestamp.
 #![cfg(feature = "segment-sender")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 
 use wz_capi_c::abi::{z_moved_string_t, z_owned_string_t};
@@ -313,16 +314,15 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
 
     use wz_capi_c::abi::{
         z_loaned_sample_t, z_moved_closure_sample_t, z_moved_config_t, z_moved_publisher_t,
-        z_moved_session_t, z_moved_subscriber_t, z_owned_closure_sample_t, z_owned_config_t,
-        z_owned_publisher_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
-        z_view_keyexpr_t,
+        z_moved_subscriber_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t,
+        z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t, z_view_keyexpr_t,
     };
     use wz_capi_c::bytes::z_bytes_to_slice;
     use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
     use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use wz_capi_c::publisher::{z_declare_publisher, z_publisher_loan, z_undeclare_publisher};
     use wz_capi_c::sample::{z_sample_payload, z_sample_timestamp};
-    use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+    use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
     use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
     use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
     use wz_capi_c::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
@@ -381,6 +381,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
             ),
             Z_OK
         );
+        let mut session = Opened::new(session);
 
         let key = CString::new(KEY).unwrap();
         let mut view: z_view_keyexpr_t = std::mem::zeroed();
@@ -393,7 +394,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
         let mut sub: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut sub,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -404,7 +405,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut(),
@@ -413,7 +414,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
         );
 
         let mut stamp: z_timestamp_t = std::mem::zeroed();
-        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&session)), Z_OK);
+        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
         let mut options = std::mem::MaybeUninit::<wz_capi_c_segment_put_options_t>::uninit();
         wz_capi_c_segment_put_options_default(options.as_mut_ptr());
         let mut options = options.assume_init();
@@ -464,7 +465,7 @@ fn the_put_door_puts_every_piece_in_order_with_one_timestamp() {
         let _ = z_undeclare_subscriber(
             (&mut sub as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>(),
         );
-        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+        drop(session);
     }
 }

@@ -25,6 +25,7 @@ use crate::chain_staging::ChainStaging;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::qos::Priority;
+use crate::table_growth::{FixedTable, GrownRows, TableGrowth};
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -317,15 +318,25 @@ pub struct MemberRejoin<
     const SLOTS: usize,
     const CAP: usize,
     S: ChainStaging<SLOTS, CAP>,
+    G: TableGrowth = FixedTable,
 > {
     staging: S,
     /// The longest message a member's chain may rejoin: the group's `max_message_size`.
     max_bytes: usize,
     members: [RejoinPair<S::Chain>; MEMBERS],
+    /// The rows past `MEMBERS`, of the members a table that grows (`G`) admitted past its fixed
+    /// rows: made as a member's first fragment reaches its row, and let go with every member
+    /// ([`Self::let_go_every`]), as the table sheds its grown rows when it is reset.
+    grown: G::Rows<RejoinPair<S::Chain>>,
 }
 
-impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
-    MemberRejoin<MEMBERS, SLOTS, CAP, S>
+impl<
+        const MEMBERS: usize,
+        const SLOTS: usize,
+        const CAP: usize,
+        S: ChainStaging<SLOTS, CAP>,
+        G: TableGrowth,
+    > MemberRejoin<MEMBERS, SLOTS, CAP, S, G>
 {
     /// The buffers of every member row, claiming their chain buffers of `staging`, none claimed
     /// yet, a message bound at `CAP` until the group states its own.
@@ -334,6 +345,7 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
             staging,
             max_bytes: CAP,
             members: core::array::from_fn(|_| RejoinPair::empty()),
+            grown: GrownRows::empty(),
         }
     }
 
@@ -350,6 +362,7 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
             for row in 0..MEMBERS {
                 rows.add(row).write(RejoinPair::empty());
             }
+            core::ptr::addr_of_mut!((*at).grown).write(GrownRows::empty());
         }
     }
 
@@ -361,9 +374,11 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
     /// Whether the channel of the member at `member` holds a chain buffer now; `false` past the
     /// rows.
     pub fn holds(&self, member: usize, reliable: bool) -> bool {
-        self.members
-            .get(member)
-            .is_some_and(|row| row.channel(reliable).chain.is_some())
+        let row = match member.checked_sub(MEMBERS) {
+            None => self.members.get(member),
+            Some(grown) => self.grown.rows().get(grown),
+        };
+        row.is_some_and(|row| row.channel(reliable).chain.is_some())
     }
 
     /// Bound each message a member's chain rejoins at `max_bytes`, the group's
@@ -376,9 +391,12 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
     /// channel of `reliable`: its partial message there is dropped ([`FaceRejoin::clear_channel`]).
     pub fn clear_channel(&mut self, member: usize, reliable: bool, priority: Priority) {
         let Self {
-            staging, members, ..
+            staging,
+            members,
+            grown,
+            ..
         } = self;
-        if let Some(row) = members.get_mut(member) {
+        if let Some(row) = member_row(members, grown, member) {
             row.clear_channel(staging, reliable, priority);
         }
     }
@@ -386,27 +404,35 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
     /// The member at `member` left: both its buffers given back, before its row is given again.
     pub fn let_go(&mut self, member: usize) {
         let Self {
-            staging, members, ..
+            staging,
+            members,
+            grown,
+            ..
         } = self;
-        if let Some(row) = members.get_mut(member) {
+        if let Some(row) = member_row(members, grown, member) {
             row.clear(staging);
         }
     }
 
-    /// Every member's buffers given back: a session of the group ended, or one begins over rows
-    /// a session before it left.
+    /// Every member's buffers given back, and the grown rows let go: a session of the group
+    /// ended, or one begins over rows a session before it left.
     pub fn let_go_every(&mut self) {
         let Self {
-            staging, members, ..
+            staging,
+            members,
+            grown,
+            ..
         } = self;
-        for row in members.iter_mut() {
+        for row in members.iter_mut().chain(grown.rows_mut().iter_mut()) {
             row.clear(staging);
         }
+        grown.shed();
     }
 
     /// Read `frag`, sent by the member at `member`, into the member's buffer of its channel, as a
-    /// face's fragment is read ([`FaceRejoin::fragment`]), its message bounded by the group's
-    /// bound; a fragment of a row past the table is dropped.
+    /// face's fragment is read ([`FaceFragment`] through [`FaceRejoin::fragment`]), its message
+    /// bounded by the group's bound. A row past the fixed ones is made where the table grows, with
+    /// any before it; a fragment of a row past the table is dropped where it does not.
     pub fn fragment(
         &mut self,
         member: usize,
@@ -418,10 +444,42 @@ impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging
             staging,
             max_bytes,
             members,
+            grown,
         } = self;
-        match members.get_mut(member) {
+        if let Some(past) = member.checked_sub(MEMBERS) {
+            grow_to(grown, past);
+        }
+        match member_row(members, grown, member) {
             Some(row) => row.fragment(staging, frag, ring, *max_bytes, deliver),
             None => Rejoined::of(Rejoin::Dropped, None),
+        }
+    }
+}
+
+/// The row of the member at `member`: one of the fixed `members`, or past them one of `grown`.
+fn member_row<'r, C, R: GrownRows<RejoinPair<C>>>(
+    members: &'r mut [RejoinPair<C>],
+    grown: &'r mut R,
+    member: usize,
+) -> Option<&'r mut RejoinPair<C>> {
+    match member.checked_sub(members.len()) {
+        None => members.get_mut(member),
+        Some(past) => grown.rows_mut().get_mut(past),
+    }
+}
+
+/// Make empty rows in `grown` up to its row `past`, as many as the growth allows: none where the
+/// table does not grow.
+fn grow_to<C, R: GrownRows<RejoinPair<C>>>(grown: &mut R, past: usize) {
+    while grown.rows().len() <= past {
+        // SAFETY: the closure writes a whole row into the cell.
+        let made = unsafe {
+            grown.grow_with(|cell| {
+                cell.write(RejoinPair::empty());
+            })
+        };
+        if made.is_none() {
+            return;
         }
     }
 }
@@ -837,6 +895,61 @@ mod tests {
         members.let_go_every();
         assert_eq!(cells.in_use(), 0, "every member's given back");
         assert!(!members.holds(1, true));
+    }
+
+    /// A member at a row past the fixed ones, admitted by a table that grows, rejoins its message in
+    /// a row made for it as its first fragment comes, and every grown row goes with
+    /// `let_go_every`. Turned red by a row past the fixed ones that drops its fragment where the
+    /// growth makes rows (`grow_to`), or a grown row that keeps its buffer past `let_go_every`.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_member_past_the_fixed_rows_rejoins_in_a_grown_row() {
+        type Grown =
+            MemberRejoin<2, 4, CAP, LentStaging<4, CAP>, crate::table_growth::GrowingTable>;
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Grown::new(LentStaging::over(&cells, 4));
+        fn read(
+            members: &mut Grown,
+            member: usize,
+            f: FaceFragment<'_>,
+        ) -> (Rejoined, Option<Vec<u8>>) {
+            let mut handed = None;
+            let rejoined = members.fragment(member, f, RING, |bytes| {
+                handed = Some(bytes.as_slice().to_vec());
+            });
+            (rejoined, handed)
+        }
+        assert_eq!(
+            read(&mut members, 3, frag(true, 1, true, b"ab")),
+            (STAGED, None)
+        );
+        assert!(members.holds(3, true), "the grown row holds its buffer");
+        assert!(!members.holds(2, true), "the row before it is made empty");
+        assert_eq!(
+            read(&mut members, 3, frag(true, 2, false, b"c")),
+            (HANDED, Some(b"abc".to_vec()))
+        );
+        let _ = read(&mut members, 3, frag(false, 1, true, b"xy"));
+        assert_eq!(cells.in_use(), 1, "CONTROL: the grown row holds a buffer");
+        members.let_go_every();
+        assert_eq!(cells.in_use(), 0, "the grown row's buffer went back");
+        assert!(!members.holds(3, false), "the grown rows are let go");
+    }
+
+    /// A table of its fixed rows makes no row past them: a member's fragment there is dropped and
+    /// claims no buffer. Turned red by a fixed table that grows (`FixedTable`'s rows).
+    #[test]
+    fn a_fixed_table_drops_a_fragment_past_its_rows() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 4));
+        assert_eq!(
+            read_member(&mut members, 3, frag(true, 1, true, b"ab")),
+            (Rejoined::of(Rejoin::Dropped, None), None)
+        );
+        assert_eq!(cells.in_use(), 0);
+        assert!(!members.holds(3, true));
     }
 
     /// A member's first fragment that finds none of the session's chain buffers free is dropped

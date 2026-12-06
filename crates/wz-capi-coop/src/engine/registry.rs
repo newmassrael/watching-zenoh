@@ -803,6 +803,7 @@ pub(super) type FacePeerRows = wz_session_core::face_table::PeerRows<
     GROUP_PEERS,
     { crate::arena::GROUP_FACES },
     crate::FacePolicy,
+    crate::PeerGrowth,
 >;
 
 /// The bytes of one row of [`FacePeerRows`], which the plan counts for each it lends
@@ -3307,6 +3308,7 @@ mod tests {
                 { GROUP_PEERS * 2 },
                 { crate::arena::GROUP_FACES },
                 crate::FacePolicy,
+                crate::PeerGrowth,
             >,
         >;
         assert_eq!(
