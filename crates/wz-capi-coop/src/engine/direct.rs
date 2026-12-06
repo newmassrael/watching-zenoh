@@ -7322,6 +7322,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all && any
     }
 
+    /// Whether the stack under `face`'s link is due now (`FaceWire::step_due_ms`): input a call
+    /// over another user of its socket took off it into the stack, or a timer of the stack's own
+    /// that came due. Read through a try of the face's place: a link another thread holds now is
+    /// that holder's to step, and reads as not due here.
+    #[cfg(all(
+        feature = "quic",
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn stack_due_now(face: &DirectFace<L, C, Abi>) -> bool {
+        let due = face
+            .site
+            .try_lend(|held| held.lend(|parts| parts.wire().and_then(FaceWire::step_due_ms)));
+        matches!(due, Lend::Lent(Some(0)))
+    }
+
     /// Whether `face` is quiet: its link's session established and its life looked at at no time,
     /// so a read steps it with no look until its step tells an event or its life's entry is armed.
     #[cfg(all(
@@ -7414,10 +7430,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ControlFlow::Continue(most_ms);
             }
             let read = facts.read();
+            // A link that waits for a buffer, or for its `udp/` port to take a source its read
+            // sorted there, is waited on by no wait on the set
+            // (`SessionDatagramLink::waits_for_buffer`).
             if read.waits_for_buffer || !read.established {
                 return ControlFlow::Continue(most_ms);
             }
             holds_input |= read.holds_input;
+            // What a call over another user of the link's socket took off it waits in the stack,
+            // where the wait on the kept set does not find it (`LinkSupervisor::idle_wait` reads
+            // it so).
+            #[cfg(feature = "quic")]
+            {
+                holds_input = holds_input || Self::stack_due_now(face);
+            }
         }
         // A test may have every read find input held, as the gathered wait does
         // (`Self::faces_hold_input`); a read that finds it so waits for nothing, which it counts.
@@ -9602,7 +9628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
             #[cfg(feature = "interceptors")]
-            traffic_policy: half.config.traffic_policy.as_ref(),
+            traffic_policy: half.config.link_traffic_policy(),
         };
         let placed = half.transport.place_wire(
             &mut calls,

@@ -41,6 +41,12 @@ A group is keyed by its endpoint as read, so two endpoints that state the same g
 one group: the second is a join of it again and is not refused, as upstream refuses neither. Port
 0 is on no other group's port; the port a port-0 group was given is that group's.
 
+The record is a table of one place for each group a session joins at most, each the endpoint's
+text and its port, so a join copies its text into a place and allocates nothing: the host's
+joiner holds one place for each group the session's plan counts (`GROUP_FACES`), the program's
+transport one for each task cell (`MAX_TASKS`). A first join past the table is refused as
+`LinkOpenError::Exhausted`, which the session's own bound on its groups reaches first.
+
 ## How it reads
 
 The refusal is `LinkOpenError::GroupPortShared`, of the group's row

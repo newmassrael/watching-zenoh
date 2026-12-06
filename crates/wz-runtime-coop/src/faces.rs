@@ -2318,12 +2318,46 @@ struct Listening<T> {
     on: Option<WaitOn>,
     /// Whether a wait found the port ready since it last had no connection to give.
     ready: bool,
+    /// Whether the port gives no wait now and is asked only once its own work wakes the session
+    /// (`LinkListener::wake_on_progress`): it answered that it is asked when ready with nothing to
+    /// wait on, as a line a link holds does, and the session gave it its wake, which ends the
+    /// read's wait. Only a build with a port that wakes the session holds it.
+    #[cfg(any(feature = "quic", feature = "serial"))]
+    asleep: bool,
     /// Where the port stands: as its stack answered when it was kept, and from the step its stack
     /// first answered, for a port whose open was under way then (`LinkListener::opening`).
     state: PortState,
     /// The pace the port is listened on again at, from its first refusal after the session
     /// listened on it until it listens ([`LinkSupervisor::listen_again_at`]).
     pace: Option<RetryPace>,
+}
+
+#[cfg(feature = "listen")]
+impl<T> Listening<T> {
+    /// Whether the port sleeps until its own work wakes the session (`Listening::asleep`): never
+    /// in a build with no port that wakes it.
+    fn asleep(&self) -> bool {
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        {
+            self.asleep
+        }
+        #[cfg(not(any(feature = "quic", feature = "serial")))]
+        {
+            false
+        }
+    }
+
+    /// Have the port sleep or not, in a build where one may.
+    fn sleep(&mut self, asleep: bool) {
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        {
+            self.asleep = asleep;
+        }
+        #[cfg(not(any(feature = "quic", feature = "serial")))]
+        {
+            let _ = asleep;
+        }
+    }
 }
 
 /// A port the open could not listen on, listened on again at `at_us` on the session's clock and at
@@ -2998,6 +3032,12 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// wait names them, so a connection that arrives meanwhile waits on its port.
     #[cfg(feature = "listen")]
     ports_held: bool,
+    /// What each port is given to wake when work of its own moves where no wait on it finds it
+    /// ([`Self::wake_links_with`]): the session's wake, once its owner gave it. Only a port whose
+    /// own work moves apart from its wait (a QUIC endpoint's, a serial line a link gives back)
+    /// takes it, so a build with none holds no waker.
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    port_waker: Option<core::task::Waker>,
     /// The ports the open could not listen on and listens on again behind it, each with no
     /// listener until one opens ([`Self::listen_again_at`]).
     #[cfg(feature = "listen-in-background")]
@@ -3051,6 +3091,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             #[cfg(feature = "listen")]
             ports_held: false,
+            #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+            port_waker: None,
             #[cfg(feature = "listen-in-background")]
             unbound: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             next_face: 1,
@@ -3215,7 +3257,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 .iter()
                 .any(|listening| match listening.state {
                     PortState::Listening => {
-                        !self.ports_held && (listening.on.is_none() || listening.ready)
+                        !self.ports_held
+                            && ((listening.on.is_none() && !listening.asleep()) || listening.ready)
                     }
                     PortState::UnderWay | PortState::Refused => true,
                     PortState::Again(_) => false,
@@ -3374,6 +3417,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.moved();
+        #[cfg(any(feature = "quic", feature = "serial"))]
+        if let Some(waker) = &self.port_waker {
+            listener.wake_on_progress(waker);
+        }
         #[cfg(feature = "listen-in-background")]
         let behind = self.take_unbound(row);
         let state = match listener.opening() {
@@ -3395,6 +3442,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             again.endpoint = endpoint;
             again.on = None;
             again.ready = false;
+            again.sleep(false);
             again.state = state;
             if state == PortState::Listening {
                 again.pace = None;
@@ -3408,10 +3456,31 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 endpoint,
                 on: None,
                 ready: false,
+                #[cfg(any(feature = "quic", feature = "serial"))]
+                asleep: false,
                 state,
                 pace,
             })
             .map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// Have every port the session listens on, and each it listens on from now on, wake `waker`
+    /// when work of its own moves where no wait on the port finds it
+    /// ([`LinkListener::wake_on_progress`]), and so each link the stack dials from now on
+    /// (`SessionLinks::wake_on_progress`). The session's wake is what its owner gives, before
+    /// it dials: a wait that finds it gathers the session's wait anew, which asks each port how
+    /// it stands and reads each link's stack.
+    #[cfg(any(feature = "quic", all(feature = "listen", feature = "serial")))]
+    pub fn wake_links_with(&mut self, waker: core::task::Waker) {
+        #[cfg(feature = "quic")]
+        self.links.wake_on_progress(&waker);
+        #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+        {
+            for listening in self.listeners.iter() {
+                listening.listener.wake_on_progress(&waker);
+            }
+            self.port_waker = Some(waker);
+        }
     }
 
     /// Let go of the port in `row` the open could not listen on, kept apart
@@ -3483,6 +3552,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         listening.pace = Some(pace);
         listening.on = None;
         listening.ready = false;
+        listening.sleep(false);
         self.moves = self.moves.wrapping_add(1);
     }
 
@@ -3613,6 +3683,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 PortOpen::Refused(why) => {
                     listening.state = PortState::Refused;
                     listening.on = None;
+                    listening.sleep(false);
                     return Some(Accepted::Refused(listening.row, why));
                 }
             },
@@ -3622,11 +3693,24 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return Some(Accepted::Idle);
         }
         // A port a wait names is asked only once a wait found it ready: under a stream of input
-        // a step a batch would otherwise ask the stack for a connection that is not there.
-        if listening.on.is_some() && !listening.ready {
+        // a step a batch would otherwise ask the stack for a connection that is not there. One
+        // asleep is asked once a wait gathered after its wake finds it awake.
+        if (listening.on.is_some() && !listening.ready) || listening.asleep() {
             return Some(Accepted::Idle);
         }
-        Some(match listening.listener.accept() {
+        let accepted = listening.listener.accept();
+        // An accept that set work of the port's own under way (a handshake) leaves no wait the
+        // port named to find it: it is asked at every step from this one on, not once a wait
+        // gathered anew reads it, which a read on its kept set would not gather. A port whose
+        // accept starts no work is not asked again (`LinkListener::accept_may_start_work`).
+        if listening.listener.accept_may_start_work()
+            && listening.on.is_some()
+            && !listening.listener.asked_when_ready()
+        {
+            listening.on = None;
+            self.moves = self.moves.wrapping_add(1);
+        }
+        Some(match accepted {
             Ok(Some(opened)) => Accepted::Link(
                 opened,
                 listening.endpoint.map(DialEndpoint::Port),
@@ -4282,6 +4366,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // Asked at each wait: a listener whose own work is under way (a WebSocket handshake) or
         // that takes no connection now gives no wait on its port until that changes. Held ports
         // give none either, nor a look again: what waits on them is taken once they are let go.
+        // A port asked when ready that gives no wait sleeps where the session's wake is waited on
+        // beside the links and the port was given it: its own work wakes the read.
+        #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+        let wakes_ports = self.port_waker.is_some() && beside.is_some();
+        #[cfg(feature = "listen")]
+        let mut asleep = false;
         #[cfg(feature = "listen")]
         for listening in self.listeners.iter_mut() {
             // A port refused gives nothing to wait on: its time to be listened on again is the
@@ -4302,13 +4392,32 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             }
             let on = listening.listener.input_wait();
             let was = listening.on;
-            listening.on = on.filter(|_| listening.listener.asked_when_ready());
-            if listening.on.is_none() && was.is_some() {
+            // A port that names no wait is asked how it stands only where it may sleep.
+            #[cfg(any(feature = "quic", feature = "serial"))]
+            let woke = {
+                let was_asleep = listening.asleep();
+                let asked = (on.is_some() || wakes_ports) && listening.listener.asked_when_ready();
+                listening.on = on.filter(|_| asked);
+                listening.sleep(on.is_none() && asked && wakes_ports);
+                was_asleep && !listening.asleep()
+            };
+            // A build with no port that sleeps asks a port only where it names a wait.
+            #[cfg(not(any(feature = "quic", feature = "serial")))]
+            let woke = {
+                listening.on = on.filter(|_| listening.listener.asked_when_ready());
+                false
+            };
+            if (listening.on.is_none() && was.is_some()) || woke {
                 self.moves = self.moves.wrapping_add(1);
             }
+            // A port whose own work waits for room on what it names is waited on for that too.
+            #[cfg(feature = "secure-stream")]
+            let room = listening.listener.waits_for_room();
+            #[cfg(not(feature = "secure-stream"))]
+            let room = false;
             match on {
                 Some(on) => {
-                    if !put_wait(&mut waits, LinkWait::input(on)) {
+                    if !put_wait(&mut waits, LinkWait { on, room }) {
                         // No wait can find a port ready that the read has no room to wait on:
                         // it is asked at every look until a read has room for it.
                         if listening.on.take().is_some() {
@@ -4317,6 +4426,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         look_again = true;
                     }
                 }
+                None if listening.asleep() => asleep = true,
                 None => look_again = true,
             }
         }
@@ -4327,11 +4437,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             Some(left) => u32::try_from(left).map_or(most, |left| left.min(most)),
             None => most,
         };
+        // A sleeping port's wake, waited on beside the links, ends the wait for it.
+        #[cfg(feature = "listen")]
+        let port_sleeps = asleep;
+        #[cfg(not(feature = "listen"))]
+        let port_sleeps = false;
         let ms = match (waits.is_empty(), look_again) {
             // A port that gives no wait is looked at again after a bounded sleep.
             (true, true) if most > 0 => Some(most.min(1)),
             (true, _) => match dial_left_ms {
                 Some(_) if most > 0 => Some(most),
+                _ if port_sleeps && most > 0 => Some(most),
                 _ => None,
             },
             (false, _) if most > 0 => Some(if own_loop || look_again {
@@ -6010,6 +6126,405 @@ mod tests {
             );
             faces.waited(wait);
         }
+    }
+
+    /// A network whose ports count in `.0` each waker they are given
+    /// (`LinkListener::wake_on_progress`), waking it once as they take it, and which counts in
+    /// `.1` the wakers its dials were given (`SessionLinks::wake_on_progress`).
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    struct WakingPorts(Rc<Cell<u32>>, Cell<u32>);
+
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    impl SessionLinks for WakingPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = WakingPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<WakingPort, LinkOpenError> {
+            Ok(WakingPort(self.0.clone()))
+        }
+
+        #[cfg(feature = "quic")]
+        fn wake_on_progress(&mut self, _waker: &core::task::Waker) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    /// A network whose ports are each waited on by `Socket(9)`, asked only when ready while no work
+    /// of their own is under way (`.0`), and never hold a connection: an accept starts such work
+    /// when `.1` says so, and the port says an accept may start it
+    /// (`LinkListener::accept_may_start_work`) as `.2` does.
+    #[cfg(feature = "listen")]
+    struct WorkingPorts(Rc<Cell<bool>>, bool, bool);
+
+    #[cfg(feature = "listen")]
+    impl SessionLinks for WorkingPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = WorkingPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<WorkingPort, LinkOpenError> {
+            Ok(WorkingPort(self.0.clone(), self.1, self.2))
+        }
+    }
+
+    /// A port of [`WorkingPorts`].
+    #[cfg(feature = "listen")]
+    struct WorkingPort(Rc<Cell<bool>>, bool, bool);
+
+    #[cfg(feature = "listen")]
+    impl LinkListener<OwnedHeapLink> for WorkingPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            if self.1 {
+                self.0.set(true);
+            }
+            Ok(None)
+        }
+
+        fn input_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(9))
+        }
+
+        fn asked_when_ready(&self) -> bool {
+            !self.0.get()
+        }
+
+        fn accept_may_start_work(&self) -> bool {
+            self.2
+        }
+
+        // The work under way waits for room on the port's socket.
+        #[cfg(feature = "secure-stream")]
+        fn waits_for_room(&self) -> bool {
+            self.0.get()
+        }
+    }
+
+    /// A port whose own work waits for room on what it names is waited on for room there as well
+    /// as for input, gathered anew once that work is under way. CONTROL: a port with no work
+    /// under way is waited on for input alone. Turned red by a gather that waits on a port for
+    /// input alone (`LinkSupervisor::idle_wait` reading no `LinkListener::waits_for_room`).
+    #[cfg(all(feature = "listen", feature = "secure-stream"))]
+    #[test]
+    fn a_port_whose_work_waits_for_room_is_waited_on_for_room() {
+        for starts in [true, false] {
+            let busy = Rc::new(Cell::new(false));
+            let mut faces: Supervised<WorkingPorts> = Supervised::new(
+                WorkingPorts(busy.clone(), starts, true),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            assert!(
+                matches!(&wait, IdleWait::Input { on, .. }
+                    if *on == [LinkWait::input(WaitOn::Socket(9))]),
+                "CONTROL: nothing under way, input alone"
+            );
+            wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
+            faces.waited(wait);
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            let expected = if starts {
+                LinkWait::input_or_room(WaitOn::Socket(9))
+            } else {
+                LinkWait::input(WaitOn::Socket(9))
+            };
+            assert!(
+                matches!(&wait, IdleWait::Input { on, .. } if *on == [expected]),
+                "work under way waits for room too: {starts}"
+            );
+            faces.waited(wait);
+        }
+    }
+
+    /// A port whose accept, asked once a wait found it ready, set work of its own under way is
+    /// asked at every step from then on, before any wait reads it again: what the work waits for
+    /// is no wait the port named, and a read on its kept set gathers none anew. CONTROL: a port
+    /// whose accept starts nothing is asked again only once a wait finds it ready, and so is one
+    /// that says no accept of its starts work (`LinkListener::accept_may_start_work`), which is not
+    /// asked how it stands after an accept. Turned red by an `accept_at` that leaves the port named
+    /// by the wait it was found ready by (`Listening::on` kept), whose work then waits for a wait
+    /// gathered anew, or by one that asks again a port that says its accept starts nothing.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_port_whose_accept_starts_work_is_asked_at_every_step_from_then_on() {
+        for (starts, says) in [(true, true), (false, true), (true, false)] {
+            let asked_again = starts && says;
+            let busy = Rc::new(Cell::new(false));
+            let mut faces: Supervised<WorkingPorts> = Supervised::new(
+                WorkingPorts(busy.clone(), starts, says),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            let mut wait = faces.idle_wait(&(), 10, &mut || 0u64, [], None);
+            wait.wait(&crate::session_drive::NoWaits, |_| panic!("no sleep"));
+            faces.waited(wait);
+            assert!(faces.ports_to_ask(), "the wait found the port ready");
+            let moves = faces.moves();
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+            assert_eq!(busy.get(), starts);
+            assert_eq!(
+                faces.ports_to_ask(),
+                asked_again,
+                "a port whose accept started work is asked at every step; \
+                 CONTROL: one that started none waits to be found ready \
+                 ({starts}, {says})"
+            );
+            assert_eq!(
+                faces.moves() != moves,
+                asked_again,
+                "a port that came to be asked at every step is a move ({starts}, {says})"
+            );
+        }
+    }
+
+    /// A network whose ports give no wait, are asked only when ready, and never hold a connection:
+    /// how often one was asked for a connection.
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    struct DormantPorts(Rc<Cell<u32>>);
+
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    impl SessionLinks for DormantPorts {
+        type Pump = OwnedHeapLink;
+        type Dial = Answer;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = DormantPort;
+        type Waits = crate::session_drive::NoWaits;
+
+        fn waits(&self) -> Self::Waits {
+            crate::session_drive::NoWaits
+        }
+
+        fn open_acceptor(&self, _port: u16) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator(&self, _to: Locator) -> Result<OpenedLink<OwnedHeapLink>, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_listener(&self, _at: Locator) -> Result<DormantPort, LinkOpenError> {
+            Ok(DormantPort(self.0.clone()))
+        }
+    }
+
+    /// A port of [`DormantPorts`].
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    struct DormantPort(Rc<Cell<u32>>);
+
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    impl LinkListener<OwnedHeapLink> for DormantPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            self.0.set(self.0.get() + 1);
+            Ok(None)
+        }
+
+        fn asked_when_ready(&self) -> bool {
+            true
+        }
+    }
+
+    /// A port asked only when ready that gives no wait (a line a link holds) sleeps once the
+    /// session gave it its wake and a read waits on that wake beside the links: it is asked for
+    /// nothing, is no port to ask, and the read waits its whole bound for the wake. CONTROL: given
+    /// no wake, the same port is asked at every look and bounds the read at a look of a
+    /// millisecond. Turned red by a sleeping port that is asked (`accept_at`), counted to ask
+    /// (`ports_to_ask`), or that bounds the wait at a look (`idle_wait`), and by one that sleeps
+    /// with no wake to end its sleep.
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    #[test]
+    fn a_port_with_nothing_to_wait_on_sleeps_until_its_wake() {
+        for woken in [true, false] {
+            let asked = Rc::new(Cell::new(0));
+            let mut faces: Supervised<DormantPorts> = Supervised::new(
+                DormantPorts(asked.clone()),
+                TestFace {
+                    life: idle_life(),
+                    id: 100,
+                    link: Link::Idle,
+                },
+                1,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces
+                .listen(
+                    Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447))),
+                    None,
+                )
+                .expect("the port is bound");
+            if woken {
+                let tally = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+                faces.links.wake_links_with(core::task::Waker::from(tally));
+            }
+            let wake = LinkWait::input(WaitOn::Wake(0));
+            let wait = faces.idle_wait(&(), 10, &mut || 0u64, [], Some(wake));
+            let ms = match &wait {
+                IdleWait::Input { on, ms, .. } if *on == [wake] => Some(*ms),
+                _ => None,
+            };
+            faces.waited(wait);
+            assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
+            if woken {
+                assert_eq!(ms, Some(10), "the read waits its bound for the wake");
+                assert!(!faces.ports_to_ask(), "a sleeping port is no port to ask");
+                assert_eq!(asked.get(), 0, "and is asked for nothing");
+            } else {
+                assert_eq!(
+                    ms,
+                    Some(1),
+                    "CONTROL: a port with no wake is looked at again"
+                );
+                assert!(faces.ports_to_ask(), "CONTROL: and asked at every look");
+                assert_eq!(asked.get(), 1, "CONTROL: asked");
+            }
+        }
+    }
+
+    /// A port of [`WakingPorts`].
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    struct WakingPort(Rc<Cell<u32>>);
+
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    impl LinkListener<OwnedHeapLink> for WakingPort {
+        fn local(&self) -> Locator {
+            Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
+        }
+
+        fn accept(&self) -> Result<Option<OpenedLink<OwnedHeapLink>>, LinkOpenError> {
+            Ok(None)
+        }
+
+        fn wake_on_progress(&self, waker: &core::task::Waker) {
+            self.0.set(self.0.get() + 1);
+            waker.wake_by_ref();
+        }
+    }
+
+    /// A waker that counts its wakes.
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    struct WakeTally(core::sync::atomic::AtomicU32);
+
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    impl alloc::task::Wake for WakeTally {
+        fn wake(self: alloc::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The session's wake reaches every port: one listened on before the session gave it, as it
+    /// is given, and one listened on after, as it listens. CONTROL: a port listened on before any
+    /// wake is given is handed none. Turned red by a supervisor that hands the wake only to the
+    /// ports it holds then (`LinkSupervisor::keep_listener` handing none), or only to those it
+    /// listens on after (`LinkSupervisor::wake_links_with` walking no port), or, in a build
+    /// with QUIC, one that keeps it from the stack's dials (`LinkSupervisor::wake_links_with`
+    /// handing the links none).
+    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    #[test]
+    fn every_port_is_handed_the_session_s_wake_whenever_it_listens() {
+        let handed = Rc::new(Cell::new(0));
+        let mut faces: Supervised<WakingPorts> = Supervised::new(
+            WakingPorts(handed.clone(), Cell::new(0)),
+            TestFace {
+                life: idle_life(),
+                id: 100,
+                link: Link::Idle,
+            },
+            1,
+            2,
+        )
+        .expect("the heap holds two waits");
+        faces.links.count_ports(2);
+        let at = Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)));
+        faces
+            .links
+            .listen(at, 0, None)
+            .expect("the first port is bound");
+        assert_eq!(handed.get(), 0, "CONTROL: no wake given yet");
+        let tally = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        faces
+            .links
+            .wake_links_with(core::task::Waker::from(tally.clone()));
+        assert_eq!(handed.get(), 1, "the port held is handed the wake");
+        let dials_handed = faces.links.links.1.get();
+        #[cfg(feature = "quic")]
+        assert_eq!(dials_handed, 1, "the stack is handed it for its dials");
+        #[cfg(not(feature = "quic"))]
+        assert_eq!(dials_handed, 0, "a build without QUIC hands its dials none");
+        faces
+            .links
+            .listen(at, 1, None)
+            .expect("the second port is bound");
+        assert_eq!(handed.get(), 2, "a port listened on after is handed it too");
+        assert_eq!(
+            tally.0.load(Ordering::Relaxed),
+            2,
+            "each port was handed the session's wake"
+        );
     }
 
     /// An established wire over a link waited on by `on`, owing a write when `owes`.

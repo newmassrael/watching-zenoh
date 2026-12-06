@@ -5611,13 +5611,13 @@ mod place_tests {
         fn open(rows: &mut Rows) {
             let first = FaceFragment {
                 reliable: true,
-                sn: 1,
+                follows: true,
                 more: true,
                 priority: Priority::DEFAULT,
                 markers: None,
                 payload: b"part",
             };
-            let staged = rows.fragment(0, first, (1 << 28) - 1, |_| {});
+            let staged = rows.fragment(0, first, |_| {});
             assert_eq!(staged.rejoin, Rejoin::Staged);
         }
 

@@ -4591,14 +4591,14 @@ impl WeakSession {
         self.0.engine.host_admin_queryable(key, handler)
     }
 
-    /// Host the session's runtime admin space as `whatami` on the cooperative engine, which
-    /// answers it off its own tables under what the session's configuration states at each query.
+    /// Declare the admin space the cooperative engine's open enabled, answering each query under
+    /// what the session's configuration states at that query.
     #[cfg(wz_engine_coop)]
-    pub(crate) fn host_coop_admin_space(&self, whatami: zenoh_config::WhatAmI) -> ZResult<()> {
+    pub(crate) fn host_engine_admin_space(&self) {
         self.0
             .engine
             .coop()
-            .host_admin_space(whatami, self.config_notifier())
+            .host_admin_space(self.config_notifier());
     }
 
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or

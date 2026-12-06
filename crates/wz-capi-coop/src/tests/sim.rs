@@ -2612,12 +2612,16 @@ pub(super) struct HandedSession {
 
 impl HandedSession {
     /// The holder of the engine handed over, which what reaches the session without holding it
-    /// is taken from: the queryables of the world's sessions answer through it.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads"
+    /// is taken from: the queryables of the world's sessions answer through it, and the routing
+    /// session's callbacks reach it through it.
+    #[cfg(any(
+        feature = "router",
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads"
+        )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
         &self.engine

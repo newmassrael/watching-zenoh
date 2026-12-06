@@ -58,12 +58,14 @@
 //! `every_deferred_entry_names_its_kind`, which reads this comment.
 //!
 //! Drop observability (E2): a dropped ingest entry — an unresolvable psid /
-//! link / zid, an invalid whatami — is now surfaced through the `log` facade
-//! (wz's logging SSOT; zenoh `tracing::error!`s the same sites). `error!` for
-//! an unresolvable reference (a protocol inconsistency), `warn!` for a
-//! host-validation drop of malformed input, `debug!` for a GC prune. A no-op
-//! without a logger backend; an operator who installs one sees why a peer or
-//! edge silently failed to appear.
+//! link / zid, an invalid whatami — is surfaced through the session core's
+//! diagnostics (`wz_session_core::diag_error!` and its siblings), which are the
+//! `log` facade with `wz-session-core/log` and nothing without it, so a library
+//! that installs no logger links none of it (zenoh `tracing::error!`s the same
+//! sites). `error` for an unresolvable reference (a protocol inconsistency),
+//! `warn` for a host-validation drop of malformed input, `debug` for a GC
+//! prune. An operator who installs a logger sees why a peer or edge silently
+//! failed to appear.
 //!
 //! This crate is pulled by wz-runtime-tokio's `routing-peer` feature (AP/full-node mesh routing)
 //! and by the gossip plane of `wz-router-core`, which a cooperative engine runs; it needs an
@@ -218,7 +220,7 @@ fn locators_to_wire(locators: &[String]) -> Option<Bounded<GrowVec<LocatorOwned>
         .iter()
         .filter_map(|loc| {
             if loc.len() > MAX_DECODED_LOCATOR_LEN {
-                log::warn!(
+                wz_session_core::diag_warn!(
                     "dropping over-long locator ({} bytes, cap {MAX_DECODED_LOCATOR_LEN}) \
                      from a link-state entry",
                     loc.len()
@@ -1500,7 +1502,7 @@ impl LinkstateNetwork {
                 if let Some(node) = self.graph.remove_node(idx) {
                     // GC event (zenoh debug!s the same, `network.rs:1008`): a
                     // node left the reachable mesh and is pruned.
-                    log::debug!("pruning detached node {:?}", node.zid);
+                    wz_session_core::diag_debug!("pruning detached node {:?}", node.zid);
                     self.idx_by_zid.remove(&node.zid);
                     removed.push(node.zid);
                     removed_idxs.push(idx);
@@ -1626,7 +1628,9 @@ impl LinkstateNetwork {
                     // graph holds an edge to a vertex it cannot index. Skip it
                     // rather than emit an unresolvable psid; zenoh error!s the
                     // same (`network.rs:317`).
-                    log::error!("building linkstate: link dest {dest_zid:?} is not in the graph");
+                    wz_session_core::diag_error!(
+                        "building linkstate: link dest {dest_zid:?} is not in the graph"
+                    );
                 }
             }
         }
@@ -1943,7 +1947,7 @@ impl LinkstateNetwork {
         // A list from an unknown link is dropped (zenoh logs + returns
         // empty, `network.rs:469-476`).
         if !self.links.contains_key(&src_link_id) {
-            log::error!("linkstate list received on unknown link {src_link_id}");
+            wz_session_core::diag_error!("linkstate list received on unknown link {src_link_id}");
             return Vec::new();
         }
 
@@ -1977,7 +1981,10 @@ impl LinkstateNetwork {
                         let zid = match Zid::try_from(bytes.as_slice()) {
                             Ok(zid) => zid,
                             Err(e) => {
-                                log::warn!("dropping linkstate entry (psid {}): {e}", entry.psid);
+                                wz_session_core::diag_warn!(
+                                    "dropping linkstate entry (psid {}): {e}",
+                                    entry.psid
+                                );
                                 continue;
                             }
                         };
@@ -1990,7 +1997,7 @@ impl LinkstateNetwork {
                             // unknown psid mapping -> drop entry (the node
                             // silently vanishes); zenoh error!s the same
                             // (`network.rs:507`).
-                            log::error!(
+                            wz_session_core::diag_error!(
                                 "linkstate entry on link {src_link_id} has an unresolvable \
                                  node psid {} (no zid mapping)",
                                 entry.psid
@@ -2008,7 +2015,7 @@ impl LinkstateNetwork {
                     Some(w) => match WhatAmI::try_from(w) {
                         Ok(role) => role,
                         Err(()) => {
-                            log::warn!(
+                            wz_session_core::diag_warn!(
                                 "dropping linkstate entry on link {src_link_id}: invalid whatami {w}"
                             );
                             continue;
@@ -2080,7 +2087,7 @@ impl LinkstateNetwork {
                         } else {
                             // unknown link psid -> drop that edge; zenoh error!s
                             // the same (`network.rs:538`).
-                            log::error!(
+                            wz_session_core::diag_error!(
                                 "linkstate entry on link {src_link_id} references an \
                                  unresolvable link psid {}",
                                 link.psid
