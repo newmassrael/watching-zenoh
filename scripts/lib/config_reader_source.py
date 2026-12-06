@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""Where the configuration reader's source is: the one path every gate that reads it names.
+"""R<landing> (no register item) -- where the configuration reader's source is: the one path every gate that reads it names.
 
 The reader of a node's configuration document (zenoh's JSON5 read into wz's typed form, the keys
 wz honours, the policies a document's `zext` member resolves over) is

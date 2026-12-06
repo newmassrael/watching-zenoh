@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""The tokio engine's share of the zenoh-c ABI's libraries: the code bytes of each `capic-*` size
+"""R<landing> (no register item) -- the tokio engine's share of the zenoh-c ABI's libraries: the code bytes of each `capic-*` size
 case that belong to the tokio engine, held so that they only fall, until the swap takes them to 0.
 
 ## Why
