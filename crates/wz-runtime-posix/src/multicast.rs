@@ -776,25 +776,38 @@ fn unjudged_rule() -> DestinationRule {
 fn unjudged_rule() -> DestinationRule {}
 
 /// What a group link's reader keeps of the datagrams its joined socket reads, and how many it
-/// dropped as sent to no group of its own. Each receive hands the datagram's length and source
-/// with whether it is kept, so the reader's loops are one code in both forms.
+/// dropped as sent to no group of its own. A receive hands the datagram's length and source as the
+/// socket's own receive does, and [`Self::dropped`] says whether that datagram was another
+/// group's, so a build that reads no destination reads its socket as it is, nothing beside.
 #[cfg(feature = "host-multicast")]
 struct Keeping {
     /// The datagrams kept, by where they were sent: another group's on the same port is dropped.
+    #[cfg(feature = "group-destinations")]
     destinations: Destinations,
     /// How many datagrams were dropped as sent to no group of this link's.
     #[cfg(feature = "group-destinations")]
     foreign: u32,
+    /// Whether the datagram the last receive read was sent to no group of this link's.
+    #[cfg(feature = "group-destinations")]
+    dropped: bool,
 }
 
 #[cfg(feature = "host-multicast")]
 impl Keeping {
+    #[cfg(feature = "group-destinations")]
     fn of(destinations: Destinations) -> Self {
         Self {
             destinations,
-            #[cfg(feature = "group-destinations")]
             foreign: 0,
+            dropped: false,
         }
+    }
+
+    // Every datagram is kept, so the rule, which keeps every one in this form, is not held.
+    #[cfg(not(feature = "group-destinations"))]
+    fn of(destinations: Destinations) -> Self {
+        let _ = destinations;
+        Self {}
     }
 
     /// How many datagrams were dropped as sent to no group of this link's.
@@ -806,63 +819,74 @@ impl Keeping {
     /// None: a reader that reads no destination drops nothing as another group's.
     #[cfg(not(feature = "group-destinations"))]
     fn foreign(&self) -> u32 {
-        let _ = &self.destinations;
         0
     }
 
-    /// [`DatagramSocket::try_recv`] of `socket` into `buf`, with whether the datagram is kept.
+    /// Whether the datagram the last receive read was another group's, which the reader drops.
+    #[cfg(feature = "group-destinations")]
+    fn dropped(&self) -> bool {
+        self.dropped
+    }
+
+    /// Never: a reader that reads no destination keeps every datagram.
+    #[cfg(not(feature = "group-destinations"))]
+    fn dropped(&self) -> bool {
+        false
+    }
+
+    /// [`DatagramSocket::try_recv`] of `socket` into `buf`, judging the datagram by where it was
+    /// sent ([`Self::dropped`]).
     #[cfg(feature = "group-destinations")]
     fn try_recv<S: MulticastSocket>(
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr, bool)>, S::Error> {
+    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
         Ok(socket.try_recv_to(buf)?.map(|arrival| self.judge(&arrival)))
     }
 
-    /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`, with whether the datagram is kept.
+    /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`, judging the datagram by where it
+    /// was sent ([`Self::dropped`]).
     #[cfg(feature = "group-destinations")]
     fn recv_waiting<S: MulticastSocket>(
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr, bool)>, S::Error> {
+    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
         Ok(socket
             .recv_waiting_to(buf)?
             .map(|arrival| self.judge(&arrival)))
     }
 
-    /// The length and source of the datagram `arrival` tells of, and whether the destinations keep
-    /// it, counting it when they do not: the rule says which, the link counts what it drops.
+    /// The length and source of the datagram `arrival` tells of, noting whether the destinations
+    /// drop it and counting it when they do: the rule says which, the link counts what it drops.
     #[cfg(feature = "group-destinations")]
-    fn judge(&mut self, arrival: &Arrival) -> (usize, SocketAddr, bool) {
-        let kept = self.destinations.keeps(arrival);
-        if !kept {
+    fn judge(&mut self, arrival: &Arrival) -> (usize, SocketAddr) {
+        self.dropped = !self.destinations.keeps(arrival);
+        if self.dropped {
             self.foreign = self.foreign.saturating_add(1);
         }
-        (arrival.len, arrival.from, kept)
+        (arrival.len, arrival.from)
     }
 
-    /// [`DatagramSocket::try_recv`] of `socket` into `buf`: every datagram kept.
+    /// [`DatagramSocket::try_recv`] of `socket` into `buf`, as it is.
     #[cfg(not(feature = "group-destinations"))]
     fn try_recv<S: MulticastSocket>(
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr, bool)>, S::Error> {
-        Ok(socket.try_recv(buf)?.map(|(len, from)| (len, from, true)))
+    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
+        socket.try_recv(buf)
     }
 
-    /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`: every datagram kept.
+    /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`, as it is.
     #[cfg(not(feature = "group-destinations"))]
     fn recv_waiting<S: MulticastSocket>(
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr, bool)>, S::Error> {
-        Ok(socket
-            .recv_waiting(buf)?
-            .map(|(len, from)| (len, from, true)))
+    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
+        socket.recv_waiting(buf)
     }
 }
 
@@ -1304,12 +1328,13 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 self.armed_ms = Some(ms);
             }
             match self.keeping.recv_waiting(socket, self.rx.as_mut_slice()) {
-                Ok(Some((_, from, kept)))
-                    if !kept || self.own.is_some_and(|own| sent_by_own(own, from)) =>
+                Ok(Some((_, from)))
+                    if self.keeping.dropped()
+                        || self.own.is_some_and(|own| sent_by_own(own, from)) =>
                 {
                     left_us = deadline_us.saturating_sub(now_us());
                 }
-                Ok(Some((len, from, _))) => {
+                Ok(Some((len, from))) => {
                     self.kept = Some((len, from));
                     return true;
                 }
@@ -1342,10 +1367,10 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             return ReadyRead::Unread;
         };
         match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-            Ok(Some((len, from, kept))) => {
+            Ok(Some((len, from))) => {
                 // The buffer no longer holds what the last receive lent.
                 self.lent = None;
-                if !kept || self.own.is_some_and(|own| sent_by_own(own, from)) {
+                if self.keeping.dropped() || self.own.is_some_and(|own| sent_by_own(own, from)) {
                     ReadyRead::Nothing
                 } else {
                     self.kept = Some((len, from));
@@ -1382,9 +1407,9 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         let own = self.own;
         loop {
             match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-                Ok(Some((_, from, kept)))
-                    if !kept || own.is_some_and(|own| sent_by_own(own, from)) => {}
-                Ok(Some((len, from, _))) => {
+                Ok(Some((_, from)))
+                    if self.keeping.dropped() || own.is_some_and(|own| sent_by_own(own, from)) => {}
+                Ok(Some((len, from))) => {
                     f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
                     self.lent = Some((len, from));
                     return true;
