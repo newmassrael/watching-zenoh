@@ -545,6 +545,14 @@ struct Port {
 }
 
 impl Port {
+    /// Whether the listener is asked for a link once a wait found it ready
+    /// (`LinkListener::asked_when_ready`): a link the program accepted wakes the listener's
+    /// wait, while on a transport bound to a drive thread the program hands it in between steps,
+    /// where no wait sees it come, and the listener is asked at every step.
+    fn asked_when_ready(&self) -> bool {
+        !self.held.transport.waits_are_looks()
+    }
+
     /// A port whose listen waited until the program said it listens.
     fn listening(held: Held) -> Self {
         Self {
@@ -1232,13 +1240,6 @@ impl StreamListen for AppStreamListener {
     #[cfg(any(unix, windows))]
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::AppLink(self.port.held.handle))
-    }
-
-    // A stream the program accepted wakes the listener's wait, so it is asked for once a wait
-    // found it; on a transport bound to a drive thread the program hands it in between steps,
-    // where no wait sees it come, and it is asked at every step.
-    fn asked_when_ready(&self) -> bool {
-        !self.port.held.transport.waits_are_looks()
     }
 }
 
@@ -2138,9 +2139,8 @@ where
         Some(WaitOn::AppLink(self.port.held.handle))
     }
 
-    // As a stream listener of the program's is (`AppStreamListener::asked_when_ready`).
     fn asked_when_ready(&self) -> bool {
-        !self.port.held.transport.waits_are_looks()
+        self.port.asked_when_ready()
     }
 
     fn opening(&self) -> PortOpen {
@@ -2184,7 +2184,7 @@ where
     }
 
     fn asked_when_ready(&self) -> bool {
-        self.listener.asked_when_ready()
+        self.listener.port.asked_when_ready()
     }
 
     fn opening(&self) -> PortOpen {
@@ -3202,7 +3202,7 @@ mod tests {
     /// program's accept, which wakes the wait; on a transport bound to a drive thread, whose
     /// program hands its accepts in between steps where no wait sees them, it is asked at every
     /// step. Turned red by a listener that answers either way for both
-    /// (`AppStreamListener::asked_when_ready`, `AppDatagramListener`'s).
+    /// (`Port::asked_when_ready`).
     #[test]
     fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
         let (_script, transport) = bindable();
