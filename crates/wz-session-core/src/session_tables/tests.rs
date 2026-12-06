@@ -895,7 +895,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     assert_eq!(tables.undeclare_keyexpr(prefix.handle), None);
     // The subscriber's retraction retracts the declaration with it.
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
     assert!(tables.keyexprs().is_empty());
 }
 
@@ -3111,6 +3111,7 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 }
 
 /// The place of the face the admission tests' gets ask their one leg of.
+#[cfg(feature = "storage-profile")]
 const ASKED_AT: usize = 0;
 
 /// A key gate that takes every key: what the admission tests read a Response through, so a build
@@ -3569,12 +3570,7 @@ fn declare_queryable_as(
         .declare_entity(
             key,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: cache,
-                callback,
-            },
+            EntityAsk::queryable(Locality::Any, false, cache, callback),
         )
         .map(|declared| declared.row)
         .map_err(|refused| refused.why)
@@ -3873,21 +3869,10 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     let used = space.counts().used;
     let long = "k".repeat(64);
     let asks: [EntityAsk<'_, Calls>; 4] = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: false,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, false, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     for ask in asks {
         let refused = tables
@@ -3933,14 +3918,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/b",
-            named,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
-        )
+        .declare_entity("demo/b", named, EntityAsk::subscriber(Locality::Any, 2))
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Subscriber(2)));
@@ -3954,14 +3932,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
         retraction: Retraction::ById,
     };
     let refused = tables
-        .declare_entity(
-            "demo/c/x",
-            handed,
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 3,
-            },
-        )
+        .declare_entity("demo/c/x", handed, EntityAsk::subscriber(Locality::Any, 3))
         .unwrap_err();
     assert_eq!(refused.kept, (None, None));
     assert_eq!(holds(&tables, held.handle), Some(1), "as before");
@@ -4547,8 +4518,77 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.keyexpr, None, "its key was named whole");
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
+}
+
+/// An entity's undeclaration hands back, for each declaration it held last, the rank it stood at
+/// as it went, the one of its own key read once the one its key is named by went before it, and
+/// the links it was told to; and the entity's own links. A row named as another kind than its
+/// table's name says is not undeclared.
+///
+/// # Control
+///
+/// Reading both ranks before either declaration goes (as a caller that ranks them while the rows
+/// stand does) reds the second rank where a pace is reachable; an `undeclare_entity` that skips
+/// the kind check reds the refusal.
+#[test]
+fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
+    let mut tables = Tables::new();
+    let other = tables.declare_keyexpr("other").unwrap();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let own = tables.declare_keyexpr("demo/x").unwrap();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/x", Locality::Any, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(prefix.handle),
+        None,
+        "the row holds it"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+
+    let as_queryable = DeclaredRow {
+        table: DeclaredTable::Queryables,
+        row: DeclaredRow::of(sub.handle).row,
+    };
+    assert!(
+        tables.undeclare_entity(as_queryable).is_none(),
+        "a subscriber's row named as a queryable's"
+    );
+    assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
+
+    let undeclared = tables
+        .undeclare_entity(DeclaredRow::of(sub.handle))
+        .unwrap();
+    assert_eq!(undeclared.id, sub.id);
+    assert_eq!(undeclared.links, RowLinks::ANY);
+    // `other` stands before both; `own` stood after `prefix`, which went first. A build that
+    // reaches no pace keeps no rank, and reads 0.
+    let (prefix_rank, own_rank) = if crate::replay_pacing::ReplayPacing::REACHABLE {
+        (1, 1)
+    } else {
+        (0, 0)
+    };
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links, gone.rank.get()));
+    assert_eq!(
+        told(undeclared.keyexpr),
+        Some((prefix.id, RowLinks::ANY, prefix_rank))
+    );
+    assert_eq!(
+        told(undeclared.named),
+        Some((own.id, RowLinks::ANY, own_rank))
+    );
+    assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
 /// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
@@ -4585,8 +4625,8 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
     assert_eq!(undeclared.id, live.id);
     assert_eq!(undeclared.taken, Some(3));
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(prefix.id), None);
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert!(
@@ -4625,7 +4665,11 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4709,7 +4753,11 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the queryable holds it"
     );
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4791,7 +4839,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4839,7 +4887,7 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4931,7 +4979,7 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
     let undeclared = tables.undeclare_token(token.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(declared.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(declared.id));
     assert_eq!(undeclared.named, None);
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
 }
@@ -5000,7 +5048,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         KeyForm::default()
@@ -5033,7 +5081,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .unwrap();
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.named,
+        undeclared.named.map(|gone| gone.id),
         Some(own.id),
         "the row's hold was the last"
     );
@@ -5069,7 +5117,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     assert_eq!(row.holds(), (Some(both.handle), None));
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(both.id),
         "the row's hold was the last"
     );
@@ -6970,6 +7018,82 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     );
 }
 
+/// A matching listener declared on a key for the session's own entities alone asks the peers
+/// nothing and counts none of their declarations: with `count_local` it matches the session's own
+/// subscriber while it stands, whatever its origin, and without it nothing. It is held to the key listeners' rows, as
+/// one that counts the peers is. Turned red by a local listener's filter that reads the peers,
+/// holds an Interest, counts its own without `count_local`, or is bound apart from the others.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
+    let mut tables = Tables::new();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    let local = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .unwrap();
+    let blind = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", false, 2)
+        .unwrap();
+    assert!(local.interest.is_none() && blind.interest.is_none());
+    assert_eq!(held_interests(&tables), 0, "neither asks the peers");
+    let filter_of =
+        |tables: &Tables, handle| tables.matching_listeners().get(handle).unwrap().filter();
+    let (local_filter, blind_filter) = (
+        filter_of(&tables, local.handle),
+        filter_of(&tables, blind.handle),
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        None,
+        "a peer's declaration counts for neither"
+    );
+    assert_eq!(peers.asked.get(), 0, "neither reads the peers");
+    let sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    assert_eq!(tables.next_matching_change(&mut cursor, &peers), None);
+    assert!(!tables.write_filters().get(blind_filter).unwrap().matching());
+    let _ = tables.undeclare_subscriber(sub.handle);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, false))
+    );
+    // A subscriber of the session's own that hears only the peers counts all the same, as
+    // zenoh's status counts each of its own whatever its origin; it hears no put of the session.
+    let remote_only = subscribe(&mut tables, "k", Locality::Remote, 2);
+    assert!(!tables.local_declares(Plane::Subscribers, "k"));
+    assert!(tables.local_matches(Plane::Subscribers, "k"));
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    let _ = tables.undeclare_subscriber(remote_only.handle);
+
+    let mut bound = Tables::new();
+    bound.limit_to(&TableRows {
+        key_listeners: 1,
+        ..rows()
+    });
+    assert!(bound
+        .declare_local_matching_listener_on(Plane::Subscribers, "m", true, 3)
+        .is_ok());
+    assert_eq!(
+        bound
+            .declare_matching_listener_on(Plane::Subscribers, "n", true, 4)
+            .unwrap_err()
+            .why,
+        RegisterError::TableFull,
+        "a local listener's filter is held to the key listeners' rows"
+    );
+}
+
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
 /// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
 /// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
@@ -7289,7 +7413,19 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
     assert_eq!(
-        DeclaredRow::from_bits((6 << 32) | u64::from(DeclaredRow::of(subscriber).row.get())),
+        DeclaredRow::from_bits(
+            (u64::from(DeclaredTable::MatchingListeners as u8) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        )
+        .map(|read| read.table),
+        Some(DeclaredTable::MatchingListeners),
+        "CONTROL: the last table's code names it"
+    );
+    assert_eq!(
+        DeclaredRow::from_bits(
+            ((u64::from(DeclaredTable::MatchingListeners as u8) + 1) << 32)
+                | u64::from(DeclaredRow::of(subscriber).row.get())
+        ),
         None,
         "a code past the last table's"
     );
@@ -7707,7 +7843,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         usize::MAX
     );
     let rows = TableRows {
@@ -7729,7 +7865,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
 }
@@ -8725,12 +8861,15 @@ fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_re
 
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
 /// policy the narrowest the build's bound on a key's length fits, so the row's head is as small as
-/// its fields allow, and on the growable one `u32`, which takes every key the wire can name.
+/// its fields allow, and on the growable one `u32`, which takes every key the wire can name. The
+/// head's fields are the facts a holder reads (the count, the id, the links), then the length in
+/// the first bytes they leave, then the tables' address.
 ///
 /// # Control
 ///
 /// A `KeyLen` chosen apart from the bound reds the width assertion; a bounded policy that keeps
-/// the growable one's integer reds the size of its head.
+/// the growable one's integer, or facts kept as one field of the head, which pads them to their
+/// alignment, reds the size of its head on a build that keeps no links.
 #[test]
 fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
     let width = if caps::MAX_KEYEXPR_BYTES <= usize::from(u16::MAX) {
@@ -8739,11 +8878,14 @@ fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
         4
     };
     assert_eq!(core::mem::size_of::<caps::KeyLen>(), width);
+    let links = crate::link_restriction::RowLinks::ANY;
+    let facts_end = (4_usize + 2).next_multiple_of(core::mem::align_of_val(&links))
+        + core::mem::size_of_val(&links);
     assert_eq!(
         core::mem::size_of::<KeyexprHead<<Static as Storage>::KeyLen>>(),
-        (4 + 2 + width).next_multiple_of(core::mem::size_of::<usize>())
+        (facts_end.next_multiple_of(width) + width).next_multiple_of(core::mem::size_of::<usize>())
             + core::mem::size_of::<usize>(),
-        "the count, the id and the length share the word before the tables' address"
+        "the length takes the first bytes the facts leave, before the tables' address"
     );
 }
 
@@ -9177,21 +9319,10 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
 fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     let mut tables = Tables::new();
     let asks = [
-        EntityAsk::Subscriber {
-            origin: Locality::Any,
-            callback: 1,
-        },
-        EntityAsk::Queryable {
-            origin: Locality::Any,
-            complete: true,
-            history: false,
-            callback: 2,
-        },
+        EntityAsk::subscriber(Locality::Any, 1),
+        EntityAsk::queryable(Locality::Any, true, false, 2),
         EntityAsk::Token,
-        EntityAsk::LivelinessSubscriber {
-            history: false,
-            callback: 3,
-        },
+        EntityAsk::liveliness_subscriber(false, 3),
     ];
     let declared: Vec<DeclaredEntity> = asks
         .into_iter()
@@ -9226,12 +9357,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
         .declare_entity(
             &long,
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Any,
-                complete: false,
-                history: false,
-                callback: 5,
-            },
+            EntityAsk::queryable(Locality::Any, false, false, 5),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
@@ -9668,10 +9794,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: the table takes the first subscriber");
     assert_eq!(first.row.table, DeclaredTable::Subscribers);
@@ -9679,10 +9802,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/s2",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 2,
-            },
+            EntityAsk::subscriber(Locality::Any, 2),
         )
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
@@ -9694,12 +9814,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/q",
             KeyForm::default(),
-            EntityAsk::Queryable {
-                origin: Locality::Remote,
-                complete: true,
-                history: false,
-                callback: 3,
-            },
+            EntityAsk::queryable(Locality::Remote, true, false, 3),
         )
         .unwrap();
     assert_eq!(qbl.id, first.id + 1, "no id spent");
@@ -9717,10 +9832,7 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
         .declare_entity(
             "f/l",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: true,
-                callback: 4,
-            },
+            EntityAsk::liveliness_subscriber(true, 4),
         )
         .unwrap();
     let handle = live
@@ -9797,10 +9909,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
         .declare_entity(
             "s",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
         )
         .expect("CONTROL: a subscriber");
     assert_eq!(subscriber.id, 1, "no id spent");
@@ -10015,10 +10124,7 @@ fn a_row_declared_on_a_set_is_reached_through_the_faces_of_its_set_alone() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: latched(1),
-            },
+            EntityAsk::subscriber(Locality::Any, latched(1)),
             only(2),
         )
         .unwrap();
@@ -10062,10 +10168,7 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
         .declare_entity_on(
             "demo/t",
             KeyForm::default(),
-            EntityAsk::LivelinessSubscriber {
-                history: false,
-                callback: latched(1),
-            },
+            EntityAsk::liveliness_subscriber(false, latched(1)),
             only(0),
         )
         .unwrap();
@@ -10098,10 +10201,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
         .declare_entity_on(
             "a/b",
             KeyForm::default(),
-            EntityAsk::Subscriber {
-                origin: Locality::Any,
-                callback: 1,
-            },
+            EntityAsk::subscriber(Locality::Any, 1),
             only(1),
         )
         .unwrap();

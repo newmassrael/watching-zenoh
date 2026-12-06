@@ -266,6 +266,7 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
         LocatorKind::Ws => Proto::Ws,
         LocatorKind::Quic => Proto::Quic,
         LocatorKind::Unixpipe => return Ok(Ok(Endpoint::UnixPipe)),
+        LocatorKind::UnixsockStream => return Ok(Ok(Endpoint::UnixSocket)),
         LocatorKind::Serial => return Ok(wz_session_core::facilities::serial_reading(endpoint)),
     };
     Ok(Ok(Endpoint::Ip { proto, named }))

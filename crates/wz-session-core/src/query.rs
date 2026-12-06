@@ -2486,7 +2486,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     /// in a `BoxedQuerySink`.
     ///
     /// Pattern syntax matches zenoh chunk wildcards (same as
-    /// [`crate::pubsub::SubscriberRegistry::register_sink`]): `/`-
+    /// [`crate::pubsub::SubscriberTable::register_sink`]): `/`-
     /// separated chunks where each chunk is a literal, `*` (single
     /// chunk), `**` (zero or more chunks), or contains the `$*` intra-
     /// chunk substring wildcard (R220). The returned [`QueryableId`] is

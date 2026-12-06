@@ -324,7 +324,7 @@ where
 /// are the keys of the peer's tables (`Storage::Keys`) that name where they lie: the peer's
 /// tables keep one handle for all their tables, and lend it to each call. Each kind reaches it
 /// through its view ([`KindDecls`]), and what is kept for each kind is indexed by it
-/// ([`ByKind`], [`ByTabled`]).
+/// (`ByKind`, `ByTabled`).
 pub struct RemoteDeclPeer<P: Storage = Profile> {
     /// The peer's declarations of each kind, `{id -> (keyexpr, completeness)}`: a `HashMap` on
     /// the growable backing and, on the fixed one, a table of [`crate::caps::MAX_REMOTE_DECLS`]

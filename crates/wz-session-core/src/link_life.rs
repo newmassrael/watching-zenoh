@@ -188,6 +188,17 @@ type WaitMs = u64;
 #[cfg(not(feature = "retry-schedule"))]
 type WaitMs = u16;
 
+/// A pace's wait in microseconds, saturating: the widening is the narrow form's alone, since the
+/// wide one already counts in the clock's width.
+#[cfg(feature = "retry-schedule")]
+fn wait_us_of(wait_ms: WaitMs) -> u64 {
+    wait_ms.saturating_mul(1000)
+}
+#[cfg(not(feature = "retry-schedule"))]
+fn wait_us_of(wait_ms: WaitMs) -> u64 {
+    u64::from(wait_ms).saturating_mul(1000)
+}
+
 impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
@@ -300,7 +311,7 @@ impl RetryPace {
     /// The wait before the next try at `now_us`, in microseconds, the pace moved on to the one
     /// after; `None` once the bound has passed, a bound of `0` at once.
     pub fn next_wait_us(&mut self, now_us: u64) -> Option<u64> {
-        let wait_us = u64::from(self.wait_ms).saturating_mul(1000);
+        let wait_us = wait_us_of(self.wait_ms);
         let wait_us = if self.until_us == u64::MAX {
             wait_us
         } else {

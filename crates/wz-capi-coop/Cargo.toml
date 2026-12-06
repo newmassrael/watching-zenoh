@@ -268,6 +268,11 @@ advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column
 # carry multicast (`wz_runtime_posix::scouting`), which needs no `std`, so a host library without
 # it scouts as one with it does.
 scout = ["scout-datagram", "dep:wz-runtime-posix"]
+# A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
+# doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
+# asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
+# calling thread between windows, which takes `std`.
+scout-survey = ["scout", "std"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
@@ -676,6 +681,11 @@ tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+# The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, `quic-datagram/`) beside
+# `quic`'s streamed one, over the same host connections and under the same TLS, as zenoh feeds one
+# TLS block to both. Every frame leaves on a datagram of its own (`wz-runtime-coop`'s
+# `quic-datagram`). Without it those texts are refused as a link the build does not carry.
+quic-datagram = ["quic", "wz-runtime-coop/quic-datagram"]
 # The node's event log (`wz-node-time`'s `event-ring`), so that a `tls/` listener tells it when it
 # ended a connection without a stream (`tls::HostTls`): a handshake the arena or the key store had
 # no room for is otherwise a closed connection to the peer and nothing to the program. Without
@@ -736,6 +746,12 @@ liveliness = [
 # with token declarations and a DeclFinal, ended by its deadline as a query is. It is a get of
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
+# The session's own tokens told to its own liveliness subscribers and answering its own liveliness
+# gets, as zenoh's session tells and answers them, where the ABI states it
+# (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot holds a leg on the session
+# beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
+# and asks its peers alone, so the pico ABI names none and its engine carries neither.
+liveliness-to-self = ["liveliness"]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.

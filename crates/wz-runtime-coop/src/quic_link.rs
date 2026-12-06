@@ -5,8 +5,8 @@
 //! stack that opens it beside the links of another.
 //!
 //! A host supplies a [`QuicOpen`]: it dials and listens over its own UDP sockets, runs each
-//! connection's TLS 1.3 handshake with the application protocols the locator's streams offer
-//! (`QuicStreams::offer`), and hands every connection back as one stream ([`StreamSocket`]). The
+//! connection's TLS 1.3 handshake with the application protocols the locator's carriage offers
+//! (`QuicCarriage::offer`), and hands every connection back as one stream ([`StreamSocket`]). The
 //! rest is here, written once: a dial asked again until its handshake is done, a listener that
 //! takes the connections the host made, and the batches crossing each connection behind their
 //! length, as over any stream, through the stream link ([`StreamFlow`]).
@@ -18,20 +18,25 @@
 //! (`io/zenoh-link-commons/src/quic/unicast.rs` @ `let prio = priority.unwrap_or(Priority::Control) as usize;`).
 //! A connection that agreed on the datagram companion (`zenoh-mr`, `zenoh-ms-mr`) carries the
 //! best-effort frames apart, each whole on a datagram of its own ([`StreamSocket::apart_mtu`]), and
-//! the session sizes and keeps alive that carriage by its own bound and clock.
+//! the session sizes and keeps alive that carriage by its own bound and clock. A connection of
+//! datagrams alone (`quic/...?rel=0`) opens no stream and carries every frame so
+//! ([`StreamSocket::apart_only`]), as upstream's link of QUIC datagrams writes each on a datagram
+//! (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+//! `.send_datagram(Bytes::copy_from_slice(buffer))?;`).
 //!
 //! [`QuicOpen`]: crate::quic_link::QuicOpen
 //! [`StreamFlow`]: crate::stream_link::StreamFlow
 //! [`StreamSocket`]: crate::stream_link::StreamSocket
 //! [`StreamSocket::write_lane`]: crate::stream_link::StreamSocket::write_lane
 //! [`StreamSocket::apart_mtu`]: crate::stream_link::StreamSocket::apart_mtu
+//! [`StreamSocket::apart_only`]: crate::stream_link::StreamSocket::apart_only
 
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::SocketAddr;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::locator::QuicStreams;
+use wz_session_core::locator::QuicCarriage;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::erased_socket::HoldsSocket;
@@ -61,6 +66,9 @@ const DIAL_LOOK_MS: c_int = 10;
 ///   peer sent apart is read as such a frame too, behind the length it came without.
 /// - [`StreamSocket::apart_mtu`] answers the companion's batch size on a connection that agreed on
 ///   it, and [`StreamSocket::send_apart`] puts a best-effort frame on a datagram of its own.
+/// - On a connection of datagrams alone ([`QuicCarriage::Datagrams`]) no stream is opened:
+///   [`StreamSocket::apart_only`] answers `true`, [`StreamSocket::apart_mtu`] the largest
+///   datagram the connection carries, and every frame goes by [`StreamSocket::send_apart`].
 ///
 /// [`StreamEnds::Quic`]: crate::stream_link::StreamEnds::Quic
 pub trait QuicOpen {
@@ -70,7 +78,8 @@ pub trait QuicOpen {
     /// What accepts the connections dialled to an address: each it yields has made its handshake.
     type Listener: StreamListen<Stream = Self::Connection>;
 
-    /// Begin a connection to `at` offering the protocols of `streams`, the server checked by the
+    /// Begin a connection to `at` carrying its frames as `carriage` says and offering its
+    /// protocols, the server checked by the
     /// host name `peer` names or by `at` where it names none: the connection, whose
     /// [`StreamSocket::connected`] tells when its handshake is done. [`LinkOpenError::Exhausted`]
     /// when the host had no socket or memory for it; [`LinkOpenError::Unsupported`] when it cannot
@@ -78,15 +87,18 @@ pub trait QuicOpen {
     fn dial(
         &self,
         at: SocketAddr,
-        streams: QuicStreams,
+        carriage: QuicCarriage,
         peer: DialPeer<'_>,
     ) -> Result<Self::Connection, LinkOpenError>;
 
-    /// Listen on `at` for connections offering the protocols of `streams`.
-    /// [`LinkOpenError::AddressInUse`] when another socket holds the address;
+    /// Listen on `at` for connections that carry their frames as `carriage` says, offering its
+    /// protocols. [`LinkOpenError::AddressInUse`] when another socket holds the address;
     /// [`LinkOpenError::Unsupported`] when the host cannot listen (no identity to present).
-    fn listen(&self, at: SocketAddr, streams: QuicStreams)
-        -> Result<Self::Listener, LinkOpenError>;
+    fn listen(
+        &self,
+        at: SocketAddr,
+        carriage: QuicCarriage,
+    ) -> Result<Self::Listener, LinkOpenError>;
 }
 
 /// The link over a QUIC connection, as a stack of the heap profile holds it: placed by the stack
@@ -150,7 +162,7 @@ where
 /// handshake, each taken into a link of its own placed by the stack `T` the QUIC links wrap.
 pub struct QuicListener<O: QuicOpen, T, N: CountKind = OneTask> {
     listener: O::Listener,
-    streams: QuicStreams,
+    carriage: QuicCarriage,
     shape: WrappedShape<N>,
     placing: PhantomData<fn() -> T>,
 }
@@ -161,9 +173,9 @@ where
     O::Connection: 'static,
     <N as CountKind>::Flag: HoldsSocket<O::Connection>,
 {
-    // The streams the listener offers, as a peer that dials the locator offers them.
+    // The carriage the listener offers, as a peer that dials the locator offers it.
     fn local(&self) -> Locator {
-        Locator::quic(self.listener.local(), self.streams)
+        Locator::quic_carrying(self.listener.local(), self.carriage)
     }
 
     // A connection the session's tables have no buffers or cell left for is let go.
@@ -282,14 +294,14 @@ impl<S, O: QuicOpen, N: CountKind> QuicLinks<S, O, N> {
         self
     }
 
-    /// The dial of `at`, offering the protocols its streams state.
+    /// The dial of `at`, offering the protocols its carriage states.
     fn dial<T>(
         &self,
         at: crate::session_drive::QuicLocator,
         peer: DialPeer<'_>,
     ) -> Result<QuicDial<O, T, N>, LinkOpenError> {
         Ok(QuicDial {
-            connection: Some(self.opener.dial(at.at, at.streams, peer)?),
+            connection: Some(self.opener.dial(at.at, at.carriage, peer)?),
             shape: self.shape,
             placing: PhantomData,
         })
@@ -417,8 +429,8 @@ where
             return self.links.open_listener(at).map(ListenerBeside::Stack);
         };
         Ok(ListenerBeside::Own(QuicListener {
-            listener: self.opener.listen(at.at, at.streams)?,
-            streams: at.streams,
+            listener: self.opener.listen(at.at, at.carriage)?,
+            carriage: at.carriage,
             shape: self.shape,
             placing: PhantomData,
         }))

@@ -307,6 +307,65 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
     });
 }
 
+/// A session whose ABI tells its own tokens to itself (`CoopConfig::liveliness_to_self`) tells
+/// its own liveliness subscribers each of its tokens on their key as it is declared and as it is
+/// retracted, on the thread that declares or retracts it, and a subscriber that asks for history
+/// the ones alive when it asked; its token on another key reaches neither. The CONTROL is a session
+/// whose ABI does not, zenoh-pico's, whose subscribers hear nothing of its own tokens. Turned red
+/// by a declaration or a retraction that tells the session's own subscribers nothing, a history
+/// that lists the peers' tokens alone, or a walk that reads past the subscriber's key.
+#[cfg(feature = "liveliness-to-self")]
+#[test]
+fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
+    for to_self in [true, false] {
+        let router = Router::start(CatchAll::None);
+        let engine = open_with(CoopConfig {
+            liveliness_to_self: to_self.then_some(crate::LivelinessToSelf),
+            ..config(&router)
+        });
+        let token = |key: &str| {
+            engine
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token,
+                )
+                .expect("the engine has liveliness")
+                .id
+        };
+        let _held = token("demo/self/held");
+        let (_, live) = subscribe(&engine, "demo/self/**", false);
+        let (_, history) = subscribe(&engine, "demo/self/**", true);
+        let fresh = token("demo/self/fresh");
+        let _elsewhere = token("other/self");
+        engine.undeclare_entity(fresh);
+
+        let (told_live, told_history) = if to_self {
+            (
+                vec![put("demo/self/fresh"), delete("demo/self/fresh")],
+                vec![
+                    put("demo/self/held"),
+                    put("demo/self/fresh"),
+                    delete("demo/self/fresh"),
+                ],
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        assert_eq!(
+            *live.lock().unwrap(),
+            told_live,
+            "liveliness_to_self {to_self}"
+        );
+        assert_eq!(
+            *history.lock().unwrap(),
+            told_history,
+            "liveliness_to_self {to_self}"
+        );
+    }
+}
+
 /// A history subscriber that undeclares itself from inside its history, in a build whose read
 /// steps its one link itself, is let go of as that call ends, before its declaration returns: no
 /// delivery after the declaration is owed the row. The callback cannot be told its own id before

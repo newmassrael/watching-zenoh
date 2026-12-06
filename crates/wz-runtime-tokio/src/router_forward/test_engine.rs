@@ -225,7 +225,7 @@ pub(crate) trait SessionFaces {
     /// Face `id` gone.
     fn deregister(&self, id: FaceId);
     /// A link joined to face `primary` as `joined`.
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn register_joined(
         &self,
         joined: FaceId,
@@ -233,7 +233,7 @@ pub(crate) trait SessionFaces {
         actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
     );
     /// The joined link `joined` gone.
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn deregister_joined(&self, joined: FaceId);
     /// Why the router refuses the session, if it does.
     fn refuses_face(
@@ -288,7 +288,7 @@ where
         RouterInbound::deregister(self, id);
     }
 
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn register_joined(
         &self,
         joined: FaceId,
@@ -303,7 +303,7 @@ where
         );
     }
 
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn deregister_joined(&self, joined: FaceId) {
         RouterInbound::deregister_joined(self, joined);
     }

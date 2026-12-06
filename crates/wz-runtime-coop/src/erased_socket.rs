@@ -129,6 +129,8 @@ pub struct SocketOps {
     #[cfg(feature = "quic")]
     apart_mtu: unsafe fn(&SocketPlace) -> Option<usize>,
     #[cfg(feature = "quic")]
+    apart_only: unsafe fn(&SocketPlace) -> bool,
+    #[cfg(feature = "quic")]
     send_apart: unsafe fn(&SocketPlace, &[u8]) -> Result<bool, SocketFault>,
     #[cfg(feature = "quic")]
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
@@ -219,6 +221,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "quic")]
             apart_mtu: stream_apart_mtu::<S>,
             #[cfg(feature = "quic")]
+            apart_only: stream_apart_only::<S>,
+            #[cfg(feature = "quic")]
             send_apart: stream_send_apart::<S>,
             #[cfg(feature = "quic")]
             ms_since_apart: stream_ms_since_apart::<S>,
@@ -279,6 +283,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             write_lane: no_write_lane,
             #[cfg(feature = "quic")]
             apart_mtu: no_apart_mtu,
+            #[cfg(feature = "quic")]
+            apart_only: no_apart_only,
             #[cfg(feature = "quic")]
             send_apart: no_send_apart,
             #[cfg(feature = "quic")]
@@ -344,6 +350,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         // A line carries every frame on its one stream of bytes.
         #[cfg(feature = "quic")]
         apart_mtu: no_apart_mtu,
+        #[cfg(feature = "quic")]
+        apart_only: no_apart_only,
         #[cfg(feature = "quic")]
         send_apart: no_send_apart,
         #[cfg(feature = "quic")]
@@ -585,6 +593,13 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     pub fn apart_mtu(&self) -> Option<usize> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.apart_mtu)(self.place()) }
+    }
+
+    /// Whether the connection carries every frame apart (`StreamSocket::apart_only`).
+    #[cfg(feature = "quic")]
+    pub fn apart_only(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.apart_only)(self.place()) }
     }
 
     /// Send `frame` apart from the streams, whole (`StreamSocket::send_apart`).
@@ -852,6 +867,12 @@ unsafe fn stream_apart_mtu<S: StreamSocket>(place: &SocketPlace) -> Option<usize
 }
 
 #[cfg(feature = "quic")]
+unsafe fn stream_apart_only<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.apart_only()
+}
+
+#[cfg(feature = "quic")]
 unsafe fn stream_send_apart<S: StreamSocket>(
     place: &SocketPlace,
     frame: &[u8],
@@ -1099,6 +1120,11 @@ unsafe fn no_write_lane(_: &SocketPlace, _: &[u8], _: Priority) -> Result<usize,
 #[cfg(feature = "quic")]
 unsafe fn no_apart_mtu(_: &SocketPlace) -> Option<usize> {
     None
+}
+
+#[cfg(feature = "quic")]
+unsafe fn no_apart_only(_: &SocketPlace) -> bool {
+    false
 }
 
 #[cfg(feature = "quic")]

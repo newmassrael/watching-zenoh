@@ -130,8 +130,8 @@ const PUBLISHING: u64 = u64::MAX;
 /// the place either.
 const WAITING: u64 = u64::MAX - 1;
 
-/// The place `at` as a send marks it ([`Holder::Sending`]) and as a fan-out orders its faces
-/// ([`Pass::face_send`]).
+/// The place `at` as a send marks it ([`Holder::Sending`]) and as the cooperative engine's fan-out
+/// of a publish orders its faces.
 pub fn mark_of_place(at: usize) -> u64 {
     u64::try_from(at).unwrap_or(NOT_SENDING)
 }

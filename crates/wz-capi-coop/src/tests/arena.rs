@@ -1127,10 +1127,10 @@ fn a_listener_lays_out_the_gets_of_each_face_it_admits() {
         &SessionLimits::defaults(),
     )
     .expect("lays an arena out");
-    // The gets pending on the session's own queryables are held apart from every face's, and what a
+    // The gets pending on the session itself are held apart from every face's, and what a
     // face's peer writes is held once for each face, never for the session's own gets: counted
     // in every form.
-    let own = usize::from(cfg!(feature = "local-queryable"));
+    let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
     if cfg!(feature = "query") {
         assert_eq!(listening.gets().tables, 3 + own);
     }
@@ -1172,7 +1172,7 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     let dialling = listener(vec!["tcp/127.0.0.1:7447".to_owned()]);
     assert!(!crate::arena::dials(&only) && crate::arena::dials(&dialling));
     let (only, dialling) = (plan(&only), plan(&dialling));
-    let own = usize::from(cfg!(feature = "local-queryable"));
+    let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
     assert_eq!(link_places(&only), 3 + handshakes);
     assert_eq!(link_places(&dialling), 1 + 3 + handshakes);
     assert_eq!((only.peers().tables, only.gets().tables), (3, 3 + own));
@@ -2468,7 +2468,7 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     )
     .expect("the preset is under the build");
 
-    let own = usize::from(cfg!(feature = "local-queryable"));
+    let own = usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
     assert_eq!(client.peers().tables, 1);
     assert_eq!(client.gets().tables, 1 + own);
     assert_eq!(link_receive_buffers(&client), 1);

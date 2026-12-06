@@ -74,6 +74,12 @@ fn main() {
         "cargo:interest_future={}",
         u8::from(on("CARGO_FEATURE_INTEREST_FUTURE"))
     );
+    // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
+    // (`link-quic-datagram`), for a dependent whose match of the tags names each.
+    println!(
+        "cargo:quic_datagram={}",
+        u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(
