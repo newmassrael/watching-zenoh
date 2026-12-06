@@ -298,6 +298,9 @@ mod room_wait;
 // The reads of several threads that lead and follow each other on that seat.
 #[cfg(wz_leaders)]
 mod leader_seat;
+// The faces a read team's threads watch themselves while another read sits in the seat.
+#[cfg(wz_watches)]
+mod watch;
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(wz_plans)]
 mod plan;
@@ -2532,6 +2535,10 @@ pub struct CoopEngine<
     /// reads last read them, where reads run beside each other (`leader_seat`).
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
+    /// The watches of the read team's threads, each with a wake of its own the stack made at the
+    /// open (`watch`): what a thread that watches a face waits on beside it.
+    #[cfg(wz_watches)]
+    watches: watch::Watches<<L::Waits as LinkWaits>::Wake>,
     /// A clone of the session's clock, which shares its source: what a read that leads while the
     /// dial role's row is lent reads its wait's end on with nothing of the session held
     /// (`leader_seat`), where no due of the session's holds a clock to read.
@@ -2902,6 +2909,9 @@ pub(crate) struct Takes {
         any(feature = "listen", feature = "group")
     ))]
     pub(crate) faces_left_to_followers: core::sync::atomic::AtomicUsize,
+    /// The watches a thread of the read team began on a face it stepped (`watch`).
+    #[cfg(wz_watches)]
+    pub(crate) faces_watched: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
@@ -5777,6 +5787,9 @@ pub(crate) struct ReaderBody<
 > {
     engine: EngineHold<CoopEngine<L, C, Abi>>,
     run: usize,
+    /// The thread's place in the read team, which names its watch (`watch`).
+    #[cfg(wz_watches)]
+    member: usize,
 }
 
 #[cfg(feature = "threads")]
@@ -5796,6 +5809,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(mut seat) = self.engine.seat.sit_while(&self.engine.core, running) else {
             return;
         };
+        #[cfg(wz_watches)]
+        let mut watcher = watch::Watcher::new(self.member);
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
@@ -5803,6 +5818,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let read = self.engine.read_on_task(
                 #[cfg(feature = "read-team")]
                 self.run,
+                #[cfg(wz_watches)]
+                &mut watcher,
             );
             #[cfg(not(wz_leaders))]
             let read = self.engine.read_on_task(&mut seat);
@@ -11778,6 +11795,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the engine holds the handle beside the `Core` that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
+        // One wake a thread of the read team, made by the stack as the session's is.
+        #[cfg(wz_watches)]
+        let watches = watch::Watches::new(|| rooms.waits().wake());
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(feature = "local-subscriber")]
@@ -11910,6 +11930,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).reader_wake).write(reader_wake);
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
+            #[cfg(wz_watches)]
+            addr_of_mut!((*at).watches).write(watches);
             #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
             addr_of_mut!((*at).lead_clock).write(lead_clock);
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -12016,6 +12038,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     reader_wake: _,
                 #[cfg(wz_leaders)]
                     returned: _,
+                #[cfg(wz_watches)]
+                    watches: _,
                 #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
                     lead_clock: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -12383,6 +12407,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "engine-rows", test))]
         self.reach.end();
         self.closed.store(true, Ordering::Release);
+        #[cfg(wz_watches)]
+        self.watches.wake_all();
     }
 
     /// How many faces have a link that is up, whose handshake has completed.
@@ -17771,16 +17797,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        let (thread, id) =
-            spawn(ReaderBody { engine, run }).ok_or(ReadTaskStartRefused::NoThread)?;
+        let (thread, id) = spawn(ReaderBody {
+            engine,
+            run,
+            #[cfg(wz_watches)]
+            member: 0,
+        })
+        .ok_or(ReadTaskStartRefused::NoThread)?;
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; READ_TEAM - 1];
             let mut short = false;
-            for member in &mut team {
-                *member = self
-                    .hold()
-                    .and_then(|engine| spawn(ReaderBody { engine, run }));
+            for (_place, member) in (1usize..).zip(&mut team) {
+                *member = self.hold().and_then(|engine| {
+                    spawn(ReaderBody {
+                        engine,
+                        run,
+                        #[cfg(wz_watches)]
+                        member: _place,
+                    })
+                });
                 if member.is_none() {
                     short = true;
                     break;
@@ -17852,6 +17888,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
         }
+        // A thread that watches a face waits on its own wake, not the session's.
+        #[cfg(wz_watches)]
+        self.watches.wake_all();
         // Each thread of a team past the first ends at its next sit, which reads the run over
         // (`CoopEngine::lead_read`): the seat's sitter is ended by the wake, and the threads that
         // wait for the seat sit in turn as each stands up.
@@ -17934,7 +17973,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let ran = match self.hold() {
             Some(engine) if self.reader_run.load(Ordering::Acquire) == run => {
-                ReaderBody { engine, run }.run();
+                ReaderBody {
+                    engine,
+                    run,
+                    #[cfg(wz_watches)]
+                    member: 0,
+                }
+                .run();
                 Ok(())
             }
             _ => Err(ProgramTaskRefused::Stopped),
@@ -19078,6 +19123,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         let _ = self.stop_reader();
         self.closed.store(true, Ordering::Release);
+        // A close from a thread of the team stops nothing: a thread that watches a face ends its
+        // watch on its own wake.
+        #[cfg(wz_watches)]
+        self.watches.wake_all();
         // Each group's session leaves from its row before the groups' faces go with the links,
         // its row's send place held before the session's lock, as every send on the row takes
         // them.
