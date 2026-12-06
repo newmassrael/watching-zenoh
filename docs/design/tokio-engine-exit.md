@@ -908,12 +908,11 @@ engine's own feature. `gossip`, `multicast-transport`, `transport_quic` and
 (`docs/design/t5-router-on-coop.md`), so the whole of `wz-capi-c`'s default runs on the
 cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits, one line each:
 
-- C1cc builds the drop-in on the cooperative engine for its C consumers and every interop leg
-  (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), but these, which run at
-  the lane's end on the tokio build: the session-roles legs (a router opened), the scouting and
-  gossip legs (a router found, a hub's introductions) and the node-clock leg (a router's clock).
-  They can move, `router-node` and `gossip` running on both engines, and still run on the
-  tokio build.
+- C1cc runs its C consumers and every interop leg on the drop-in built on the cooperative
+  engine (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), the session-roles
+  legs (a router opened), the scouting and gossip legs (a router found, a hub's introductions)
+  and the node-clock leg (a router's clock) among them, and rebuilds the manifest's default, the
+  tokio one, at its end for the lanes after it.
 - C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
   default moves with the router.
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
