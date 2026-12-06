@@ -8,6 +8,7 @@
 path	kind	sources	reason
 crates/wz-capi-c/tests/it/files/registry_get_refusals.rs	pending	clock	a peer session opened alone through the C doors, its refused gets ended within the call; waits on or reads the wall clock
 crates/wz-capi-c/tests/it/files/registry_get_shm_value.rs	pending	clock	a peer session opened alone through the C doors, its own queryable answering a get of shared memory; waits on or reads the wall clock
+crates/wz-capi-coop/src/quic/tests.rs	system	clock	a quic/ dial and listener made from a config's TLS material, meeting over the host's UDP sockets on loopback: the host QUIC sockets are its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-capi-coop/src/scout/tests.rs	system	clock,socket,thread	the scouting window over sockets the test owns on loopback: the host datagram sockets are its subject
 crates/wz-capi-coop/src/tests.rs	system	clock,socket,thread,random	the test root: the router stand-in on the host and the helpers that open a session on the host links; it stays while a module of this table needs them
 crates/wz-capi-coop/src/tests/admission_heap.rs	pending	clock,socket,thread,random	takes open_with of the test root
@@ -87,6 +88,7 @@ crates/wz-capi-c/tests/it/files/interceptors.rs	pending	clock	census 2026-11-28:
 crates/wz-capi-c/tests/it/files/interceptors_declare.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/interceptors_query.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/interceptors_subject.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-c/tests/it/files/key_ids_put.rs	pending	clock	two peer sessions opened through the C doors over host TCP, each put named on the link as the link's key-wire form says; waits on or reads the wall clock
 crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listen_set.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listener_auth.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
@@ -116,6 +118,7 @@ crates/wz-capi-c/tests/it/files/time_base_open.rs	pending	clock,thread	census 20
 crates/wz-capi-c/tests/it/files/timestamp_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/transport_events_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-core/src/faces/shm_owner_release_tests.rs	system	thread	a put of a host shared-memory chunk that waits on its link's room on a thread of its own while the test holds the local plane's observer on another: that the put does not wait on a plane another host thread holds is its subject; runs threads of its own
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
@@ -132,6 +135,7 @@ crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs	system	clock,
 crates/wz-capi-pico/tests/it/files/connect_group_roundtrip.rs	pending	clock	sessions through the C doors over a host multicast group; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/connectivity_events.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-pico/tests/it/files/coop_accept_backlog.rs	system	clock,socket,thread	a listener's one handshake held by a bare host TCP client that sends nothing while peers dial it at once: the host listen backlog behind the accept is its subject; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
+crates/wz-capi-pico/tests/it/files/coop_gossip_mesh.rs	pending	clock	sessions through the C doors over the host loopback that come to meet through a hub's gossip; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/coop_sends_overlap.rs	system	clock,thread	threads that put and get on one session's faces at once: every interleaving the host scheduler may choose is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/coop_threads_share_a_session.rs	system	clock,thread	threads that call one session at once: every interleaving the host scheduler may choose is its subject; waits on or reads the wall clock; runs threads of its own
@@ -501,6 +505,7 @@ crates/wz-integration-tests/tests/it_wz_capi_pico/files/pico_abi_option_layout.r
 crates/wz-integration-tests/tests/it_wz_capi_pico/files/wz_matching_purge_on_pico_vanish.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_keyexpr_canon.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-link-lwip/tests/link_storage_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-link-quic/src/wire/tests.rs	system	clock,socket	a QUIC dial and listener over two UDP sockets of the host on loopback, driven in turn by the calls a link makes: the host datagram sockets are its subject; waits on or reads the wall clock as the stall guard of an event it awaits and for the handshake's timer to fall due
 crates/wz-replay/tests/binary.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-replay/tests/live.rs	pending	socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-rest/tests/rest_admin_plugin_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
