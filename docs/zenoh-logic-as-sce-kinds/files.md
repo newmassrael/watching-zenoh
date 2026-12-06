@@ -154,6 +154,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/serde.rs` | S8 | |
 | `crates/wz-capi-c/src/session.rs` | S8 | |
 | `crates/wz-capi-c/src/session/coop_engine.rs` | S8 | |
+| `crates/wz-capi-c/src/session/coop_engine/session_admin.rs` | S8 | |
 | `crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
