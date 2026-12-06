@@ -881,8 +881,13 @@ impl NotOpened {
                 refusal_code(*refusal)
             }
             // A capability the document asks of the links and this build does not carry is a
-            // setting the open cannot honour, refused before anything is dialled.
-            Self::Planned(PlanNotOpened::Arena(_) | PlanNotOpened::NotInBuild(_)) => Z_EINVAL,
+            // setting the open cannot honour, refused before anything is dialled, as is one the
+            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            Self::Planned(
+                PlanNotOpened::Arena(_)
+                | PlanNotOpened::NotInBuild(_)
+                | PlanNotOpened::NotOnNode(_),
+            ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
                 | OpenError::Listen(_)

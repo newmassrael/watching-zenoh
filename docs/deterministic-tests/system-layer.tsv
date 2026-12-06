@@ -131,7 +131,6 @@ crates/wz-capi-c/tests/it/files/switch_doors.rs	pending	clock	census 2026-11-28:
 crates/wz-capi-c/tests/it/files/time_base_open.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/timestamp_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/transport_events_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-core/src/faces/shm_owner_release_tests.rs	system	thread	a put of a host shared-memory chunk that waits on its link's room on a thread of its own while the test holds the local plane's observer on another: that the put does not wait on a plane another host thread holds is its subject; runs threads of its own
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate

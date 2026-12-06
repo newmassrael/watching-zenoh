@@ -692,6 +692,18 @@ COOP_SCOUT = r"wz_capi_coop::scout|scouting_host"
 # module only the feature compiles and not `RouterForwarder`, whose accept loop a default build
 # instantiates too (capic-default's note).
 ROUTER_NODE = r"drive::router_node::"
+# The same role on the cooperative engine (`router-node` on `os-host`): the session's own router,
+# `wz-router-core`'s `FaceRouter` over the engine's faces (`wz_capi_coop`'s `CoopRouter`), which a
+# cooperative build without the feature does not instantiate. The witness names the cooperative
+# face as its first argument, so the tokio engine's router, the same type over its own face, is not.
+COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
+# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), which a build with
+# `gossip` holds and one without it does not link.
+GOSSIP_CORE = r"wz_router_core::gossip::GossipCore\b"
+# The cooperative engine's groups joined on the host's sockets (`wz-capi-coop`'s `group-host`),
+# named wherever a group's drive is instantiated over them: what a cooperative build with
+# `multicast-transport` has and the tokio engine's `MULTICAST` is not.
+COOP_GROUP = r"wz_capi_coop::host_group::Host(Groups|GroupTransport)<"
 # The acceptor half of the unicast handshake (`session-unicast-accept`): the cookie an InitAck
 # carries, which only a session that takes another's Init writes. A build that listens has it; a
 # client opens and never accepts, so the half is a plane it leaves out like the accept loop.
@@ -1848,7 +1860,7 @@ CASES: tuple[Case, ...] = (
     # receive lane on a queue of the SCE document, the send gate's atomics and the dial of the
     # tcp and tls links begun without waiting. Not taken apart by symbol. Chosen with those
     # changes; the budget is that reading.
-    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "router-node", 6_404_412,
+    Case("capic-router-node", "wz-capi-c", "libwz_capi_c.so", "engine-tokio,router-node", 6_404_412,
          # 2026-11-22, alias -- an aliased Put fanned out to clients is encoded once and its key re-
          # written per face in place (`LeafPush`, `docs/router-fanout-cost.md` row 6): 6,449,020 on
          # the fleet (+1,432 over the budget, router builds only; the pico and MCU cases held at main's).
@@ -1877,6 +1889,18 @@ CASES: tuple[Case, ...] = (
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, UDP, MULTICAST),
          note="router-node: the C ABI that opens a router, and a peer or client that keeps its "
               "south apart, as the router data plane"),
+    # The same capability on the cooperative engine (docs/design/t5-router-on-coop.md, R8d): the
+    # session itself routes between its faces, the twin that stands beside capic-router-node in the
+    # router's swap (`deploy/engine_swap_perf.json`) until the swap's cells move the default. Not
+    # read yet: its budget is capic-router-node's, as a ceiling and not a reading, since the node
+    # on the cooperative engine is to replace the tokio engine's and must not be larger than it.
+    # The first reading sets the budget it grows from.
+    Case("capic-router-node-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,router-node",
+         6_404_412,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_ROUTER),
+         note="router-node on the cooperative engine: the C ABI that opens a router as a session "
+              "of the engine its program steps, its budget capic-router-node's until read"),
     # 2026-11-03, the SCE pins -- 9,456,022 on hosted run 41589047498 and 9,458,478 on hkl001 at
     # the head (the larger), the growth pico-client-coop's note of this day attributes; that and
     # 3,500.
@@ -2090,7 +2114,7 @@ CASES: tuple[Case, ...] = (
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
     # this day says: -244,452 on one machine; the budget moves by it and keeps its headroom.
     Case("capic-default-lean", "wz-capi-c", "libwz_capi_c.so",
-         "link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
+         "engine-tokio,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
          "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
          "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
          "transport_compression,auth_usrpwd,interceptors,multicast-transport",
@@ -2114,6 +2138,39 @@ CASES: tuple[Case, ...] = (
          forbid=(ROUTER_NODE,),
          require=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED, MULTICAST),
          note="the default of the C ABI without the router node"),
+    # The cooperative twins of the zenoh-c ABI's cases without the router node
+    # (docs/design/tokio-engine-exit.md, 3.6): each the same capabilities on `os-host`, beside its
+    # partner in the client and peer swap (`deploy/engine_swap_perf.json`) until the swap's cells
+    # move the default. Each budget is what its first reading sets (`budget_for`), read on one
+    # build host on 2026-12-06: capic-client-coop 1,422,561, capic-client-small-coop 1,297,430,
+    # capic-scout-coop 1,477,889, capic-peer-coop 1,646,023 and capic-default-lean-coop 5,936,993.
+    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_451_100,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         require=(COOP_ENGINE,),
+         note="the client of the C ABI on the cooperative engine"),
+    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_323_400,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
+         require=(COOP_ENGINE,),
+         profile="capi-small",
+         note="the capic-client-small build on the cooperative engine"),
+    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_507_500,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT),
+         note="the scouting client of the C ABI on the cooperative engine"),
+    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_679_000,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
+         note="the peer of the C ABI on the cooperative engine"),
+    Case("capic-default-lean-coop", "wz-capi-c", "libwz_capi_c.so",
+         "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
+         "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
+         "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
+         "transport_compression,auth_usrpwd,interceptors,multicast-transport",
+         6_055_800,
+         forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_ROUTER, *COOP_REMOVED),
+         require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP, CLOCK,
+                  ADVANCED),
+         note="the default of the C ABI without the router node on the cooperative engine"),
 )
 
 
@@ -2175,14 +2232,30 @@ def stated_values(decl: dict, limits: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in limits.items() if name not in allowances}
 
 
+def core_statement(case: Case | StatementCase, features: set[str]) -> dict[str, str]:
+    """What the session core's build script states to the ABI crate that links it, which that
+    crate's conformance statement reads beside its own features: that the core was built for a
+    zenoh preset (`wz_config.ZENOH_LIMITS_STATED_BY`), where one of the case's features turns the
+    core's `limits-zenoh` on (the zenoh-c ABI's cooperative engine). Cargo hands the build script
+    that statement, not the environment a case is built under, so it is no limit of
+    `case_limits`."""
+    zenoh = {f"{wz_config.SESSION_CORE}{sep}/{wz_config.ZENOH_LIMITS_FEATURE}" for sep in ("", "?")}
+    entries = wz_config.manifest_features(CRATES / case.package / "Cargo.toml")
+    if any(zenoh & set(entries.get(feature, ())) for feature in features):
+        return {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
+    return {}
+
+
 def stated_digest(case: Case | StatementCase, features: set[str],
                   limits: Mapping[str, str] | None = None) -> str:
-    """The digest the conformance statement gives the case's build: its ABI and features, and the
-    limits and policies it is built under (`case_limits` when not given)."""
+    """The digest the conformance statement gives the case's build: its ABI and features, the
+    limits and policies it is built under (`case_limits` when not given), and what its session
+    core states (`core_statement`)."""
     decl = wz_config.load_decl()
     given = case_limits(case) if limits is None else limits
     return wz_config.env_statement(decl, case_abi(case), sorted(features),
-                                   stated_values(decl, given), {})["digest"]
+                                   {**stated_values(decl, given), **core_statement(case, features)},
+                                   {})["digest"]
 
 
 #: The capability whose door answers the conformance digest (`zext_conformance_digest`).
@@ -4297,6 +4370,12 @@ def cmd_selftest() -> int:
                       "wz_runtime_coop::stream_link::StreamListen>::accept"),
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
         (ROUTER_NODE, "wz_capi_core::drive::router_node::run"),
+        (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
+                      "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
+                      "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
+        (GOSSIP_CORE, "<wz_router_core::gossip::GossipCore>::graph_text"),
+        (COOP_GROUP, "<wz_capi_coop::host_group::HostGroups<S> as "
+                     "wz_runtime_coop::group_transport::GroupJoiner>::join"),
         (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
         (COOKIE_MAC, "wz_session_core::signing_key::compute_hmac_sha256_full"),
         (COOKIE_MAC, "sha2::sha256::compress256"),
@@ -4516,6 +4595,17 @@ def cmd_selftest() -> int:
            != stated_digest(by_id["pico-default"], case_features(by_id["pico-default"]), {})
            and stated_digest(by_id["capic-client"], case_features(by_id["capic-client"]), {})
            != stated_digest(by_id["pico-client"], case_features(by_id["pico-client"]), {}))
+    coop_client = case_features(by_id["capic-client-coop"])
+    expect("a zenoh-c case on the cooperative engine is stated with the zenoh preset's limits its "
+           "session core is built with, and one on the tokio engine without them",
+           core_statement(by_id["capic-client-coop"], coop_client)
+           == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
+           and stated_digest(by_id["capic-client-coop"], coop_client, {})
+           == wz_config.env_statement(wz_config.load_decl(), "c", sorted(coop_client),
+                                      {wz_config.ZENOH_LIMITS_STATED_BY: "1"}, {})["digest"]
+           and core_statement(by_id["capic-client"], case_features(by_id["capic-client"])) == {}
+           and core_statement(by_id["pico-client-coop-nostd"],
+                              case_features(by_id["pico-client-coop-nostd"])) == {})
     nostd_case = by_id["pico-client-coop-nostd"]
     nostd_features = case_features(nostd_case)
     lim0 = wz_config.load_decl()["limits"][0]
