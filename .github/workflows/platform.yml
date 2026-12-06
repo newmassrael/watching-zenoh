@@ -1006,6 +1006,39 @@ jobs:
           done
           [ "$overall" = PASS ]
 
+      # `serial/` and `unixpipe/` of `wz-capi-c` on the cooperative engine (`os-host`), on each
+      # host `wz-runtime-posix` opens them on: a pseudo-terminal and a pair of named FIFOs on Linux
+      # and macOS, and on Windows a COM port the runner does not have, which the build refuses as a
+      # line that did not open and not as a scheme its links do not carry. A filter that runs no
+      # test is not a pass, so each host's count of tests is read from the harness's line.
+      - name: the C library's serial and unixpipe links on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            features=os-host,peer,transport_serial
+            expected=1
+            set -- a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line
+          else
+            features=os-host,peer,transport_serial,transport_unixpipe
+            expected=2
+            set -- a_serial_listener_opens_on_a_tty_and_refuses_what_is_none \
+              a_client_reaches_a_peer_over_unixpipe
+          fi
+          links=FAIL
+          links_log="$(mktemp)"
+          if (cd crates && cargo test -p wz-capi-c --no-default-features --features "$features" \
+              --lib -- "$@") > "$links_log" 2>&1 \
+              && grep -Eq "test result: ok\. $expected passed" "$links_log"; then
+            links=PASS
+          fi
+          cat "$links_log"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links"
+          echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links" >> "$GITHUB_STEP_SUMMARY"
+          [ "$links" = PASS ]
+
       - name: the cooperative engine's teardown over tcp (observed)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 30

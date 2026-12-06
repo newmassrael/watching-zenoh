@@ -9370,8 +9370,14 @@ mod tests {
     /// `connect`), and the code it answered.
     #[cfg(any(
         feature = "transport_ws",
-        all(feature = "transport_unixpipe", target_os = "linux"),
-        all(feature = "transport_serial", target_os = "linux")
+        all(
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "macos")
+        ),
+        all(
+            feature = "transport_serial",
+            any(target_os = "linux", target_os = "macos")
+        )
     ))]
     unsafe fn open_on(mode: &str, role: &str, endpoint: &str) -> (ZResult, z_owned_session_t) {
         // SAFETY: the caller's.
@@ -9439,10 +9445,14 @@ mod tests {
     }
 
     /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
-    /// line, and one listening on a path that is no terminal is refused. Turned red by links built
-    /// without the host's serial lines (the endpoint is a scheme the stack does not carry and the
-    /// listen fails), or by a line opened on what is no tty.
-    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    /// line, and one listening on a path that is no terminal is refused, on each POSIX host whose
+    /// ttys the links open. Turned red by links built without the host's serial lines (the
+    /// endpoint is a scheme the stack does not carry and the listen fails), or by a line opened on
+    /// what is no tty.
+    #[cfg(all(
+        feature = "transport_serial",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
         use crate::abi::z_moved_session_t;
@@ -9453,13 +9463,7 @@ mod tests {
             assert!(master >= 0, "a pseudo-terminal");
             assert_eq!(libc::grantpt(master), 0);
             assert_eq!(libc::unlockpt(master), 0);
-            let mut name = [0 as libc::c_char; 128];
-            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
-            let slave = std::ffi::CStr::from_ptr(name.as_ptr())
-                .to_str()
-                .expect("a UTF-8 path")
-                .to_owned();
-            (master, slave)
+            (master, slave_name(master))
         };
         // SAFETY: each session is a local of the test's, dropped by move.
         unsafe {
@@ -9480,8 +9484,73 @@ mod tests {
         }
     }
 
+    /// The path of the slave end of the pseudo-terminal whose master is `master`.
+    ///
+    /// # Safety
+    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    unsafe fn slave_name(master: libc::c_int) -> String {
+        let mut name = [0 as libc::c_char; 128];
+        // SAFETY: a buffer of its length, which `ptsname_r` writes a NUL-terminated path into.
+        let path = unsafe {
+            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+            std::ffi::CStr::from_ptr(name.as_ptr())
+        };
+        path.to_str().expect("a UTF-8 path").to_owned()
+    }
+
+    /// [`slave_name`] on macOS, whose C library has no `ptsname_r` in the `libc` crate: the path
+    /// `ptsname` answers in its own buffer, copied before any other call of the thread.
+    ///
+    /// # Safety
+    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+    #[cfg(all(feature = "transport_serial", target_os = "macos"))]
+    unsafe fn slave_name(master: libc::c_int) -> String {
+        // SAFETY: the caller's; `ptsname` answers a NUL-terminated path, read before it is reused.
+        let path = unsafe {
+            let name = libc::ptsname(master);
+            assert!(!name.is_null(), "the slave's path");
+            std::ffi::CStr::from_ptr(name)
+        };
+        path.to_str().expect("a UTF-8 path").to_owned()
+    }
+
+    /// A `serial/` listener on a COM port the host does not have is refused as a line that did not
+    /// open (`LinkOpenError::Refused`, a port that may be plugged in later), not as a scheme the
+    /// build's links do not carry: the build reaches the host's COM ports. The CONTROL of the
+    /// scheme's refusal is the build without serial links
+    /// (`a_build_without_serial_refuses_a_serial_endpoint`). Turned red by links built without the
+    /// host's serial lines on Windows, under which the scheme itself is refused.
+    #[cfg(all(feature = "transport_serial", windows))]
+    #[test]
+    fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
+        use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
+
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"serial/COM250#baudrate=115200\"]"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(
+                &refused,
+                Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
+                    why: Refusal::Link(LinkOpenError::Refused),
+                    ..
+                })))
+            ),
+            "{refused:?}"
+        );
+    }
+
     /// A base path for a `unixpipe/` listener no other test of this process uses.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     fn pipe_base() -> String {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -9492,7 +9561,10 @@ mod tests {
     /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
     /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
     /// fails), or by FIFOs that drop or alter what they carry.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn a_client_reaches_a_peer_over_unixpipe() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};

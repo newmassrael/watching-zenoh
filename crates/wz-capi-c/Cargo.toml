@@ -900,9 +900,10 @@ tempfile = "3"
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 # `scouting_ttl` reads the IP TTL of a Scout off a receiver joined to the group, which is
-# `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The optional `libc`
-# above is for the SHM arm; this is the dev-only half and is already in `crates/Cargo.lock`.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# `IP_RECVTTL` and `recvmsg`: no std spelling, and the test is Linux only. The serial test
+# opens a pseudo-terminal (`posix_openpt`) on Linux and macOS alike. The optional `libc` above
+# is for the SHM arm; this is the dev-only half and is already in `crates/Cargo.lock`.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 libc = "0.2"
 
 [lints]
