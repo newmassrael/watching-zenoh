@@ -2632,6 +2632,54 @@ mod open_document {
         }
     }
 
+    /// The error of a deadline that passed, which is what upstream's `tokio::time::timeout`
+    /// answers: the same words when it is shown (`deadline has elapsed`) and the same shape when
+    /// it is debugged (`Elapsed(())`), which is how a program that unwraps an open reads it.
+    #[derive(Debug)]
+    struct Elapsed(());
+
+    impl std::fmt::Display for Elapsed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("deadline has elapsed")
+        }
+    }
+
+    impl std::error::Error for Elapsed {}
+
+    /// An open that could not bind its listener on `endpoint`, as upstream's fails it: with the
+    /// deadline's own error when the bind phase had one (`listen/timeout_ms` above zero), which
+    /// upstream arms as a `tokio::time::timeout` around the whole phase, and in the words of the
+    /// endpoint's link when it had none. `None` for a link whose words were not read.
+    pub(super) fn listener_error(
+        endpoint: &str,
+        listen_deadline: bool,
+    ) -> Option<zenoh_result::Error> {
+        let words = listener_failure(endpoint)?;
+        Some(if listen_deadline {
+            Box::new(Elapsed(())) as zenoh_result::Error
+        } else {
+            zerror!("{words}").into()
+        })
+    }
+
+    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
+    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
+    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
+    /// protocol this does not know, which keeps the generic words and does not guess.
+    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
+        let (scheme, rest) = endpoint.split_once('/')?;
+        let address = rest.split('#').next().unwrap_or(rest);
+        match scheme {
+            "tcp" => Some(format!(
+                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
+            )),
+            "quic" => Some(format!(
+                "Can not create a new QUIC listener on {address}: the address cannot be bound"
+            )),
+            _ => None,
+        }
+    }
+
     /// The endpoints the configuration says to connect to as `mode`, as upstream writes them when it
     /// says which it could not connect to.
     pub(super) fn peers_text(config: &ExpandedConfig, mode: WhatAmI) -> String {
@@ -2657,6 +2705,7 @@ mod span_witness;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
+    use super::open_document::listener_error;
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
     #[cfg(feature = "shared-memory")]
@@ -3027,56 +3076,25 @@ mod tokio_engine {
         pub(super) listen_deadline: bool,
     }
 
-    /// The error of a deadline that passed, which is what upstream's `tokio::time::timeout`
-    /// answers: the same words when it is shown (`deadline has elapsed`) and the same shape when
-    /// it is debugged (`Elapsed(())`), which is how a program that unwraps an open reads it.
-    #[derive(Debug)]
-    struct Elapsed(());
-
-    impl std::fmt::Display for Elapsed {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("deadline has elapsed")
-        }
-    }
-
-    impl std::error::Error for Elapsed {}
-
     /// An open that was carried out and failed.
     pub(super) fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
+        let listen_deadline = scope.listen_deadline;
         match (
             error,
             scope.dialled,
-            scope.listened.as_deref().and_then(listener_failure),
+            scope
+                .listened
+                .as_deref()
+                .and_then(|endpoint| listener_error(endpoint, listen_deadline)),
         ) {
             (OpenError::LinkFailed, Some(peers), _) => {
                 zerror!("Unable to connect to any of {}! ", peers).into()
             }
-            (OpenError::LinkFailed, None, Some(_)) if scope.listen_deadline => {
-                Box::new(Elapsed(())) as zenoh_result::Error
-            }
-            (OpenError::LinkFailed, None, Some(words)) => zerror!("{words}").into(),
+            (OpenError::LinkFailed, None, Some(listener)) => listener,
             // The clock's own reason, naming the variable and the value stated: upstream's node
             // does not start on it either (`uhlc` panics when it parses the variable).
             (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
             (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
-        }
-    }
-
-    /// The words upstream's link says when it cannot bind the listener of `endpoint`, for the
-    /// links whose words were read off the pinned source (`io/zenoh-links/`): they differ per
-    /// protocol in what they call the protocol and in saying `bound to` or `on`. `None` for a
-    /// protocol this does not know, which keeps the generic words and does not guess.
-    pub(super) fn listener_failure(endpoint: &str) -> Option<String> {
-        let (scheme, rest) = endpoint.split_once('/')?;
-        let address = rest.split('#').next().unwrap_or(rest);
-        match scheme {
-            "tcp" => Some(format!(
-                "Can not create a new TCP listener bound to {address}: the address cannot be bound"
-            )),
-            "quic" => Some(format!(
-                "Can not create a new QUIC listener on {address}: the address cannot be bound"
-            )),
-            _ => None,
         }
     }
 }
@@ -5893,10 +5911,9 @@ pub(crate) fn start_scout(
     bail!("this build selects no engine to scout with")
 }
 
-// A test that reads the tokio engine's own state, opens a router or a node of the tokio engine,
-// or asks a node's admin space is built with `engine-tokio`: the cooperative engine refuses the
-// router role, opens no node and hosts no admin space yet (docs/design/tokio-engine-exit.md, 3.8).
-// Every other test runs on the engine the build selects.
+// Every test runs on the engine the build selects, but one that reads the tokio engine's own
+// state or opens a router, a node or a partitioned south, which the cooperative engine carries
+// with R8 (docs/design/tokio-engine-exit.md, 3.8 row 14): each of those says why above it.
 #[cfg(all(test, wz_engine))]
 mod tests {
     use std::str::FromStr;
@@ -5920,6 +5937,26 @@ mod tests {
         let session = open(peer("a1b2c3")).wait().expect("a peer opens alone");
         assert_eq!(session.zid(), ZenohId::from_str("a1b2c3").expect("an id"));
         assert!(!session.is_closed());
+    }
+
+    /// An open that cannot bind the listener it was told of fails in the words of upstream's
+    /// link, which name the address. Turned red by an engine whose failure reaches the program as
+    /// its own refusal.
+    #[test]
+    fn an_open_that_cannot_bind_its_listener_names_it_in_the_words_of_its_link() {
+        let config = Config::from_json5(
+            r#"{ mode: "peer", listen: { endpoints: ["tcp/8.8.8.8:8"] },
+                 scouting: { multicast: { enabled: false }, gossip: { enabled: false } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let Err(error) = open(config).wait() else {
+            panic!("a peer opened listening on an address of no interface of the host");
+        };
+        let error = error.to_string();
+        assert!(
+            error.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            "{error}"
+        );
     }
 
     /// Set on a child process of this test binary that the clock-bound test starts: the child
@@ -6279,6 +6316,7 @@ mod tests {
 
     /// A router timestamps by default, as upstream's does, and its session lends the clock its data
     /// plane stamps with: the one `Session::new_timestamp` reads too.
+    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
     #[cfg(feature = "internal")]
     #[cfg(feature = "engine-tokio")]
     #[test]
@@ -6301,6 +6339,7 @@ mod tests {
         assert_eq!(after.get_id(), before.get_id());
     }
 
+    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
     #[cfg(feature = "internal")]
     #[cfg(feature = "engine-tokio")]
     #[test]
@@ -6379,12 +6418,20 @@ mod tests {
 
     /// Decision D6: every key of the default configuration is in a state, so a key that a bump of
     /// the pinned upstream adds fails here until it is given one.
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn every_key_of_the_default_configuration_has_a_state() {
-        use wz_capi_core::open_plan::{
-            is_section_of_keys_with_a_state, key_state, KeyState, TokioEngine,
-        };
+        #[cfg(feature = "engine-tokio")]
+        every_key_has_a_state::<wz_capi_core::open_plan::TokioEngine>(tokio_engine::SESSION_REACH);
+        #[cfg(feature = "engine-coop")]
+        every_key_has_a_state::<wz_capi_coop::open_plan::CoopBuild>(coop_engine::SESSION_REACH);
+    }
+
+    /// [`every_key_of_the_default_configuration_has_a_state`] for the engine `E`, whose session
+    /// applies `reach` itself.
+    fn every_key_has_a_state<E: wz_open_plan::open_plan::EngineBuild>(
+        reach: wz_open_plan::open_plan::SessionReach,
+    ) {
+        use wz_open_plan::open_plan::{is_section_of_keys_with_a_state, key_state, KeyState};
 
         let all: Vec<String> = Config::default().0.keys().collect();
         // The configuration lists its sections beside its leaves; a section has no state of its
@@ -6398,7 +6445,7 @@ mod tests {
             .cloned()
             .collect();
         assert!(keys.len() > 100, "{} keys", keys.len());
-        let state = |key: &str| key_state::<TokioEngine>(key, tokio_engine::SESSION_REACH);
+        let state = |key: &str| key_state::<E>(key, reach);
         let stateless: Vec<&String> = keys
             .iter()
             .filter(|key| state(key.as_str()).is_none() && !is_section_of_keys_with_a_state(key))
@@ -6418,11 +6465,17 @@ mod tests {
     /// `qos/publication` on this crate: every case the surfaces of the key are held to (the C ABI
     /// runs the same ones), through a publisher declared with nothing of its own, on the registry
     /// of faces and on a node. A setting the case leaves unset is the builder's own.
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_publisher_is_given_what_its_key_is_configured_with() {
-        use wz_capi_core::runtime::qos::{CongestionControl as Wire, Priority as Band};
-        use wz_capi_core::session_defaults::PUBLICATION_QOS_CASES;
+        each_publication_case_holds("registry", |config| open(config).wait());
+        each_publication_case_holds("node", |config| with_the_node(|| open(config).wait()));
+    }
+
+    /// Every case of `qos/publication` on a publisher declared with nothing of its own, of the
+    /// session `opened` opens of a peer that states the case, `on` naming it in a failure.
+    fn each_publication_case_holds(on: &str, opened: impl Fn(Config) -> ZResult<Session>) {
+        use wz_open_plan::session_defaults::PUBLICATION_QOS_CASES;
+        use wz_session_core::qos::{CongestionControl as Wire, Priority as Band};
 
         let band = |band: Band| band as u8;
         let congestion = |wire: Wire| match wire {
@@ -6433,65 +6486,59 @@ mod tests {
             #[cfg(not(feature = "unstable"))]
             Wire::BlockFirst => unreachable!("no case states it"),
         };
-        for on_a_node in [false, true] {
-            for case in PUBLICATION_QOS_CASES {
-                if case.unstable && !cfg!(feature = "unstable") {
-                    continue;
-                }
-                let label = format!("node={on_a_node}: {} on {}", case.rules, case.key);
-                let config = peer_with("qos/publication", case.rules);
-                let session = if on_a_node {
-                    with_the_node(|| open(config).wait())
-                } else {
-                    open(config).wait()
-                }
-                .unwrap_or_else(|error| panic!("{label}: {error}"));
-                let publisher = session
-                    .declare_publisher(case.key)
-                    .wait()
-                    .unwrap_or_else(|error| panic!("{label}: {error}"));
-                let expected = &case.expected;
-                assert_eq!(
-                    publisher.priority as u8,
-                    expected.priority.map_or(Priority::DEFAULT as u8, band),
-                    "{label}"
-                );
-                assert_eq!(
-                    publisher.congestion_control,
-                    expected
-                        .congestion_control
-                        .map_or(CongestionControl::DEFAULT, congestion),
-                    "{label}"
-                );
-                assert_eq!(
-                    publisher.is_express,
-                    expected.express.unwrap_or(false),
-                    "{label}"
-                );
-                #[cfg(feature = "unstable")]
-                {
-                    use wz_capi_core::runtime::{locality::Locality as Reach, Reliability as Kind};
-                    assert_eq!(
-                        publisher.reliability,
-                        match expected.reliability {
-                            Some(Kind::BestEffort) => Reliability::BestEffort,
-                            Some(Kind::Reliable) | None => Reliability::Reliable,
-                        },
-                        "{label}"
-                    );
-                    assert_eq!(
-                        publisher.destination,
-                        match expected.allowed_destination {
-                            Some(Reach::SessionLocal) => Locality::SessionLocal,
-                            Some(Reach::Remote) => Locality::Remote,
-                            Some(Reach::Any) | None => Locality::Any,
-                        },
-                        "{label}"
-                    );
-                }
-                drop(publisher);
-                session.close().wait().expect("closes");
+        for case in PUBLICATION_QOS_CASES {
+            if case.unstable && !cfg!(feature = "unstable") {
+                continue;
             }
+            let label = format!("{on}: {} on {}", case.rules, case.key);
+            let session = opened(peer_with("qos/publication", case.rules))
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let publisher = session
+                .declare_publisher(case.key)
+                .wait()
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let expected = &case.expected;
+            assert_eq!(
+                publisher.priority as u8,
+                expected.priority.map_or(Priority::DEFAULT as u8, band),
+                "{label}"
+            );
+            assert_eq!(
+                publisher.congestion_control,
+                expected
+                    .congestion_control
+                    .map_or(CongestionControl::DEFAULT, congestion),
+                "{label}"
+            );
+            assert_eq!(
+                publisher.is_express,
+                expected.express.unwrap_or(false),
+                "{label}"
+            );
+            #[cfg(feature = "unstable")]
+            {
+                use wz_session_core::locality::Locality as Reach;
+                use wz_session_core::reliability::Reliability as Kind;
+                assert_eq!(
+                    publisher.reliability,
+                    match expected.reliability {
+                        Some(Kind::BestEffort) => Reliability::BestEffort,
+                        Some(Kind::Reliable) | None => Reliability::Reliable,
+                    },
+                    "{label}"
+                );
+                assert_eq!(
+                    publisher.destination,
+                    match expected.allowed_destination {
+                        Some(Reach::SessionLocal) => Locality::SessionLocal,
+                        Some(Reach::Remote) => Locality::Remote,
+                        Some(Reach::Any) | None => Locality::Any,
+                    },
+                    "{label}"
+                );
+            }
+            drop(publisher);
+            session.close().wait().expect("closes");
         }
     }
 
@@ -6525,15 +6572,21 @@ mod tests {
             .expect("the default of an unmapped key opens");
     }
 
-    /// A peer that names its region, one that keeps its south apart by the region names of its
-    /// remotes, and one that scouts on a group of its own, each open (the keys of upstream's
-    /// regions tests, which stated them together).
-    #[cfg(feature = "engine-tokio")]
+    /// A peer that names its region opens (a key of upstream's regions tests).
     #[test]
-    fn a_peer_that_names_its_region_and_partitions_its_south_opens() {
+    fn a_peer_that_names_its_region_opens() {
         open(peer_with("region_name", r#""main""#))
             .wait()
             .expect("a region name");
+    }
+
+    /// A peer that keeps its south apart by the region names of its remotes, and one that scouts
+    /// on a group of its own beside, each open (the keys of upstream's regions tests, which stated
+    /// them together).
+    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
+    #[cfg(feature = "engine-tokio")]
+    #[test]
+    fn a_peer_that_partitions_its_south_opens() {
         let gateway = r#"{south:[{filters:[{negated:true,region_names:["main"]}]}]}"#;
         open(peer_with("gateway", gateway))
             .wait()
@@ -6575,6 +6628,7 @@ mod tests {
     /// remotes it places in two subregions of its south, and what one of them puts reaches the
     /// other's subscriber through it. The registry of faces it would be opened as joins no two of
     /// its faces, so the put would not arrive.
+    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_peer_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
@@ -6643,6 +6697,7 @@ mod tests {
     /// and a peer it places in its south, and what the peer puts reaches the router's subscriber
     /// through it. The registry of faces it would be opened as joins no two of its faces, so the
     /// put would not arrive.
+    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_client_that_partitions_its_south_and_accepts_no_session_is_a_node_that_dials() {
@@ -6726,6 +6781,7 @@ mod tests {
     /// The first three nodes of upstream's second regions scenario: peers of one region on a
     /// group of their own each, the second and third told where the earlier ones listen.
     #[cfg(feature = "unstable")]
+    // A partitioned south is a node's, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn peers_of_one_region_on_groups_of_their_own_open_one_after_another() {
@@ -6896,6 +6952,7 @@ mod tests {
         /// as one, asked by the registry of faces (the peer that dials) and by a router node (the
         /// peer that listens): each sends the value as the buffer's descriptor, as a put of one is
         /// sent, where it used to send the bytes.
+        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
         #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_get_whose_value_is_a_buffer_of_shared_memory_reaches_the_queryable_as_one() {
@@ -7242,6 +7299,7 @@ mod tests {
         /// does: a put of a buffer of shared memory crosses the link to and from a registry that
         /// dials it as one, and with the router's shared memory disabled the link negotiates none
         /// and each side is handed the bytes.
+        // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
         #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_session_in_router_mode_carries_shared_memory_as_its_configuration_says() {
@@ -7449,6 +7507,7 @@ mod tests {
     /// holds as upstream's router does and reads no id of a dictionary, is refused the member's key
     /// ids by name rather than opened naming its keys otherwise than it was told. Turned red by an
     /// open that does not hand the session the member's key ids, which the node then never sees.
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "shared-key-ids")]
     #[cfg(feature = "engine-tokio")]
     #[test]
@@ -7468,7 +7527,7 @@ mod tests {
 
     /// The keys a node holds as declared: a key declared again is the same declaration with one
     /// holder more, it ends with its last holder, and the id is one the wire could name.
-    #[cfg(feature = "engine-tokio")]
+    // The key table of the tokio engine's node, which the cooperative engine has none of.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_node_holds_a_declared_key_once_and_until_its_last_holder_lets_go() {
@@ -7493,7 +7552,7 @@ mod tests {
 
     /// A node that has handed out every id the wire can name declares nothing more, and the key
     /// is used whole, as one that is not worth a declaration is.
-    #[cfg(feature = "engine-tokio")]
+    // The key table of the tokio engine's node, which the cooperative engine has none of.
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_node_that_has_no_id_left_for_the_wire_declares_nothing() {
@@ -7771,6 +7830,7 @@ mod tests {
         assert_eq!(wild.as_str(), "demo/*/wild");
     }
 
+    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_router_is_refused_for_what_it_does_not_carry_by_what_was_asked() {
@@ -7795,6 +7855,7 @@ mod tests {
     /// session that runs as a node, which does not carry them, is refused by the keys' names: a
     /// router always, a peer that fits the node when the node is wanted. The CONTROL is the same
     /// peer stating no aggregate, which opens as the node.
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn an_aggregate_opens_on_the_registry_and_is_refused_by_a_node() {
@@ -7880,17 +7941,16 @@ mod tests {
 
     /// Each refusal an engine gives a publication is worded for it, naming its key: the size, and
     /// a statement the engine does not carry out, named.
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn each_refusal_of_a_publication_names_it() {
-        use wz_capi_core::faces::FanoutError;
+        use wz_capi_port::{FanoutError, StatementNotHonoured};
         let publication = stated_publication(SampleKind::Put);
         let too_large = port_glue::publish_error(FanoutError::ExceedsCapacity, &publication);
         let too_large = too_large.to_string();
         assert!(too_large.contains("demo/stated"), "{too_large}");
         assert!(too_large.contains("larger than"), "{too_large}");
         let refused = port_glue::publish_error(
-            FanoutError::NotHonoured(wz_capi_core::faces::StatementNotHonoured::AtomicTx),
+            FanoutError::NotHonoured(StatementNotHonoured::AtomicTx),
             &publication,
         );
         let refused = refused.to_string();
@@ -7899,13 +7959,12 @@ mod tests {
         assert!(refused.contains("multi-route-atomic-tx"), "{refused}");
     }
 
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_publication_asks_the_engine_for_each_setting_it_states() {
-        use wz_capi_core::runtime::{
+        use wz_session_core::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            sample::QosLevel,
+            sample::{QosLevel, SampleKind as EngineSampleKind},
         };
 
         let publication = stated_publication(SampleKind::Put);
@@ -7937,7 +7996,7 @@ mod tests {
             "the id as many bytes as it has"
         );
         assert_eq!(options.attachment, Some(&b"attached"[..]));
-        assert_eq!(options.kind, wz_capi_core::runtime::sample::SampleKind::Put);
+        assert_eq!(options.kind, EngineSampleKind::Put);
     }
 
     #[test]
@@ -7958,12 +8017,11 @@ mod tests {
         assert!(options.attachment.is_none());
     }
 
-    #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_delete_carries_no_encoding() {
         let options = port_glue::publish_options(&stated_publication(SampleKind::Delete), None);
         assert!(options.encoding.is_none());
-        assert_eq!(options.kind, wz_capi_core::runtime::sample::SampleKind::Del);
+        assert_eq!(options.kind, wz_session_core::sample::SampleKind::Del);
     }
 
     /// Whether this build's `entity-link-restriction` policy lets an entity state a set of links.
@@ -8140,6 +8198,7 @@ mod tests {
     /// answer `Ok` whatever it did not send (the fan-in lane, Round 4617). The node refuses a
     /// publication longer than it may send before any face is sent it; the build's bound is none,
     /// so the test declares one.
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn a_put_the_node_refuses_is_the_puts_error() {
@@ -8167,6 +8226,7 @@ mod tests {
         );
     }
 
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_a_set_of_links_it_does_not_read() {
@@ -8654,6 +8714,7 @@ mod tests {
         }
     }
 
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_an_all_or_none_publish_it_does_not_read() {
@@ -8777,6 +8838,7 @@ mod tests {
         assert_retry_decides("publisher delete", publisher.delete().wait());
     }
 
+    // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
     fn the_router_engine_refuses_a_retry_and_a_node_it_does_not_read() {
@@ -10354,6 +10416,7 @@ mod tests {
 
         /// Whether the engine still holds the querier `id`: a filter it holds says nothing matches
         /// when no queryable does, and one it does not hold says nothing.
+        // The tokio engine's write filter of a querier, which the cooperative engine holds none of.
         #[cfg(feature = "engine-tokio")]
         fn held(session: &Session, id: Id) -> bool {
             session.0.engine.write_filter_active(id)
@@ -11499,13 +11562,12 @@ mod tests {
         }
 
         /// A link of the engine's model, from the words of its ends.
-        #[cfg(feature = "engine-tokio")]
         fn snapshot_link(
             src: &str,
             dst: &str,
-            kind: Option<wz_runtime_tokio::session_glue::LinkKind>,
-        ) -> wz_capi_core::faces::LinkSnapshot {
-            wz_capi_core::faces::LinkSnapshot {
+            kind: Option<wz_session_core::link::LinkKind>,
+        ) -> wz_session_core::face::LinkSnapshot {
+            wz_session_core::face::LinkSnapshot {
                 src: src.to_owned(),
                 dst: dst.to_owned(),
                 kind,
@@ -11519,15 +11581,14 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "engine-tokio")]
         fn snapshot_face(
             whatami: u8,
             is_qos: bool,
-            links: Vec<wz_capi_core::faces::LinkSnapshot>,
-        ) -> wz_capi_core::faces::FaceSnapshot {
+            links: Vec<wz_session_core::face::LinkSnapshot>,
+        ) -> wz_session_core::face::FaceSnapshot {
             let mut zid = [0u8; 16];
             zid[..3].copy_from_slice(&[0xa1, 0xb2, 0xc3]);
-            wz_capi_core::faces::FaceSnapshot {
+            wz_session_core::face::FaceSnapshot {
                 zid,
                 whatami,
                 is_qos,
@@ -11538,10 +11599,9 @@ mod tests {
             }
         }
 
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_face_of_the_engine_is_the_transport_and_the_links_it_says() {
-            use wz_runtime_tokio::session_glue::LinkKind;
+            use wz_session_core::link::LinkKind;
 
             let face = port_glue::face_of(&snapshot_face(
                 2,
@@ -11593,10 +11653,9 @@ mod tests {
             assert_eq!(unnamed.reliability(), Some(Reliability::BestEffort));
         }
 
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_face_without_qos_reports_neither_priorities_nor_reliability() {
-            use wz_runtime_tokio::session_glue::LinkKind;
+            use wz_session_core::link::LinkKind;
 
             let face = port_glue::face_of(&snapshot_face(
                 1,
@@ -11620,11 +11679,10 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn the_link_of_a_group_member_names_the_group_and_a_failed_lookup_is_no_interface() {
-            use wz_capi_core::faces::GroupLink;
-            use wz_runtime_tokio::session_glue::LinkKind;
+            use wz_session_core::face::GroupLink;
+            use wz_session_core::link::LinkKind;
 
             let mut member = snapshot_link(
                 "udp/10.0.0.1:7447",
@@ -11652,10 +11710,9 @@ mod tests {
             );
         }
 
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn what_the_api_cannot_hold_is_left_out_and_not_made_up() {
-            use wz_runtime_tokio::session_glue::LinkKind;
+            use wz_session_core::link::LinkKind;
 
             // A role the wire form does not name is no transport.
             assert!(port_glue::face_of(&snapshot_face(3, true, vec![])).is_none());
@@ -11835,7 +11892,6 @@ mod tests {
         /// member's zid and role, the group, and one link, with none of the fields of a unicast
         /// row. The peer asks its own key, so the answer is also made inside the dispatch of its
         /// local plane.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_peer_on_a_group_lists_its_members_in_its_admin_space() {
             let member = |id: &str, endpoint: &str| {
@@ -12231,10 +12287,9 @@ mod tests {
         /// A listener that cannot be bound is named in the words of upstream's link for the
         /// protocols whose words were read, without the metadata of the endpoint, and an unknown
         /// protocol keeps the generic words and does not borrow another's.
-        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_listener_that_cannot_be_bound_is_named_in_the_words_of_its_link() {
-            use super::super::tokio_engine::listener_failure;
+            use super::super::open_document::listener_failure;
             assert!(listener_failure("tcp/8.8.8.8:8")
                 .expect("tcp")
                 .starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"));
@@ -12248,6 +12303,8 @@ mod tests {
         /// A bind phase that had a deadline and spent it fails with the deadline's own error, as
         /// upstream's does, and shows as upstream's does when a program unwraps the open; one
         /// that had none names the listener.
+        // The tokio engine's own reading of a failed open; the cooperative engine's is
+        // `coop_engine::tests::a_listener_the_stack_cannot_bind_is_named_in_the_words_of_its_link`.
         #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_bind_phase_that_spends_its_deadline_fails_with_the_deadlines_error() {
@@ -12399,10 +12456,13 @@ mod tests {
         /// section a program sets has to come back out of the reader: a section it cannot read
         /// makes the open fail as "unreadable" with no key named. Upstream's own tests set the
         /// low pass filter, the access control, the downsampling and the authentication this way.
-        #[cfg(feature = "engine-tokio")]
+        /// A build made without a section's reader refuses it by that key, which is not that
+        /// failure.
         #[test]
         fn the_document_of_a_section_a_program_sets_is_one_the_reader_accepts() {
-            use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
+            use wz_open_plan::zenoh_config::{
+                config_key_in_build, ConfigIngestError, ZenohNodeConfig,
+            };
 
             for (key, value) in [
                 (
@@ -12428,8 +12488,16 @@ mod tests {
                 let role = super::super::open_document::role_of(expanded.mode());
                 let document = super::super::open_document::document_of(&expanded, role, &zid)
                     .expect("a document");
-                if let Err(error) = ZenohNodeConfig::from_json5(&document.to_string()) {
-                    panic!("the document of `{key}` is refused by the reader: {error:?}");
+                match ZenohNodeConfig::from_json5(&document.to_string()) {
+                    Ok(_) => {}
+                    // A section whose reader the build was made without is refused by its name,
+                    // as the open refuses it: the cooperative engine's build reads no traffic
+                    // policy yet (docs/design/tokio-engine-exit.md, 3.8 row 19).
+                    Err(ConfigIngestError::NotInBuild { path, .. })
+                        if path.starts_with(key) && !config_key_in_build(path) => {}
+                    Err(error) => {
+                        panic!("the document of `{key}` is refused by the reader: {error:?}")
+                    }
                 }
             }
         }
@@ -13609,6 +13677,7 @@ mod tests {
 
         /// The same refusal on a node, whose get is answered through its engine as the registry's
         /// is: a token that was cancelled before the get refuses it there too.
+        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
         #[cfg(feature = "unstable")]
         #[cfg(feature = "engine-tokio")]
         #[test]
@@ -13931,6 +14000,7 @@ mod tests {
 
     /// A router node as a session: it listens and is dialled, a peer sees it by its role, and what
     /// it does not carry yet fails by name and not by silence.
+    // The router role, which the cooperative engine refuses until R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     mod router_session {
         use super::*;

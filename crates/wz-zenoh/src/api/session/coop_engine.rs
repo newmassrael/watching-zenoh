@@ -24,6 +24,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, LinkOpenError, Refusal};
 use zenoh_config::qos::PublisherQoSConfig;
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::core::WhatAmI;
@@ -164,7 +165,7 @@ const READ_WAIT_MS: u32 = 100;
 /// one of the others otherwise than its default is refused by the key
 /// (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a build
 /// without shared memory, as upstream's built so ignores it.
-const SESSION_REACH: SessionReach = SessionReach {
+pub(super) const SESSION_REACH: SessionReach = SessionReach {
     publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
     promotion: if cfg!(all(feature = "shared-memory", feature = "unstable")) {
@@ -238,9 +239,14 @@ impl CoopSession {
             .map_err(open_document::refusal_error)?;
         // The engine says which endpoint did not answer by its row, and upstream names the list
         // it was told to dial: an open that was only to dial says so in upstream's words.
-        let dialled =
-            (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
-                .then(|| open_document::peers_text(&expanded, mode));
+        // A listener it could not bind it names by its row, which upstream names in the words of
+        // the listener's link.
+        let scope = OpenScope {
+            dialled: (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
+                .then(|| open_document::peers_text(&expanded, mode)),
+            listen: plan.listen.clone(),
+            listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
+        };
         // What the session's scouting reads of the plan once the session is open: the nodes it
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
@@ -312,7 +318,7 @@ impl CoopSession {
             policy,
             key_ids,
         )
-        .map_err(|error| open_error(error, dialled))?;
+        .map_err(|error| open_error(error, scope))?;
         let drive = CoopEngine::into_drive(engine);
         // A session whose read task cannot start is one that could not be established; the
         // drive closes it as it drops.
@@ -1094,17 +1100,41 @@ impl Drop for ScoutThread {
     }
 }
 
-/// An open that was carried out and failed: in upstream's words where the session was only to
-/// dial and reached none of its endpoints, and by the engine's refusal otherwise.
-fn open_error(error: OpenError, dialled: Option<String>) -> zenoh_result::Error {
-    match (error, dialled) {
-        (OpenError::Unreachable(_), Some(peers)) => {
+/// What an open was to do, as far as its failure is said in upstream's words.
+struct OpenScope {
+    /// What the session was to dial, when that was all it was to do.
+    dialled: Option<String>,
+    /// The endpoints the session was to listen on, in the rows the engine names them by.
+    listen: Vec<String>,
+    /// Whether the bind phase had a deadline (`listen/timeout_ms` above zero).
+    listen_deadline: bool,
+}
+
+/// An open that was carried out and failed: in upstream's words where the session could not bind
+/// a listener or was only to dial and reached none of its endpoints, and by the engine's refusal
+/// otherwise.
+fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
+    // A listener the stack could not bind. One of a protocol the stack opens no link of keeps the
+    // engine's refusal, which says so, where upstream's words would say the address was at fault.
+    let unbound = match error {
+        OpenError::Listen(EndpointRefusal {
+            endpoint: EndpointAt::Listen(row),
+            why: Refusal::Link(why),
+        }) if why != LinkOpenError::Unsupported => scope
+            .listen
+            .get(row)
+            .and_then(|endpoint| open_document::listener_error(endpoint, scope.listen_deadline)),
+        _ => None,
+    };
+    match (error, scope.dialled, unbound) {
+        (_, _, Some(unbound)) => unbound,
+        (OpenError::Unreachable(_), Some(peers), None) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
         // The clock's own reason names the variable and the value it was told, as the tokio
         // engine's open says it.
-        (OpenError::ClockRefused(refused), _) => zerror!("{refused}").into(),
-        (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
+        (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
+        (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
 
@@ -1642,6 +1672,58 @@ mod tests {
         assert_eq!(tokens_alive(&session, "lab/own/**"), ["lab/own/a"]);
         token.undeclare().wait().expect("the token is undeclared");
         assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
+    }
+
+    /// A listener the stack could not bind is named, by the row the engine gives it, in the words
+    /// of upstream's link, or by the deadline's own error when the bind phase had one; one of a
+    /// protocol the stack opens no link of, or of a link whose words were not read, keeps the
+    /// engine's refusal. Turned red by a mapping that reads another row than the refusal's, that
+    /// leaves the deadline out, or that blames the address for a protocol the stack does not open.
+    #[test]
+    fn a_listener_the_stack_cannot_bind_is_named_in_the_words_of_its_link() {
+        use super::{open_error, OpenScope};
+        use wz_session_core::transport_refusal::{
+            EndpointAt, EndpointRefusal, LinkOpenError, Refusal,
+        };
+        let refused = |row, why| {
+            super::OpenError::Listen(EndpointRefusal::new(
+                EndpointAt::Listen(row),
+                Refusal::Link(why),
+            ))
+        };
+        let scope = |listen_deadline| OpenScope {
+            dialled: None,
+            listen: vec![
+                "tcp/127.0.0.1:0".to_owned(),
+                "tcp/8.8.8.8:8".to_owned(),
+                "udp/8.8.8.8:8".to_owned(),
+            ],
+            listen_deadline,
+        };
+        let untimed = open_error(refused(1, LinkOpenError::Refused), scope(false)).to_string();
+        assert!(
+            untimed.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            "{untimed}"
+        );
+        let held = open_error(refused(1, LinkOpenError::AddressInUse), scope(false)).to_string();
+        assert!(
+            held.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            "{held}"
+        );
+        let timed = open_error(refused(1, LinkOpenError::Refused), scope(true));
+        assert_eq!(format!("{timed:?}"), "Elapsed(())");
+        assert_eq!(timed.to_string(), "deadline has elapsed");
+        let unsupported =
+            open_error(refused(1, LinkOpenError::Unsupported), scope(false)).to_string();
+        assert!(
+            unsupported.starts_with("the session could not be opened: Listen"),
+            "{unsupported}"
+        );
+        let unread = open_error(refused(2, LinkOpenError::Refused), scope(false)).to_string();
+        assert!(
+            unread.starts_with("the session could not be opened: Listen"),
+            "{unread}"
+        );
     }
 
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
