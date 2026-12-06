@@ -7638,6 +7638,10 @@ impl<
             self.record_route(&mut msg);
             msg
         };
+        // The key named as this face is sent keys, after the egress rules judged its text and
+        // before it is held, so that what is held for the face is what it is sent.
+        let mut msg = msg;
+        face.runtime.name_keys(&mut msg);
         let was_push = matches!(msg, NetworkMessage::Push(_));
         // A message that may not be dropped does not wait for room inside the loop that serves
         // every other face: it leaves now, or it is held for this destination and the face that
@@ -13704,6 +13708,20 @@ impl<
         // entry Rc-shares it, so the closing final aggregates LAST-OUT across all
         // the legs below (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
         // per branch of `compute_final_route`.
+        // A querier whose face names keys by the dictionary, asking by one of its ids, is answered
+        // under the same id on that key (`shared-key-ids`): the fan keeps how it asked.
+        #[cfg(feature = "shared-key-ids")]
+        let fan = QueryFan::asked(
+            inbound,
+            request.rid,
+            wz_session_core::declare_ext_qos::read_request_qos(request),
+            self.tables.faces.get(&inbound).and_then(|s| {
+                s.runtime
+                    .key_form
+                    .asked_key(&request.keyexpr.body, &keyexpr)
+            }),
+        );
+        #[cfg(not(feature = "shared-key-ids"))]
         let fan = QueryFan::new(
             inbound,
             request.rid,
@@ -14410,6 +14428,14 @@ impl<
         ) else {
             return;
         };
+        #[cfg(feature = "shared-key-ids")]
+        let carrier = self.mirror_reply(
+            to,
+            inbound,
+            response.request_id,
+            keyexpr.as_deref(),
+            carrier,
+        );
         // transport-shm -- a reply to a get of the node's own session whose value went through
         // shared memory is read here, from the chunk the pass above holds, as a publication for
         // the node's own subscribers is read: the pass took the reference the sender made for
@@ -14433,6 +14459,54 @@ impl<
         self.send_to_face(to.face, reliable, || {
             NetworkMessage::Response(Box::new(carrier.clone()))
         });
+    }
+
+    /// `carrier`, a reply relayed to the querier `to` on the key `reply`, with that key named as
+    /// the querier's Request named it when the Request came by an id of the dictionary on a face
+    /// that names keys by it (`shared-key-ids`): the same id and rest, the `M` bit turned, read
+    /// from the fan of the branch `qid` on `answerer`. Any other reply keeps the literal, as a
+    /// session's does; a querier whose face names no key by the dictionary takes no look at the
+    /// fan.
+    #[cfg(feature = "shared-key-ids")]
+    fn mirror_reply(
+        &self,
+        to: crate::linkstate_pending::QueryReturn,
+        answerer: FaceId,
+        qid: wz_session_core::wire_id::RequestId,
+        reply: Option<&str>,
+        mut carrier: ResponseOwned,
+    ) -> ResponseOwned {
+        let Some(reply) = reply else {
+            return carrier;
+        };
+        let names_by_ids = self
+            .tables
+            .faces
+            .get(&to.face)
+            .is_some_and(|s| s.runtime.key_form.names_by_ids());
+        if !names_by_ids {
+            return carrier;
+        }
+        let mirrored = L::with(&self.pending, |pending| {
+            pending
+                .asked(answerer, qid)
+                .map(|asked| asked.reply_key(reply))
+        });
+        if let Some(wz_session_core::shared_key_ids::ReplyKey::Mirrored {
+            id,
+            suffix,
+            sender_mapping,
+        }) = mirrored
+        {
+            // A rest the field cannot hold leaves the literal, which every querier reads.
+            let _ = wz_session_core::response_build::set_response_keyexpr_aliased(
+                &mut carrier,
+                id,
+                suffix,
+                sender_mapping,
+            );
+        }
+        carrier
     }
 
     /// A `ResponseFinal` (a queryable's end-of-replies marker) arrived on

@@ -652,16 +652,6 @@ impl LinkKeyForms {
                 .iter()
                 .any(|(_, form)| *form != KeyWireForm::Declared)
     }
-
-    /// Whether any link of the session names keys by the dictionary: `shared`, for the session
-    /// or for a link.
-    pub fn names_any_by_ids(&self) -> bool {
-        self.session == KeyWireForm::Shared
-            || self
-                .links
-                .iter()
-                .any(|(_, form)| *form == KeyWireForm::Shared)
-    }
 }
 
 /// What a session is opened with: the dictionary, when it is given one, and the links whose

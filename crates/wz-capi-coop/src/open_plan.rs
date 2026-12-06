@@ -364,10 +364,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     if !plan.session.aggregation.is_empty() {
         return Some("`aggregation/subscribers` or `aggregation/publishers`");
     }
-    // The router names every key it sends whole, so its links cannot name keys by the dictionary.
-    if plan.session_policy.key_wire_form() == wz_session_core::policy::KeyWireForm::Shared {
-        return Some("the `shared` `key-wire-form`");
-    }
     // The session's namespace decorates its links, which the router sends what it forwards for
     // the other nodes through as well: a node under one would move their keys into it.
     if plan.namespace.is_some() {

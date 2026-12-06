@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A peer's id of the dictionary of key ids every node shares, read by the router on each kind
-//! that names a key (`docs/design/router-face-key-form.md`, section 4). Each test gives the face
-//! that sends by an id the dictionary through its link, as an engine installs it before the face
-//! registers, and its control is the same face without it.
+//! that names a key, and each key the router sends a face named as that face's link names keys
+//! (`docs/design/router-face-key-form.md`, sections 4 and 5). Each test gives a face its key ids
+//! through its link, as an engine installs them before the face registers, and its control is the
+//! same face without them or under another form.
 
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::parse_frame_payload;
 use wz_session_core::policy::KeyWireForm;
 use wz_session_core::push_build::{build_push_aliased, build_push_literal};
-use wz_session_core::shared_key_ids::{KeyIds, LinkKeys};
+use wz_session_core::shared_key_ids::{KeyIds, LinkKeys, SharedKeyIds};
 use wz_session_core::wire_key::WireKey;
 
 const WIRE_CLIENT: u8 = 0b10;
@@ -366,4 +367,311 @@ fn an_interest_by_a_dictionary_id_is_answered_for_its_key() {
 #[test]
 fn an_interest_by_a_dictionary_id_on_a_face_without_it_is_answered_with_none() {
     assert!(answered_by_id(false).is_empty());
+}
+
+/// The dictionary of these tests, one value every face that holds it shares, as the faces of one
+/// session do.
+fn dictionary() -> SharedKeyIds {
+    Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+}
+
+/// A client face whose remote is `peer`, whose link holds `ids` under `form`.
+fn keyed_face(
+    peer: u8,
+    ids: &SharedKeyIds,
+    form: KeyWireForm,
+) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+    let (actions, sink) = face(peer, false);
+    actions.install_link_keys(LinkKeys::new(Some(Arc::clone(ids)), form, 8));
+    (actions, sink)
+}
+
+/// A router holding `faces`, the first as face 0 and so on.
+fn router_of(faces: &[&Arc<SessionLinkActions>]) -> RouterForwarder {
+    let fwd = RouterForwarder::new(zid(0x01));
+    for (at, actions) in faces.iter().enumerate() {
+        fwd.register(FaceId(at as u64), actions);
+    }
+    fwd.tick();
+    fwd
+}
+
+/// A key as the wire carries it: its id, the rest after the id, and whether the id is the
+/// sender's (`M=1`).
+type Wire = (wz_session_core::wire_id::ExprId, Option<String>, bool);
+
+/// The key `key` sent whole.
+fn whole(key: &str) -> Wire {
+    (0, Some(key.to_owned()), true)
+}
+
+/// The keys, as the wire carries them, of the messages `sink` was given that `kind` takes.
+fn wire_keys(sink: &RecordingLinkDriver, kind: fn(&NetworkMessage) -> bool) -> Vec<Wire> {
+    messages(sink)
+        .iter()
+        .filter(|m| kind(m))
+        .filter_map(super::face_key_form::wire_key_of)
+        .collect()
+}
+
+fn is_push(m: &NetworkMessage) -> bool {
+    matches!(m, NetworkMessage::Push(_))
+}
+
+fn is_request(m: &NetworkMessage) -> bool {
+    matches!(m, NetworkMessage::Request(_))
+}
+
+fn is_response(m: &NetworkMessage) -> bool {
+    matches!(m, NetworkMessage::Response(_))
+}
+
+fn is_declare(m: &NetworkMessage) -> bool {
+    matches!(m, NetworkMessage::Declare(_))
+}
+
+/// One fan-out of A's puts on `lab/rig/alpha`, `lab/rig/gamma` and `lab/mark` to B under
+/// `shared`, C under the literal form and D under `declared`, each holding the dictionary and
+/// subscribed to `lab/**`: the keys each was sent, as the wire carries them.
+fn fanned_to_three() -> [Vec<Wire>; 3] {
+    let ids = dictionary();
+    let (a, _) = face(0xAA, false);
+    let (b, sink_b) = keyed_face(0xBB, &ids, KeyWireForm::Shared);
+    let (c, sink_c) = keyed_face(0xCC, &ids, KeyWireForm::Literal);
+    let (d, sink_d) = keyed_face(0xDD, &ids, KeyWireForm::Declared);
+    let fwd = router_of(&[&a, &b, &c, &d]);
+    for at in 1..=3 {
+        bring(
+            &fwd,
+            FaceId(at),
+            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+        );
+    }
+    for sink in [&sink_b, &sink_c, &sink_d] {
+        sink.reset();
+    }
+    for (key, payload) in [
+        ("lab/rig/alpha", b"alpha"),
+        ("lab/rig/gamma", b"gamma"),
+        ("lab/mark", b"mark1"),
+    ] {
+        bring(&fwd, FaceId(0), push(build_push_literal(key, payload)));
+    }
+    [
+        wire_keys(&sink_b, is_push),
+        wire_keys(&sink_c, is_push),
+        wire_keys(&sink_d, is_push),
+    ]
+}
+
+/// Each face of one fan-out is sent the Put in its own form: B, under `shared`, by the
+/// dictionary's id, by an id and the rest, and whole where no entry is cheaper; C and D whole.
+/// Turned red by a fan-out that sends every face the one encoded head
+/// (`SharedCarrier::spliced_to`), a head of the wrong id or flags (`NamedHead::of`), or a form
+/// that names keys under `literal` or `declared` (`FaceKeyForm::of`).
+#[test]
+fn each_face_of_a_fan_out_is_sent_the_put_in_its_own_form() {
+    let [b, c, d] = fanned_to_three();
+    assert_eq!(
+        b,
+        [
+            (41, None, true),
+            (40, Some("/gamma".to_owned()), true),
+            whole("lab/mark"),
+        ],
+        "B under `shared`"
+    );
+    let all_whole = [
+        whole("lab/rig/alpha"),
+        whole("lab/rig/gamma"),
+        whole("lab/mark"),
+    ];
+    assert_eq!(c, all_whole, "CONTROL: C under the literal form");
+    assert_eq!(d, all_whole, "CONTROL: D under `declared`");
+}
+
+/// A face whose link holds another dictionary than the one the fan-out's head was made for, here
+/// one of the same entries but not the same value, is sent a message of its own named by its
+/// own: B and C are both sent the Put by the id. Turned red by a head served to a face of another
+/// dictionary unchecked (`NamedHead::for_ids`), or a face of another dictionary sent the literal.
+#[test]
+fn a_face_of_another_dictionary_is_sent_its_own_message_named_by_it() {
+    let (a, _) = face(0xAA, false);
+    let (b, sink_b) = keyed_face(0xBB, &dictionary(), KeyWireForm::Shared);
+    let (c, sink_c) = keyed_face(0xCC, &dictionary(), KeyWireForm::Shared);
+    let fwd = router_of(&[&a, &b, &c]);
+    for at in 1..=2 {
+        bring(
+            &fwd,
+            FaceId(at),
+            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+        );
+    }
+    sink_b.reset();
+    sink_c.reset();
+    bring(
+        &fwd,
+        FaceId(0),
+        push(build_push_literal("lab/rig/alpha", b"alpha")),
+    );
+    assert_eq!(wire_keys(&sink_b, is_push), [(41, None, true)], "B");
+    assert_eq!(wire_keys(&sink_c, is_push), [(41, None, true)], "C");
+}
+
+/// A peer that announced itself a router is sent every key whole under `shared`, as a session
+/// sends one, and a face under `literal` or `declared`, or with no dictionary, names no key by
+/// one. Turned red by `FaceKeyForm::of` leaving the peer's role out, or naming keys under a form
+/// other than `shared`.
+#[test]
+fn only_a_face_under_shared_to_a_peer_no_router_names_keys_by_the_dictionary() {
+    use super::face_key_form::FaceKeyForm;
+    let keys = |form| Some(LinkKeys::new(Some(dictionary()), form, 8));
+    assert!(FaceKeyForm::of(keys(KeyWireForm::Shared), false).names_by_ids());
+    assert!(
+        !FaceKeyForm::of(keys(KeyWireForm::Shared), true).names_by_ids(),
+        "a router peer"
+    );
+    assert!(!FaceKeyForm::of(keys(KeyWireForm::Literal), false).names_by_ids());
+    assert!(!FaceKeyForm::of(keys(KeyWireForm::Declared), false).names_by_ids());
+    assert!(
+        !FaceKeyForm::of(Some(LinkKeys::new(None, KeyWireForm::Shared, 8)), false).names_by_ids(),
+        "a link with no dictionary"
+    );
+    assert!(!FaceKeyForm::of(None, false).names_by_ids(), "no link");
+}
+
+/// The key of the Request B, which declared a queryable on `lab/**` and whose link names keys
+/// under `form` with the dictionary, is sent for A's query on `lab/rig/alpha`.
+fn asked_of_b_under(form: KeyWireForm) -> Vec<Wire> {
+    let ids = dictionary();
+    let (a, _) = face(0xAA, false);
+    let (b, sink_b) = keyed_face(0xBB, &ids, form);
+    let fwd = router_of(&[&a, &b]);
+    bring(
+        &fwd,
+        FaceId(1),
+        declare(build_declare_queryable(1, 0, Some("lab/**"))),
+    );
+    sink_b.reset();
+    let request = wz_session_core::request_build::build_request_query(
+        7,
+        WireKey::literal("lab/rig/alpha").expect("a literal key"),
+    )
+    .expect("a request");
+    bring(&fwd, FaceId(0), NetworkMessage::Request(Box::new(request)));
+    wire_keys(&sink_b, is_request)
+}
+
+/// A Request to a face under `shared` names its key by the dictionary. Turned red by a Request
+/// sent with no naming in `FaceRouter::egress_through`, or `FaceKeyForm::name` leaving
+/// Requests out.
+#[test]
+fn a_request_to_a_face_under_shared_names_its_key_by_the_dictionary() {
+    assert_eq!(asked_of_b_under(KeyWireForm::Shared), [(41, None, true)]);
+}
+
+/// The CONTROL of the test above: under `declared` the Request names its key whole.
+#[test]
+fn a_request_to_a_face_under_declared_names_its_key_whole() {
+    assert_eq!(
+        asked_of_b_under(KeyWireForm::Declared),
+        [whole("lab/rig/alpha")]
+    );
+}
+
+/// The keys of the replies A, under `shared` with the dictionary, is sent for its query on
+/// `lab/rig/alpha` asked as `asked` names it, B answering on that key and on `lab/rig/beta`.
+fn replied_to_a_asking(asked: WireKey<'_>) -> Vec<Wire> {
+    let ids = dictionary();
+    let (a, sink_a) = keyed_face(0xAA, &ids, KeyWireForm::Shared);
+    let (b, sink_b) = face(0xBB, false);
+    let fwd = router_of(&[&a, &b]);
+    bring(
+        &fwd,
+        FaceId(1),
+        declare(build_declare_queryable(1, 0, Some("lab/**"))),
+    );
+    sink_b.reset();
+    let request = wz_session_core::request_build::build_request_query(7, asked).expect("a request");
+    bring(&fwd, FaceId(0), NetworkMessage::Request(Box::new(request)));
+    let rid = messages(&sink_b)
+        .into_iter()
+        .find_map(|m| match m {
+            NetworkMessage::Request(request) => Some(request.rid),
+            _ => None,
+        })
+        .expect("B is asked");
+    sink_a.reset();
+    for key in ["lab/rig/alpha", "lab/rig/beta"] {
+        let reply = wz_session_core::response_build::build_response_reply(
+            rid,
+            WireKey::literal(key).expect("a literal key"),
+            b"reply",
+        )
+        .expect("a reply");
+        bring(&fwd, FaceId(1), NetworkMessage::Response(Box::new(reply)));
+    }
+    wire_keys(&sink_a, is_response)
+}
+
+/// A reply on the key of a query that came by the dictionary's id is relayed under the same id
+/// with the `M` bit turned, the id being in the querier's space; a reply on another key goes
+/// whole. Turned red by a fan that keeps no key (`FaceKeyForm::asked_key`, `QueryFan::asked`),
+/// a relay that skips the mirror (`FaceRouter::mirror_reply`), or a Response named as a Put is.
+#[test]
+fn a_reply_mirrors_a_query_that_came_by_a_dictionary_id() {
+    assert_eq!(
+        replied_to_a_asking(WireKey::from_parts(41, None).expect("an id")),
+        [(41, None, false), whole("lab/rig/beta")]
+    );
+}
+
+/// The CONTROL of the test above: a query asked whole is answered whole, on either key.
+#[test]
+fn a_reply_to_a_query_asked_whole_goes_whole() {
+    assert_eq!(
+        replied_to_a_asking(WireKey::literal("lab/rig/alpha").expect("a literal key")),
+        [whole("lab/rig/alpha"), whole("lab/rig/beta")]
+    );
+}
+
+/// The keys of the subscribers A, whose link names keys under `form` with the dictionary, is
+/// told of when it asks for those on `lab/**`, B having declared one on `lab/rig/alpha`.
+fn told_to_a_under(form: KeyWireForm) -> Vec<Wire> {
+    let ids = dictionary();
+    let (a, sink_a) = keyed_face(0xAA, &ids, form);
+    let (b, _) = face(0xBB, false);
+    let fwd = router_of(&[&a, &b]);
+    bring(
+        &fwd,
+        FaceId(1),
+        declare(build_declare_subscriber(1, 0, Some("lab/rig/alpha"))),
+    );
+    sink_a.reset();
+    let interest = wz_session_core::interest_build::build_interest_subscribers(
+        3,
+        true,
+        false,
+        0,
+        Some("lab/**"),
+    )
+    .expect("an interest");
+    bring(&fwd, FaceId(0), NetworkMessage::Interest(interest));
+    wire_keys(&sink_a, is_declare)
+}
+
+/// The declarations that answer an Interest of a face under `shared` name their keys by the
+/// dictionary. Turned red by `FaceKeyForm::name` leaving declarations out.
+#[test]
+fn an_interests_answer_to_a_face_under_shared_names_its_keys_by_the_dictionary() {
+    assert_eq!(told_to_a_under(KeyWireForm::Shared), [(41, None, true)]);
+}
+
+/// The CONTROL of the test above: under `declared` the answer names its keys whole.
+#[test]
+fn an_interests_answer_to_a_face_under_declared_names_its_keys_whole() {
+    assert_eq!(
+        told_to_a_under(KeyWireForm::Declared),
+        [whole("lab/rig/alpha")]
+    );
 }

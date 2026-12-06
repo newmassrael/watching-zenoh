@@ -43,7 +43,8 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// while it is, what is routed to the face in that lane is held behind it, so that it keeps
     /// its place in the order.
     pub(super) chain_in_flight: Arc<[core::sync::atomic::AtomicBool; 2]>,
-    /// The key ids the face's link holds, read once from the link as the face registers.
+    /// The key ids the face's link holds and how a key sent to the face is named, read once from
+    /// the link and the peer's role as the face registers.
     #[cfg(feature = "shared-key-ids")]
     pub(super) key_form: FaceKeyForm,
     /// Whether the face this runtime was made for has left the tables: set by `deregister`, and by
@@ -58,7 +59,10 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     /// numbered yet, no chain being sent, open.
     pub(super) fn new(actions: F) -> Self {
         #[cfg(feature = "shared-key-ids")]
-        let key_form = FaceKeyForm::of(actions.link_keys());
+        let key_form = FaceKeyForm::of(
+            actions.link_keys(),
+            actions.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Router.to_wire()),
+        );
         Self {
             actions,
             held: Queues::default(),
@@ -83,6 +87,18 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     pub(super) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
+
+    /// `msg` with its key named as this face is sent keys (`shared-key-ids`): by the dictionary
+    /// where the face's link names keys by it, whole otherwise.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn name_keys(&self, msg: &mut wz_session_core::network_message::NetworkMessage) {
+        self.key_form.name(msg);
+    }
+
+    /// A build without the key ids sends every key as the router built it.
+    #[cfg(not(feature = "shared-key-ids"))]
+    #[inline(always)]
+    pub(super) fn name_keys(&self, _msg: &mut wz_session_core::network_message::NetworkMessage) {}
 }
 
 /// What a send to a face reads of it: its runtime and its peer's routing zid, both fixed for as

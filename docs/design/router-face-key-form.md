@@ -6,7 +6,8 @@ Status: design, 2026-12-07, on `origin/main` `66d4b54c39`. It answers the unassi
 key the router holds no declaration of resolves, and what the tokio node's refusal becomes. It
 is a wz extension: upstream has no dictionary of key ids, so no preset's parity moves.
 
-Nothing here was built, run or measured. Every line number is read from the tree at the base.
+Every line number is read from the tree at the base. Steps K1 and K2 (section 8) carry it out;
+section 1 is the base's refusal, which K2 lifts.
 
 ## 1. What is refused now, and why
 
@@ -143,11 +144,14 @@ The tables keep text; only the last step toward a face names the key. One functi
 alone otherwise. A build without the feature has the same function as an `#[inline(always)]`
 no-op, as `named_by_shared_key` is in session-core.
 
-- **Messages** (declarations, the replay, Interest answers, own Interests, Requests, Responses):
-  named in `egress_through` after the interceptors' verdict and the QoS overwrite and before the
-  credit stage, so the egress rules judge the router's text, a held message is held in the face's
-  form, and nothing is named twice. The replay runs after `register` made the runtime, so a new
-  face's first declaration already carries its form.
+- **Messages** (declarations, the replay, Interest answers, own Interests, Requests, Pushes sent
+  as a message of the face's own): named in `egress_through` after the interceptors' verdict and
+  the QoS overwrite and before the credit stage, so the egress rules judge the router's text, a
+  held message is held in the face's form, and nothing is named twice. The replay runs after
+  `register` made the runtime, so a new face's first declaration already carries its form.
+- **Responses** are not named there: a reply names its key by the dictionary only as the mirror
+  of its query, below, and whole otherwise, as a session's reply does
+  (`shared_key_ids.rs` module rules).
 - **Undeclarations** keep the id-only or literal `ext_keyexpr`: rare, and a literal is read by
   every receiver.
 - **Requests and the reply mirror**: the querier's form is a fact of the query, so it goes on
@@ -161,7 +165,8 @@ no-op, as `named_by_shared_key` is in session-core.
   dictionary form; the key and the dictionary are the node's, so one head serves every face that
   `names_by_ids`. `credited_send_shared` and `unheld_send_shared` send `spliced_under(&head)` to
   such a face and `spliced()` to the others: no per-face encode, no copy. A face sent a message of
-  its own goes through `egress_through` and is named there.
+  its own goes through `egress_through` and is named there. The head is kept with the dictionary
+  it was made for; a face of another dictionary is sent a message of its own.
 - **Multicast groups and the node's own face**: unchanged. A group's peers are source-only faces
   with no per-peer form in the router (the group is T4's); the local face carries no wire.
 
@@ -192,7 +197,7 @@ own tests for an engine being retired.
 
 | step | what | refusal after it |
 |---|---|---|
-| K1 | `FaceKeyForm` on `FaceRuntime`, `FaceIo::link_key_form`, the inbound sites of section 4, the feature wiring | a node opens with a dictionary under `declared` or `literal`, and under `literal` (already what the router sends); `shared` still refused (`NodeKeyIds` and `NotOnNode` narrowed to it) |
+| K1 | `FaceKeyForm` on `FaceRuntime`, `FaceIo::link_keys`, the inbound sites of section 4, the feature wiring | a node opens with a dictionary under `declared` or `literal`, and under `literal` (already what the router sends); `shared` still refused (`NodeKeyIds` and `NotOnNode` narrowed to it) |
 | K2 | the naming of section 5: `egress_through`, the shared carrier's head, the fan's request key | none: `NodeKeyIds` and the plan's key-form refusal go |
 
 ## 9. Tests, with controls
