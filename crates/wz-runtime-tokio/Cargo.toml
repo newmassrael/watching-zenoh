@@ -533,6 +533,8 @@ ext-pubsub-sample-miss-detection = [
 # advanced-pubsub @adv family (its own wire + KE namespace).
 ext-pubsub-group-membership = [
     "wz-session-core/ext-pubsub-group-membership",
+    # The publish options of the group's events, which every host of a group derives the same way.
+    "wz-ext-pubsub/group-events",
     "declare-subscriber",
     "query-queryable",
     "codec-response-final",

@@ -3097,6 +3097,114 @@ mod tests {
     /// sessions that could not be established, `Z_ENETWORK`, and the CONTROL, the right password,
     /// opens. Turned red by an open that leaves the document's dictionary or credential out of the
     /// engine's config (the CONTROL is refused, or every client is admitted).
+    /// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
+    /// joined through `wz_capi_c_group_join` to one group as two members, each come to see both
+    /// in its view: the client's join reaches the peer's event subscriber, and the peer, which
+    /// joined first, is learned by the client from its keep-alive and the get of its record. A
+    /// wildcard group id is refused, `Z_EINVAL`, before anything is declared. Turned red by a
+    /// host whose entities reach no face (neither view grows), whose unknown member is never asked
+    /// for its record or whose keep-alive never runs (the client's view stays at one), or by a
+    /// join that maps the id's refusal to another code.
+    #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn two_sessions_joined_to_one_group_see_each_other() {
+        use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
+        use crate::group::{
+            wz_capi_c_group_drop, wz_capi_c_group_join, wz_capi_c_group_loan, wz_capi_c_group_size,
+            wz_capi_c_group_wait_for_view_size, wz_capi_c_internal_member_check,
+            wz_capi_c_member_new, wz_capi_c_member_options_default, wz_capi_c_member_options_t,
+            wz_capi_c_moved_group_t, wz_capi_c_moved_member_t, wz_capi_c_owned_group_t,
+            wz_capi_c_owned_member_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::result::Z_EINVAL;
+
+        // SAFETY: every value is a local of the test's, handed on by move.
+        unsafe fn member(mid: &str) -> wz_capi_c_owned_member_t {
+            unsafe {
+                let text = CString::new(mid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut opts: wz_capi_c_member_options_t = std::mem::zeroed();
+                wz_capi_c_member_options_default(&mut opts);
+                // A lease of one second, so the peer's keep-alive reaches the client within half
+                // of it.
+                opts.lease_ms = 1_000;
+                opts.refresh_ratio = 0.5;
+                let mut out: wz_capi_c_owned_member_t = std::mem::zeroed();
+                assert_eq!(
+                    wz_capi_c_member_new(&mut out, z_view_keyexpr_loan(&ke), &mut opts),
+                    Z_OK
+                );
+                out
+            }
+        }
+        // SAFETY: as `member`'s.
+        unsafe fn join(
+            session: &z_owned_session_t,
+            gid: &str,
+            mid: &str,
+        ) -> (ZResult, wz_capi_c_owned_group_t) {
+            unsafe {
+                let mut who = member(mid);
+                let text = CString::new(gid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut out: wz_capi_c_owned_group_t = std::mem::zeroed();
+                let code = wz_capi_c_group_join(
+                    &mut out,
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&ke),
+                    (&mut who as *mut wz_capi_c_owned_member_t).cast::<wz_capi_c_moved_member_t>(),
+                );
+                assert!(
+                    !wz_capi_c_internal_member_check(&who),
+                    "the join consumes the member on every path"
+                );
+                (code, out)
+            }
+        }
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every session and group is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let (code, _) = join(&peer, "demo/*", "a");
+            assert_eq!(code, Z_EINVAL, "a wildcard group id");
+            let (code, mut at_peer) = join(&peer, "demo/group", "a");
+            assert_eq!(code, Z_OK, "the peer joins");
+            let (code, mut at_client) = join(&client, "demo/group", "b");
+            assert_eq!(code, Z_OK, "the client joins");
+            for (joined, what) in [(&at_peer, "the peer"), (&at_client, "the client")] {
+                let loaned = wz_capi_c_group_loan(joined);
+                assert!(
+                    wz_capi_c_group_wait_for_view_size(loaned, 2, 10_000),
+                    "{what} sees both members"
+                );
+                assert_eq!(wz_capi_c_group_size(loaned), 2, "{what}");
+            }
+            for group in [&mut at_client, &mut at_peer] {
+                wz_capi_c_group_drop(
+                    (group as *mut wz_capi_c_owned_group_t).cast::<wz_capi_c_moved_group_t>(),
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     #[cfg(feature = "auth_usrpwd")]
     #[test]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {

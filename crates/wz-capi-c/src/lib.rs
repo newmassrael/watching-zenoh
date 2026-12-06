@@ -93,7 +93,6 @@ tokio_only!(
     "interest-future",
     "advanced",
     "advanced-periodic-at-declare",
-    "group",
     "gossip",
     "multicast-transport",
     "router-node",
