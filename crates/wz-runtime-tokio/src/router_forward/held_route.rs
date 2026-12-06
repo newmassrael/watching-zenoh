@@ -334,6 +334,8 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_engine::TestLocks;
+    use super::super::test_session::TestFace;
     use super::*;
     use wz_session_core::push_build::{build_push_aliased, build_push_literal};
 
@@ -360,9 +362,8 @@ mod tests {
     /// alias, or that loses a literal's key.
     #[test]
     fn the_held_context_reads_a_literal_key_and_no_alias() {
-        let (actions, _sink) = crate::test_fixtures::recording_actions();
-        let runtime =
-            FaceRuntime::<_, PlainLocks>::new(crate::router_forward::TokioFace::new(actions));
+        let (actions, _sink) = super::super::test_session::recording_actions();
+        let runtime = FaceRuntime::<_, TestLocks>::new(TestFace::new(actions));
         let peer = Zid::from_slice(&[7, 7, 7, 7]);
         let context = HeldFaceContext::new(SendFace {
             runtime: &runtime,
@@ -408,11 +409,11 @@ mod tests {
     /// before. Turned red by a leg served from another memo, region or alias.
     #[test]
     fn an_alias_leg_is_served_only_with_the_memo_it_was_read_from() {
-        let routes = AliasRoutes::<_, PlainLocks>::default();
+        let routes = AliasRoutes::<_, TestLocks>::default();
         let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
-        let first: Arc<[HeldFace<TokioFace, PlainLocks>]> = Arc::from([]);
-        let second: Arc<[HeldFace<TokioFace, PlainLocks>]> = Arc::from([]);
+        let first: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
+        let second: Arc<[HeldFace<TestFace, TestLocks>]> = Arc::from([]);
         assert!(
             routes.get(5, Region::Local, &memo).is_none(),
             "nothing kept"

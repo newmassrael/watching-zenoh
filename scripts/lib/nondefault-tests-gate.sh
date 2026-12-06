@@ -1541,6 +1541,10 @@ tests::arena::"
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
     "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
+    # A get and a liveliness get the egress rules deny (`interceptors`, `liveliness-get`) end at
+    # once with no reply, as a refused request is answered by its Final.
+    "wz-capi-coop|hook|connectivity,interceptors,listen,liveliness-get|\
+tests::access_rules::refused_asks::"
     # The rate and size limits and the QoS overwrite of a session's traffic policy
     # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
     # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
