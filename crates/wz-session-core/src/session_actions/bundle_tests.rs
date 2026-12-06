@@ -8281,10 +8281,14 @@ mod room_ask {
     use crate::send_wire_error::SendWireError;
     use crate::session_actions::{RoomAsk, SessionLinkActions};
 
-    /// A link that has room while `room` is set and none otherwise, notes the wait each ask for
-    /// room was made with, lends its one slot to every ask, and keeps each frame sent.
+    /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
+    /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
+    /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
+    /// slot to every ask, and keeps each frame sent.
     struct RoomLink {
         room: AtomicBool,
+        free_frames: usize,
+        frees_on_wait: bool,
         asked: Mutex<Vec<u64>>,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
@@ -8294,6 +8298,22 @@ mod room_ask {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
                 room: AtomicBool::new(room),
+                free_frames: 0,
+                frees_on_wait: false,
+                asked: Mutex::new(Vec::new()),
+                slot: Mutex::new(alloc::vec![0; 8192]),
+                sent: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// A link with room until it took its first frame, and after it, where `frees_on_wait`,
+        /// for each ask that may wait.
+        #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+        fn first_only(frees_on_wait: bool) -> Arc<Self> {
+            Arc::new(Self {
+                room: AtomicBool::new(false),
+                free_frames: 1,
+                frees_on_wait,
                 asked: Mutex::new(Vec::new()),
                 slot: Mutex::new(alloc::vec![0; 8192]),
                 sent: Mutex::new(Vec::new()),
@@ -8334,8 +8354,14 @@ mod room_ask {
             wait: RoomWait,
         ) -> RoomAnswer {
             self.asked.lock().expect("the asks").push(wait.wait_us());
-            if self.room.load(Ordering::SeqCst) {
+            let free_frame = self.sent.lock().expect("the sends").len() < self.free_frames;
+            if self.room.load(Ordering::SeqCst) || free_frame {
                 RoomAnswer::at_once(LinkRoom::Free)
+            } else if self.frees_on_wait && wait.wait_us() > 0 {
+                RoomAnswer {
+                    room: LinkRoom::Free,
+                    waited_us: 1,
+                }
             } else {
                 RoomAnswer {
                     room: LinkRoom::Congested,
@@ -8526,6 +8552,74 @@ mod room_ask {
             "as a send that waits: {:?}",
             link.asked()
         );
+    }
+
+    /// A blocking put long enough to be a chain, on a session that tries: its first frame's room
+    /// is asked with no wait and found, and its next fragment's with the put's own wait. A link
+    /// with no room for it within that wait cuts the chain, the message's expiry, so the transport
+    /// is closed as upstream's is, and nothing is left to the owner to send again. The CONTROL is
+    /// the same put on a link whose room comes within the wait: the chain leaves whole and
+    /// nothing is closed. Turned red by a probe's chain that asks for its next fragment with no
+    /// wait (the CONTROL's chain cut), or a cut blocking chain answered as the probe's want of
+    /// room (`NoRoom`, no close). A put's own congestion control is read where its QoS is
+    /// (`pubsub-qos`).
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_blocking_chain_a_probe_begins_waits_and_its_expiry_closes_the_transport() {
+        assert_eq!(
+            crate::tx_deadline::TxExpiry::of(&params().tx_queue),
+            crate::tx_deadline::TxExpiry::Closing,
+            "CONTROL: the session's expiry is upstream's"
+        );
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        for room_comes in [true, false] {
+            let link = RoomLink::first_only(room_comes);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            assert_eq!(
+                actions.send_plain_put_qos(
+                    key(),
+                    &alloc::vec![0x5a; budget + 16],
+                    Some(blocking),
+                    SEND
+                ),
+                Some(Ok(())),
+                "room comes {room_comes}"
+            );
+            let asked = link.asked();
+            let (next, first) = asked.split_last().expect("the link was asked for room");
+            assert!(
+                !first.is_empty() && first.iter().all(|wait| *wait == 0),
+                "the first frame's room, with no wait: {asked:?}"
+            );
+            assert!(*next > 0, "the next fragment's, with the put's: {asked:?}");
+            assert!(!actions.take_room_refused(), "nothing left to the owner");
+            if room_comes {
+                assert_eq!(link.sent().len(), 2, "CONTROL: the chain left whole");
+                assert!(
+                    !actions.congestion_close_ordered(),
+                    "CONTROL: nothing closed"
+                );
+            } else {
+                let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+                assert_eq!(
+                    link.sent().len(),
+                    1 + stop,
+                    "the first fragment, then its stop where the build has one"
+                );
+                assert!(
+                    actions.congestion_close_ordered(),
+                    "the expiry closes the transport"
+                );
+            }
+        }
     }
 
     /// A declaration on a session that tries is refused as `NoRoom` when its link has none, and

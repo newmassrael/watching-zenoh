@@ -1743,7 +1743,7 @@ impl<
                 reservation.commit();
                 true
             }
-            Some(PushOutcome::Congested | PushOutcome::Held) => true,
+            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => true,
             Some(PushOutcome::Refused(_)) | None => false,
         }
     }
@@ -2255,7 +2255,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 reservation.commit();
                 Ok(0)
             }
-            Some(PushOutcome::Congested | PushOutcome::Held) => Ok(0),
+            Some(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held) => Ok(0),
             Some(PushOutcome::Refused(_)) | None => Err(FanoutError::ExceedsCapacity),
         }
     }

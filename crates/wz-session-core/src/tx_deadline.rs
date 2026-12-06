@@ -35,6 +35,16 @@ pub enum PushOutcome {
     /// The message's body refused it (a key or a payload past its protocol bound), so nothing was
     /// framed or queued: the sender is told, as a session's own send refuses it.
     Refused(CodecError),
+    /// A blocking message's chain of fragments found no room for a fragment after its first
+    /// within the message's wait, so the rest of it did not leave, its stop fragment told the peer
+    /// to let go of what it staged where the build carries one, and its sequence numbers are
+    /// spent. Unlike [`Self::Congested`] some of it left, so it is never the caller's to send
+    /// again: it is the blocking message's expiry, as upstream's queue gives the message up once
+    /// no batch came for a fragment within its deadline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// Still no available batch.`) and its
+    /// transport answers a blocking message not pushed by closing
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
+    ChainExpired,
 }
 
 /// What a BLOCKING message that found no room in its deadline costs: the one decision the

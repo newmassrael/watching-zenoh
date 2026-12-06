@@ -563,8 +563,8 @@ interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-i
 #
 # `tx-expiry-run`: the run of expiries that closes a session the expiry policy keeps.
 tx-expiry-run = ["wz-session-core/tx-expiry-run"]
-# `tx-fragment-credit`: the session's fragment budget and the stop fragment of a chain cut short,
-# under the policy of the same name.
+# `tx-fragment-credit`: the session's fragment budget, under the policy of the same name, and the
+# stop fragment of every chain cut short.
 tx-fragment-credit = [
     "wz-session-core/tx-fragment-credit",
     "wz-session-core/carries-tx-fragment-credit",

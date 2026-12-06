@@ -1786,7 +1786,11 @@ impl PlaceState {
                     LinkRoom::Congested => {
                         #[cfg(feature = "tx-fragment-credit")]
                         self.owe_stop(io, sns, lane, span.sn);
-                        return Ok(PushOutcome::Congested);
+                        return Ok(if deadline.droppable() {
+                            PushOutcome::Congested
+                        } else {
+                            PushOutcome::ChainExpired
+                        });
                     }
                 }
                 // A transport whose fragments are paid for out of a finite budget pays for this
@@ -2861,7 +2865,8 @@ mod tests {
                 ALONE,
                 &uncredited
             ),
-            Ok(PushOutcome::Congested)
+            Ok(PushOutcome::ChainExpired),
+            "a blocking message's chain cut once some of it left is its expiry"
         );
         let mut stop = Vec::new();
         write_fragment(
@@ -3296,8 +3301,9 @@ mod tests {
     }
 
     /// Each fragment after a chain's first asks its link for room: one with none cuts the chain
-    /// there, the fragments before it gone and, where the build carries it, the stop fragment at
-    /// the cut's number after them, and a link whose writer went refuses the rest; a sender that
+    /// there, the blocking message's expiry, the fragments before it gone and, where the build
+    /// carries it, the stop fragment at the cut's number after them, and a link whose writer went
+    /// refuses the rest; a sender that
     /// holds every frame's room asks none. The CONTROL is the chain the link has room for, which
     /// leaves whole. Turned red by a chain that asks only for its first frame's room, or a covered
     /// chain that asks.
@@ -3324,7 +3330,7 @@ mod tests {
                 ALONE,
                 &uncredited
             ),
-            Ok(PushOutcome::Congested)
+            Ok(PushOutcome::ChainExpired)
         );
         // The stop fragment the cut sends, where the build carries one.
         let stop = u64::from(cfg!(feature = "tx-fragment-credit"));
