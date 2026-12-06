@@ -1560,12 +1560,17 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off. Its users are `one_face` and the listener's tests of `one_thread`.
+/// off. Its users are `one_face`, the listener's tests of `one_thread` and `multilink_join`.
 #[cfg(all(
     feature = "link-admission",
     any(
         not(feature = "threads"),
-        all(feature = "query", feature = "queryable")
+        all(feature = "query", feature = "queryable"),
+        all(
+            feature = "transport-multilink",
+            feature = "listen",
+            feature = "connectivity"
+        )
     )
 ))]
 fn admitting() -> wz_session_core::policy::SessionPolicy {
@@ -5500,6 +5505,9 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// A second link to a peer a face is up to, joining that face or refused.
+#[cfg(feature = "transport-multilink")]
+mod multilink_join;
 // The access control of the session's faces, judging what each face's peer sends and what each
 // link sends.
 #[cfg(feature = "interceptors")]
@@ -5700,7 +5708,8 @@ mod link_policies;
 /// read task runs beside the program's calls with no face's locks to hold its values under: a
 /// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
-/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// was handed it), or whose faces join a second link to their peer (`transport-multilink` with
+/// `listen`), whose rows share a kernel no face's lock guards. Such a build plans no send apart from the session's lock (`wz_plans`) and
 /// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
 /// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
 /// one-lock form plans or face places.
@@ -5713,7 +5722,9 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let one_lock = cfg!(feature = "threads") && !face_locks;
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+    assert_eq!(cfg!(wz_face_joins), face_joins);
+    let one_lock = cfg!(feature = "threads") && (!face_locks || face_joins);
     assert_eq!(cfg!(wz_one_lock), one_lock);
     assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
     assert!(!(one_lock && cfg!(wz_face_places)));

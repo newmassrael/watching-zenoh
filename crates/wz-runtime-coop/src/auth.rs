@@ -11,24 +11,31 @@
 //! this is where a session's statement becomes a fresh method for each link, by the side it is on,
 //! as upstream's transport manager builds the state of each handshake from its one configuration
 //! (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs`).
+//!
+//! A session's statement is built where its links run their handshakes, the transport state that
+//! installs each link's methods (`TransportState::usrpwd`, `TransportState::pubkey`), so a build
+//! without it (`reassembly`) holds none.
 
+#[cfg(feature = "reassembly")]
 use alloc::boxed::Box;
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "auth-usrpwd", feature = "reassembly"))]
 use alloc::vec::Vec;
 
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "auth-pubkey", feature = "reassembly"))]
 use wz_auth::pubkey::rsa::RsaPrivateKey;
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "auth-pubkey", feature = "reassembly"))]
 use wz_auth::pubkey::{PubKeyLookup, PubKeyMethod};
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "auth-usrpwd", feature = "reassembly"))]
 use wz_auth::usrpwd::{CredentialTable, UsrPwdMethod};
+#[cfg(feature = "reassembly")]
 use wz_session_core::auth_dispatch::AuthMethod;
 
+#[cfg(feature = "reassembly")]
 use crate::session_drive::SessionRole;
 
 /// The user-password authentication of one session: what each link it takes asks of its peer and
 /// what each link it dials presents. Never printed: it holds passwords.
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "auth-usrpwd", feature = "reassembly"))]
 #[derive(Clone, Default)]
 pub struct UsrPwdAuth {
     /// The users a peer one of the session's links takes must present one of, `None` for a
@@ -39,7 +46,7 @@ pub struct UsrPwdAuth {
     credential: Option<(Vec<u8>, Vec<u8>)>,
 }
 
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "auth-usrpwd", feature = "reassembly"))]
 impl UsrPwdAuth {
     /// The session asks each peer one of its links takes for a user of `dictionary`. An empty
     /// dictionary asks nothing, as upstream reads a configuration with no user.
@@ -81,7 +88,7 @@ impl UsrPwdAuth {
     }
 }
 
-#[cfg(feature = "auth-usrpwd")]
+#[cfg(all(feature = "auth-usrpwd", feature = "reassembly"))]
 impl core::fmt::Debug for UsrPwdAuth {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("UsrPwdAuth")
@@ -94,7 +101,7 @@ impl core::fmt::Debug for UsrPwdAuth {
 /// The public-key authentication of one session: the RSA identity each link it dials presents and
 /// each link it takes asks its peer's of, and the peer keys it admits. Never printed: it holds a
 /// private key.
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "auth-pubkey", feature = "reassembly"))]
 #[derive(Clone)]
 pub struct PubKeyAuth {
     /// The session's private key; the method derives its public half from it.
@@ -104,7 +111,7 @@ pub struct PubKeyAuth {
     lookup: PubKeyLookup,
 }
 
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "auth-pubkey", feature = "reassembly"))]
 impl PubKeyAuth {
     /// The session holds the identity `key` and admits the peer keys `lookup` admits: each link
     /// it takes refuses an initiator whose key a gated `lookup` does not hold, and each it dials
@@ -131,7 +138,7 @@ impl PubKeyAuth {
     }
 }
 
-#[cfg(feature = "auth-pubkey")]
+#[cfg(all(feature = "auth-pubkey", feature = "reassembly"))]
 impl core::fmt::Debug for PubKeyAuth {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PubKeyAuth")
@@ -140,7 +147,7 @@ impl core::fmt::Debug for PubKeyAuth {
     }
 }
 
-#[cfg(all(test, feature = "auth-usrpwd"))]
+#[cfg(all(test, feature = "auth-usrpwd", feature = "reassembly"))]
 mod usrpwd_tests {
     use super::*;
     use wz_session_core::auth_dispatch::id;
@@ -200,7 +207,7 @@ mod usrpwd_tests {
     }
 }
 
-#[cfg(all(test, feature = "auth-pubkey"))]
+#[cfg(all(test, feature = "auth-pubkey", feature = "reassembly"))]
 mod pubkey_tests {
     use super::*;
     use alloc::vec::Vec;
