@@ -366,7 +366,6 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 | `sessions[i].driver[j].role`: `query`, `pull`, `scout`, `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `advanced_publish`, `advanced_subscribe`, `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a querier, a buffered subscriber, scouting, liveliness, the extensions) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm |
 | `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group |
 | `sessions[i].scouting.multicast.listen` | answering Scouts | the cooperative arm answers Scouts |
-| `sessions[i].listen.endpoints[0]` with port 0 | the engine lists no locator it bound (`SessionApi::listen_locators` of `wz-capi-coop` is the port's empty default), so the port the host chose cannot be printed on the `READY` line | the engine lists the locators it bound (T7) and the run prints them through `Session::info().locators()`, which is upstream's `unstable` |
 | a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme |
 
 ### 3.1 The basis of the size ranges
