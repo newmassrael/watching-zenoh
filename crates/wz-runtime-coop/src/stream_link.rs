@@ -1324,7 +1324,9 @@ mod tx_half {
             }
         }
 
-        /// The half, held, when no other holder has it now.
+        /// The half, held, when no other holder has it now. Out of line: every reach of the half
+        /// that does not wait for it takes it here, one body for all.
+        #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
             self.held
                 .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -1453,6 +1455,11 @@ impl Lost {
         self.0.get()
     }
 
+    /// Whether the link is gone, its cause not read.
+    fn gone(&self) -> bool {
+        self.0.held()
+    }
+
     /// The link is gone for `cause`, unless it is gone already: the first cause is kept.
     fn end(&self, cause: LostCause) {
         self.0.set(cause);
@@ -1503,9 +1510,14 @@ impl<E: Copy> FirstError<E> {
         }
     }
 
+    /// Whether a failure is kept, whole.
+    fn held(&self) -> bool {
+        self.state.load(Ordering::Acquire) == HELD_ERROR
+    }
+
     /// The failure kept, once it is whole.
     fn get(&self) -> Option<E> {
-        if self.state.load(Ordering::Acquire) != HELD_ERROR {
+        if !self.held() {
             return None;
         }
         // SAFETY: the state says the one write of the failure ended before it was stored, and
@@ -1771,7 +1783,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // the client, size ledger, about 700 B each).
     #[inline(never)]
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             return false;
         }
         // A receive from inside `f` finds the buffer lent and reads nothing.
@@ -1999,7 +2011,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         sent
     }
 
-    /// [`Self::owes`], under `tx`, the hold of the send half.
+    /// [`Self::owes`], under `tx`, the hold of the send half. Out of line: every step that asks
+    /// whether the link owes its stream asks here, one body for all.
+    #[inline(never)]
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
         tx.owed().get().is_some()
             || tx.waiting().get().is_some()
@@ -2037,7 +2051,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// bytes without waiting), the rest still owed for the next step that finds it room.
     fn write_owed(&self, tx: &TxHold<'_, C>) -> bool {
         loop {
-            if self.lost.get().is_some() {
+            if self.lost.gone() {
                 self.drop_owed(tx);
                 return true;
             }
@@ -2148,7 +2162,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             return congested;
         };
         let owed_written = self.write_owed(&tx);
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             return (RoomAnswer::at_once(LinkRoom::Free), None);
         }
         // Nothing is begun behind a frame still owed. A message that must not be dropped has room
@@ -2328,7 +2342,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             tx.last().set(Some(close));
         }
         self.write_owed(&tx);
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             LinkSendOutcome::Sent
@@ -2502,7 +2516,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             tx.waiting().set(Some(frame));
         }
-        Some(if self.lost.get().is_some() {
+        Some(if self.lost.gone() {
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         } else {
             LinkSendOutcome::Sent
@@ -2646,7 +2660,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let Some(tx) = tx else {
             return congested;
         };
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             return (RoomAnswer::at_once(LinkRoom::Free), None);
         }
         if !lend {
@@ -2665,7 +2679,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// Send the frame `start .. start + len` of `slot` apart, its slot back at once.
     fn send_apart(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let tx = self.tx.hold();
-        if self.lost.get().is_some() {
+        if self.lost.gone() {
             tx.region().release(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
         }
@@ -2719,7 +2733,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // last read filled, is read without waiting, and a link its owner waits on does not wait
         // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
-        if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
+        if !self.lost.gone() && !self.input_held() && !self.owner_waits_input() {
             if !self.owes() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
