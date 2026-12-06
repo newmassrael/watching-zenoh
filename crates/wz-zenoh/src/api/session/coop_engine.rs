@@ -24,10 +24,12 @@ use zenoh_protocol::core::WhatAmI;
 use zenoh_result::ZResult;
 
 use super::{
-    open_document, port_glue, query_glue, GetsOwner, Publication, QueryRequest,
-    QueryableDeclaration, Subscription,
+    open_document, port_glue, query_glue, GetsOwner, LivelinessRequest, LivelinessSubscription,
+    Publication, QueryRequest, QueryableDeclaration, Subscription,
 };
-use crate::api::{config::Config, key_expr::PrefixHold, Id};
+#[cfg(feature = "unstable")]
+use crate::api::info::FaceSink;
+use crate::api::{config::Config, key_expr::PrefixHold, sample::Links, Id};
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -183,7 +185,9 @@ impl CoopSession {
             // Upstream's peer ends what it sends a new peer with the initial interest's Final.
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
-            liveliness_to_self: None,
+            // Upstream's session tells its own tokens to its own liveliness subscribers and answers
+            // its own liveliness gets with them, as the tokio engine's does.
+            liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
@@ -409,6 +413,111 @@ impl CoopSession {
         SessionApi::cancel_gets_of(self.drive.engine_ref(), owner, false);
     }
 
+    /// Announce a liveliness token on `key` to every peer, now and later, through the port's one
+    /// entry, until [`Self::undeclare_liveliness_token`] is called with the id returned. The
+    /// retraction names the token by its id alone, as upstream's does.
+    pub(super) fn declare_liveliness_token(
+        &self,
+        key: &str,
+        scope: zenoh_protocol::core::ExprId,
+        suffix: Option<String>,
+        links: Links,
+    ) -> ZResult<Id> {
+        let declared = SessionApi::declare_entity_on_link_set(
+            self.drive.engine_ref(),
+            key,
+            port_glue::wire_key_of(scope, suffix),
+            links,
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .map_err(|refused| zerror!("the engine refused a liveliness token: {refused}"))?;
+        self.keep_row(declared.id, "liveliness token")
+    }
+
+    /// Retract the liveliness token `id`, which tells the peers it is gone; returns at once.
+    pub(super) fn undeclare_liveliness_token(&self, id: Id) {
+        if let Some(row) = self.take_row(id) {
+            SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
+        }
+    }
+
+    /// Take the changes of the liveliness tokens for what `subscription` says, the tokens already
+    /// alive first where it asks for its history, until [`Self::undeclare_subscriber`] is called
+    /// with the id returned, as the API undeclares every subscriber. A key is told once however
+    /// many faces hold a token on it (`port_glue::liveliness_legs`).
+    pub(super) fn declare_liveliness_subscriber(
+        &self,
+        subscription: LivelinessSubscription<'_>,
+    ) -> ZResult<Id> {
+        let LivelinessSubscription {
+            key,
+            scope,
+            suffix,
+            history,
+            links,
+            callback,
+            notifier,
+            keeps,
+        } = subscription;
+        let wire =
+            port_glue::wire_key_of(scope, suffix).keeping(wz_capi_port::lodge::Kept::shared(keeps));
+        let declared = SessionApi::declare_entity_on_link_set(
+            self.drive.engine_ref(),
+            key,
+            wire,
+            links,
+            None,
+            wz_capi_port::EntityOrder::LivelinessSubscriber {
+                history,
+                sink: wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
+                    callback, notifier,
+                )),
+            },
+        )
+        .map_err(|refused| zerror!("the engine refused a liveliness subscriber: {refused}"))?;
+        self.keep_row(declared.id, "liveliness subscriber")
+    }
+
+    /// Ask which liveliness tokens are alive, as `request` says, of the peers on its links and of
+    /// the session's own tokens: the engine's get of a snapshot, on the set of links it states.
+    pub(super) fn liveliness_query(&self, request: LivelinessRequest<'_>) -> ZResult<()> {
+        let (engine, links) = (self.drive.engine_ref(), request.links);
+        query_glue::ask_liveliness(
+            request,
+            Box::new(move |key, wire, timeout_ms, token, reply| {
+                SessionApi::get_on_link_set(
+                    engine,
+                    wz_capi_port::GetAsk {
+                        keyexpr: key,
+                        wire,
+                        of: wz_capi_port::GetOf::Tokens {
+                            timeout_ms,
+                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                        },
+                    },
+                    links,
+                    token,
+                    reply,
+                )
+            }),
+        )
+    }
+
+    /// Tell `sink` each time a face comes up or goes down, from now on, until
+    /// [`Self::unwatch_faces`] is called with the id returned.
+    #[cfg(feature = "unstable")]
+    pub(super) fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
+        SessionApi::watch_faces(self.drive.engine_ref(), port_glue::face_sink(sink))
+            .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into())
+    }
+
+    /// Stop the face watch `id` and let go of its sink.
+    #[cfg(feature = "unstable")]
+    pub(super) fn unwatch_faces(&self, id: u64) {
+        SessionApi::unwatch_faces(self.drive.engine_ref(), id);
+    }
+
     /// Keep `row`, the entity of `kind` just declared, under the id the wire names it by, which
     /// is the id the API is handed. An entity the engine names by no id is undeclared again and
     /// refused, as nothing could undeclare it after.
@@ -605,6 +714,135 @@ mod tests {
             },
             received,
         )
+    }
+
+    /// What `received` hears next, waiting up to five seconds.
+    fn next_heard(received: &std::sync::mpsc::Receiver<String>) -> Option<String> {
+        received.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
+    /// The keys of the tokens a liveliness get of `key` from `session` is answered with, sorted.
+    fn tokens_alive(session: &crate::Session, key: &str) -> Vec<String> {
+        let replies = session
+            .liveliness()
+            .get(key)
+            .timeout(Duration::from_secs(1))
+            .wait()
+            .expect("the liveliness get is asked");
+        let mut keys: Vec<String> = replies
+            .iter()
+            .filter_map(|reply| reply.result().ok().map(|s| s.key_expr().to_string()))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// A token one session declares is told to the other session's liveliness subscriber, to one
+    /// declared after it with its history, and answers the other's liveliness get; its
+    /// undeclaration is told as a delete and leaves the get unanswered. Turned red by an engine
+    /// that refuses the token, the subscriber or the get, by a subscriber declared with its
+    /// history that is not told of a token already alive, or by a retraction that is not told.
+    #[test]
+    fn a_token_reaches_the_other_sessions_liveliness_subscribers_and_get() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let (live, told) = heard();
+        let _subscriber = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .callback(live)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = dialler
+            .liveliness()
+            .declare_token("lab/live/a")
+            .wait()
+            .expect("a token is declared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Put "));
+
+        let (late, told_late) = heard();
+        let _late = listener
+            .liveliness()
+            .declare_subscriber("lab/live/**")
+            .history(true)
+            .callback(late)
+            .wait()
+            .expect("a liveliness subscriber with its history is declared");
+        assert_eq!(next_heard(&told_late).as_deref(), Some("lab/live/a Put "));
+        assert_eq!(tokens_alive(&listener, "lab/live/**"), ["lab/live/a"]);
+
+        token.undeclare().wait().expect("the token is undeclared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Delete "));
+        assert_eq!(
+            next_heard(&told_late).as_deref(),
+            Some("lab/live/a Delete ")
+        );
+        assert!(tokens_alive(&listener, "lab/live/**").is_empty());
+    }
+
+    /// A session's own token is told to its own liveliness subscriber and answers its own
+    /// liveliness get, as upstream's session tells and answers it. Turned red by a session opened
+    /// with its tokens told to its peers alone (`liveliness_to_self`).
+    #[test]
+    fn a_sessions_own_token_reaches_its_own_liveliness_subscriber_and_get() {
+        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let (live, told) = heard();
+        let _subscriber = session
+            .liveliness()
+            .declare_subscriber("lab/own/**")
+            .callback(live)
+            .wait()
+            .expect("a liveliness subscriber is declared");
+        let token = session
+            .liveliness()
+            .declare_token("lab/own/a")
+            .wait()
+            .expect("a token is declared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Put "));
+        assert_eq!(tokens_alive(&session, "lab/own/**"), ["lab/own/a"]);
+        token.undeclare().wait().expect("the token is undeclared");
+        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
+    }
+
+    /// A face that comes up is told to a watch of the session's transports as a put of its peer's
+    /// zid, and its going down as a delete. Turned red by a watch the engine refuses, or one told
+    /// nothing as the peer dials and closes.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn a_face_that_comes_and_goes_is_told_to_a_transport_events_listener() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let (sender, events) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _watch = listener
+            .info()
+            .transport_events_listener()
+            .history(false)
+            .callback(move |event| {
+                let _ = sender.lock().unwrap().send(format!(
+                    "{} {:?}",
+                    event.transport().zid(),
+                    event.kind()
+                ));
+            })
+            .wait()
+            .expect("a watch of the transports is declared");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let zid = dialler.zid().to_string();
+        assert_eq!(next_heard(&events), Some(format!("{zid} Put")));
+        dialler.close().wait().expect("closes");
+        assert_eq!(next_heard(&events), Some(format!("{zid} Delete")));
     }
 
     /// Put `payload` on `key` from `from` until `received` hears something or five seconds pass:

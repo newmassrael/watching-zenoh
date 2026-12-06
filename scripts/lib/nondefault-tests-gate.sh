@@ -4049,6 +4049,8 @@ wz-session-core/query-reply-err|"
         @env:WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on,\
         @env:WZ_POLICY_TARGETED_QUERY=on,\
         @env:WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on|api::session::coop_engine::"
+    # A watch of the faces on the cooperative engine, a door of `unstable`.
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_face_"
     # ── a router's relayed Push, written once from the bytes it came as ──
     #
     # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the

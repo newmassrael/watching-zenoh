@@ -80,6 +80,11 @@ engine-coop = [
     "wz-capi-coop/query",
     "wz-capi-coop/queryable",
     "wz-capi-coop/local-queryable",
+    # A liveliness token, a liveliness subscriber with its history and a liveliness get, the
+    # session's own tokens told and answered to itself, as upstream's session does.
+    "wz-capi-coop/liveliness",
+    "wz-capi-coop/liveliness-get",
+    "wz-capi-coop/liveliness-to-self",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
@@ -169,6 +174,9 @@ unstable = [
     # them where the session core does.
     "wz-session-core?/pubsub-ts-stack",
     "wz-session-core?/pubsub-source-info",
+    # A watch of the session's faces (`transport_events_listener`, `link_events_listener`) on the
+    # cooperative engine.
+    "wz-capi-coop?/connectivity",
 ]
 # Upstream's `tracing-instrument` forwards to `zenoh-runtime` and to `zenoh-task`. It carries the
 # caller's tracing span onto the runtime a future is handed to: every spawn this facade makes

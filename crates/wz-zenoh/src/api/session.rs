@@ -307,7 +307,7 @@ pub(crate) struct QueryRequest<'a> {
 /// What a liveliness query asks of the engine, in the types of this crate: the key as the wire
 /// names it, how long to wait, and what the tokens that are alive are handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct LivelinessRequest<'a> {
     /// The key expression the tokens are asked for.
     pub(crate) key: &'a str,
@@ -332,7 +332,7 @@ pub(crate) struct LivelinessRequest<'a> {
 /// crate: the key as the wire names it, whether the tokens already alive are delivered first, and
 /// what the changes are handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct LivelinessSubscription<'a> {
     /// The key expression the changes are wanted for.
     pub(crate) key: &'a str,
@@ -957,14 +957,14 @@ impl Engine {
                 .forwarder()
                 .face_snapshots()
                 .iter()
-                .filter_map(tokio_engine::face_of)
+                .filter_map(port_glue::face_of)
                 .collect(),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
                 .face_snapshots()
                 .iter()
-                .filter_map(tokio_engine::face_of)
+                .filter_map(port_glue::face_of)
                 .collect(),
         }
     }
@@ -1147,11 +1147,11 @@ impl Engine {
             Engine::Router(router) => Ok(router
                 .node
                 .forwarder()
-                .watch_faces(tokio_engine::face_sink(sink))),
+                .watch_faces(port_glue::face_sink(sink))),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
-                .watch_faces(tokio_engine::face_sink(sink))
+                .watch_faces(port_glue::face_sink(sink))
                 .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into()),
         }
     }
@@ -1727,7 +1727,7 @@ impl Engine {
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
-                let leg = tokio_engine::liveliness_legs(callback, notifier)();
+                let leg = port_glue::liveliness_legs(callback, notifier)();
                 let id = router.node.liveliness().subscribe(
                     key,
                     history,
@@ -1773,7 +1773,7 @@ impl Engine {
                         wz_capi_port::EntityOrder::LivelinessSubscriber {
                             history,
                             sink: wz_capi_port::LivelinessSink::per_leg(
-                                tokio_engine::liveliness_legs(callback, notifier),
+                                port_glue::liveliness_legs(callback, notifier),
                             ),
                         },
                     )
@@ -1793,7 +1793,7 @@ impl Engine {
             Engine::Router(router) => {
                 RouterEngine::refuse_links(request.links)?;
                 let node: &wz_capi_port::PortEngine = &*router.node;
-                tokio_engine::ask_liveliness(
+                query_glue::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
                         node.get(
@@ -1815,7 +1815,7 @@ impl Engine {
             // states none it is the walk the port's door makes.
             Engine::Tokio(state) => {
                 let (shared, links) = (&state.shared, request.links);
-                tokio_engine::ask_liveliness(
+                query_glue::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
                         // The registry's door is handed the query's fan, registered on its token
@@ -2146,12 +2146,14 @@ impl Engine {
     }
 
     #[cfg(feature = "unstable")]
-    fn watch_faces(&self, _sink: FaceSink) -> ZResult<u64> {
-        Err(coop_engine::not_carried("a watch of its faces"))
+    fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
+        self.coop().watch_faces(sink)
     }
 
     #[cfg(feature = "unstable")]
-    fn unwatch_faces(&self, _id: u64) {}
+    fn unwatch_faces(&self, id: u64) {
+        self.coop().unwatch_faces(id)
+    }
 
     fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
         self.coop().publish(publication)
@@ -2208,25 +2210,28 @@ impl Engine {
 
     fn declare_liveliness_token(
         &self,
-        _key: &str,
-        _scope: ExprId,
-        _suffix: Option<String>,
-        _links: Links,
+        key: &str,
+        scope: ExprId,
+        suffix: Option<String>,
+        links: Links,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a liveliness token"))
+        self.coop()
+            .declare_liveliness_token(key, scope, suffix, links)
     }
 
-    fn undeclare_liveliness_token(&self, _id: Id) {}
+    fn undeclare_liveliness_token(&self, id: Id) {
+        self.coop().undeclare_liveliness_token(id)
+    }
 
     fn declare_liveliness_subscriber(
         &self,
-        _subscription: LivelinessSubscription<'_>,
+        subscription: LivelinessSubscription<'_>,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a liveliness subscriber"))
+        self.coop().declare_liveliness_subscriber(subscription)
     }
 
-    fn liveliness_query(&self, _request: LivelinessRequest<'_>) -> ZResult<()> {
-        Err(coop_engine::not_carried("a liveliness query"))
+    fn liveliness_query(&self, request: LivelinessRequest<'_>) -> ZResult<()> {
+        self.coop().liveliness_query(request)
     }
 
     fn matching_status(
@@ -2590,14 +2595,13 @@ mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
     use super::port_glue::{
-        attachment_bytes, encoding_hint_of, encoding_of_parts, publish_options, wire_key_of,
+        attachment_bytes, encoding_hint_of, encoding_of_parts, publish_options,
     };
     #[cfg(feature = "shared-memory")]
     use super::query_glue::shm_buffer_of;
-    use super::query_glue::{asked_of, reply_callback, tie_to_end, Asked};
+    use super::query_glue::{asked_of, reply_callback, Asked};
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
-    use wz_capi_core::runtime::declare::LivelinessSampleKind;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
     #[cfg(feature = "unstable")]
     use wz_capi_core::runtime::Reliability as EngineReliability;
@@ -2608,39 +2612,26 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
-    pub(super) use wz_capi_core::runtime::sink::SampleRef;
-    use wz_capi_core::{
-        faces::WireKey,
-        runtime::{
-            qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            reply_sink::{ReplyKind, ReplyRef},
-            session::InterestForm,
-        },
-    };
-    use wz_capi_port::{MatchingSink, ReplyCallback, SharedLivelinessFn};
-    use zenoh_protocol::{
-        core::{ExprId, WhatAmI},
-        zenoh::query::ConsolidationMode,
-    };
-    use zenoh_result::ZResult;
     #[cfg(feature = "unstable")]
-    use {
-        crate::api::info::{Face, FaceSink, Link, Transport},
-        wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot},
-        wz_capi_core::runtime::locality::Locality as EngineLocality,
-        zenoh_config::wrappers::ZenohId,
-        zenoh_protocol::core::{Locator, Priority as WirePriority, Reliability as WireReliability},
+    use wz_capi_core::runtime::locality::Locality as EngineLocality;
+    pub(super) use wz_capi_core::runtime::sink::SampleRef;
+    use wz_capi_core::runtime::{
+        qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
+        reply_sink::{ReplyKind, ReplyRef},
+        session::InterestForm,
     };
+    use wz_capi_port::MatchingSink;
+    use zenoh_protocol::core::{ExprId, WhatAmI};
+    use zenoh_result::ZResult;
 
-    use super::{Arc, LivelinessRequest, Publication, QueryRequest};
+    use super::{Arc, Publication, QueryRequest};
+    #[cfg(feature = "shared-memory")]
+    use crate::api::sample::SampleKind;
     use crate::api::{
-        bytes::ZBytes,
         cancellation::SyncGroupNotifier,
-        encoding::Encoding,
         handlers::{Callback, Ordered},
-        key_expr::KeyExpr,
         matching::{MatchingStatus, MatchingStatusType},
-        sample::{Locality, QoS, Sample, SampleKind},
+        sample::Locality,
         Id,
     };
 
@@ -2944,168 +2935,6 @@ mod tokio_engine {
         Ok(())
     }
 
-    /// What issues the legs of a liveliness query: the key, the key as the wire names it, the
-    /// timeout in milliseconds, the token that cancels the legs, and the query's one callback.
-    /// The number of legs issued, or `None` from an engine that asks no liveliness queries.
-    pub(super) type IssueLiveliness<'a> = dyn FnOnce(
-            &str,
-            &WireKey,
-            u32,
-            Option<wz_capi_port::cancellation::TokenRef>,
-            ReplyCallback,
-        ) -> Result<usize, wz_capi_port::Refusal>
-        + 'a;
-
-    /// Ask the liveliness query `request` says through `issue`, handing each token that is alive
-    /// to its callback as a reply, as [`ask`] does for a query. `issue` is the engine's own door:
-    /// the port's for an engine that reads no set of links, the registry's for one that does.
-    pub(super) fn ask_liveliness(
-        request: LivelinessRequest<'_>,
-        issue: Box<IssueLiveliness<'_>>,
-    ) -> ZResult<()> {
-        let LivelinessRequest {
-            key,
-            scope,
-            suffix,
-            timeout,
-            links: _,
-            callback,
-            #[cfg(feature = "unstable")]
-            cancellation_token,
-            notifier,
-        } = request;
-        let mut callback = callback;
-        #[cfg(feature = "unstable")]
-        let query_token = tie_to_end(cancellation_token, notifier, &mut callback)?;
-        #[cfg(not(feature = "unstable"))]
-        let query_token = tie_to_end(notifier, &mut callback);
-        let wire = wire_key_of(scope, suffix);
-        // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
-        // instant one.
-        let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
-        let reply = reply_callback(callback, ConsolidationMode::None);
-        issue(key, &wire, timeout_ms, query_token, reply)
-            .map(|_| ())
-            .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
-    }
-
-    /// What the engine hands the changes of a liveliness subscription to: a callback minted for
-    /// each leg the engine tells the subscription through, called once for each token that comes
-    /// alive (a put) or is retracted (a delete) there, from whichever thread the engine delivers
-    /// on. The legs share what the subscription holds, and the notifier is let go with the last of
-    /// them.
-    pub(super) fn liveliness_legs(
-        callback: Callback<Sample>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static {
-        struct Delivery {
-            ordered: Arc<Ordered<Sample>>,
-        }
-        let delivery = Arc::new(Delivery {
-            ordered: Ordered::new(callback, notifier),
-        });
-        let presence = Arc::new(std::sync::Mutex::new(Presence::default()));
-        move || -> Box<SharedLivelinessFn> {
-            let delivery = Arc::clone(&delivery);
-            let leg = PresenceLeg::mint(&presence);
-            Box::new(move |change: LivelinessSample<'_>| {
-                let told = match change.kind {
-                    LivelinessSampleKind::Put => leg.arrives(change.keyexpr, change.token_id),
-                    LivelinessSampleKind::Delete => leg.leaves(change.keyexpr, change.token_id),
-                };
-                if !told {
-                    return;
-                }
-                match liveliness_sample_of(&change) {
-                    Ok(sample) => delivery.ordered.deliver(sample),
-                    Err(error) => {
-                        tracing::error!("a liveliness change could not be delivered: {error}")
-                    }
-                }
-            })
-        }
-    }
-
-    /// Which tokens a liveliness subscription has been told of, by key: a token is alive on a key
-    /// while any source holds one there, and the subscriber hears of the key when the first comes
-    /// and of its going when the last is retracted. Upstream's routing tables do this between a
-    /// node's faces and its session (a key has one declaration toward the session however many
-    /// tokens sit on it, and the same session may declare several), and this engine's session is
-    /// told by each face directly. A source is a leg of the subscription (a face, or the session
-    /// itself) and the id the token has there.
-    #[derive(Default)]
-    struct Presence {
-        next_leg: u64,
-        alive: std::collections::HashMap<String, std::collections::HashSet<(u64, u64)>>,
-    }
-
-    /// One leg's view of the [`Presence`] its subscription shares.
-    struct PresenceLeg {
-        presence: Arc<std::sync::Mutex<Presence>>,
-        leg: u64,
-    }
-
-    impl PresenceLeg {
-        fn mint(presence: &Arc<std::sync::Mutex<Presence>>) -> Self {
-            let mut shared = presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let leg = shared.next_leg;
-            shared.next_leg += 1;
-            Self {
-                presence: Arc::clone(presence),
-                leg,
-            }
-        }
-
-        /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
-        fn arrives(&self, key: &str, id: u64) -> bool {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let sources = shared.alive.entry(key.to_owned()).or_default();
-            let first = sources.is_empty();
-            sources.insert((self.leg, id));
-            first
-        }
-
-        /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
-        /// retraction of a token this leg never told of (one a peer names by its key) is told when
-        /// nothing else keeps the key alive.
-        fn leaves(&self, key: &str, id: u64) -> bool {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(sources) = shared.alive.get_mut(key) else {
-                return true;
-            };
-            sources.remove(&(self.leg, id));
-            if sources.is_empty() {
-                shared.alive.remove(key);
-                true
-            } else {
-                false
-            }
-        }
-    }
-
-    impl Drop for PresenceLeg {
-        /// A leg that goes (its face is down) holds no token alive any longer.
-        fn drop(&mut self) {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let leg = self.leg;
-            shared.alive.retain(|_, sources| {
-                sources.retain(|(source, _)| *source != leg);
-                !sources.is_empty()
-            });
-        }
-    }
-
     #[cfg(test)]
     mod record_tests {
         use super::super::port_glue::sample_of;
@@ -3186,6 +3015,7 @@ mod tokio_engine {
     #[cfg(test)]
     mod encoding_tests {
         use super::*;
+        use crate::api::encoding::Encoding;
 
         /// A schema that is not UTF-8 crosses from this API into the engine and
         /// back as its bytes, and the API shows it as zenoh 1.10.2 does
@@ -3204,76 +3034,6 @@ mod tokio_engine {
             let wire: zenoh_protocol::core::Encoding = back.into();
             assert_eq!(wire.schema.map(|s| s.as_slice().to_vec()), Some(raw));
         }
-    }
-
-    #[cfg(test)]
-    mod presence_tests {
-        use super::*;
-
-        fn legs(n: usize) -> Vec<PresenceLeg> {
-            let presence = Arc::new(std::sync::Mutex::new(Presence::default()));
-            (0..n).map(|_| PresenceLeg::mint(&presence)).collect()
-        }
-
-        #[test]
-        fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
-            let leg = legs(1).remove(0);
-            assert!(leg.arrives("a/b", 1));
-            assert!(!leg.arrives("a/b", 2), "a second token on the key");
-            assert!(!leg.leaves("a/b", 1), "one of two is retracted");
-            assert!(leg.leaves("a/b", 2), "the last one");
-            assert!(leg.arrives("a/b", 3), "the key is alive again");
-        }
-
-        #[test]
-        fn tokens_of_two_faces_on_one_key_keep_it_alive_together() {
-            let mut all = legs(2);
-            let (first, second) = (all.remove(0), all.remove(0));
-            // The same id at two faces is two tokens.
-            assert!(first.arrives("k", 7));
-            assert!(!second.arrives("k", 7));
-            assert!(!first.leaves("k", 7));
-            assert!(second.leaves("k", 7));
-        }
-
-        #[test]
-        fn a_retraction_of_a_key_nobody_told_of_is_told() {
-            let leg = legs(1).remove(0);
-            assert!(leg.leaves("sourced/key", 0));
-        }
-
-        #[test]
-        fn a_leg_that_goes_keeps_nothing_alive() {
-            let mut all = legs(2);
-            let (first, second) = (all.remove(0), all.remove(0));
-            assert!(first.arrives("k", 1));
-            assert!(!second.arrives("k", 1));
-            drop(first);
-            assert!(second.leaves("k", 1), "the other face's token was the last");
-        }
-    }
-
-    /// The sample a token coming alive or going is: its key, with no payload, as upstream makes
-    /// it.
-    fn liveliness_sample_of(change: &LivelinessSample<'_>) -> ZResult<Sample> {
-        Ok(Sample {
-            key_expr: KeyExpr::try_from(change.keyexpr.to_owned())?,
-            payload: ZBytes::new(),
-            kind: match change.kind {
-                LivelinessSampleKind::Put => SampleKind::Put,
-                LivelinessSampleKind::Delete => SampleKind::Delete,
-            },
-            encoding: Encoding::default(),
-            timestamp: None,
-            qos: QoS::default(),
-            #[cfg(feature = "unstable")]
-            reliability: zenoh_protocol::core::Reliability::Reliable,
-            #[cfg(feature = "unstable")]
-            source_info: None,
-            attachment: None,
-            #[cfg(feature = "unstable")]
-            timestamp_stack: None,
-        })
     }
 
     /// The declarations a matching status of `kind` counts, as the engine names them.
@@ -3308,98 +3068,6 @@ mod tokio_engine {
     ) -> MatchingSink {
         let ordered = Ordered::new(callback, notifier);
         MatchingSink::shared(move |matching| ordered.deliver(MatchingStatus { matching }))
-    }
-
-    /// The face a snapshot of the engine describes, as the Rust API reports it, or `None` for a
-    /// peer whose role the 2-bit wire form of the engine does not name.
-    #[cfg(feature = "unstable")]
-    pub(super) fn face_of(snapshot: &FaceSnapshot) -> Option<Face> {
-        let whatami = match snapshot.whatami {
-            0 => WhatAmI::Router,
-            1 => WhatAmI::Peer,
-            2 => WhatAmI::Client,
-            _ => return None,
-        };
-        let transport = Transport {
-            zid: ZenohId::try_from(snapshot.zid.as_slice()).ok()?,
-            whatami,
-            is_qos: snapshot.is_qos,
-            is_multicast: snapshot.is_multicast,
-            #[cfg(feature = "shared-memory")]
-            is_shm: snapshot.is_shm,
-        };
-        let links = snapshot
-            .links
-            .iter()
-            .filter_map(|link| link_of(&transport, link))
-            .collect();
-        Some(Face { transport, links })
-    }
-
-    /// The link a snapshot describes under `transport`. A locator the Rust API cannot hold leaves
-    /// the link out and says so: it is a link the engine reports in words no zenoh peer reads.
-    #[cfg(feature = "unstable")]
-    fn link_of(transport: &Transport, link: &LinkSnapshot) -> Option<Link> {
-        let locator = |text: &str| match Locator::try_from(text) {
-            Ok(locator) => Some(locator),
-            Err(error) => {
-                tracing::warn!(
-                    "a link of the engine has the locator {text:?}, which is no locator: {error}"
-                );
-                None
-            }
-        };
-        let is_qos = transport.is_qos;
-        Some(Link {
-            zid: transport.zid,
-            src: locator(&link.src)?,
-            dst: locator(&link.dst)?,
-            group: match &link.group {
-                Some(group) => Some(locator(&group.locator)?),
-                None => None,
-            },
-            mtu: link.mtu,
-            is_streamed: link.is_streamed(),
-            // Upstream reads a lookup that failed as no interface at all, and so does this.
-            interfaces: link.interfaces.clone().unwrap_or_default(),
-            auth_identifier: link.auth_identifier().map(str::to_owned),
-            // A transport that negotiated QoS reports the priorities its links carry, all of them
-            // when the endpoint names none, from the highest priority, the lowest number
-            // (`zenoh/src/api/info.rs` @ `lowest numerical value`), and whether the link delivers
-            // reliably.
-            // The band and the class the handshake negotiated for the link, when the endpoint
-            // named them (`prio=` and `rel=`), else every priority and what the protocol is.
-            priorities: is_qos.then(|| {
-                link.priorities
-                    .unwrap_or((WirePriority::MAX as u8, WirePriority::MIN as u8))
-            }),
-            reliability: is_qos.then(|| match link.reliable.or_else(|| link.is_reliable()) {
-                Some(true) => WireReliability::Reliable,
-                Some(false) | None => WireReliability::BestEffort,
-            }),
-        })
-    }
-
-    /// `sink` as the sink of the engine's face watch: a face that comes up is a `Put` and one that
-    /// goes down a `Delete`. A link of a face that stands is no face that came or went: the tokio
-    /// engine tells none, and one told is passed over.
-    #[cfg(feature = "unstable")]
-    pub(super) fn face_sink(sink: FaceSink) -> FaceEventSink {
-        FaceEventSink::of_arc(Arc::new(
-            move |event: FaceEventKind, snapshot: &FaceSnapshot| {
-                if !event.of_face() {
-                    return;
-                }
-                if let Some(face) = face_of(snapshot) {
-                    let kind = if event.is_arrival() {
-                        SampleKind::Put
-                    } else {
-                        SampleKind::Delete
-                    };
-                    sink(kind, &face);
-                }
-            },
-        ))
     }
 
     /// What an open was to do, as far as it says which link failed: the engine says that a link
@@ -12016,7 +11684,7 @@ mod tests {
         fn a_face_of_the_engine_is_the_transport_and_the_links_it_says() {
             use wz_runtime_tokio::session_glue::LinkKind;
 
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 2,
                 true,
                 vec![
@@ -12070,7 +11738,7 @@ mod tests {
         fn a_face_without_qos_reports_neither_priorities_nor_reliability() {
             use wz_runtime_tokio::session_glue::LinkKind;
 
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 1,
                 false,
                 vec![snapshot_link(
@@ -12109,7 +11777,7 @@ mod tests {
             member.interfaces = None;
             let mut snapshot = snapshot_face(0, false, vec![member]);
             snapshot.is_multicast = true;
-            let face = tokio_engine::face_of(&snapshot).expect("a face");
+            let face = port_glue::face_of(&snapshot).expect("a face");
             assert_eq!(face.transport.whatami(), WhatAmI::Router);
             assert!(face.transport.is_multicast());
             let link = &face.links[0];
@@ -12128,9 +11796,9 @@ mod tests {
             use wz_runtime_tokio::session_glue::LinkKind;
 
             // A role the wire form does not name is no transport.
-            assert!(tokio_engine::face_of(&snapshot_face(3, true, vec![])).is_none());
+            assert!(port_glue::face_of(&snapshot_face(3, true, vec![])).is_none());
             // A link whose locator is no locator is left out, the others stay.
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 1,
                 true,
                 vec![
