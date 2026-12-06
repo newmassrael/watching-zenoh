@@ -1776,6 +1776,99 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
     );
 }
 
+/// The callbacks of two peers whose puts the first pass finds both ready run at once with
+/// `read-team` even when the team's second thread comes to the seat only after the first callback
+/// began: a pass that claimed one face leaves the next to whichever read leads the next pass, so
+/// the thread that comes late steps it. The second thread is held at its start by a gate the first
+/// callback opens, and both puts lie in the listener's links before the team starts. CONTROL: both
+/// puts heard, a team of two threads, and in a build of one read thread (no `read-team`) the two
+/// faces stepped in turn, the first callback waiting out its bound before the second begins.
+/// Turned red by a pass that claims both faces when no read waits for the seat yet
+/// (`CoopEngine::leaves_to_follower`).
+#[cfg(wz_leaders)]
+#[test]
+fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
+    const BOUND: Duration = Duration::from_secs(5);
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    let gate = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count, open) = (inside.clone(), most.clone(), heard.clone(), gate.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        open.store(true, Ordering::SeqCst);
+                        let bound = Instant::now() + BOUND;
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    put(&peers[0]);
+    put(&peers[1]);
+    let mut members = 0usize;
+    listener
+        .start_reader(|body| {
+            members += 1;
+            let (late, gate) = (members > 1, gate.clone());
+            wz_platform::os::spawn(move || {
+                let stalled = Instant::now() + STALL;
+                while late && !gate.load(Ordering::SeqCst) && Instant::now() < stalled {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                body.run();
+            })
+        })
+        .expect("the read task starts");
+    until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+    drop(peers);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    #[cfg(feature = "read-team")]
+    {
+        assert_eq!(members, 2, "CONTROL: the team is two threads");
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            2,
+            "the two peers' callbacks ran at once though the second thread came late"
+        );
+    }
+    #[cfg(not(feature = "read-team"))]
+    {
+        assert_eq!(members, 1, "CONTROL: one read thread");
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            1,
+            "CONTROL: one read thread steps the two faces in turn"
+        );
+    }
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
+}
+
 /// With `read-team` the puts of each peer are handed out once each and in the order the peer
 /// made them, while the faces of three peers are stepped by the team's two threads and a pass
 /// leaves faces it owes a turn to the thread waiting for the seat. CONTROL: a pass left a face to
