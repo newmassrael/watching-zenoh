@@ -115,7 +115,6 @@ crates/wz-capi-c/tests/it/files/switch_doors.rs	pending	clock	census 2026-11-28:
 crates/wz-capi-c/tests/it/files/time_base_open.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/timestamp_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/transport_events_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
-crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate

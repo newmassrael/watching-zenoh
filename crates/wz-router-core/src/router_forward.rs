@@ -5022,6 +5022,20 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self.on_tables().local_get_to(request, node);
     }
 
+    /// The router's `local_get_to_shm`: [`Self::local_get_shm`] addressed to the one node `node`
+    /// names.
+    #[cfg(feature = "transport-shm")]
+    pub fn local_get_to_shm(
+        &self,
+        request: &RequestOwned,
+        node: &[u8],
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+    ) -> Result<(), CodecError> {
+        self.on_tables()
+            .local_get_to_shm(request, node, value, encoding)
+    }
+
     /// The router's `local_get_shm`, with the deliveries it makes after its tables are let go,
     /// as [`Self::local_get`]'s.
     #[cfg(feature = "transport-shm")]
@@ -5226,7 +5240,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         policy: &wz_session_core::policy::SessionPolicy,
         limits: &wz_session_core::limits::RuntimeLimits,
     ) -> Self {
-        Self::build(
+        Self::for_node_with_clock(
             node_mode,
             self_zid,
             Box::new(Instant::now),
@@ -5234,6 +5248,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             policy,
             limits,
         )
+    }
+
+    /// [`Self::for_node`] on an injected monotonic clock, as [`Self::with_clock`] is
+    /// [`Self::new`] on one: the clock of the engine that holds the node, whose sessions read it.
+    pub fn for_node_with_clock(
+        node_mode: WhatAmI,
+        self_zid: Zid,
+        clock: Box<dyn Fn() -> Instant + Send + Sync>,
+        timestamping: wz_node_time::node_clock::TimestampingEnabled,
+        policy: &wz_session_core::policy::SessionPolicy,
+        limits: &wz_session_core::limits::RuntimeLimits,
+    ) -> Self {
+        Self::build(node_mode, self_zid, clock, timestamping, policy, limits)
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
@@ -13450,6 +13477,39 @@ impl<
         encoding: &wz_session_core::sample::EncodingHint,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> Result<(), CodecError> {
+        self.with_query_value_shm(request, value, encoding, |request| {
+            self.route_request_held(LOCAL_FACE, Region::Local, true, request, None, calls);
+        })
+    }
+
+    /// [`Self::local_get_to`] for a Query whose value is a chunk of shared memory its owner holds,
+    /// as [`Self::local_get_shm`] is for one routed by its key: the face of the node `node` names is
+    /// sent the descriptor if it negotiated shared memory, the bytes otherwise.
+    #[cfg(feature = "transport-shm")]
+    fn local_get_to_shm(
+        &self,
+        request: &RequestOwned,
+        node: &[u8],
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+    ) -> Result<(), CodecError> {
+        self.with_query_value_shm(request, value, encoding, |request| {
+            self.route_request_to_node(request, node);
+        })
+    }
+
+    /// Hand `route` the session's `request`, built with no value, with the descriptor of `value`
+    /// attached as its value under `encoding` and its key under the session's namespace if it has
+    /// one, while the relay holds `value` for each face `route` sends it to that reads no shared
+    /// memory. A key the namespace refuses is routed nowhere.
+    #[cfg(feature = "transport-shm")]
+    fn with_query_value_shm(
+        &self,
+        request: &RequestOwned,
+        value: wz_session_core::extshm::ShmSendHandle,
+        encoding: &wz_session_core::sample::EncodingHint,
+        route: impl FnOnce(&RequestOwned),
+    ) -> Result<(), CodecError> {
         // Only the descriptor is wanted of this reservation: the reference it took goes back
         // when it drops, and each face is sent a reference of its own.
         let descriptor = value.reserve_for_receiver().descriptor();
@@ -13464,11 +13524,11 @@ impl<
         if let Some(local) = &self.fwd.local_namespace {
             if wz_session_core::namespace::apply_egress_request(&local.prefix, &mut request).is_ok()
             {
-                self.route_request_held(LOCAL_FACE, Region::Local, true, &request, None, calls);
+                route(&request);
             }
             return Ok(());
         }
-        self.route_request_held(LOCAL_FACE, Region::Local, true, &request, None, calls);
+        route(&request);
         Ok(())
     }
 

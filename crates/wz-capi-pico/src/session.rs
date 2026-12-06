@@ -4533,6 +4533,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico has no gossip: its peers are introduced by scouting alone.
                 #[cfg(not(feature = "gossip"))]
                 gossip: None,
+                // zenoh-pico's sessions forward between none of their faces.
+                node: None,
                 // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
                 // lean transport.
                 transport_mode: None,

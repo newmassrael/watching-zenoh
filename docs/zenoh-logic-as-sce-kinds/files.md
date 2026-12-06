@@ -344,7 +344,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-core/src/drive.rs` | S7 | |
 | `crates/wz-capi-core/src/drive/router_node.rs` | S7 | |
 | `crates/wz-capi-core/src/drive/router_node/engine.rs` | S7 | |
-| `crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-core/src/drive/router_node/local_face.rs` | S7 | |
 | `crates/wz-capi-core/src/encoding_ids.rs` | S7 | |
 | `crates/wz-capi-core/src/engine_port.rs` | S7 | |
