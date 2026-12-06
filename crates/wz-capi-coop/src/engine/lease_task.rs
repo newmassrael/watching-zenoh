@@ -6,6 +6,7 @@
 //! config sends its keep-alives there starts with the session's read task.
 
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::task::{Wake, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -22,9 +23,37 @@ use super::{CoopDrive, CoopEngine, CoopLinks, EngineHold};
 /// hearing the session. It ends when it is stopped or dropped, or when the session it turns is
 /// closed.
 pub struct LeaseTask {
-    /// Whether the task is to end, and the condition its wait between turns is woken on.
-    stop: Arc<(Mutex<bool>, Condvar)>,
+    /// What the task's wait between turns reads and is woken on.
+    told: Arc<Told>,
     thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// What ends the wait of a lease task between two turns: its stop, or a get asked since the last
+/// turn that falls due before the next (`CoopEngine::watch_lease`).
+#[derive(Default)]
+struct Told {
+    state: Mutex<ToldState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ToldState {
+    stopped: bool,
+    woken: bool,
+}
+
+impl Wake for Told {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .woken = true;
+        self.changed.notify_all();
+    }
 }
 
 impl LeaseTask {
@@ -37,8 +66,9 @@ impl LeaseTask {
         Abi: EngineCallbacks + 'static,
         EngineHold<CoopEngine<L, C, Abi>>: Send,
     {
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let told = Arc::clone(&stop);
+        let told = Arc::new(Told::default());
+        engine.watch_lease(Waker::from(Arc::clone(&told)));
+        let waits = Arc::clone(&told);
         // In the span current where the turns are started, as upstream's transmit task runs in
         // the span of the open that spawned it.
         let caller = CallerSpan::current();
@@ -46,23 +76,24 @@ impl LeaseTask {
             .name("wz-lease".to_owned())
             .spawn(move || {
                 caller.in_scope(|| {
-                    let (stopped, woken) = &*told;
                     // A refused turn is a closed session, which owes no keep-alive any more.
                     while let Ok(turn) = engine.lease_turn() {
                         let wait = Duration::from_millis(turn.next_in_ms.max(1));
-                        let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
-                        let (held, _) = woken
-                            .wait_timeout_while(held, wait, |stopped| !*stopped)
+                        let held = waits.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (mut held, _) = waits
+                            .changed
+                            .wait_timeout_while(held, wait, |told| !told.stopped && !told.woken)
                             .unwrap_or_else(PoisonError::into_inner);
-                        if *held {
+                        if held.stopped {
                             break;
                         }
+                        held.woken = false;
                     }
                 })
             })
             .ok()?;
         Some(Self {
-            stop,
+            told,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -70,9 +101,12 @@ impl LeaseTask {
     /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
     /// returns. Stopping a stopped task is nothing.
     pub fn stop(&self) {
-        let (stopped, woken) = &*self.stop;
-        *stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        woken.notify_all();
+        self.told
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stopped = true;
+        self.told.changed.notify_all();
         let thread = self
             .thread
             .lock()

@@ -2261,6 +2261,105 @@ mod tests {
         subscriber.undeclare().wait().expect("undeclares");
     }
 
+    /// A get asked while the session's one read is inside a callback that waits ends at its
+    /// deadline with zenoh's timeout reply, as upstream times a query out apart from its receive
+    /// (`zenoh/src/api/session.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`): the turns
+    /// of the keep-alives beside the read end it. The peer holds every query it is asked, so only
+    /// the deadline ends a get. The CONTROL is the same get with the read free, which ends the same
+    /// way. Turned red by a deadline only the read sweeps: the get stays open until the callback
+    /// returns.
+    #[test]
+    fn a_get_ends_at_its_deadline_while_the_read_waits_in_a_callback() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let asker = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let holder = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let keep = Arc::clone(&held);
+        let _queryable = holder
+            .declare_queryable("lab/held/**")
+            .callback(move |query| keep.lock().unwrap().push(query))
+            .wait()
+            .expect("declares");
+        let ends_timed_out = |what: &str| {
+            let replies = asker
+                .get("lab/held/a")
+                .timeout(Duration::from_millis(300))
+                .wait()
+                .expect("asks");
+            let asked = Instant::now();
+            let reply = match replies.recv_timeout(Duration::from_secs(5)) {
+                Ok(Some(reply)) => reply,
+                Ok(None) => panic!("{what}: the get ended with no reply"),
+                Err(_) => panic!("{what}: the get ended with no timeout reply"),
+            };
+            let took = asked.elapsed();
+            match reply.result() {
+                Ok(_) => panic!("{what}: a sample, where the peer answers nothing"),
+                Err(error) => assert_eq!(
+                    error.payload().try_to_string().ok().as_deref(),
+                    Some("Timeout"),
+                    "{what}"
+                ),
+            }
+            assert!(
+                took < Duration::from_secs(3),
+                "{what}: ended after {took:?}"
+            );
+        };
+        // The peer's queryable is heard once a get reaches it and it holds the query.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while held.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "no get reached the peer");
+            let _ = asker
+                .get("lab/held/a")
+                .timeout(Duration::from_millis(100))
+                .wait()
+                .expect("asks");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ends_timed_out("CONTROL, the read free");
+
+        let (entered_tx, entered) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let first = AtomicBool::new(true);
+        let _waits = asker
+            .declare_subscriber("lab/wait")
+            .callback(move |_| {
+                if first.swap(false, Ordering::AcqRel) {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(20));
+                }
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            holder.put("lab/wait", "go").wait().expect("puts");
+            if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the read never entered the callback"
+            );
+        }
+        ends_timed_out("the read waiting in a callback");
+        release.send(()).expect("the callback waits");
+        held.lock().unwrap().clear();
+    }
+
     /// The answer to a call that stated what the policy `policy` governs: taken when the build's
     /// policy is on, and refused in the policy's own words when it is off.
     #[cfg(any(
