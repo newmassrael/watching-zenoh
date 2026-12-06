@@ -28230,8 +28230,7 @@ layer_c1cc_api_compat_c() {
     # with one of a different layout (84 entries against 98 on an oracle without
     # the unstable API).
     # On the cooperative engine (docs/design/tokio-engine-exit.md, T6): every leg from here reads
-    # the library a Kconfig-derived zenoh-c build is, but the legs of the roles only the tokio
-    # engine runs, which the end of the lane runs on that engine's build.
+    # the library a Kconfig-derived zenoh-c build is, a router's and gossip's roles among them.
     _runci_build_capi_c_for_oracle C1cc coop || return 1
     local c_e2e_bin c_e2e_out
     c_e2e_bin="$(mktemp -d)/c_e2e_sender_consumer"
@@ -28865,6 +28864,20 @@ layer_c1cc_api_compat_c() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$leg" || return 1
     done
+    # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
+    # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
+    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
+    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    for leg in \
+        the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
+        the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
+        a_querying_subscriber_merges_replies_and_live_samples_identically_on_wz_and_libzenohc; do
+        wz_test_args wz-integration-tests zenoh_c_ext_families_twice_and_diff
+        _runci_guarded_test "C1cc $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
     # REPORTED, never enforced — see the script's own header for why a ratchet
     # needs a committed baseline and is a separate decision.
     python3 scripts/lib/capi_c_coverage.py || return 1
@@ -28887,10 +28900,6 @@ layer_c1cc_api_compat_c() {
         # read of them: the moving-type population is derived from all four.
         python3 scripts/lib/capi_c_abi_provenance.py || return 1
     fi
-    # The legs of the roles only the tokio engine runs (crates/wz-capi-c/src/lib.rs, `tokio_only!`:
-    # a router, gossip), on the drop-in built on that engine for the same arm. They are the lane's
-    # last, so the library the lanes after this one read is the tokio build they read before.
-    _runci_build_capi_c_for_oracle C1cc || return 1
     # R3067 -- the ROLES of a session: what `z_open` makes of the endpoints a config states. A
     # peer or router with none opens alone (wz answered -1), a client with none, or with only a
     # listener, fails with -4 (wz answered -1 and opened the listener), a node that listens and
@@ -29233,6 +29242,9 @@ layer_c1cc_api_compat_c() {
         --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_nodes_clock_follows_its_role_and_its_config_on_wz_and_libzenohc" \
         || return 1
+    # The manifest's default build back in place of the cooperative one: the lanes after this
+    # one read the library at the same path and were judged on that build.
+    _runci_build_capi_c_for_oracle "C1cc restore" || return 1
 }
 
 # ─── Layer C1ce — §5.27 api-compat-c against the UNSTABLE oracle ────────

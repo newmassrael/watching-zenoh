@@ -36,6 +36,8 @@ use core::time::Duration;
 
 use wz_router_core::face::FaceId as RouterFaceId;
 use wz_router_core::face_io::FaceIo;
+#[cfg(feature = "gossip")]
+use wz_router_core::host_router::{HostDial, HostDialQueue};
 use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
 use wz_router_core::router_forward::FaceRouter;
 use wz_router_core::router_inbound::RouterInbound;
@@ -162,6 +164,14 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// What the router answered for the keys the session's write filters count, which the
     /// filters and their matching listeners read in its stead (`registry::Peers::declares`).
     matches: Arc<RoutedMatches>,
+    /// Where the session's ports are reached, as the router's link-state last named them
+    /// (`CoopEngine::advertise_ports`).
+    advertised: Mutex<Vec<String>>,
+    /// The nodes the router names to dial, each of which rings the router's wake
+    /// (`FaceRouter::enable_autoconnect_into`): `None` for a router that dials none it is told
+    /// of.
+    #[cfg(feature = "gossip")]
+    dials: Option<Mutex<std::sync::mpsc::Receiver<HostDial>>>,
 }
 
 /// The session as the router's local face (`CoopEngine::host_in_router`): what the router's
@@ -450,7 +460,12 @@ struct RoutedQuery {
     rid: wz_session_core::wire_id::RequestId,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
-    payload: Option<Vec<u8>>,
+    /// The value: the buffer the router lent where it went through shared memory, which the
+    /// queryable is handed as such (`QueryRef::payload_shared`), and a copy of the bytes the
+    /// query carried otherwise.
+    payload: Option<wz_session_core::link::RxBytes>,
+    /// Whether `payload` is the buffer the router lent.
+    payload_lent: bool,
     encoding: Option<(u32, Option<Vec<u8>>)>,
     attachment: Option<Vec<u8>>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
@@ -469,12 +484,24 @@ impl RoutedQuery {
         query: &QueryRef<'_>,
         reply: RoutedReply,
     ) -> Self {
+        // Kept as the router lent it, a reference of its own, so the queryable reads the buffer
+        // and not a copy, as a link's query in shared memory is handed.
+        let (payload, payload_lent) = match query.payload_shared {
+            Some(lent) => (Some(lent.clone()), true),
+            None => (
+                query
+                    .payload
+                    .map(|bytes| wz_session_core::link::RxBytes::from(bytes.to_vec())),
+                false,
+            ),
+        };
         Self {
             row,
             rid,
             keyexpr: query.keyexpr.to_owned(),
             parameters: query.parameters.map(<[u8]>::to_vec),
-            payload: query.payload.map(<[u8]>::to_vec),
+            payload,
+            payload_lent,
             encoding: query
                 .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
@@ -490,7 +517,11 @@ impl RoutedQuery {
     fn record(&self) -> QueryRef<'_> {
         QueryRef {
             parameters: self.parameters.as_deref(),
-            payload: self.payload.as_deref(),
+            payload: self
+                .payload
+                .as_ref()
+                .map(wz_session_core::link::RxBytes::as_slice),
+            payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
             encoding: self
                 .encoding
                 .as_ref()
@@ -653,7 +684,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             gated: std::sync::atomic::AtomicUsize::new(0),
             local,
             matches,
+            advertised: Mutex::new(Vec::new()),
+            #[cfg(feature = "gossip")]
+            dials: None,
         }
+    }
+
+    /// Have the router dial each node its link-state names that `policy` admits and no face of
+    /// it reaches, as the tokio engine's node has its forwarder: each named node is queued for
+    /// the session's turn (`CoopEngine::dial_router_named`), which the router's wake owes.
+    #[cfg(feature = "gossip")]
+    fn autoconnect(&mut self, policy: wz_routing_graph::AutoConnect) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.router.enable_autoconnect_into(
+            policy,
+            HostDialQueue::waking(tx, Arc::clone(&self.loop_wake)),
+        );
+        self.dials = Some(Mutex::new(rx));
     }
 }
 
@@ -997,12 +1044,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The router's deadlines (a destination's hold, a query's) are the session's: on its
             // clock, which a program may move, and not the wall's.
             let router = match self.live() {
-                Some(held) => {
-                    CoopRouter::with_clock(zid, router_clock(held.0.engine.clock.clone()))
-                }
+                Some(held) => Self::router_of(&held.0.engine, zid),
                 None => CoopRouter::new(zid),
             };
+            #[cfg(not(feature = "gossip"))]
             let role = RouterRole::new(router, self.reader_wake.clone());
+            #[cfg(feature = "gossip")]
+            let role = {
+                let mut role = RouterRole::new(router, self.reader_wake.clone());
+                let policy = self
+                    .live()
+                    .and_then(|held| Self::autoconnect_of(&held.0.engine, zid));
+                if let Some(policy) = policy {
+                    role.autoconnect(policy);
+                }
+                role
+            };
             // The first tick is due at once: the session's next turn of its own entry takes it.
             // From here the router speaks for the session on its faces
             // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
@@ -1018,6 +1075,83 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.host_session_entities();
         }
         self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// The router of the session `engine` holds, of the zid `zid`, on the session's clock: the
+    /// node its config states (`CoopConfig::node`), of the session's role, under its policies
+    /// and limits and keeping its south apart as the node states; a router under zenoh's own
+    /// values for a session that states none.
+    fn router_of(
+        engine: &EngineHalf<L, C, Abi>,
+        zid: wz_routing_graph::Zid,
+    ) -> CoopRouter<L, C, Abi> {
+        let clock = router_clock(engine.clock.clone());
+        let Some(node) = engine.config.node.as_ref() else {
+            return Self::reading_shared_memory(engine, CoopRouter::with_clock(zid, clock));
+        };
+        let router = CoopRouter::for_node_with_clock(
+            engine.config.whatami,
+            zid,
+            clock,
+            node.timestamping,
+            &engine.policy,
+            &node.runtime_limits,
+        )
+        .with_limits(&engine.config.limits)
+        .with_south_partition(node.south.clone());
+        // Whether the graphs the router floods carry the nodes past the next hop
+        // (`scouting/gossip/multihop`).
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = &engine.config.gossip {
+            router.set_gossip_multihop(gossip.multihop);
+        }
+        // The traffic policy of a node is its router's, both flows, as the tokio engine's node
+        // installs it on its forwarder: what a face reads reaches the router and not the
+        // session's receive, so the session's ingress rules never see it, and the links give the
+        // router's sends no gate of their own (`CoopConfig::link_traffic_policy`).
+        #[cfg(feature = "interceptors")]
+        if let Some(policy) = &engine.config.traffic_policy {
+            router.set_interceptors(policy.clone());
+        }
+        Self::reading_shared_memory(engine, router)
+    }
+
+    /// `router` handing the session's own subscribers and queryables what a face sends in
+    /// shared memory as the buffer, read through the session's reader (`SessionShm::reader`),
+    /// the one each face of the session reads through, as the tokio engine's node gives its
+    /// forwarder its program's reader. A router given none hands them nothing of such a message.
+    fn reading_shared_memory(
+        engine: &EngineHalf<L, C, Abi>,
+        router: CoopRouter<L, C, Abi>,
+    ) -> CoopRouter<L, C, Abi> {
+        #[cfg(feature = "transport-shm")]
+        if let Some(shm) = &engine.config.shared_memory {
+            router.set_host_shm_resolver(shm.reader());
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = engine;
+        router
+    }
+
+    /// Which of the nodes its router is told of the node `engine`'s session states dials: its
+    /// gossip's autoconnect, as the tokio engine's node has its forwarder dial them, the role
+    /// matcher deciding (a router's shipped one admits nobody). `None` for a session that states
+    /// no node or does not gossip, and for a client, which gossip introduces to nobody.
+    #[cfg(feature = "gossip")]
+    fn autoconnect_of(
+        engine: &EngineHalf<L, C, Abi>,
+        zid: wz_routing_graph::Zid,
+    ) -> Option<wz_routing_graph::AutoConnect> {
+        engine.config.node.as_ref()?;
+        if engine.config.whatami == WhatAmI::Client {
+            return None;
+        }
+        let policy = engine.config.gossip.as_ref()?;
+        Some(wz_routing_graph::AutoConnect::with_strategies(
+            zid,
+            policy.autoconnect,
+            policy.strategies,
+        ))
     }
 
     /// Have the router host each subscriber the session holds as the router is made
@@ -1212,25 +1346,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
     /// the router, which routes it as a put of its local face: to each face whose peer declared
-    /// its key. The session's own subscribers are handed it by the session
-    /// (`Self::publish_to_subscribers`), so the router is asked for the faces alone. Nothing
-    /// while no router is made. Refused when the router cannot build the put or it is past what a
-    /// face may be sent whole, a bound every face shares.
+    /// its key. A payload that lies in the buffer of shared memory `shm` is routed as the buffer
+    /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
+    /// descriptor, any other its bytes, as the session's own legs send it without the router. The
+    /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
+    /// so the router is asked for the faces alone. Nothing while no router is made. Refused when
+    /// the router cannot build the put or it is past what a face may be sent whole, a bound every
+    /// face shares.
     pub(super) fn route_own_put(
         &self,
         keyexpr: &str,
         payload: &[u8],
+        shm: InShm<'_>,
         opts: &PublishOptions,
     ) -> Result<(), FanoutError> {
         let Some(router) = self.router() else {
             return Ok(());
         };
+        let remote = opts.clone().with_locality(Locality::Remote);
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = shm {
+            return router
+                .publish_shm_with(keyexpr, buffer.clone(), &remote)
+                .map_err(|_| FanoutError::ExceedsCapacity);
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = shm;
         router
-            .publish_with(
-                keyexpr,
-                payload,
-                &opts.clone().with_locality(Locality::Remote),
-            )
+            .publish_with(keyexpr, payload, &remote)
             .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
@@ -1346,24 +1489,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
     /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot
     /// carry asks nothing, and its leg ends here, which `ended` notes for the caller to hand out.
-    /// Whether the router was asked.
+    /// A value that lies in the buffer of shared memory `shm` rides as the buffer
+    /// (`FaceRouter::local_get_shm`, `FaceRouter::local_get_to_shm`): each face whose peer reads
+    /// its protocol is sent its descriptor, any other its bytes. Whether the router was asked.
     #[cfg(feature = "query")]
     pub(super) fn route_get(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         ended: &core::cell::Cell<bool>,
     ) -> bool {
+        let meta = opts.query_metadata();
+        // The router attaches the buffer's descriptor as the value: a query built with the value's
+        // bytes as well would carry two, which the chain refuses.
+        #[cfg(feature = "transport-shm")]
+        let (meta, shm) = {
+            let mut meta = meta;
+            let shm = shm.map(|buffer| {
+                let encoding = meta.value.take().map(|(encoding, _)| encoding);
+                (buffer.clone(), encoding.unwrap_or_default())
+            });
+            (meta, shm)
+        };
         let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_with_meta(
-                rid,
-                key,
-                &opts.query_metadata(),
-            )
-            .ok()
+            wz_session_core::request_build::build_request_query_with_meta(rid, key, &meta).ok()
         });
-        if let (Some(router), Some(request)) = (self.router(), request) {
+        let asked = self.router().zip(request).is_some_and(|(router, request)| {
+            #[cfg(feature = "transport-shm")]
+            if let Some((buffer, encoding)) = shm {
+                #[cfg(feature = "get-to-peer")]
+                if let Some(node) = opts.target_peer {
+                    return router
+                        .local_get_to_shm(&request, node.as_slice(), buffer, &encoding)
+                        .is_ok();
+                }
+                return router.local_get_shm(&request, buffer, &encoding).is_ok();
+            }
             // A get addressed to one node is sent to that node's face alone.
             #[cfg(feature = "get-to-peer")]
             if let Some(node) = opts.target_peer {
@@ -1371,6 +1534,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
             router.local_get(&request);
+            true
+        });
+        if asked {
             return true;
         }
         if let Some(mut held) = self.live() {
@@ -1792,6 +1958,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the router handed the session's subscribers, handed out with the router's tables
         // let go of.
         self.hand_routed(role);
+        #[cfg(feature = "gossip")]
+        self.dial_router_named(role);
         // A face the router lets go of is read again: its gate's wake rang this turn, which the
         // offer of what the router holds above may have let go of too.
         if role.gated.load(Ordering::Acquire) != 0 {
@@ -1956,10 +2124,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         if up && !routed.load(Ordering::Relaxed) {
+            self.advertise_ports(router);
             #[cfg(wz_router_resource_snapshot)]
             face.forget_reading();
             RouterInbound::register(router, id, &CoopFace::of(face));
             routed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Have the router's link-state name this node where its ports are reached from another host,
+    /// as bound now (the list a Hello names), before it holds another face: the list it tells a
+    /// face then names the ports bound since the last, as upstream's network asks its runtime for
+    /// them at each list it builds. Called with nothing of the session held.
+    fn advertise_ports(&self, router: &CoopRouter<L, C, Abi>) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let Some(listening) = self.live().map(|held| {
+            crate::advertised::Advertised::of(held.0.engine.transport.links.listening()).remote
+        }) else {
+            return;
+        };
+        let mut advertised = role
+            .advertised
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *advertised != listening {
+            router.set_self_locators(listening.clone());
+            *advertised = listening;
+        }
+    }
+
+    /// Dial each node the router named since the last turn (`RouterRole::autoconnect`), as the
+    /// session's gossip dials the nodes its core names (`Self::dial_gossip_named`): a node a face
+    /// reaches, or a dial is under way to, is not dialled again. Called with nothing of the
+    /// session held.
+    #[cfg(feature = "gossip")]
+    fn dial_router_named(&self, role: &RouterRole<L, C, Abi>) {
+        let Some(dials) = role.dials.as_ref() else {
+            return;
+        };
+        let named: Vec<wz_router_core::gossip::GossipDial> = dials
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_iter()
+            .map(|HostDial { zid, locators }| wz_router_core::gossip::GossipDial { zid, locators })
+            .collect();
+        if !named.is_empty() {
+            self.dial_gossip_named(named);
         }
     }
 

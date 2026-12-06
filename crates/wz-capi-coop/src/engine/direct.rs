@@ -9689,7 +9689,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
             #[cfg(feature = "interceptors")]
-            traffic_policy: half.config.traffic_policy.as_ref(),
+            traffic_policy: half.config.link_traffic_policy(),
         };
         let placed = half.transport.place_wire(
             &mut calls,

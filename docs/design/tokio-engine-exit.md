@@ -921,29 +921,32 @@ Tests of q2, through `z_open`:
 ### 3.6 T6, what runs on which engine while the tokio-only capabilities wait
 
 The tokio engine's own capabilities, read off the manifest (`wz_config.py`'s
-`tokio_only_features`, the features whose closure turns `engine-tokio` on): `router-node` alone
-(`crates/wz-capi-c/Cargo.toml:404`; the ratchet's `activate` for `wz-capi-c` is `default`,
-`engine-tokio` and `router-node`, `deploy/tokio_exit_ratchet.json`). `gossip`,
-`multicast-transport`, `transport_quic` and `transport_quic_datagram` select neither engine
-(`crates/wz-capi-c/Cargo.toml:386`, `:392`, `:486`, `:498`). Everything else of `wz-capi-c`'s
-default runs on the cooperative engine (`wz_config.py --default-on-engine c coop`). What waits,
-one line each:
+`tokio_only_features`, the features whose closure turns `engine-tokio` on): none but the
+engine's own feature. `gossip`, `multicast-transport`, `transport_quic` and
+`transport_quic_datagram` left the list first, and `router-node` last, at T5's R8d
+(`docs/design/t5-router-on-coop.md`), so the whole of `wz-capi-c`'s default runs on the
+cooperative engine (`wz_config.py --default-on-engine c coop`). What still waits, one line each:
 
-- C1cc builds the drop-in on the cooperative engine for its C consumers and every interop leg
-  (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), but these, which run at
-  the lane's end on the tokio build: the session-roles legs (a router opened), the scouting and
-  gossip legs (a router found, a hub's introductions) and the node-clock leg (a router's clock).
-  They move with `router-node` (T5, or T8) and `gossip`.
+- C1cc runs its C consumers and every interop leg on the drop-in built on the cooperative
+  engine (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), the session-roles
+  legs (a router opened), the scouting and gossip legs (a router found, a hub's introductions)
+  and the node-clock leg (a router's clock) among them, and rebuilds the manifest's default, the
+  tokio one, at its end for the lanes after it.
 - C1cc's unit tests and clippy legs still build the manifest's default, the tokio one, until the
   default moves with the router.
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
-  move at the router's swap.
-- `capic-default-lean` holds `gossip`, `multicast-transport`, `transport_quic` and
-  `transport_quic_datagram`, which select neither engine now: it moves with the other cases of the
-  swap `zenoh-c-client-peer`, on its cells (the line below).
-- `crates/wz-capi-c/src/zenoh_ext.rs` and `fetching.rs` are built on either engine, under
-  `query`, `queryable` and the unstable API alone (`crates/wz-capi-c/src/lib.rs:268-274`,
-  `:325-331`).
+  move at the router's swap. `capic-router-node-coop`, the same capability on `os-host`, stands
+  beside `capic-router-node` until then (a build marked `beside` in the router's swap).
+- `capic-client`, `capic-client-small`, `capic-scout`, `capic-peer` and `capic-default-lean`
+  name `engine-tokio` themselves, as every size case of the zenoh-c ABI on the tokio engine does
+  now that no capability turns it on. Each has its cooperative twin (`capic-client-coop`, ...,
+  `capic-default-lean-coop`, the same capabilities on `os-host`), marked `beside` it in the
+  client and peer swap: the size of each is read before that swap's cells are, and the tokio cases
+  move only when the cells do (`engine_swap_perf_gate.py` holds decision 5 to each build).
+- The zenoh-ext families (`crates/wz-capi-c/src/zenoh_ext.rs`, `fetching.rs`) build on either
+  engine. C1cc runs their three legs on the cooperative build against the published archive
+  (`unstable-shm`); C1ce runs them on the tokio build of the `unstable` arm until its build
+  moves with the default.
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
   `peer` and `interest-answer`), before the case move of T6.

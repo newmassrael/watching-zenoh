@@ -20,7 +20,8 @@ builds it moves and the cells it is read on.
     {"about": ..., "schema": ...,
      "swaps": {"<swap>": {"step": "<step of the note>",
                           "router": <bool>,
-                          "builds": [{"case": "<size case>"} | {"package": "<name>"}, ...],
+                          "builds": [{"case": "<size case>"} | {"package": "<name>"}
+                                     | {"case": "<size case>", "beside": "<size case>"}, ...],
                           "cells": {"<cell>": {"unit": ..., "better": "higher" | "lower",
                                                "source": "<where the cell is defined>",
                                                "tokio": <number or null>,
@@ -31,6 +32,15 @@ A build is a size case of `capability_cost_gate.py` (its package and features ar
 case keeps one definition), or a package with its default features. Every size case of the zenoh-c
 ABI (`capic-*`) is a build of exactly one swap, and a case whose features turn on `router-node` is
 a build of the swap marked `router` alone: the router's builds wait for the router's cells.
+
+A build marked `beside` is the cooperative twin of a build of the same swap that stays on the
+tokio engine (decision 5: a coop build that does not move the default, whose size is read before
+the swap's cells are). It is not held to the swap's cells, since no default moves with it; it is
+held to its partner instead. The partner is a plain size case of the same swap and on the tokio
+engine: the moment the partner moves to the cooperative engine the default has moved, and the
+rule of the cells applies to it, so a twin beside it is a finding. A twin outlives its swap only
+until the swap is READY: then the default can move, and the twin is either the build that
+replaces its partner or nothing.
 
 A cell is measured when both engines' figures and the run they were read in are filled, and
 unmeasured when none is; a cell half filled is malformed. The tolerance is the performance
@@ -50,6 +60,10 @@ turns on activates it. Otherwise it is on the cooperative engine.
     cooperative engine loses beyond the tolerance                  FAIL
     a zenoh-c size case in no swap, or in two                      FAIL
     a case that turns on router-node in a swap not marked router   FAIL
+    a beside build whose partner is not a plain case of its swap   FAIL
+    a beside build whose partner is on the cooperative engine      FAIL
+    a beside build that is itself on the tokio engine              FAIL
+    a beside build in a swap that is READY                         FAIL
     a build that names no size case or no workspace package        FAIL
     a malformed table                                              FAIL
     a swap whose builds are all still on the tokio engine          its state printed: READY (every
@@ -89,6 +103,8 @@ SCHEMA = "wz-engine-swap-perf/1"
 TOLERANCE_TABLE = Path("deploy/pico_perf_ceiling.json")
 TABLE_KEYS = {"about", "schema", "swaps"}
 SWAP_KEYS = {"step", "router", "builds", "cells"}
+# A build of a swap: a size case, a package with its defaults, or a size case beside its partner.
+BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"})
 CELL_KEYS = {"unit", "better", "source", "tokio", "coop", "run"}
 BETTER = ("higher", "lower")
 # The size cases of the zenoh-c ABI, each of which some swap moves.
@@ -136,11 +152,10 @@ def parse_table(text: str) -> dict:
         if not isinstance(builds, list) or not builds:
             raise Malformed(f"swap {name}: `builds` is not a non-empty list")
         for build in builds:
-            if not (isinstance(build, dict) and len(build) == 1
-                    and set(build) <= {"case", "package"}
-                    and isinstance(next(iter(build.values())), str)):
-                raise Malformed(f"swap {name}: a build is one of {{\"case\": ...}} and "
-                                "{\"package\": ...}")
+            if not (isinstance(build, dict) and set(build) in BUILD_FORMS
+                    and all(isinstance(v, str) and v for v in build.values())):
+                raise Malformed(f"swap {name}: a build is one of {{\"case\": ...}}, "
+                                "{\"package\": ...} and {\"case\": ..., \"beside\": ...}")
         cells = swap["cells"]
         if not isinstance(cells, dict) or not cells:
             raise Malformed(f"swap {name}: `cells` is not a non-empty object: a swap read on no "
@@ -187,6 +202,9 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
         lost = sorted(c for c, s in states.items() if s == "lost")
         unmeasured = sorted(c for c, s in states.items() if s == "unmeasured")
         on_coop = []
+        plain = {spec["case"] for spec in swap["builds"] if set(spec) == {"case"}}
+        twins = [f"{spec['case']} beside {spec['beside']}" for spec in swap["builds"]
+                 if "beside" in spec]
         for spec in swap["builds"]:
             if "case" in spec:
                 label = spec["case"]
@@ -198,6 +216,12 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
                 if not swap["router"] and closes_over(build, ROUTER_FEATURE):
                     fails.append(f"FAIL swap {name}: {label} turns on {ROUTER_FEATURE}, so it "
                                  "is a build of the router's swap")
+                if "beside" in spec:
+                    # A twin moves no default, so the cells do not judge it; its partner does.
+                    fails.extend(f"FAIL swap {name}: {line}" for line in beside_findings(
+                        label, build, spec["beside"], plain, cases, engine_of,
+                        not lost and not unmeasured))
+                    continue
             else:
                 label = spec["package"]
                 if label not in packages:
@@ -216,6 +240,8 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
         state = ("LOSING " + ", ".join(lost) if lost
                  else "NOT-MEASURED " + ", ".join(unmeasured) if unmeasured else "READY")
         where = "on the cooperative engine" if on_coop else "on the tokio engine"
+        if twins:
+            where += f" ({', '.join(twins)})"
         notes.append(f"swap {name} ({swap['step']}), {where}: {state}")
     for case in sorted(c for c in cases if c.startswith(ZENOH_C_CASE)):
         rows = seen.get(case, [])
@@ -223,6 +249,26 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
             fails.append(f"FAIL {case} is a build of {len(rows)} swaps ({', '.join(rows)}), "
                          "not of one")
     return fails, notes
+
+
+def beside_findings(label: str, build: Build, partner: str, plain: set[str],
+                    cases: Mapping[str, Build], engine_of: Callable[[Build], str],
+                    ready: bool) -> list[str]:
+    """What is wrong with `label`, a build marked beside `partner` in a swap whose plain size
+    cases are `plain` and whose cells are all held when `ready`; empty when it stands."""
+    out = []
+    if partner not in plain or partner not in cases:
+        out.append(f"{label} stands beside {partner}, which is no plain size case of this swap")
+    elif engine_of(cases[partner]) == "coop":
+        out.append(f"{label} stands beside {partner}, which is on the cooperative engine: the "
+                   "default has moved, so the cells judge it and the twin is no longer one")
+    if engine_of(build) != "coop":
+        out.append(f"{label} stands beside {partner} on the tokio engine, where a twin of a "
+                   "tokio build is the same build")
+    if ready:
+        out.append(f"{label} stands beside {partner} in a swap whose cells are all held: the "
+                   "default can move, so the twin replaces its partner or goes")
+    return out
 
 
 # --- what a build is, read off the size cases and the manifests -----------------------------------
@@ -284,7 +330,9 @@ def _table(client_cells: dict, router_cells: dict) -> dict:
                    "builds": [{"case": "capic-client"}, {"case": "capic-peer"}],
                    "cells": client_cells},
         "router": {"step": "T5", "router": True,
-                   "builds": [{"case": "capic-router-node"}], "cells": router_cells},
+                   "builds": [{"case": "capic-router-node"},
+                              {"case": "capic-router-node-coop", "beside": "capic-router-node"}],
+                   "cells": router_cells},
         "rust": {"step": "T7", "router": False, "builds": [{"package": "zenoh"}],
                  "cells": {"fan-in": _cell("lower")}},
     }}
@@ -301,14 +349,17 @@ def selftest() -> int:
             failures.append(label)
 
     cases = {"capic-client": Build("wz-capi-c", ()), "capic-peer": Build("wz-capi-c", ("peer",)),
-             "capic-router-node": Build("wz-capi-c", ("router-node",)),
+             "capic-router-node": Build("wz-capi-c", ("engine-tokio", "router-node")),
+             "capic-router-node-coop": Build("wz-capi-c", ("os-host", "router-node")),
              "pico-default": Build("wz-capi-pico", None)}
     packages = {"wz-capi-c", "wz-capi-pico", "zenoh"}
 
-    def run(table: dict, coop: set[str] = frozenset(), tol: float = 0.05):
+    def run(table: dict, coop: set[str] = frozenset(), tol: float = 0.05,
+            cases: Mapping[str, Build] = cases):
+        # `os-host` is the cooperative engine's own feature, so a build naming it is on it.
         def engine_of(b: Build) -> str:
             key = b.package if b.features is None else f"{b.package}:{','.join(b.features)}"
-            return "coop" if key in coop else "tokio"
+            return "coop" if key in coop or "os-host" in (b.features or ()) else "tokio"
 
         def closes(b: Build, f: str) -> bool:
             return f in (b.features or ())
@@ -344,10 +395,52 @@ def selftest() -> int:
     fails, _ = run(unmeasured, coop={"zenoh"})
     expect("a package build moved without its cells fails",
            any("swap rust: zenoh on the cooperative engine" in f for f in fails))
-    fails, _ = run(held, coop={"wz-capi-c:router-node"})
+    fails, _ = run(held, coop={"wz-capi-c:engine-tokio,router-node"})
     expect("the router's build moved without the router's cells fails, the client's swap aside",
            any("swap router: capic-router-node" in f for f in fails)
            and not any("swap client" in f for f in fails))
+
+    # The cooperative twin of a build that stays on tokio (decision 5).
+    fails, notes = run(unmeasured)
+    expect("a twin beside a tokio build of its swap stands while the swap's cells are unmeasured, "
+           "and is reported beside it",
+           not any("capic-router-node-coop" in f for f in fails)
+           and any("capic-router-node-coop beside capic-router-node" in n for n in notes))
+    elsewhere = _table({"thr": _cell()}, {"fan-out": _cell()})
+    elsewhere["swaps"]["router"]["builds"][1]["beside"] = "capic-peer"
+    fails, _ = run(elsewhere)
+    expect("(1) a twin whose partner is not a plain case of its own swap fails",
+           any("capic-router-node-coop stands beside capic-peer, which is no plain size case"
+               in f for f in fails))
+    chained = _table({"thr": _cell()}, {"fan-out": _cell()})
+    chained["swaps"]["router"]["builds"][1]["beside"] = "capic-router-node-coop"
+    fails, _ = run(chained)
+    expect("(1) a twin beside a twin, itself, is beside no plain case and fails",
+           any("beside capic-router-node-coop, which is no plain size case" in f for f in fails))
+    fails, _ = run(unmeasured, coop={"wz-capi-c:engine-tokio,router-node"})
+    expect("(2) a twin whose partner moved to the cooperative engine fails, and the partner is "
+           "judged by the unmeasured cells",
+           any("beside capic-router-node, which is on the cooperative engine" in f for f in fails)
+           and any("swap router: capic-router-node on the cooperative engine with cell fan-out "
+                   "not measured" in f for f in fails))
+    on_tokio = dict(cases, **{"capic-router-node-coop": Build("wz-capi-c", ("router-node",))})
+    fails, _ = run(unmeasured, cases=on_tokio)
+    expect("a twin that is itself on the tokio engine fails",
+           any("capic-router-node-coop stands beside capic-router-node on the tokio engine" in f
+               for f in fails))
+    ready = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 99.0)})
+    fails, _ = run(ready)
+    expect("(3) a twin left in a swap whose cells are all held fails",
+           any("capic-router-node-coop stands beside capic-router-node in a swap whose cells "
+               "are all held" in f for f in fails))
+    losing_router = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 50.0),
+                                              "heap": _cell("lower")})
+    fails, _ = run(losing_router)
+    half = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 99.0),
+                                     "heap": _cell("lower")})
+    fails_half, _ = run(half)
+    expect("a twin stands while its swap loses a cell or has one unmeasured, the swap not done",
+           fails == [] and fails_half == [])
 
     missing = _table({"thr": _cell()}, {"fan-out": _cell()})
     missing["swaps"]["client"]["builds"] = [{"case": "capic-client"}]
@@ -401,6 +494,12 @@ def selftest() -> int:
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["swaps"]["client"]["builds"] = [{"case": "capic-client", "package": "wz-capi-c"}]
     expect("a build naming both a case and a package is refused", refused(bad))
+    bad = _table({"thr": _cell()}, {"fan-out": _cell()})
+    bad["swaps"]["router"]["builds"][1] = {"package": "wz-capi-c", "beside": "capic-router-node"}
+    expect("a package beside a case is refused", refused(bad))
+    bad = _table({"thr": _cell()}, {"fan-out": _cell()})
+    bad["swaps"]["router"]["builds"][1]["beside"] = ""
+    expect("a twin beside no name is refused", refused(bad))
 
     meta = tokio_exit_ratchet._fixture()
     ws = tokio_exit_ratchet.read_workspace(meta)
