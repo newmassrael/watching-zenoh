@@ -356,6 +356,19 @@ mod alloc_impl {
             self.entries.is_empty()
         }
 
+        /// The rows' patterns, each once, in the order a row first named it: what a host that
+        /// takes its samples from a session's subscribers declares one subscriber for, handing
+        /// each subscriber's samples to [`dispatch_pattern`](Self::dispatch_pattern).
+        pub fn patterns(&self) -> Vec<&str> {
+            let mut patterns: Vec<&str> = Vec::new();
+            for entry in &self.entries {
+                if !patterns.contains(&entry.pattern.as_str()) {
+                    patterns.push(&entry.pattern);
+                }
+            }
+            patterns
+        }
+
         /// Match `sample`'s resolved keyexpr against every row and inject
         /// the mapped domain event through `injector` for each match
         /// (registration order). Returns the number of events injected.
@@ -370,6 +383,28 @@ mod alloc_impl {
         /// `dispatch_switchboard`'s per-arm semantics, so the AP dynamic and
         /// MCU static paths agree (one guard semantics across profiles).
         pub fn dispatch(&self, sample: &SampleRef<'_>, injector: &mut dyn EventInjector) -> usize {
+            self.dispatch_rows(None, sample, injector)
+        }
+
+        /// [`dispatch`](Self::dispatch) through the rows whose pattern is `pattern` alone, as
+        /// one of [`patterns`](Self::patterns) names it. A sample whose key two patterns
+        /// intersect reaches two subscribers, and each fires its own rows, so a row fires once
+        /// for it, as it does through `dispatch`.
+        pub fn dispatch_pattern(
+            &self,
+            pattern: &str,
+            sample: &SampleRef<'_>,
+            injector: &mut dyn EventInjector,
+        ) -> usize {
+            self.dispatch_rows(Some(pattern), sample, injector)
+        }
+
+        fn dispatch_rows(
+            &self,
+            pattern: Option<&str>,
+            sample: &SampleRef<'_>,
+            injector: &mut dyn EventInjector,
+        ) -> usize {
             // R2662 (open-debt item 763) — INTERSECTION. A one-sided match that
             // reads the arriving key as a literal would never fire a row on
             // `demo/data` for a `demo/*` sample, even though such samples reach
@@ -381,7 +416,9 @@ mod alloc_impl {
             let target = sample.keyexpr;
             let mut injected: usize = 0;
             for entry in &self.entries {
-                if !keyexpr_intersects(&entry.pattern, target) {
+                if pattern.is_some_and(|pattern| pattern != entry.pattern)
+                    || !keyexpr_intersects(&entry.pattern, target)
+                {
                     continue;
                 }
                 match entry.kind {
@@ -560,6 +597,58 @@ mod tests {
 
     fn sample(keyexpr: &str) -> SampleRef<'_> {
         SampleRef::new(keyexpr, b"22.0", SampleKind::Put, Reliability::Reliable)
+    }
+
+    /// Each pattern once, in the order a row first named it, in its canonical form. Turned red
+    /// by a list that repeats a pattern two rows share (two subscribers, each firing both rows)
+    /// or that hands the text as it was registered.
+    #[test]
+    fn patterns_name_each_rows_pattern_once_in_registration_order() {
+        let mut board = SwitchboardRegistry::new();
+        board.register_value("demo/a", "a_value");
+        board.register("demo/**/**", "any");
+        board.register("demo/a", "a_signal");
+        assert_eq!(board.patterns(), ["demo/a", "demo/**"]);
+        assert!(SwitchboardRegistry::new().patterns().is_empty());
+    }
+
+    /// A pattern's rows fire and no other's, though the sample's key intersects them all; the
+    /// two patterns' dispatches together fire what one `dispatch` fires. Turned red by a
+    /// `dispatch_pattern` that ignores its pattern (each subscriber would fire every row) or
+    /// that stops matching the sample's key against the row.
+    #[test]
+    fn a_patterns_dispatch_fires_its_own_rows_alone() {
+        let mut board = SwitchboardRegistry::new();
+        board.register_value("demo/a", "a_value");
+        board.register("demo/*", "any");
+        board.register("demo/a", "a_signal");
+        let fired_by = |pattern: Option<&str>, key: &str| {
+            let mut inj = ValueRecordingInjector {
+                calls: Vec::new(),
+                decode_ok: true,
+            };
+            let fired = match pattern {
+                Some(pattern) => board.dispatch_pattern(pattern, &sample(key), &mut inj),
+                None => board.dispatch(&sample(key), &mut inj),
+            };
+            let names: Vec<String> = inj.calls.into_iter().map(|(name, _)| name).collect();
+            (fired, names)
+        };
+        assert_eq!(
+            fired_by(Some("demo/a"), "demo/a"),
+            (
+                2,
+                alloc::vec!["a_value".to_string(), "a_signal".to_string()]
+            )
+        );
+        assert_eq!(
+            fired_by(Some("demo/*"), "demo/a"),
+            (1, alloc::vec!["any".to_string()])
+        );
+        assert_eq!(fired_by(None, "demo/a").0, 3);
+        // The row's pattern still has to meet the sample's key.
+        assert_eq!(fired_by(Some("demo/a"), "demo/b"), (0, Vec::new()));
+        assert_eq!(fired_by(Some("demo/x"), "demo/a"), (0, Vec::new()));
     }
 
     #[test]

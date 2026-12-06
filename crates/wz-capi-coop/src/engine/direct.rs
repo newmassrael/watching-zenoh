@@ -481,8 +481,12 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
     after_pushes: &'a mut bool,
     /// The step's lend of the face's records and the read's answer type, which a build that
     /// answers no record and lends no query plane holds nothing else of.
-    lent: core::marker::PhantomData<(&'a mut (), X, fn() -> Abi)>,
+    lent: core::marker::PhantomData<RecordsLend<'a, X, Abi>>,
 }
+
+/// What `RecordsLent` holds of its lend where no field holds it: the step's borrow of the face's
+/// records, the read's answer type, and the engine's callbacks.
+type RecordsLend<'a, X, Abi> = (&'a mut (), X, fn() -> Abi);
 
 impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// Dispatch `event`, an event of the face that is no record (a verdict of the link, an empty
@@ -1840,7 +1844,8 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
 #[cfg(wz_plans)]
 fn entries_from(plan: &Plan, entries: u16, at: usize, refused: bool) -> u16 {
     let at_bit = 1u16 << at;
-    let after = entries & !(at_bit | (at_bit - 1));
+    // `at_bit` is one bit set, so the mask of the bits below it never wraps.
+    let after = entries & !(at_bit | at_bit.wrapping_sub(1));
     if refused {
         return at_bit | (after & !plan.replayed(after));
     }
