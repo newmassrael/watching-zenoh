@@ -1111,45 +1111,70 @@ impl<const N: usize> JoinedPorts<N> {
         group: &wz_session_core::group_locator::UdpGroup,
         apart: bool,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-        let endpoint = group.endpoint().as_bytes();
-        let named = group.group().port();
-        let mut shared = false;
-        let mut free = false;
-        for joined in self.0.borrow().iter() {
-            if joined.len == 0 {
-                free = true;
-            } else if joined.endpoint() == endpoint {
-                return Ok(Some(joined.port));
-            } else {
-                shared |= joined.port == named;
-            }
-        }
-        if shared && named != 0 && !apart {
-            return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
-        }
-        if !free {
-            return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
-        }
-        Ok(None)
+        port_of_in(&self.0, group, apart)
     }
 
     /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
     /// found a free place for it).
     pub fn keep(&self, group: &wz_session_core::group_locator::UdpGroup, port: u16) {
-        let endpoint = group.endpoint().as_bytes();
-        // A group's endpoint is held in a text of the same bound, so it fits a place.
-        let Ok(len) = u16::try_from(endpoint.len()) else {
-            return;
-        };
-        let mut places = self.0.borrow_mut();
-        let Some(place) = places.iter_mut().find(|place| place.len == 0) else {
-            return;
-        };
-        if let Some(text) = place.endpoint.get_mut(..endpoint.len()) {
-            text.copy_from_slice(endpoint);
-            place.len = len;
-            place.port = port;
+        keep_in(&self.0, group, port);
+    }
+}
+
+// The two bodies read the table as places of no stated count: one body for every table, which no
+// count unrolls and no opener of a group takes in.
+
+/// [`JoinedPorts::port_of`] over `places`.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn port_of_in(
+    places: &core::cell::RefCell<[JoinedPort]>,
+    group: &wz_session_core::group_locator::UdpGroup,
+    apart: bool,
+) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
+    let endpoint = group.endpoint().as_bytes();
+    let named = group.group().port();
+    let mut shared = false;
+    let mut free = false;
+    for joined in places.borrow().iter() {
+        if joined.len == 0 {
+            free = true;
+        } else if joined.endpoint() == endpoint {
+            return Ok(Some(joined.port));
+        } else {
+            shared |= joined.port == named;
         }
+    }
+    if shared && named != 0 && !apart {
+        return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
+    }
+    if !free {
+        return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
+    }
+    Ok(None)
+}
+
+/// [`JoinedPorts::keep`] over `places`.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn keep_in(
+    places: &core::cell::RefCell<[JoinedPort]>,
+    group: &wz_session_core::group_locator::UdpGroup,
+    port: u16,
+) {
+    let endpoint = group.endpoint().as_bytes();
+    // A group's endpoint is held in a text of the same bound, so it fits a place.
+    let Ok(len) = u16::try_from(endpoint.len()) else {
+        return;
+    };
+    let mut places = places.borrow_mut();
+    let Some(place) = places.iter_mut().find(|place| place.len == 0) else {
+        return;
+    };
+    if let Some(text) = place.endpoint.get_mut(..endpoint.len()) {
+        text.copy_from_slice(endpoint);
+        place.len = len;
+        place.port = port;
     }
 }
 
