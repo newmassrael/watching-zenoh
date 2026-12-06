@@ -353,7 +353,7 @@ mod lookup {
         }
         let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
         plan.connect = hello.locators.clone();
-        let session = open_planned(plan).ok()?;
+        let session = open_planned(plan, super::ConfigKeeps::of(cfg)).ok()?;
         // zenoh opens to a scouted node expecting its zid, and closes a link another node
         // answers (`open_transport_unicast_with_zid`); this session closes as it is dropped.
         session
