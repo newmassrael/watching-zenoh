@@ -576,7 +576,21 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // dry pool into a dead session. (The lend-only profile raises
                 // this itself, before a write; a driver that can take a write
                 // only into a buffer of its own may report it here.)
-                crate::link::LinkDropCause::NoTxSlot => {}
+                //
+                // Either way the message never reached the wire for want of a
+                // slot, which a lend-only session counts as its refusal
+                // (`TxRefusalCounts::no_slot`): a frame handed over as bytes,
+                // such as the Close a datagram link copies into one of its slots,
+                // finds them out only in the link. The drop itself is charged
+                // above (`count_tx_wire`), so only the refusal is counted here.
+                crate::link::LinkDropCause::NoTxSlot => {
+                    #[cfg(feature = "tx-lend-only")]
+                    crate::runtime_cell::WordCell::fetch_add(
+                        &self.refused_no_slot,
+                        1,
+                        core::sync::atomic::Ordering::Relaxed,
+                    );
+                }
                 // NOT terminal either: a datagram the link has no room for at this moment is
                 // lost, as a datagram is, and the link takes the next one once it has room;
                 // closing the gate would turn one full buffer into a dead session.
