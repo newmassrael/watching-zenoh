@@ -2330,62 +2330,75 @@ mod routed_shared_memory {
         read_routed(&sim, &kept, &issued)
     }
 
+    /// A queryable of `session` on [`KEPT`] answering each query with `buffer` under [`SENT`].
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answering_with(session: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+
+        session
+            .declare_entity_on_wire(
+                KEPT,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: crate::tests::answering(session.holder(), move |_query, out| {
+                        let meta = ReplyMeta::new().with_shared(Some(&buffer));
+                        out.send(AnswerParts::keyed_meta(SENT, IN_BUFFER, meta))
+                            .expect("a reply under the query's key");
+                    }),
+                },
+            )
+            .expect("the session declares");
+    }
+
+    /// A get of `asker` on [`SENT`], of the other nodes alone, keeping each Put reply's payload
+    /// and the storage it lies in into `kept`.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn asking_into(asker: &HandedSession, kept: &Kept) {
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        let into = kept.clone();
+        asker
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: SENT,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_allowed_destination(Locality::Remote)
+                            .with_timeout_ms(60_000),
+                    ),
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
+                        into.lock()
+                            .unwrap()
+                            .push((reply.payload.to_vec(), reply.payload_shared.cloned()));
+                    }
+                }),
+            )
+            .expect("the session asks");
+    }
+
     /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
     /// does not, in the world of `seed`, the hub's queryable on [`KEPT`] answering each query with
     /// a buffer holding [`IN_BUFFER`]; B and C each ask on [`SENT`] once, until each was handed
     /// its reply and the world rests.
     #[cfg(all(feature = "query", feature = "queryable"))]
     fn answer_with_buffer(seed: u64, b_offers: bool) -> Routed {
-        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
-        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
-
         let sim = Sim::new(seed);
         let [hub, b, c] = hub_with_b_and_c(&sim, b_offers);
         let issued = in_buffer();
-        let handle = issued.send_handle();
-        hub.declare_entity_on_wire(
-            KEPT,
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::Queryable {
-                complete: false,
-                history: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(hub.holder(), move |_query, out| {
-                    let meta = ReplyMeta::new().with_shared(Some(&handle));
-                    out.send(AnswerParts::keyed_meta(SENT, IN_BUFFER, meta))
-                        .expect("a reply under the query's key");
-                }),
-            },
-        )
-        .expect("the hub declares");
+        answering_with(&hub, issued.send_handle());
         // The router hosts the queryable and each client holds it before they ask.
         sim.turns_to_rest();
         let kept: [Kept; 2] = Default::default();
-        for (asker, kept) in [(&b, &kept[0]), (&c, &kept[1])] {
-            let into = kept.clone();
-            asker
-                .get(
-                    wz_capi_port::GetAsk {
-                        keyexpr: SENT,
-                        wire: &WireKey::literal(),
-                        of: wz_capi_port::GetOf::Query(
-                            &QueryOptions::get()
-                                .with_allowed_destination(Locality::Remote)
-                                .with_timeout_ms(60_000),
-                        ),
-                    },
-                    None,
-                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
-                        if reply.kind == ReplyKind::Put {
-                            into.lock()
-                                .unwrap()
-                                .push((reply.payload.to_vec(), reply.payload_shared.cloned()));
-                        }
-                    }),
-                )
-                .expect("the client asks");
-        }
+        asking_into(&b, &kept[0]);
+        asking_into(&c, &kept[1]);
         sim.turns_until("B and C to be handed the reply", || {
             kept.iter().all(|kept| !kept.lock().unwrap().is_empty())
         });
@@ -2543,6 +2556,158 @@ mod routed_shared_memory {
         );
         each_seed(|seed| {
             assert_eq!(answer_with_buffer(seed, true), Routed::handed(true, false));
+        });
+    }
+
+    /// A reply B's queryable makes with a buffer of shared memory to the routing session's get is
+    /// handed to the get as the buffer: read through the session's reader where B's face
+    /// negotiated shared memory, so while the get's callback keeps what it was handed B does not
+    /// hold its buffer alone. The CONTROL, run first, is the same reply while B offers none, which
+    /// the get is handed as the bytes, B holding its buffer alone. Turned red by a routed reply
+    /// the router hands the session's local face as its bytes (the get keeps a copy: B holds its
+    /// buffer alone), or one it hands nobody (the get is handed nothing).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_reply_with_a_buffer_reaches_the_routing_sessions_get_as_the_buffer() {
+        /// The hub's get of B's queryable answering with a buffer, in the world of `seed`: what
+        /// the get was handed once the world rests, and whether B held its buffer alone meanwhile.
+        fn hub_asks(seed: u64, b_offers: bool) -> (Vec<Vec<u8>>, bool) {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            // The router holds B's queryable before the hub asks.
+            sim.turns_to_rest();
+            let kept: [Kept; 2] = Default::default();
+            asking_into(&hub, &kept[0]);
+            sim.turns_until("the hub's get to be handed the reply", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            let Routed {
+                heard: [at_hub, _],
+                alone,
+            } = read_routed(&sim, &kept, &issued);
+            (at_hub, alone)
+        }
+
+        assert_eq!(
+            hub_asks(SEEDS[0], false),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(hub_asks(seed, true), (vec![IN_BUFFER.to_vec()], false));
+        });
+    }
+
+    /// A get whose value is a buffer of shared memory, asked for an owner
+    /// (`ReplyCallback::asked_for`) of a queryable that keeps the query, is ended by the owner's
+    /// `cancel_gets_of` while the query is still kept, whether the routing session asks B's
+    /// queryable through its router or B asks the routing session's own, which the router hosts:
+    /// the get's callback is let go of by the time the cancel returns. The CONTROL is the get
+    /// standing while its query is kept. Turned red by a get with a buffer whose row keeps no
+    /// owner of its callback, which the cancel does not find: the get stands until its timeout.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wz_capi_port::QueryRow;
+
+        /// The get's callback, counted while it lives.
+        struct Live(Arc<AtomicUsize>);
+
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        /// A queryable of `session` on [`KEPT`] that keeps each query it is handed past its call
+        /// and answers nothing: the rows of the queries it kept.
+        fn keeping(session: &HandedSession) -> Arc<Mutex<Vec<QueryRow>>> {
+            let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let reach = crate::EngineHold::downgrade(session.holder());
+            session
+                .declare_entity_on_wire(
+                    KEPT,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        history: false,
+                        allowed_origin: Locality::Any,
+                        sink: wz_capi_port::QueryableSink::shared(move |_query, row| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            if let Some(row) =
+                                engine.keep_query(row).expect("room to keep the query")
+                            {
+                                slot.lock().unwrap().push(row);
+                            }
+                        }),
+                    },
+                )
+                .expect("the session declares");
+            kept
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let at_hub = keeping(&hub);
+            let at_b = keeping(&b);
+            // Each side holds the other's queryable before either asks.
+            sim.turns_to_rest();
+            let issued = in_buffer();
+            for (asker, keeper, kept, who) in [
+                (&hub, &b, &at_b, "the routing session"),
+                (&b, &hub, &at_hub, "B"),
+            ] {
+                let place = Box::new(0_u8);
+                let owner = wz_capi_port::GetsOwner::of_place(&*place);
+                let live = Arc::new(AtomicUsize::new(1));
+                let alive = Live(Arc::clone(&live));
+                let opts = QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_timeout_ms(60_000);
+                asker
+                    .get_shm_on_wire(
+                        SENT,
+                        &WireKey::literal(),
+                        &opts,
+                        issued.send_handle(),
+                        None,
+                        wz_capi_port::ReplyCallback::shared(
+                            move |_: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                                let _ = &alive;
+                            },
+                        )
+                        .asked_for(owner),
+                    )
+                    .unwrap_or_else(|refused| panic!("{who} asks with the buffer: {refused:?}"));
+                sim.turns_until("the query to be kept", || !kept.lock().unwrap().is_empty());
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    1,
+                    "CONTROL: {who}: the kept query holds the get open"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&**asker, owner, true);
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    0,
+                    "{who}: the cancel returns once the get's callback was let go of"
+                );
+                assert!(
+                    !kept.lock().unwrap().is_empty(),
+                    "{who}: the query is still kept"
+                );
+                let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+                for row in rows {
+                    keeper.release_query(row);
+                }
+                sim.turns_to_rest();
+            }
         });
     }
 }

@@ -1591,9 +1591,9 @@
 
 # The router role with shared memory (`transport-shm`, which the router core carries beside
 # it): the routing session's own buffer, put, asked with or answered with, sent to each face as
-# its descriptor or its bytes as that face negotiated, and a face's buffer handed to the routing
-# session's own subscriber and queryable as the buffer
-# (`tests::router_role::routed_shared_memory::`).
+# its descriptor or its bytes as that face negotiated, a face's buffer handed to the routing
+# session's own subscriber, queryable and get as the buffer, and a get with a buffer ended by its
+# owner (`tests::router_role::routed_shared_memory::`).
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346" = "wz-capi-coop|hook|tests::router_role::routed_shared_memory::|"
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 get-to-peer" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 local-queryable" = ""
