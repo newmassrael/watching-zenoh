@@ -69,6 +69,8 @@ engine-coop = [
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # The locators a listening session's ports got, which `info().locators()` reads.
+    "wz-capi-coop/listen-locators",
     # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
     # the subscriber Interest a client of it asks, as upstream's peer does.
     "wz-capi-coop/local-subscriber",

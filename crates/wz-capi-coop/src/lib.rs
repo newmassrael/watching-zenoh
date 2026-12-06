@@ -341,6 +341,7 @@ pub mod host_unixpipe;
 // Where the session's ports are reached, which a Hello and the admin space name.
 #[cfg(any(
     feature = "scout-answer",
+    feature = "listen-locators",
     all(feature = "admin-space", feature = "listen")
 ))]
 mod advertised;

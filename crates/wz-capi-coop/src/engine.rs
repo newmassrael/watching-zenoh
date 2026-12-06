@@ -20303,7 +20303,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Read as a Hello names them to a node beside this host, upstream's one list for both.
-    #[cfg(all(feature = "admin-space", feature = "listen"))]
+    #[cfg(any(
+        feature = "listen-locators",
+        all(feature = "admin-space", feature = "listen")
+    ))]
     fn listen_locators(&self) -> Vec<String> {
         self.live().map_or_else(Vec::new, |core| {
             crate::advertised::Advertised::of(core.0.engine.transport.links.listening()).remote

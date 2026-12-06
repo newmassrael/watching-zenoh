@@ -1389,6 +1389,13 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-expiry-run" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-fragment-credit" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 tx-held-wait" = ""
+
+# The locators a listening session's ports are reached at (`listen-locators`,
+# `SessionApi::listen_locators`), whose module only that feature compiles
+# (`tests::listen_locators::`): a port named as 0 listed as the one the host chose, a port bound
+# to every address listed at the host's addresses but loopback, and a closed session's none.
+"wz-capi-coop:tests::listen_locators:::53926bfe" = "wz-capi-coop|hook|tests::listen_locators::|"
+"wz-capi-coop:tests::listen_locators:::53926bfe listen-locators" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb" = "wz-capi-coop|hook|tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer|"
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb local-subscriber" = ""
 "wz-capi-coop:tests::local::a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer:d9cddbeb transport-shm" = ""
