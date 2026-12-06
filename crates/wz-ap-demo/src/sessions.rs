@@ -273,22 +273,8 @@ fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
             format!("{path}.transport"),
             format!("a multicast session is not carried {ON_COOP}"),
         )),
-        SessionLink::Listen { endpoint, .. } if binds_any_port(endpoint) => out.push(Refusal::new(
-            format!("{path}.listen.endpoints[0]"),
-            format!(
-                "port 0 is not carried {ON_COOP}: the engine lists no locator it bound, so \
-                     the port the host chose could not be printed; name the port"
-            ),
-        )),
         SessionLink::Listen { .. } | SessionLink::Connect { .. } => {}
     }
-}
-
-/// Whether a unicast `endpoint` leaves its port to the host: `<scheme>/<host>:0`.
-fn binds_any_port(endpoint: &str) -> bool {
-    endpoint
-        .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>() == Ok(0))
 }
 
 /// The one argument a document flag takes beside its file: the engine its sessions run on is,
@@ -1448,9 +1434,9 @@ mod reader_tests {
 
     /// On the cooperative engine a document is refused, by key path, for each thing that engine
     /// does not carry and for nothing else: a role only the tokio engine plays, answering Scouts,
-    /// port 0, a group and its policy, each once and in the engine's words. Turned red by a
-    /// refusal missing, one said twice (the tokio build's feature sentence beside the engine's),
-    /// or a carried role or a named port refused.
+    /// a group and its policy, each once and in the engine's words. Turned red by a refusal
+    /// missing, one said twice (the tokio build's feature sentence beside the engine's), or a
+    /// carried role, a named port or port 0 refused: the engine lists the port the host chose.
     #[test]
     fn the_cooperative_engine_refuses_what_it_does_not_carry_by_key_path() {
         let plan = read_sessions_document(ON_COOP).expect("passes the rules");
@@ -1468,7 +1454,6 @@ mod reader_tests {
             vec![
                 "sessions[0].driver[1].role",
                 "sessions[1].scouting.multicast.listen",
-                "sessions[1].listen.endpoints[0]",
                 "sessions[3].access",
                 "sessions[3].transport",
             ],
@@ -1480,17 +1465,6 @@ mod reader_tests {
             "{got:#?}"
         );
         assert!(plan.build_refusals(&caps(true, true)).is_empty());
-    }
-
-    /// Only a port left to the host is port 0. Turned red by a port that merely ends in 0, or an
-    /// IPv6 host, read as one.
-    #[test]
-    fn only_port_zero_binds_any_port() {
-        assert!(binds_any_port("tcp/127.0.0.1:0"));
-        assert!(binds_any_port("tcp/[::1]:0"));
-        assert!(!binds_any_port("tcp/127.0.0.1:7440"));
-        assert!(!binds_any_port("tcp/[::1]:10"));
-        assert!(!binds_any_port("tcp/[::]:7447"));
     }
 
     /// The engine word is the one argument a document flag takes beside its file, in any place,

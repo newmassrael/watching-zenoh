@@ -131,30 +131,37 @@ impl Drop for Dir {
     }
 }
 
-/// A loopback port nothing holds, below every platform's ephemeral range, so no other socket is
-/// handed it between the choice and the listen: the cooperative run refuses port 0, its engine
-/// listing no locator it bound.
-fn free_port() -> u16 {
-    let start = 32_000 + (std::process::id() % 2_000) as u16;
-    (0..2_000)
-        .map(|i| start + i % 2_000)
-        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
-        .expect("a free port below the ephemeral range")
+/// The one locator a listening session's `READY` line names, which must carry the port the host
+/// chose for a port named 0.
+fn listening_on(ready: &str) -> String {
+    let locator = ready
+        .rsplit("listening on ")
+        .next()
+        .expect("a READY line names where it listens");
+    let port = locator
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u16>().ok());
+    assert!(
+        port.is_some_and(|port| port != 0),
+        "a bound port is named: {ready}"
+    );
+    locator.to_owned()
 }
 
 /// A listening peer that holds a subscriber and a queryable and a dialling peer that publishes,
 /// puts, deletes and asks, both on the cooperative engine: each role says what it did in the
-/// tokio run's words, and what the listener received is what the dialler sent.
+/// tokio run's words, and what the listener received is what the dialler sent. The listener
+/// leaves its port to the host and its `READY` line names the one it was given, which the
+/// dialler reaches.
 #[test]
 fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
     let dir = Dir::new("meet");
-    let endpoint = format!("tcp/127.0.0.1:{}", free_port());
     let listener_doc = dir.write(
         "listener.json5",
         &format!(
             r#"{{ sessions: [
                 {{ name: "inbound", mode: "peer", transport: "unicast", zid: "dd41",
-                  listen: {{ endpoints: ["{endpoint}"] }},
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
                   driver: [
                     {{ role: "subscribe", key: "demo/in/**" }},
                     {{ role: "answer", key: "demo/q", reply: "pong" }},
@@ -162,9 +169,10 @@ fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
         ),
     );
     let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
-    listener.expect_line(&format!(
-        "wz-ap-demo session inbound: READY peer unicast listening on {endpoint}"
-    ));
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    assert!(endpoint.starts_with("tcp/127.0.0.1:"), "{endpoint}");
 
     // As in the tokio run's test: each role is held until the peers have heard each other's
     // declarations, and the delete follows the put it deletes.
@@ -218,8 +226,8 @@ fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
 }
 
 /// `--check-sessions` with the engine word judges the document for the cooperative engine: a
-/// role only the tokio engine plays and a listen on port 0 are refused by key path, exit 2, and
-/// the same document without the word is accepted.
+/// role only the tokio engine plays is refused by key path, exit 2, a listen on port 0 is not,
+/// and the same document without the word is accepted.
 #[test]
 fn the_cooperative_judgement_refuses_by_key_path() {
     let dir = Dir::new("judge");
@@ -234,8 +242,11 @@ fn the_cooperative_judgement_refuses_by_key_path() {
     let (code, transcript) = coop.finish();
     assert_eq!(code, Some(2), "{transcript}");
     assert!(
-        transcript.contains("sessions[0].listen.endpoints[0]: port 0 is not carried")
-            && transcript.contains("sessions[0].driver[0].role: the `pull` role is not carried"),
+        transcript.contains("sessions[0].driver[0].role: the `pull` role is not carried"),
+        "{transcript}"
+    );
+    assert!(
+        !transcript.contains("sessions[0].listen.endpoints[0]"),
         "{transcript}"
     );
     let mut tokio = Node::spawn(&["--check-sessions", &doc]);

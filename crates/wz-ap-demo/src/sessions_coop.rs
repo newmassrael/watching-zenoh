@@ -160,8 +160,23 @@ async fn serve_session(
                 .next()
                 .unwrap_or_else(|| "unknown".to_owned())
         ),
-        Link::Listens { endpoint, .. } => {
-            eprintln!("wz-ap-demo session {name}: READY {mode} unicast listening on {endpoint}")
+        Link::Listens { .. } => {
+            // Where the session is reached, as the engine lists its ports once bound: a port
+            // named 0 by the one the host chose.
+            let locators: Vec<String> = session
+                .info()
+                .locators()
+                .wait()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            if locators.is_empty() {
+                return failed("the engine lists no locator it listens on");
+            }
+            eprintln!(
+                "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
+                locators.join(" ")
+            )
         }
     }
     let end = watch_nodes(
