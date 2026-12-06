@@ -7,16 +7,26 @@
 //! entities are declared on the engine by those hosts, the ones the C ABIs run, so the ecosystem
 //! crate copies none of their rules (docs/design/zenoh-ext-on-the-session-engine.md, section 3).
 
+use std::sync::Arc;
+
 use wz_node_time::node_clock::NodeHlcRef;
+use wz_session_core::locality::Locality as EngineLocality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
-use wz_session_core::sample::{EncodingHint, TimestampHint};
+use wz_session_core::sample::{EncodingHint, EntityGlobalId as EngineEntityId, TimestampHint};
 use wz_session_core::session_zid::SessionZid;
+use wz_session_core::sink::SampleRef;
+use zenoh_config::wrappers::{EntityGlobalId, ZenohId};
 use zenoh_protocol::core::CongestionControl;
 use zenoh_result::ZResult;
 
 use super::{port_glue, Engine, Session, SessionClosedError};
-use crate::api::{encoding::Encoding, publisher::Priority, sample::SourceInfo};
+use crate::api::{
+    encoding::Encoding,
+    publisher::Priority,
+    sample::{Locality, Sample, SourceInfo},
+    timestamp_stack::TimestampSource,
+};
 
 /// What holds the engine of this build's sessions: the port's object on the tokio engine, the
 /// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
@@ -35,6 +45,8 @@ pub struct SessionHost {
     /// cooperative engine lends its own through its holder.
     #[cfg(feature = "engine-tokio")]
     clock: wz_node_time::node_clock::NodeHlc,
+    /// What the session records on an instrumented sample it delivers.
+    timestamps: Arc<TimestampSource>,
 }
 
 impl SessionHost {
@@ -45,20 +57,24 @@ impl SessionHost {
         if session.is_closed() {
             return Err(SessionClosedError.into());
         }
+        let timestamps = session.0.timestamps.clone();
         match &*session.0.engine {
             #[cfg(feature = "engine-tokio")]
             Engine::Tokio(state) => Ok(Self {
                 engine: state.shared.as_engine(),
                 clock: state.shared.node_hlc().clone(),
+                timestamps,
             }),
             #[cfg(feature = "engine-tokio")]
             Engine::Router(router) => Ok(Self {
                 engine: router.node.as_engine(),
                 clock: router.node.node_hlc(),
+                timestamps,
             }),
             #[cfg(wz_engine_coop)]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),
+                timestamps,
             }),
         }
     }
@@ -85,6 +101,41 @@ impl SessionHost {
             self.engine.node_clock().view()
         }
     }
+
+    /// What reads the samples a subscriber hosted on the session delivers, as the session's own
+    /// subscribers read theirs. It holds nothing of the engine, so a callback the engine keeps may
+    /// hold it.
+    pub fn sample_reader(&self) -> SampleReader {
+        SampleReader {
+            timestamps: self.timestamps.clone(),
+        }
+    }
+}
+
+/// The reading of the engine's view of a sample into this crate's that a subscriber hosted on a
+/// session delivers ([`SessionHost::sample_reader`]): the payload, the stamps and the source
+/// info, and the session's record on an instrumented sample.
+#[derive(Clone)]
+pub struct SampleReader {
+    timestamps: Arc<TimestampSource>,
+}
+
+impl SampleReader {
+    /// The sample `view` is, or why it is none (a key this crate does not read).
+    pub fn sample_of(&self, view: &SampleRef<'_>) -> ZResult<Sample> {
+        port_glue::sample_of(view, Some(&self.timestamps))
+    }
+}
+
+/// The identity `id` is in this crate's type: what a hosted subscriber's id and the source of a
+/// miss it tells are given as. Refused for a zid no session has.
+pub fn entity_global_id(id: &EngineEntityId) -> ZResult<EntityGlobalId> {
+    Ok(EntityGlobalId::new(ZenohId::try_from(id.zid())?, id.eid()))
+}
+
+/// The engine's locality for `locality`.
+pub fn engine_locality(locality: Locality) -> EngineLocality {
+    port_glue::engine_locality(locality)
 }
 
 /// The timestamp and the source info `options` carry, in this crate's types: what a hosted put

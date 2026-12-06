@@ -9,7 +9,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
 use zenoh_protocol::core::CongestionControl;
 
-use super::{engine_congestion, engine_priority, stamps_of, SessionHost};
+use super::{engine_congestion, engine_priority, entity_global_id, stamps_of, SessionHost};
 use crate::{api::publisher::Priority, open, Config, Wait};
 
 fn session(mode: &str, stamping: bool) -> crate::Session {
@@ -77,4 +77,20 @@ fn the_qos_of_this_crate_reads_as_the_engines() {
         engine_congestion(CongestionControl::Block),
         EngineCongestion::Block
     );
+}
+
+/// An identity the engine names is the one this crate gives: the same zid and entity id. Turned
+/// red by a reading that drops or pads the zid, or names another entity.
+#[test]
+fn an_engines_identity_reads_as_the_same_zid_and_entity() {
+    let zid = [0x5a, 0x17, 0x03];
+    let engine = wz_session_core::sample::EntityGlobalId::new(&zid, 9).expect("a zid of 3 bytes");
+    let id = entity_global_id(&engine).expect("a zid a session has");
+    assert_eq!(id.zid().to_le_bytes()[..zid.len()], zid);
+    assert!(id.zid().to_le_bytes()[zid.len()..]
+        .iter()
+        .all(|byte| *byte == 0));
+    assert_eq!(id.eid(), 9);
+    let zero = wz_session_core::sample::EntityGlobalId::new(&[0, 0], 1).expect("two bytes");
+    assert!(entity_global_id(&zero).is_err(), "no session has the zid 0");
 }
