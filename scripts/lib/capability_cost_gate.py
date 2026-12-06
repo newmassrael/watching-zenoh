@@ -2141,40 +2141,36 @@ CASES: tuple[Case, ...] = (
     # The cooperative twins of the zenoh-c ABI's cases without the router node
     # (docs/design/tokio-engine-exit.md, 3.6): each the same capabilities on `os-host`, beside its
     # partner in the client and peer swap (`deploy/engine_swap_perf.json`) until the swap's cells
-    # move the default. Each budget is its partner's, as a ceiling and not a reading, until the
-    # first reading sets it.
-    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 3_021_848,
+    # move the default. Each budget is what its first reading sets (`budget_for`), read on one
+    # build host on 2026-12-06: capic-client-coop 1,422,561, capic-client-small-coop 1,297,430,
+    # capic-scout-coop 1,477,889, capic-peer-coop 1,646,023 and capic-default-lean-coop 5,936,993.
+    Case("capic-client-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_451_100,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
-         note="the client of the C ABI on the cooperative engine, its budget "
-              "capic-client's until read"),
-    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 2_009_228,
+         note="the client of the C ABI on the cooperative engine"),
+    Case("capic-client-small-coop", "wz-capi-c", "libwz_capi_c.so", "os-host", 1_323_400,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, CONFIG_VERDICT, *COOP_REMOVED),
          require=(COOP_ENGINE,),
          profile="capi-small",
-         note="the capic-client-small build on the cooperative engine, its budget "
-              "capic-client-small's until read"),
-    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 3_309_288,
+         note="the capic-client-small build on the cooperative engine"),
+    Case("capic-scout-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,scout", 1_507_500,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_LISTEN, ADVANCED, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT),
-         note="the scouting client of the C ABI on the cooperative engine, its budget "
-              "capic-scout's until read"),
-    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 4_061_504,
+         note="the scouting client of the C ABI on the cooperative engine"),
+    Case("capic-peer-coop", "wz-capi-c", "libwz_capi_c.so", "os-host,peer", 1_679_000,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, ADVANCED, GOSSIP_CORE, COOP_GROUP, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, UDP),
-         note="the peer of the C ABI on the cooperative engine, its budget "
-              "capic-peer's until read"),
+         note="the peer of the C ABI on the cooperative engine"),
     Case("capic-default-lean-coop", "wz-capi-c", "libwz_capi_c.so",
          "os-host,link-udp,timestamping,peer,scout,query,queryable,liveliness,liveliness-get,advanced,"
          "group,gossip,transport_tls,transport_quic,transport_quic_datagram,transport_ws,"
          "transport_unixsock-stream,transport_multilink,auth_pubkey,e2e-sender,config-verdict,"
          "transport_compression,auth_usrpwd,interceptors,multicast-transport",
-         9_513_500,
+         6_055_800,
          forbid=(TOKIO_ENGINE, ROUTER_NODE, COOP_ROUTER, *COOP_REMOVED),
          require=(COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, GOSSIP_CORE, COOP_GROUP, UDP, CLOCK,
                   ADVANCED),
-         note="the default of the C ABI without the router node on the cooperative engine, its "
-              "budget capic-default-lean's until read"),
+         note="the default of the C ABI without the router node on the cooperative engine"),
 )
 
 
@@ -2236,14 +2232,30 @@ def stated_values(decl: dict, limits: Mapping[str, str]) -> dict[str, str]:
     return {name: value for name, value in limits.items() if name not in allowances}
 
 
+def core_statement(case: Case | StatementCase, features: set[str]) -> dict[str, str]:
+    """What the session core's build script states to the ABI crate that links it, which that
+    crate's conformance statement reads beside its own features: that the core was built for a
+    zenoh preset (`wz_config.ZENOH_LIMITS_STATED_BY`), where one of the case's features turns the
+    core's `limits-zenoh` on (the zenoh-c ABI's cooperative engine). Cargo hands the build script
+    that statement, not the environment a case is built under, so it is no limit of
+    `case_limits`."""
+    zenoh = {f"{wz_config.SESSION_CORE}{sep}/{wz_config.ZENOH_LIMITS_FEATURE}" for sep in ("", "?")}
+    entries = wz_config.manifest_features(CRATES / case.package / "Cargo.toml")
+    if any(zenoh & set(entries.get(feature, ())) for feature in features):
+        return {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
+    return {}
+
+
 def stated_digest(case: Case | StatementCase, features: set[str],
                   limits: Mapping[str, str] | None = None) -> str:
-    """The digest the conformance statement gives the case's build: its ABI and features, and the
-    limits and policies it is built under (`case_limits` when not given)."""
+    """The digest the conformance statement gives the case's build: its ABI and features, the
+    limits and policies it is built under (`case_limits` when not given), and what its session
+    core states (`core_statement`)."""
     decl = wz_config.load_decl()
     given = case_limits(case) if limits is None else limits
     return wz_config.env_statement(decl, case_abi(case), sorted(features),
-                                   stated_values(decl, given), {})["digest"]
+                                   {**stated_values(decl, given), **core_statement(case, features)},
+                                   {})["digest"]
 
 
 #: The capability whose door answers the conformance digest (`zext_conformance_digest`).
@@ -4583,6 +4595,17 @@ def cmd_selftest() -> int:
            != stated_digest(by_id["pico-default"], case_features(by_id["pico-default"]), {})
            and stated_digest(by_id["capic-client"], case_features(by_id["capic-client"]), {})
            != stated_digest(by_id["pico-client"], case_features(by_id["pico-client"]), {}))
+    coop_client = case_features(by_id["capic-client-coop"])
+    expect("a zenoh-c case on the cooperative engine is stated with the zenoh preset's limits its "
+           "session core is built with, and one on the tokio engine without them",
+           core_statement(by_id["capic-client-coop"], coop_client)
+           == {wz_config.ZENOH_LIMITS_STATED_BY: "1"}
+           and stated_digest(by_id["capic-client-coop"], coop_client, {})
+           == wz_config.env_statement(wz_config.load_decl(), "c", sorted(coop_client),
+                                      {wz_config.ZENOH_LIMITS_STATED_BY: "1"}, {})["digest"]
+           and core_statement(by_id["capic-client"], case_features(by_id["capic-client"])) == {}
+           and core_statement(by_id["pico-client-coop-nostd"],
+                              case_features(by_id["pico-client-coop-nostd"])) == {})
     nostd_case = by_id["pico-client-coop-nostd"]
     nostd_features = case_features(nostd_case)
     lim0 = wz_config.load_decl()["limits"][0]
