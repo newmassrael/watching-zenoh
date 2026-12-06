@@ -677,6 +677,10 @@ fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
     dialler.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
     let listener = pki.host();
     let (dial, accepted, _listening) = meet(&dialler, &listener, QuicStreams::DEFAULT);
+    // The dial opens the stream the accepted end answers on.
+    let opening = frame(b"opens the stream");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
     let sent = frame(b"read by the connection's own read");
     write_all(&accepted, &sent, Priority::Control);
     assert_eq!(read(&dial, &accepted, sent.len()), sent);
