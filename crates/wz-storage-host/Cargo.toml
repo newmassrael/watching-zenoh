@@ -48,12 +48,14 @@ storage-aligner = ["storage-replication", "wz-storage/storage-aligner"]
 # document `plugins/storage_manager` declares, kept by a manager, and each change of the document
 # applied as its difference, which the node's admin space puts to the plugin. The plugin door is
 # the API's `plugins`, which upstream turns on with `unstable` and `internal`; the document and
-# its difference are wz-storage's.
+# its difference are wz-storage's. The plugin's part of the admin space reports a volume built into
+# the program by wz-admin's path for one.
 plugins = [
     "zenoh/plugins",
     "zenoh/internal",
     "zenoh/unstable",
     "wz-storage/adminspace-config-hotreload",
+    "dep:wz-admin",
     "dep:zenoh-util",
     "dep:serde_json",
 ]
@@ -81,6 +83,8 @@ log = { version = "0.4", optional = true }
 # The document a plugin's check is handed (`JsonKeyValueMap`), and its JSON text.
 zenoh-util = { path = "../wz-zenoh-util", optional = true }
 serde_json = { version = "1.0.145", optional = true }
+# The path the admin space reports of a plugin or a volume built into the program.
+wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-core"] }
 
 [dev-dependencies]
 # The sessions a test opens run on the cooperative engine and listen on the loopback.

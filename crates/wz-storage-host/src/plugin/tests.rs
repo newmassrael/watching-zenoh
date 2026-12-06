@@ -212,3 +212,57 @@ fn a_stopped_manager_lets_go_of_its_storages() {
     assert!(session.stop_plugin(STORAGE_MANAGER_PLUGIN));
     assert_eq!(stored(&session, "demo/**"), Vec::new());
 }
+
+/// What the node's admin space answers of `selector`: each key, and its payload read as JSON, or
+/// as a JSON string when it is text that is no JSON (a path's leaf is `text/plain`).
+fn admin(session: &Session, selector: &str) -> Vec<(String, serde_json::Value)> {
+    answers(session, selector)
+        .into_iter()
+        .map(|answer| {
+            let text = String::from_utf8(answer.payload).expect("a text");
+            let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+            (answer.key, value)
+        })
+        .collect()
+}
+
+/// The manager's part of the admin space reports its version, each registered volume's path and
+/// body and each hosted storage's config, as the manager stands after the last change: a storage
+/// the document removes is no longer reported. Turned red by a part that answers nothing
+/// (`adminspace_getter`), or one not left again after a change (`host.report()` in the loop).
+#[test]
+fn the_admin_space_reports_the_managers_volumes_and_storages() {
+    let document = r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#;
+    let session = admin_peer(free_port(), Some(document));
+    assert_eq!(start(&session), Vec::new());
+    let part = format!(
+        "@/{}/peer/status/plugins/{STORAGE_MANAGER_PLUGIN}",
+        session.zid()
+    );
+    let json = |text: &str| -> serde_json::Value { serde_json::from_str(text).expect("JSON") };
+    let storage = read_document(document).expect("a document").storages[0]
+        .to_storage_config()
+        .to_admin_json();
+    let volume = json(&MemoryVolume.admin_status(VERSION));
+    let path = serde_json::Value::from(WZ_STATIC_PLUGIN_PATH);
+    assert_eq!(
+        admin(&session, &format!("{part}/**")),
+        [
+            (format!("{part}/__path__"), path.clone()),
+            (format!("{part}/storages/s1"), json(&storage)),
+            (format!("{part}/version"), serde_json::Value::from(VERSION)),
+            (format!("{part}/volumes/memory"), volume.clone()),
+            (format!("{part}/volumes/memory/__path__"), path),
+        ]
+    );
+
+    session
+        .config()
+        .insert_json5("plugins/storage_manager/storages", "{}")
+        .expect("the manager lets the storage go");
+    assert_eq!(admin(&session, &format!("{part}/storages/*")), Vec::new());
+    assert_eq!(
+        admin(&session, &format!("{part}/volumes/*")),
+        [(format!("{part}/volumes/memory"), volume)]
+    );
+}

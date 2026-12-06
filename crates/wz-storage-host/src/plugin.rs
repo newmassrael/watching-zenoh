@@ -17,16 +17,25 @@
 //! writes the configuration, a callback of the session's among them. So the manager lives on a
 //! thread of its own, from the start of the plugin to its stop, and a change is handed to it and
 //! answered from there.
+//!
+//! The plugin answers its part of the node's admin space, `status/plugins/storage_manager`, as
+//! upstream's does (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
+//! `fn adminspace_getter<'a>(`): its version, each registered volume's path and body, and each
+//! hosted storage's config. A query of the space is answered on the thread that reads it, so the
+//! manager's thread leaves what the space reports after every step it applies, and the answer
+//! reads that rather than waiting on the manager.
 
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use wz_admin::adminspace::WZ_STATIC_PLUGIN_PATH;
 use wz_session_core::json5::{self, Json5Value};
 use wz_storage::storage_plugin_config::{
     diffs, ConfigDiff, StoragePluginConfig, VolumeDecl, MEMORY_VOLUME, STORAGE_MANAGER_PLUGIN,
 };
 use wz_storage::storage_volume::{MemoryVolume, Volume};
-use zenoh::internal::plugins::RunningPluginTrait;
+use zenoh::internal::plugins::{Response, RunningPluginTrait};
+use zenoh::key_expr::{keyexpr, KeyExpr};
 use zenoh::session::WeakSession;
 use zenoh::Session;
 use zenoh_util::ffi::JsonKeyValueMap;
@@ -73,6 +82,19 @@ impl std::fmt::Display for StepError {
 
 impl std::error::Error for StepError {}
 
+/// The storage manager's version, which its part of the admin space reports and which a volume
+/// built into the program reports as its own.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// What the admin space reports of the manager, as its thread left it after the last step.
+#[derive(Default)]
+struct Status {
+    /// Each registered volume's id, where its implementation came from and its own body.
+    volumes: Vec<(String, String, serde_json::Value)>,
+    /// Each hosted storage's name and the body of its config.
+    storages: Vec<(String, serde_json::Value)>,
+}
+
 /// A change of the document, and where its outcome goes.
 struct Change {
     old: StoragePluginConfig,
@@ -86,6 +108,7 @@ struct Change {
 pub struct StorageManagerPlugin {
     changes: Option<mpsc::Sender<Change>>,
     manager: Option<JoinHandle<()>>,
+    status: Arc<Mutex<Status>>,
 }
 
 impl StorageManagerPlugin {
@@ -116,6 +139,8 @@ impl StorageManagerPlugin {
         let (changes, received) = mpsc::channel::<Change>();
         let (started, failures) = mpsc::sync_channel(1);
         let weak = session.downgrade();
+        let status = Arc::new(Mutex::new(Status::default()));
+        let reported = status.clone();
         let thread = std::thread::Builder::new()
             .name(String::from("storage-manager"))
             .spawn(move || {
@@ -123,6 +148,7 @@ impl StorageManagerPlugin {
                     manager: manager(),
                     session: weak,
                     build_volume,
+                    status: reported,
                 };
                 if !host.manager.volumes().any(|(id, _)| id == MEMORY_VOLUME) {
                     host.manager
@@ -142,11 +168,15 @@ impl StorageManagerPlugin {
                     )
                     .filter_map(|step| host.apply(&step).err())
                     .collect();
+                host.report();
                 let _ = started.send(failures);
                 for change in received {
                     let applied = diffs(&change.old, &change.new)
                         .iter()
                         .try_for_each(|step| host.apply(step));
+                    // What was applied before a failure stays applied, so it is reported either
+                    // way.
+                    host.report();
                     let _ = change.applied.send(applied);
                 }
             })?;
@@ -156,6 +186,7 @@ impl StorageManagerPlugin {
         let plugin = StorageManagerPlugin {
             changes: Some(changes),
             manager: Some(thread),
+            status,
         };
         session.start_plugin(STORAGE_MANAGER_PLUGIN, Box::new(plugin));
         Ok(failures)
@@ -189,6 +220,35 @@ impl RunningPluginTrait for StorageManagerPlugin {
             .map_err(|_| "the storage manager stopped before it applied the change")??;
         Ok(None)
     }
+
+    /// The manager's version, each registered volume's path and body and each hosted storage's
+    /// config, under `plugin_status_key`, those the query reaches.
+    fn adminspace_getter<'a>(
+        &'a self,
+        key_expr: &'a KeyExpr<'a>,
+        plugin_status_key: &str,
+    ) -> zenoh::Result<Vec<Response>> {
+        let status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut leaves = vec![(
+            format!("{plugin_status_key}/version"),
+            serde_json::Value::from(VERSION),
+        )];
+        for (id, path, body) in &status.volumes {
+            leaves.push((
+                format!("{plugin_status_key}/volumes/{id}/__path__"),
+                serde_json::Value::from(path.as_str()),
+            ));
+            leaves.push((format!("{plugin_status_key}/volumes/{id}"), body.clone()));
+        }
+        for (name, body) in &status.storages {
+            leaves.push((format!("{plugin_status_key}/storages/{name}"), body.clone()));
+        }
+        Ok(leaves
+            .into_iter()
+            .filter(|(key, _)| keyexpr::new(key).is_ok_and(|key| key.intersects(key_expr)))
+            .map(|(key, value)| Response::new(key, value))
+            .collect())
+    }
 }
 
 impl Drop for StorageManagerPlugin {
@@ -208,6 +268,7 @@ struct Host<B> {
     // Weak, so that the manager, which the node holds through its plugin, does not hold the node.
     session: WeakSession,
     build_volume: B,
+    status: Arc<Mutex<Status>>,
 }
 
 impl<B> Host<B>
@@ -245,6 +306,31 @@ where
                     reason: error.to_string(),
                 }),
         }
+    }
+
+    /// Leave what the admin space reports of the manager as it stands. A body that is no JSON is
+    /// left out, as upstream's space replies only what serializes.
+    fn report(&self) {
+        let volumes = self
+            .manager
+            .volumes()
+            .filter_map(|(id, volume)| {
+                let path = volume
+                    .admin_path()
+                    .unwrap_or_else(|| WZ_STATIC_PLUGIN_PATH.to_owned());
+                let body = serde_json::from_str(&volume.admin_status(VERSION)).ok()?;
+                Some((id.to_owned(), path, body))
+            })
+            .collect();
+        let storages = self
+            .manager
+            .storage_configs()
+            .filter_map(|(name, config)| {
+                let body = serde_json::from_str(&config.to_admin_json()).ok()?;
+                Some((name.to_owned(), body))
+            })
+            .collect();
+        *self.status.lock().unwrap_or_else(PoisonError::into_inner) = Status { volumes, storages };
     }
 }
 
