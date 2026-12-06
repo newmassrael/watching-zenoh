@@ -374,7 +374,7 @@ mod tests {
             .0
             .expanded(),
         );
-        let stated = super::StatedNow::of(&config);
+        let stated = super::statement_of(&config);
         assert!(!stated.read);
         assert_eq!(stated.metadata_json, r#"{"name":"m"}"#);
         assert!(
@@ -386,7 +386,7 @@ mod tests {
         config
             .insert_json5("plugins/probe", "42")
             .expect("a plugin's key");
-        let stated = super::StatedNow::of(&config);
+        let stated = super::statement_of(&config);
         assert!(
             stated.config_json.contains(r#""probe":42"#),
             "{}",

@@ -114,6 +114,7 @@ impl AdminSpace {
             read: self.read,
             metadata_json: &self.metadata_json,
             config_json: &self.config_json,
+            plugins: &[],
         }
     }
 
@@ -177,7 +178,7 @@ impl AdminSpace {
                 &ctx,
                 &sessions,
                 &declarations,
-                &[],
+                stated.plugins,
                 stated.config_json,
             );
             if outcome == AdminAnswerOutcome::DeniedRead {
@@ -294,6 +295,7 @@ mod tests {
                 read: false,
                 metadata_json: "{\"a\":1}",
                 config_json: "{}",
+                plugins: &[],
             }
         );
     }

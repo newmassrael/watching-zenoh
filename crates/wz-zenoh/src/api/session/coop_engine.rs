@@ -320,6 +320,7 @@ impl CoopSession {
                     read: statement.read,
                     metadata_json: &statement.metadata_json,
                     config_json: &statement.config_json,
+                    plugins: &[],
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);
             }
@@ -533,65 +534,6 @@ impl CoopSession {
             port_glue::engine_locality(destination),
         )
         .ok_or_else(|| zerror!("the engine has no matching status for {kind:?}").into())
-    }
-
-    /// Host the session's runtime admin space as `whatami`: one queryable of the engine on
-    /// `@/<zid>/<whatami>/**`, incomplete as upstream's runtime declares it, answering each query
-    /// off the engine's tables under what `config` states as the query is answered: the read
-    /// permission, the `metadata` and the document, which a write under `config/**` changes while
-    /// the session runs (`zenoh/src/net/runtime/adminspace.rs` @
-    /// `if !conf.adminspace.permissions().read {`). The engine is held weakly, as the queryable
-    /// lives in it, and the queryable goes with the session's close.
-    pub(super) fn host_admin_space(
-        &self,
-        whatami: WhatAmI,
-        config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
-    ) -> ZResult<()> {
-        use wz_capi_coop::admin_space::{AdminSpace, AdminStated, COMPLETE};
-        use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, WireKey};
-        use wz_session_core::query_sink::QueryRef;
-
-        // What the space states is read at each query: the ones given here are never read.
-        let space = AdminSpace::new(
-            self.drive.zid(),
-            open_document::role_of(whatami),
-            env!("CARGO_PKG_VERSION"),
-            false,
-            "null",
-            "{}",
-        );
-        let key = space.queryable_key();
-        type Hold = wz_capi_coop::EngineHold<CoopEngine<host::Links, host::Clock>>;
-        let session = <Hold as EngineHolder>::downgrade(self.drive.engine_hold());
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            let Some(engine) = <Hold as EngineHolder>::upgrade(&session) else {
-                return;
-            };
-            let now = crate::api::runtime_admin::StatedNow::of(&config);
-            let stated = AdminStated {
-                read: now.read,
-                metadata_json: &now.metadata_json,
-                config_json: &now.config_json,
-                plugins: &[],
-            };
-            let _ = space.answer_stated(&*engine, query, row, &stated);
-        });
-        SessionApi::declare_entity_on_wire(
-            self.drive.engine_ref(),
-            &key,
-            WireKey::literal(),
-            None,
-            EntityOrder::Queryable {
-                history: false,
-                complete: COMPLETE,
-                allowed_origin: wz_session_core::locality::Locality::Any,
-                sink,
-            },
-        )
-        .map(|_| ())
-        .map_err(|refused| {
-            zerror!("the engine refused the admin space's queryable: {refused}").into()
-        })
     }
 
     /// Answer the queries for what `queryable` says through the engine, until
