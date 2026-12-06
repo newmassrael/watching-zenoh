@@ -9186,7 +9186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(gone) = gone else {
             return;
         };
-        let place = self.place(DeclaredTable::Keyexprs, gone.rank);
+        let place = self.place(DeclaredTable::Keyexprs, gone.rank.get());
         self.retract(place, Some(Delta::KeyexprGone(gone.id)), gone.links, legs);
     }
 

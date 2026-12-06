@@ -91,7 +91,7 @@ use crate::query::answer_queryable_interest;
 use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
-use crate::replay_pacing::ReplayPacing;
+use crate::replay_pacing::ReplayRank;
 use crate::row_callback::{CallLatch, Listener, ListenerKind, RowCallback};
 use crate::session_zid::SessionZid;
 use crate::sink::RowAccess;
@@ -3270,8 +3270,8 @@ pub type HeldKeyexprs = (Option<KeyexprHandle>, Option<KeyexprHandle>);
 
 /// A key expression declaration that went with the last hold of it, as its retraction is told:
 /// its id, the links it was told to, and its rank among the declarations as they stood when it
-/// went, after any that went before it in the same undeclaration. A build that reaches no pace
-/// reads no place of a declaration (`ReplayPacing::REACHABLE`), so its rank is 0 there.
+/// went, after any that went before it in the same undeclaration, kept only where a paced replay
+/// reads a place ([`ReplayRank`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprGone {
     /// The id its retraction names.
@@ -3279,7 +3279,7 @@ pub struct KeyexprGone {
     /// The links it was told to.
     pub links: RowLinks,
     /// Its rank in the declarations' slot order as it went.
-    pub rank: usize,
+    pub rank: ReplayRank,
 }
 
 /// Take one hold of the declaration `handle` names off it: what its retraction is told by
@@ -3292,11 +3292,7 @@ fn release_keyexpr<P: Storage>(
 ) -> Option<KeyexprGone> {
     // Read while the row stands, as the rows before it stand now: a declaration that went before
     // it in the same undeclaration is out of the order already.
-    let rank = if ReplayPacing::REACHABLE {
-        keyexprs.read().rank_of(handle).unwrap_or(0)
-    } else {
-        0
-    };
+    let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
     let entry = keyexprs.into_entry(handle)?;
     let row = entry.get()?;
     if !row.head.count().release() {

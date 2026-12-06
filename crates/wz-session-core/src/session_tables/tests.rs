@@ -4554,27 +4554,21 @@ fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
         .unwrap();
     assert_eq!(undeclared.id, sub.id);
     assert_eq!(undeclared.links, RowLinks::ANY);
-    // `other` stands before both; `own` stood after `prefix`, which went first.
+    // `other` stands before both; `own` stood after `prefix`, which went first. A build that
+    // reaches no pace keeps no rank, and reads 0.
     let (prefix_rank, own_rank) = if crate::replay_pacing::ReplayPacing::REACHABLE {
         (1, 1)
     } else {
         (0, 0)
     };
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links, gone.rank.get()));
     assert_eq!(
-        undeclared.keyexpr,
-        Some(KeyexprGone {
-            id: prefix.id,
-            links: RowLinks::ANY,
-            rank: prefix_rank,
-        })
+        told(undeclared.keyexpr),
+        Some((prefix.id, RowLinks::ANY, prefix_rank))
     );
     assert_eq!(
-        undeclared.named,
-        Some(KeyexprGone {
-            id: own.id,
-            links: RowLinks::ANY,
-            rank: own_rank,
-        })
+        told(undeclared.named),
+        Some((own.id, RowLinks::ANY, own_rank))
     );
     assert!(tables.keyexpr_by_id(other.id).is_some());
 }

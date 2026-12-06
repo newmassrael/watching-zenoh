@@ -36,7 +36,10 @@ The tables' undeclaration reads the row once (`read_row`), while it stands. It r
 
 - the row's links (a new `RetractedEntity::entity_links`), which `links_of` read;
 - for each declaration the row held last, its rank among the declarations and its links, read as
-  it goes (`KeyexprGone`): the second's rank one less where the first went before it (1.1).
+  it goes (`KeyexprGone`): the second's rank one less where the first went before it (1.1). The
+  rank is a `ReplayRank`, a `u16` kept only where a pace is reachable and of no byte elsewhere,
+  as `ProgressStamp` is: a `usize` rank in every build widened `undeclare_slot` and
+  `undeclare_row` by about 90 B each (`2fc55343da`: nostd +110, pdef -4, api -72).
 
 `Undeclared` carries them (`links`, and `keyexpr` and `named` as `KeyexprGone`). The entity's
 own place stays read by `place_of` before the call: it counts the declarations the row still
