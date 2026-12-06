@@ -2704,12 +2704,7 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "local-queryable"
-    ))]
+    #[cfg(feature = "listen")]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);
     }

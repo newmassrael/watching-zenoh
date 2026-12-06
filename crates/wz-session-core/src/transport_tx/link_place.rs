@@ -118,17 +118,14 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         #[cfg(feature = "transport-tx-lend")]
         let answer = {
             let on = self.route.conduit_link_on(reliability, priority);
-            let (answer, grant) = match on.tx().hold() {
+            let (answer, lent) = match on.tx().hold() {
                 Some(driver) => {
                     BoxedLinkDriver::wait_for_room_lent(&*driver, reliability, priority, wait)
                 }
                 None => (RoomAnswer::at_once(LinkRoom::Gone), None),
             };
             // The slot an earlier frame was lent and did not take goes back as this one replaces it.
-            *self.room.borrow_mut() = RoomLent {
-                on: Some(on),
-                grant,
-            };
+            *self.room.borrow_mut() = RoomLent { on: Some(on), lent };
             answer
         };
         #[cfg(not(feature = "transport-tx-lend"))]
@@ -726,10 +723,10 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         let Some(driver) = link.hold() else {
             return SlotAnswer::None;
         };
-        let grant = self.room.borrow_mut().take_on(link);
-        let Some(mut lease) =
-            self.route
-                .lease_with_room(link, &*driver, grant, want, what.priority)
+        let lent = self.room.borrow_mut().take_on(link);
+        let Some(mut lease) = self
+            .route
+            .lease_with_room(link, &*driver, lent, want, what.priority)
         else {
             return SlotAnswer::None;
         };
