@@ -1471,8 +1471,9 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
 /// none, and a value over the build's refuses the plan under its own name. A report reads the same
 /// count (`link_buffers`). Turned red by a table laid out at the build's count whatever the
 /// session states, or one that grows with the links or the faces. A session whose tables take
-/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`).
-#[cfg(not(wz_on_use))]
+/// their memory on use is lent no table, each chain taking a buffer of its own (`tests::on_use`),
+/// nor one whose chains grow (`an_arena_of_growing_chains_lays_out_no_reassembly_buffer`).
+#[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_and_length() {
     let config = CoopConfig {
@@ -1567,7 +1568,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
 /// The arena's reassembly buffers are the pool's count times a buffer's bytes, and the pool's rows
 /// take the same span, for a session of no face beside its dial role's, of a few and of the
 /// build's `MAX_FACES`. Turned red by a pool laid out for each face (`ArenaPlan::lay_out`).
-#[cfg(all(not(wz_on_use), not(feature = "growing-chains")))]
+#[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
 fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() {
     let spans = |max_faces: usize| {
@@ -1595,10 +1596,10 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
     }
 }
 
-/// Where chains grow (`growing-chains`) the arena lays out no reassembly buffer and no flag of
+/// Where chains grow (`grow-with-peers`) the arena lays out no reassembly buffer and no flag of
 /// one: each chain takes its buffer of the allocator as it starts. Turned red by a plan that lays
 /// the build's buffers out beside the growing chains (`ArenaPlan::lay_out`'s reassembly table).
-#[cfg(all(not(wz_on_use), feature = "growing-chains"))]
+#[cfg(all(not(wz_on_use), feature = "grow-with-peers"))]
 #[test]
 fn an_arena_of_growing_chains_lays_out_no_reassembly_buffer() {
     let plan =
@@ -4004,13 +4005,14 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
         );
     }
     assert_eq!(plan.reassembly().1, caps::REASSEMBLY_CHAINS);
-    // On use each chain takes a buffer of its own, so no table of them is laid out.
-    #[cfg(not(wz_on_use))]
+    // On use, or where chains grow, each chain takes a buffer of its own, so no table of them is
+    // laid out.
+    #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
     assert_eq!(
         row(&plan, "reassembly buffers").count,
         caps::REASSEMBLY_CHAINS
     );
-    #[cfg(wz_on_use)]
+    #[cfg(any(wz_on_use, feature = "grow-with-peers"))]
     assert!(plan.rows().all(|laid| laid.part() != "reassembly buffers"));
     let direct = plan.rows().find(|row| row.part() == "direct faces");
     #[cfg(not(wz_on_use))]

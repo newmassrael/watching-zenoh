@@ -64,6 +64,7 @@ use wz_session_core::response_sink::ResponseSink;
 use wz_session_core::sample::SampleKind;
 use wz_session_core::send_place::PlaceWire;
 use wz_session_core::session_tables::{Retracting, WireForm};
+use wz_session_core::table_growth::{GrownRows, TableGrowth};
 use wz_session_core::transport_tx::OutboundMessage;
 use wz_session_core::tx_deadline::PushOutcome;
 use {
@@ -103,23 +104,26 @@ use crate::prelude::*;
 use super::registry::{FaceId, HeldFace};
 use super::replay::{Delta, MemberAsk, MemberReplies, OwedAsk};
 
-/// The rows of each group's member table (`MAX_GROUP_MEMBERS`): a member whose JOIN finds them all
-/// held is turned away, as a group whose `max_sessions` is reached turns one away. A table that
-/// does not grow, so that what a group holds is what it was given when it was joined; the tokio
-/// engine's group face starts from the same count of rows and grows past it, and zenoh-pico states
-/// no cap.
+/// The fixed rows of each group's member table (`MAX_GROUP_MEMBERS`). Where what the peers add is
+/// held to the build's rows (`crate::PeerGrowth`) a member whose JOIN finds them all held is turned
+/// away, as a group whose `max_sessions` is reached turns one away, so that what a group holds is
+/// what it was given when it was joined, and zenoh-pico states no cap; where it grows, the table
+/// adds rows past them up to the group's `max_sessions`, as upstream's multicast transport holds
+/// its peers in a map.
 pub(super) const GROUP_MEMBERS: usize = caps::MAX_GROUP_MEMBERS;
 
 /// A group's member table: the session core's dispatcher of the group's session, its peer rows the
 /// members it admitted. One table for both forms of the session, so a holder reads either alike. What the session's watchers of its faces are told of the members is
 /// the face table's: each member is a peer row of the group's face there.
 #[cfg(any(feature = "query", test))]
-type MemberTable = wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS>;
+type MemberTable =
+    wz_session_core::multicast_dispatch::MulticastDispatcher<GROUP_MEMBERS, crate::PeerGrowth>;
 
 /// Where a group's member table lies for as long as the session does: in the group's row of the
 /// session's table of groups ([`GroupSlot`]), built there once and renewed for each session after
 /// (`TablePlace`), so no session of the group takes its kilobytes of the heap.
-type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS>;
+type MemberPlace =
+    wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS, crate::PeerGrowth>;
 
 /// The buffers a group's members' fragments rejoin in where they do not rejoin in the Router of
 /// the group's face (`reassembly-router` off): two for each row of the member table, one for each
@@ -130,6 +134,7 @@ type MemberPlace = wz_session_core::multicast_dispatch::TablePlace<GROUP_MEMBERS
 type MemberRejoin = wz_runtime_coop::reassembly_rx::SessionMemberRejoin<
     GROUP_MEMBERS,
     <crate::ChainPolicy as wz_runtime_coop::reassembly_rx::ChainStore>::Chains,
+    crate::PeerGrowth,
 >;
 
 /// One group's row of the session's table of groups ([`GroupTable`]), made at the open for a group
@@ -646,15 +651,16 @@ pub(super) struct RowCells {
 }
 
 impl RowCells {
-    /// The cells of a group joined now: no input marked, no stop, no end, no due lent, no member
-    /// let go of, no JOIN asked, no answer owed, nothing received.
-    fn new() -> Self {
+    /// The cells of a group joined now, whose member table holds `room` members at once: no input
+    /// marked, no stop, no end, no due lent, no member let go of, no JOIN asked, no answer owed,
+    /// nothing received.
+    fn new(room: usize) -> Self {
         Self {
             took: Cell::new(false),
             stop: Cell::new(false),
             ended: RefCell::new(None),
             row_due: Cell::new(None),
-            gap_lost: RefCell::new(GapLost::new()),
+            gap_lost: RefCell::new(GapLost::new(room)),
             asks_again: Cell::new(false),
             join_asked: AtomicBool::new(false),
             owed: RefCell::new(None),
@@ -724,41 +730,74 @@ impl RowCells {
 }
 
 /// The members of one join of a group let go of for a gap on their reliable channel and not yet
-/// arrived again, as many as the group's member table holds: when every row holds one, the row
-/// noted first gives way, as a member that never came back is the one least likely to.
+/// arrived again, as many as the group's member table holds (`room`): its fixed rows, and past
+/// them, where the table grows (`crate::PeerGrowth`), rows added up to the members its config
+/// lets it hold. When every row holds one, the row noted first gives way, as a member that never
+/// came back is the one least likely to.
 struct GapLost {
     ids: [Option<MulticastPeerId>; GROUP_MEMBERS],
+    grown: <crate::PeerGrowth as TableGrowth>::Rows<Option<MulticastPeerId>>,
+    /// How many members the group's member table may hold at once
+    /// (`MulticastConfig::member_cap`).
+    room: usize,
 }
 
 impl GapLost {
-    /// No member let go of.
-    const fn new() -> Self {
+    /// No member let go of, kept for a table of `room` members.
+    fn new(room: usize) -> Self {
         Self {
             ids: [None; GROUP_MEMBERS],
+            grown: GrownRows::empty(),
+            room,
         }
     }
 
     /// Keep `peer`, let go of for a gap; one kept already is kept once.
     fn lost(&mut self, peer: MulticastPeerId) {
-        if self.ids.iter().flatten().any(|id| *id == peer) {
+        if self
+            .ids
+            .iter()
+            .chain(self.grown.rows())
+            .flatten()
+            .any(|id| *id == peer)
+        {
             return;
         }
-        if let Some(free) = self.ids.iter_mut().find(|id| id.is_none()) {
+        if let Some(free) = self
+            .ids
+            .iter_mut()
+            .chain(self.grown.rows_mut())
+            .find(|id| id.is_none())
+        {
             *free = Some(peer);
             return;
         }
-        if self.ids.is_empty() {
-            return;
+        if GROUP_MEMBERS.saturating_add(self.grown.rows().len()) < self.room {
+            // SAFETY: the cell is written whole.
+            let grew = unsafe {
+                self.grown.grow_with(|cell| {
+                    cell.write(Some(peer));
+                })
+            };
+            if grew.is_some() {
+                return;
+            }
         }
-        self.ids.rotate_left(1);
-        if let Some(last) = self.ids.last_mut() {
-            *last = Some(peer);
+        // Each row takes the member of the row after it, the last `peer`: the first's goes.
+        let mut next = Some(peer);
+        for id in self.ids.iter_mut().chain(self.grown.rows_mut()).rev() {
+            next = core::mem::replace(id, next);
         }
     }
 
     /// Whether `peer`, arriving, was let go of for a gap: kept no more.
     fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
-        match self.ids.iter_mut().find(|id| id.as_ref() == Some(peer)) {
+        match self
+            .ids
+            .iter_mut()
+            .chain(self.grown.rows_mut())
+            .find(|id| id.as_ref() == Some(peer))
+        {
             Some(id) => {
                 *id = None;
                 true
@@ -860,7 +899,7 @@ where
         Self {
             core: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
             link: core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            cells: core::cell::UnsafeCell::new(RowCells::new()),
+            cells: core::cell::UnsafeCell::new(RowCells::new(GROUP_MEMBERS)),
             linked: Cell::new(false),
             joined: Cell::new(false),
         }
@@ -887,6 +926,7 @@ where
     unsafe fn place<H>(
         &self,
         transport: G,
+        room: usize,
         hold: impl FnOnce(FaceLink<G>) -> Option<H>,
         make: impl FnOnce(H) -> GroupCore<K, C, G>,
     ) -> Option<JoinHandles<K, C, G>> {
@@ -911,7 +951,7 @@ where
                 core::ptr::drop_in_place(core_at);
             }
             core_at.write(make(held));
-            *cells_at = RowCells::new();
+            *cells_at = RowCells::new(room);
             Some((
                 link,
                 InRow::at(core::ptr::NonNull::new_unchecked(core_at)),
@@ -1365,9 +1405,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // session's state goes, after every holder of a handle of the join (the read slot, the
         // task); a group is joined under the session's lock with no step of it under way, so no
         // reference made through a handle of the join before is live.
+        // The members the join's table may hold, which its cells keep as many of.
+        let members =
+            MulticastConfig::of_group(&params, true).member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
                 transport,
+                members,
                 // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
                 // group send, a send waits on the socket.
                 |link| {
@@ -2888,7 +2932,7 @@ impl<T: GroupTransport> GroupPlace<T> {
     where
         X: GroupChains<
             GROUP_MEMBERS,
-            wz_session_core::multicast_dispatch::FixedTable,
+            crate::PeerGrowth,
             core::cell::Cell<u64>,
             Resume = GroupResume,
         >,
@@ -4077,7 +4121,7 @@ mod gap_asks_tests {
     }
 
     fn cells() -> RowCells {
-        RowCells::new()
+        RowCells::new(GROUP_MEMBERS)
     }
 
     fn lost(byte: u8, reason: MulticastPeerLostReason) -> MulticastPeerLost {
@@ -4100,7 +4144,7 @@ mod gap_asks_tests {
     /// or a member kept twice.
     #[test]
     fn a_member_let_go_for_a_gap_is_kept_until_it_arrives_again() {
-        let mut kept = GapLost::new();
+        let mut kept = GapLost::new(GROUP_MEMBERS);
         kept.lost(peer(1));
         kept.lost(peer(1));
         assert!(!kept.arrived(&peer(2)), "a member never let go of");
@@ -4112,7 +4156,7 @@ mod gap_asks_tests {
     /// full table that drops the newest, or by a row written past the table.
     #[test]
     fn a_full_table_gives_way_from_its_first_member() {
-        let mut kept = GapLost::new();
+        let mut kept = GapLost::new(GROUP_MEMBERS);
         let first = u8::try_from(GROUP_MEMBERS).expect("the build's members fit a byte");
         for byte in 0..first {
             kept.lost(peer(byte));
@@ -4122,6 +4166,34 @@ mod gap_asks_tests {
         if GROUP_MEMBERS > 1 {
             assert!(!kept.arrived(&peer(0)), "the first gave way");
             assert!(kept.arrived(&peer(1)));
+        }
+    }
+
+    /// A table let grow past its fixed rows keeps as many members let go of for a gap as its
+    /// config lets the member table hold, and then gives way from the first; one held to its rows
+    /// keeps its rows' worth whatever the config states. Turned red by kept members held to the
+    /// fixed rows in a table that grows, or rows added past the members the config allows.
+    #[test]
+    fn the_kept_members_grow_with_the_member_table() {
+        let room = GROUP_MEMBERS + 2;
+        let kept = if <crate::PeerGrowth as TableGrowth>::GROWS {
+            room
+        } else {
+            GROUP_MEMBERS
+        };
+        let last = u8::try_from(kept).expect("the members fit a byte");
+        let mut lost = GapLost::new(room);
+        for byte in 0..=last {
+            lost.lost(peer(byte));
+        }
+        assert_eq!(
+            GROUP_MEMBERS + lost.grown.rows().len(),
+            kept,
+            "rows past the fixed ones only up to the room"
+        );
+        assert!(!lost.arrived(&peer(0)), "the first gave way");
+        for byte in 1..=last {
+            assert!(lost.arrived(&peer(byte)), "member {byte} is kept");
         }
     }
 
@@ -4759,7 +4831,7 @@ mod place_tests {
     /// holds them.
     fn join_cells() -> JoinShared {
         InRow::of(alloc::boxed::Box::leak(alloc::boxed::Box::new(
-            RowCells::new(),
+            RowCells::new(GROUP_MEMBERS),
         )))
     }
 
@@ -5164,12 +5236,7 @@ mod place_tests {
             events: &mut dyn EventSink,
         ) -> Option<MulticastOutcome>
         where
-            X: GroupChains<
-                GROUP_MEMBERS,
-                wz_session_core::multicast_dispatch::FixedTable,
-                Cell<u64>,
-                Resume = GroupResume,
-            >,
+            X: GroupChains<GROUP_MEMBERS, crate::PeerGrowth, Cell<u64>, Resume = GroupResume>,
         {
             place.step(
                 &self.clock,
@@ -5543,7 +5610,7 @@ mod place_tests {
         use wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging};
         use wz_session_core::face_rejoin::{FaceFragment, MemberRejoin, Rejoin};
 
-        type Rows = MemberRejoin<GROUP_MEMBERS, 4, 64, HeapStaging<4, 64>>;
+        type Rows = MemberRejoin<GROUP_MEMBERS, 4, 64, HeapStaging<4, 64>, crate::PeerGrowth>;
 
         /// The first fragment of a message of the member at row 0, which claims its buffer.
         fn open(rows: &mut Rows) {
@@ -5775,14 +5842,14 @@ mod place_tests {
             // leaked, so nothing else uses it and it outlives every table lent from it.
             let mut arena =
                 unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
-            #[cfg(all(not(feature = "reassembly-router"), not(feature = "growing-chains")))]
+            #[cfg(all(not(feature = "reassembly-router"), not(feature = "grow-with-peers")))]
             let chains = wz_runtime_coop::reassembly_rx::LentChainTable::over(
                 arena
                     .lend_byte_cells(16, 1)
                     .expect("the arena holds the chain table"),
                 1,
             );
-            #[cfg(all(not(feature = "reassembly-router"), feature = "growing-chains"))]
+            #[cfg(all(not(feature = "reassembly-router"), feature = "grow-with-peers"))]
             let chains = wz_runtime_coop::reassembly_rx::HeapChains::try_sized(16, 1, 1)
                 .expect("the allocator has the chain table's count");
             Table::lent_in(
@@ -5876,6 +5943,7 @@ mod place_tests {
         let (_, _, first) = unsafe {
             row.place(
                 noted("first transport", "first closed"),
+                GROUP_MEMBERS,
                 joined_over(noted("first pace", "")),
                 made,
             )
@@ -5888,6 +5956,7 @@ mod place_tests {
         let refused = unsafe {
             row.place(
                 noted("second transport", "second closed"),
+                GROUP_MEMBERS,
                 |_link| None,
                 made,
             )
@@ -5903,6 +5972,7 @@ mod place_tests {
         let (_, _, third) = unsafe {
             row.place(
                 noted("third transport", ""),
+                GROUP_MEMBERS,
                 joined_over(noted("third pace", "")),
                 made,
             )
@@ -5942,6 +6012,7 @@ mod place_tests {
         let (_, state, cells) = unsafe {
             row.place(
                 noted("first transport", ""),
+                GROUP_MEMBERS,
                 joined_over(noted("first pace", "")),
                 made,
             )
@@ -5958,6 +6029,7 @@ mod place_tests {
         let refused = unsafe {
             row.place(
                 noted("second transport", "second closed"),
+                GROUP_MEMBERS,
                 |_link| None,
                 |held: RowHeld| {
                     made_any = true;

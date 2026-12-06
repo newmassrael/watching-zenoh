@@ -136,7 +136,7 @@ What is lost, stated:
   two differ, and the largest rejoined message is one: its sessions rejoin up to their
   `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in chain buffers taken of
   the allocator as a chain starts and grown as its fragments come
-  (`wz-capi-coop`'s `growing-chains`, after
+  (`wz-capi-coop`'s `grow-with-peers`, after
   `io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), so a
   message past `PICO_FRAG_MAX_BYTES` that upstream zenoh-c delivers is delivered there too. No
   image of the pico ABI turns that feature on.

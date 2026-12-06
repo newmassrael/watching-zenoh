@@ -84,6 +84,11 @@ class Exemption(NamedTuple):
 
 
 EXEMPT: dict[tuple[str, str], Exemption] = {
+    ("wz-capi-coop", "growing-chains"): Exemption(
+        "forward",
+        "`grow-with-peers` by the name of the chains it grows, which the reassembly chains were "
+        "first chosen by; the growth of every table a remote peer adds to is that one feature",
+    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "

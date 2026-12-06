@@ -329,17 +329,22 @@ pub type SessionFaceRejoin<S = SessionChains> =
     wz_session_core::face_rejoin::FaceRejoin<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP, S>;
 
 /// The buffers of a group's members of a session, two for each of `MEMBERS` rows of the group's
-/// member table, claimed of the session's chain buffers `S`: what a group's read rejoins its
-/// members' messages in where its engine names no Router, as each of zenoh-pico's member entries
-/// holds a buffer for each reliability.
+/// member table, claimed of the session's chain buffers `S`, and a row for each member the table
+/// admits past them where it grows as `G` does: what a group's read rejoins its members' messages
+/// in where its engine names no Router, as each of zenoh-pico's member entries holds a buffer for
+/// each reliability.
 #[cfg(any(feature = "alloc", feature = "session-slot"))]
-pub type SessionMemberRejoin<const MEMBERS: usize, S = SessionChains> =
-    wz_session_core::face_rejoin::MemberRejoin<
-        MEMBERS,
-        SESSION_REASSEMBLY_SLOTS,
-        SESSION_CHAIN_CAP,
-        S,
-    >;
+pub type SessionMemberRejoin<
+    const MEMBERS: usize,
+    S = SessionChains,
+    G = wz_session_core::table_growth::FixedTable,
+> = wz_session_core::face_rejoin::MemberRejoin<
+    MEMBERS,
+    SESSION_REASSEMBLY_SLOTS,
+    SESSION_CHAIN_CAP,
+    S,
+    G,
+>;
 
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
