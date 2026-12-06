@@ -1068,16 +1068,40 @@ pub enum SessionTrafficPolicy {}
 #[derive(Clone)]
 pub struct SessionShm {
     reader: alloc::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync>,
+    /// The protocols the reader maps, which the session's auth segment lists for a peer's sender:
+    /// a buffer of a protocol not listed is sent to the session as its bytes.
+    protocols: wz_session_core::extshm::ShmProtocolList,
 }
 
 #[cfg(feature = "transport-shm")]
 impl SessionShm {
     /// The process's reader, over the client storage every session of the process shares, which
-    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`).
+    /// maps the POSIX segments upstream's sessions write (`ShmReaderResolver::global`), listing
+    /// POSIX alone, as the tokio engine's session does.
     pub fn of_process() -> Self {
         Self {
             reader: alloc::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global()),
+            protocols: wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
         }
+    }
+
+    /// The reader over `storage`, a client storage of the program's, listing exactly the
+    /// protocols it maps, so a peer's sender is never told of one the session cannot read.
+    /// `Err` for a storage of more protocols than an auth segment has slots for, which
+    /// upstream's `AuthUnicast::new` refuses.
+    pub fn over_clients(
+        storage: alloc::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+    ) -> Result<Self, wz_session_core::extshm::TooManyShmProtocols> {
+        let reader = wz_shm_host::shm_reader::ShmReaderResolver::new(storage);
+        Ok(Self {
+            protocols: wz_session_core::extshm::ShmProtocolList::new(&reader.protocols())?,
+            reader: alloc::sync::Arc::new(reader),
+        })
+    }
+
+    /// The protocols the session's auth segment lists.
+    fn protocols(&self) -> wz_session_core::extshm::ShmProtocolList {
+        self.protocols
     }
 
     /// The reader, one for every face of the session.
@@ -1183,6 +1207,11 @@ fn session_offer<E>(config: &CoopConfig<E>) -> SessionOffer {
         compression: config.compression.is_some(),
         #[cfg(feature = "transport-shm")]
         shm: config.shared_memory.is_some(),
+        #[cfg(feature = "transport-shm")]
+        shm_protocols: config.shared_memory.as_ref().map_or(
+            wz_session_core::extshm::ShmProtocolList::POSIX_ONLY,
+            SessionShm::protocols,
+        ),
         ..SessionOffer::universal()
     }
 }
@@ -12250,6 +12279,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.core.lock().0.engine.epoch_reads.get()
     }
 
+    /// The session's own tokens its tables still hold, read whether or not the session closed: what
+    /// a test of the close reads it left. Under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std", feature = "liveliness"))]
+    pub(crate) fn tokens_left(&self) -> usize {
+        let core = self.core.lock();
+        tables(&core.0.session.app).tokens().iter().count()
+    }
+
     /// The three counts the session's send epoch adds up (`Core::send_epoch`): the links' changes,
     /// the writes of what the peers declared and the session's subscribers' epoch, apart, for a
     /// test that tells which one moved. Read under the lock, uncounted as a take.
@@ -18615,20 +18652,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.session.app).close_keyexpr_counts();
         core.end_links();
-        // The rows of the session's own declarations, and the callbacks they hold, go after the
-        // lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The session's tokens end with its link: the rows of its tables go, each with its hold of the
-        // declaration its key is named by.
-        #[cfg(feature = "liveliness")]
-        {
-            let tables = tables_mut(&mut core.session.app);
-            loop {
-                let Some(handle) = tables.tokens().iter().next().map(|(handle, _)| handle) else {
-                    break;
-                };
-                let _ = tables.undeclare_token(handle);
-            }
-        }
+        // The rows of the session's own declarations, its tokens among them, and the callbacks
+        // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
         // The watches end with the session; their sinks, and the C contexts they hold, are let go
         // of with no lock held.
         #[cfg(any(

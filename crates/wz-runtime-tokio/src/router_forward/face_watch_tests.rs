@@ -7,8 +7,10 @@
 //! tables it reads; one thread tells at a time, so a watch is told the transitions in the order
 //! the writes made them. Each test runs under both values, whatever value the build states.
 
+use super::test_session::TestRouter as RouterForwarder;
+use super::test_session::{recording_actions, RecordingLinkDriver};
+use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
-use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use std::sync::{mpsc, Mutex, OnceLock};
 
 /// Both values of the policy.
@@ -135,10 +137,7 @@ fn a_watch_asked_for_during_a_write_is_made_after_it_and_reads_the_face_it_broug
         let fwd = router(sharing);
         let (actions, _sink) = client(zid(0xC0));
         let mut held = fwd.on_tables_mut();
-        held.register(
-            FaceId(0),
-            &crate::router_forward::TokioFace::new(Arc::clone(&actions)),
-        );
+        held.register(FaceId(0), &TestFace::new(Arc::clone(&actions)));
         let (made_tx, made) = mpsc::channel();
         let watcher = {
             let fwd = Arc::clone(&fwd);
