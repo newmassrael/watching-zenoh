@@ -10361,10 +10361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
-        // Every place but the dial role's went with its face's record, its row with it.
-        for at in 1..self.session.faces.places() {
-            self.session.faces.let_go(at);
-        }
+        // Every place but the dial role's went with the links (`FacePlaces::keep_dial_only`).
         self.engine.rooms.forget_all();
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         let gone = 1..self.session.faces.places();

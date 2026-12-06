@@ -2568,7 +2568,8 @@ pub trait FacePlaces<F: FaceRecord<N>, N: CountKind = OneTask> {
     /// whether one was there. The dial role's is never dropped.
     fn free(&mut self, at: usize) -> bool;
 
-    /// Take out every face but the dial role's.
+    /// Let every place but the dial role's go, the face it holds with it: what the end of the
+    /// session's links leaves of its faces.
     fn keep_dial_only(&mut self);
 
     /// The faces the table holds beside one of its places ([`Self::split_face`]).
@@ -2868,10 +2869,10 @@ where
     }
 
     fn keep_dial_only(&mut self) {
-        for (at, place) in self.held_places_mut() {
-            if at != 0 {
-                place.record.clear();
-            }
+        // Each place goes whole, its face's value dropped where it lies by the one body the table
+        // lets a place go through, rather than its record first and the place after.
+        for at in 1..FaceTable::places(self) {
+            FaceTable::let_go(self, at);
         }
     }
 
@@ -10013,6 +10014,11 @@ mod tests {
         }
         FacePlaces::keep_dial_only(&mut table);
         assert!(FacePlaces::face(&table, 1).is_none(), "the others go");
+        assert_eq!(
+            FacePlaces::kind(&table, 1),
+            None,
+            "and their places with them"
+        );
         assert!(
             FacePlaces::place(&table, 0).is_some_and(|place| place.dials.is_some()),
             "CONTROL: the dial role's dial stays"
