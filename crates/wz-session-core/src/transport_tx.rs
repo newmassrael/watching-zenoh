@@ -3299,8 +3299,9 @@ impl BatchTx {
                 },
                 // A batch its link has no room to begin is kept and offered again: a link
                 // answers so while it writes the rest of an earlier frame, which is no room a
-                // wait under the conduit's lock would make.
-                true,
+                // wait under the conduit's lock would make. A build whose links keep none waits
+                // for the link's room before it writes.
+                cfg!(wz_link_keeps),
             ),
             #[cfg(not(any(
                 feature = "codec-push",

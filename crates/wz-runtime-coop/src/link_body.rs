@@ -321,16 +321,14 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     }
 
     // A stream keeps the Close apart to write it last, behind the rest of a frame it is writing;
-    // a datagram socket takes each datagram whole, so its Close goes as the default sends it.
+    // a datagram socket takes each datagram whole and at once, whatever its band, so its Close is
+    // sent as any datagram of the link is.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
         match self {
             LinkBody::Stream(flow) => flow.tx_last(close),
             LinkBody::Added(link) => link.tx_last(close, reliability, at_once),
-            LinkBody::Datagram(_) if at_once => self.send_urgent(close, reliability),
-            LinkBody::Datagram(_) => {
-                self.send_prioritized(close, reliability, Priority::Background)
-            }
+            LinkBody::Datagram(_) => self.send_blocking(close, reliability),
         }
     }
 

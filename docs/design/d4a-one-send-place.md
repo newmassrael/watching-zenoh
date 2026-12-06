@@ -152,6 +152,15 @@ Out of scope:
   (`held`; the cfg `wz_place_keeps` is a group's place or a lending link place). A message
   behind a kept batch finds no room, and its sender waits with nothing held, as it does for a
   frame's room.
+- The lend-only build, the pico preset's, keeps nothing (`wz_link_keeps` is off there), as
+  zenoh-pico keeps no batch its link did not take: its sender writes the batch under the
+  transmit lock until the stream took all of it, a stream that takes less fails the send
+  (`src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and a message that may not be
+  dropped waits for that lock (`src/transport/common/tx.c` @
+  `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). There a
+  batch is handed to the link to wait behind the owed frame (`waiting`), and a sender asks the
+  link's room before it writes: a message that may not be dropped has room only while that cell
+  is free, and waits for the link otherwise.
 - The drive offers the kept batches: `SessionLinkActions::offer_kept` walks the conduits in
   ascending band under a try of each lock, and only while the transport's `kept` mark is up. A
   pump step calls it after the link's service (`session_drive`), and so does every

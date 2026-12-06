@@ -4055,7 +4055,7 @@ mod lent_control_order {
 /// still kept (the offer before `close_blocking` in `carry_link_intents` taken out), which sends
 /// the Close alone.
 #[cfg(all(
-    feature = "tx-lend-only",
+    wz_link_keeps,
     feature = "transport-batching",
     feature = "transport-qos",
     feature = "codec-push",

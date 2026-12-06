@@ -855,16 +855,26 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             // sender, which the caller is.
             let mut lease = unsafe { crate::tx_lease::TxLease::pick_up(&*driver, open) };
             if self.route.conduit_routes_to(link, reliability, priority) {
+                // Offered where the place keeps what the link cannot begin yet, and handed over to
+                // wait in the link otherwise, its room asked before it was written.
+                #[cfg(wz_link_keeps)]
+                let hand = super::Handover::Offered;
+                #[cfg(not(wz_link_keeps))]
+                let hand = super::Handover::Queued;
                 let sent = self.route.tx.emit_on_link(
                     link,
                     &[],
                     Some(&mut lease),
                     reliability,
                     priority,
-                    super::Handover::Offered,
+                    hand,
                 );
                 return match sent {
                     Some(sent) => Ok((sent, Led::ByLender)),
+                    // Only an offered frame is left unbegun.
+                    #[cfg(not(wz_link_keeps))]
+                    None => Ok((false, Led::ByLender)),
+                    #[cfg(wz_link_keeps)]
                     None => {
                         let kept = lease.keep_open();
                         if let Some(record) = record {

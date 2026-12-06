@@ -2340,6 +2340,22 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             && unsafe { *base.add(start) } == wz_session_core::wire_const::T_MID_KEEP_ALIVE
     }
 
+    /// The frame `start .. start + len` of `slot` sealed where it lies by the framing
+    /// ([`Self::seal`]): the bytes from its head to its end, or `None` where the framing refuses it.
+    // Out of line: a frame and the Close kept last are sealed by one body, which masks a frame of a
+    // framing that masks.
+    #[inline(never)]
+    fn seal_in(
+        &self,
+        tx: &TxHold<'_, C>,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+    ) -> Option<(usize, usize)> {
+        tx.region()
+            .seal(slot, start, len, |bytes, at, end| self.seal(bytes, at, end))
+    }
+
     /// Begin `close`, the Close kept as the link's last write, in a slot the link lends, owed from
     /// here: `false` while no slot is free, the Close still kept.
     fn begin_last(&self, tx: &TxHold<'_, C>, close: [u8; CLOSE_BYTES]) -> bool {
@@ -2361,11 +2377,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         unsafe {
             core::ptr::copy_nonoverlapping(close.as_ptr(), lent.base.add(start), CLOSE_BYTES);
         }
-        match tx
-            .region()
-            .seal(slot, start, CLOSE_BYTES, |bytes, at, end| {
-                self.seal(bytes, at, end)
-            }) {
+        match self.seal_in(tx, slot, start, CLOSE_BYTES) {
             Some((from, end)) => tx
                 .owed()
                 .set(Some(Owed::new(slot, from, end, Priority::Control))),
@@ -2414,10 +2426,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         }
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
-        match tx
-            .region()
-            .seal(slot, start, len, |bytes, at, end| self.seal(bytes, at, end))
-        {
+        match self.seal_in(&tx, slot, start, len) {
             Some((from, end)) if clear => Some(self.send(&tx, slot, from, end, priority)),
             Some((from, end)) => {
                 tx.waiting().set(Some(Owed::new(slot, from, end, priority)));

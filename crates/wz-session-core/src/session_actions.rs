@@ -6152,6 +6152,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack:
     /// the link keeps them apart as its last write, and no slot is asked for them.
     #[cfg(feature = "codec-close")]
+    // Out of line: the session machine's close and a link taken down at once both reach it, and
+    // each inlined the encode and the hand-over whole.
+    #[inline(never)]
     fn hand_close(&self, reason: u8, message: crate::transport_tx::Unframed) {
         #[cfg(not(feature = "tx-lend-only"))]
         {
