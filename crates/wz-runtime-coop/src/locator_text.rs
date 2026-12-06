@@ -743,8 +743,9 @@ mod tests {
 
     /// The host name a dial's text names is the host the resolver is handed when it is a name, and
     /// none for an address, whether or not the reader of addresses reads it first, nor for a text
-    /// no dial reads. Turned red by an address taken for a name (a channel would check the
-    /// certificate against the address's text as a name), or by a name kept with its port.
+    /// no dial reads (a `quic/` one in a build without QUIC links). Turned red by an address taken
+    /// for a name (a channel would check the certificate against the address's text as a name), by
+    /// a name kept with its port, or by a QUIC dial whose handshake is handed no name.
     #[test]
     fn the_host_name_of_a_dial_is_the_name_its_text_writes() {
         for (text, name) in [
@@ -756,7 +757,10 @@ mod tests {
             ("tls/127.1:7447", None),
             ("tls/localhost", None),
             ("tls/localhost:7447?rel=1", None),
-            ("quic/localhost:7447", None),
+            (
+                "quic/localhost:7447",
+                cfg!(feature = "quic").then_some("localhost"),
+            ),
             ("", None),
         ] {
             std::assert_eq!(dial_host_name(text), name, "{text}");
