@@ -13,7 +13,9 @@
 //! entries do.
 //!
 //! The checks are zenoh-pico's, in its order, on a fragment its channel's gate admitted: one that
-//! does not follow the last fragment read into a buffer holding bytes clears it; with the chain
+//! does not follow the last `Frame` or `Fragment` that gate admitted clears a buffer holding
+//! bytes, so a message cut short is ended by the next message's first fragment, whatever frames
+//! came between the two (`_sn_rx_reliable`, which a `Frame` moves too); with the chain
 //! markers negotiated, a start marker restarts the buffer, a fragment with none on an empty buffer
 //! is dropped and a drop marker clears it; a first fragment claims the buffer, and one that finds
 //! none free asks for the link to end, as zenoh-pico drops a peer whose buffer it cannot allocate;
@@ -32,8 +34,12 @@ use crate::table_growth::{FixedTable, GrownRows, TableGrowth};
 pub struct FaceFragment<'a> {
     /// The fragment's channel: reliable or best-effort.
     pub reliable: bool,
-    /// Its sequence number, as the wire carried it.
-    pub sn: u64,
+    /// Whether its channel's gate found it the next on the channel: one past the last `Frame` or
+    /// `Fragment` the gate admitted there, or the first the gate saw, as zenoh-pico judges a
+    /// fragment against its channel's last sequence number
+    /// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `consecutive = _z_sn_consecutive(ztu->_common._sn_res, peer->_sn_rx_reliable, msg->_sn);`).
+    pub follows: bool,
     /// Whether more fragments of its message follow (the `M` bit).
     pub more: bool,
     /// Its priority: a fragment of another priority than the message under way does not follow it.
@@ -89,8 +95,6 @@ struct RejoinBuf<C> {
     chain: Option<C>,
     /// The message passed the bound: its last fragment drops it.
     overflow: bool,
-    /// The sequence number of the last fragment read into the buffer, which the next must follow.
-    last: u64,
     /// The priority of the message under way.
     priority: Priority,
 }
@@ -100,7 +104,6 @@ impl<C> RejoinBuf<C> {
         Self {
             chain: None,
             overflow: false,
-            last: 0,
             priority: Priority::DEFAULT,
         }
     }
@@ -180,7 +183,6 @@ impl<C> RejoinPair<C> {
         &mut self,
         staging: &mut S,
         frag: FaceFragment<'_>,
-        ring: u64,
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined
@@ -192,10 +194,7 @@ impl<C> RejoinPair<C> {
             .chain
             .as_ref()
             .is_some_and(|chain| staging.staged_len(chain) > 0);
-        if holds
-            && (frag.priority != buf.priority
-                || !crate::sn::wire::consecutive(ring, buf.last, frag.sn))
-        {
+        if holds && (frag.priority != buf.priority || !frag.follows) {
             buf.clear(staging);
             return Rejoined::dropped(ReassemblyDropReason::OutOfOrder);
         }
@@ -214,7 +213,6 @@ impl<C> RejoinPair<C> {
                 return Rejoined::dropped(ReassemblyDropReason::SenderDropped);
             }
         }
-        buf.last = frag.sn;
         buf.priority = frag.priority;
         let chain = match &mut buf.chain {
             Some(chain) => chain,
@@ -287,20 +285,18 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
             .clear_channel(&mut self.staging, reliable, priority);
     }
 
-    /// Read `frag` into its channel's buffer, its sequence numbers on the ring of `ring` (the
-    /// mask at the wire's width) and its message at most `max_bytes` long, and hand the message it
-    /// completes to `deliver`: kept, where the staging can give its buffer away
+    /// Read `frag` into its channel's buffer, its message at most `max_bytes` long, and hand the
+    /// message it completes to `deliver`: kept, where the staging can give its buffer away
     /// ([`ChainStaging::keep`]), so a delivery that reads its records after the call holds the
     /// buffer with them; else borrowed for the call, and the buffer given back after.
     pub fn fragment(
         &mut self,
         frag: FaceFragment<'_>,
-        ring: u64,
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
         self.peer
-            .fragment(&mut self.staging, frag, ring, max_bytes, deliver)
+            .fragment(&mut self.staging, frag, max_bytes, deliver)
     }
 }
 
@@ -437,7 +433,6 @@ impl<
         &mut self,
         member: usize,
         frag: FaceFragment<'_>,
-        ring: u64,
         deliver: impl FnOnce(ChainBytes<'_>),
     ) -> Rejoined {
         let Self {
@@ -450,7 +445,7 @@ impl<
             grow_to(grown, past);
         }
         match member_row(members, grown, member) {
-            Some(row) => row.fragment(staging, frag, ring, *max_bytes, deliver),
+            Some(row) => row.fragment(staging, frag, *max_bytes, deliver),
             None => Rejoined::of(Rejoin::Dropped, None),
         }
     }
@@ -527,13 +522,11 @@ mod tests {
         }
     }
 
-    /// The mask of a 28-bit sequence number's ring.
-    const RING: u64 = (1 << 28) - 1;
-
-    fn frag(reliable: bool, sn: u64, more: bool, payload: &[u8]) -> FaceFragment<'_> {
+    /// A fragment its channel's gate found the next on the channel.
+    fn frag(reliable: bool, more: bool, payload: &[u8]) -> FaceFragment<'_> {
         FaceFragment {
             reliable,
-            sn,
+            follows: true,
             more,
             priority: Priority::DEFAULT,
             markers: None,
@@ -544,7 +537,7 @@ mod tests {
     /// Read `f` into `face`: its answer and the message it handed, if any.
     fn read(face: &mut Face, f: FaceFragment<'_>) -> (Rejoined, Option<Vec<u8>>) {
         let mut handed = None;
-        let rejoined = face.fragment(f, RING, CAP, |bytes| {
+        let rejoined = face.fragment(f, CAP, |bytes| {
             handed = Some(bytes.as_slice().to_vec());
         });
         (rejoined, handed)
@@ -561,12 +554,12 @@ mod tests {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, 7, true, b"ab")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(true, true, b"ab")), (STAGED, None));
         assert_eq!(cells.in_use(), 1, "the first fragment claims the buffer");
-        assert_eq!(read(&mut face, frag(true, 8, true, b"cd")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(true, true, b"cd")), (STAGED, None));
         let mut kept = None;
         let mut handings = 0;
-        let rejoined = face.fragment(frag(true, 9, false, b"e"), RING, CAP, |bytes| {
+        let rejoined = face.fragment(frag(true, false, b"e"), CAP, |bytes| {
             handings += 1;
             if let ChainBytes::Kept(bytes) = bytes {
                 kept = Some(bytes);
@@ -584,17 +577,22 @@ mod tests {
         assert_eq!(cells.in_use(), 0, "and gives it back when it drops it");
     }
 
-    /// A fragment that does not follow the last one read into a buffer holding bytes drops the
-    /// partial message and gives the buffer back, as zenoh-pico's consecutive check does; the next
-    /// fragment then starts a message of its own. Turned red by the consecutive check left out.
+    /// A fragment its channel's gate did not find the next on the channel drops the partial
+    /// message and gives the buffer back, as zenoh-pico's consecutive check does; on an empty
+    /// buffer it is read as any other, and starts a message of its own. Turned red by the gate's
+    /// verdict left unread.
     #[test]
     fn a_fragment_that_is_not_the_next_drops_the_partial_message() {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, 1, true, b"ab")), (STAGED, None));
+        let past_a_gap = |more: bool, payload: &'static [u8]| FaceFragment {
+            follows: false,
+            ..frag(true, more, payload)
+        };
+        assert_eq!(read(&mut face, frag(true, true, b"ab")), (STAGED, None));
         assert_eq!(
-            read(&mut face, frag(true, 3, true, b"cd")),
+            read(&mut face, past_a_gap(true, b"cd")),
             (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
         );
         assert_eq!(
@@ -602,37 +600,37 @@ mod tests {
             0,
             "the dropped message's buffer is given back"
         );
-        assert_eq!(read(&mut face, frag(true, 4, true, b"x")), (STAGED, None));
         assert_eq!(
-            read(&mut face, frag(true, 5, false, b"y")),
+            read(&mut face, past_a_gap(true, b"x")),
+            (STAGED, None),
+            "an empty buffer reads a fragment past a gap as any other"
+        );
+        assert_eq!(
+            read(&mut face, frag(true, false, b"y")),
             (HANDED, Some(b"xy".to_vec()))
         );
     }
 
-    /// A step across the ring's seam follows, and a fragment of another priority than the
-    /// message under way does not. Turned red by a plain increment for the step, or by a priority
-    /// left unread.
+    /// A fragment of another priority than the message under way does not follow it, though the
+    /// gate of its own conduit found it the next there. Turned red by a priority left unread.
     #[test]
-    fn the_next_fragment_is_one_step_on_the_ring_and_of_the_messages_priority() {
+    fn a_fragment_of_another_priority_does_not_follow_the_message() {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(
-            read(&mut face, frag(false, RING, true, b"a")),
-            (STAGED, None)
-        );
-        assert_eq!(
-            read(&mut face, frag(false, 0, false, b"b")),
-            (HANDED, Some(b"ab".to_vec()))
-        );
-        assert_eq!(read(&mut face, frag(false, 1, true, b"a")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, true, b"a")), (STAGED, None));
         let other = FaceFragment {
             priority: Priority::DataHigh,
-            ..frag(false, 2, false, b"b")
+            ..frag(false, false, b"b")
         };
         assert_eq!(
             read(&mut face, other),
             (Rejoined::dropped(ReassemblyDropReason::OutOfOrder), None)
+        );
+        assert_eq!(
+            cells.in_use(),
+            0,
+            "the dropped message's buffer is given back"
         );
     }
 
@@ -646,18 +644,18 @@ mod tests {
         let mut face = Face::new(LentStaging::over(&cells, 2));
         let mut bounded = |f: FaceFragment<'_>| {
             let mut handed = false;
-            let rejoined = face.fragment(f, RING, 4, |_| handed = true);
+            let rejoined = face.fragment(f, 4, |_| handed = true);
             (rejoined, handed)
         };
-        assert_eq!(bounded(frag(true, 1, true, b"abc")), (STAGED, false));
-        assert_eq!(bounded(frag(true, 2, true, b"de")), (STAGED, false));
+        assert_eq!(bounded(frag(true, true, b"abc")), (STAGED, false));
+        assert_eq!(bounded(frag(true, true, b"de")), (STAGED, false));
         assert_eq!(
             cells.in_use(),
             1,
             "the overflowed message holds its buffer to its end"
         );
         assert_eq!(
-            bounded(frag(true, 3, false, b"f")),
+            bounded(frag(true, false, b"f")),
             (
                 Rejoined::dropped(ReassemblyDropReason::CapacityOverflow),
                 false
@@ -665,7 +663,7 @@ mod tests {
         );
         assert_eq!(cells.in_use(), 0);
         assert_eq!(
-            bounded(frag(true, 4, false, b"ok")),
+            bounded(frag(true, false, b"ok")),
             (HANDED, true),
             "the next message is rejoined"
         );
@@ -680,14 +678,13 @@ mod tests {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        let marked = |sn: u64, more: bool, first: bool, dropped: bool, payload: &'static [u8]| {
-            FaceFragment {
+        let marked =
+            |more: bool, first: bool, dropped: bool, payload: &'static [u8]| FaceFragment {
                 markers: Some(FragmentMarkers { first, dropped }),
-                ..frag(true, sn, more, payload)
-            }
-        };
+                ..frag(true, more, payload)
+            };
         assert_eq!(
-            read(&mut face, marked(1, true, false, false, b"a")),
+            read(&mut face, marked(true, false, false, b"a")),
             (
                 Rejoined::dropped(ReassemblyDropReason::MissingStartMarker),
                 None
@@ -699,26 +696,26 @@ mod tests {
             "a fragment with no start claims no buffer"
         );
         assert_eq!(
-            read(&mut face, marked(2, true, true, false, b"old")),
+            read(&mut face, marked(true, true, false, b"old")),
             (STAGED, None)
         );
         assert_eq!(
-            read(&mut face, marked(3, true, true, false, b"new")),
+            read(&mut face, marked(true, true, false, b"new")),
             (
                 Rejoined::of(Rejoin::Staged, Some(ReassemblyDropReason::Superseded)),
                 None
             )
         );
         assert_eq!(
-            read(&mut face, marked(4, false, false, false, b"!")),
+            read(&mut face, marked(false, false, false, b"!")),
             (HANDED, Some(b"new!".to_vec()))
         );
         assert_eq!(
-            read(&mut face, marked(5, true, true, false, b"x")),
+            read(&mut face, marked(true, true, false, b"x")),
             (STAGED, None)
         );
         assert_eq!(
-            read(&mut face, marked(6, true, false, true, b"")),
+            read(&mut face, marked(true, false, true, b"")),
             (Rejoined::dropped(ReassemblyDropReason::SenderDropped), None)
         );
         assert_eq!(cells.in_use(), 0, "the drop marker gives the buffer back");
@@ -726,7 +723,7 @@ mod tests {
         // with none on an empty buffer starts its message.
         let unread = FaceFragment {
             markers: None,
-            ..marked(7, false, false, false, b"plain")
+            ..marked(false, false, false, b"plain")
         };
         assert_eq!(read(&mut face, unread), (HANDED, Some(b"plain".to_vec())));
     }
@@ -739,8 +736,8 @@ mod tests {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, 1, true, b"r")), (STAGED, None));
-        assert_eq!(read(&mut face, frag(false, 1, true, b"b")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(true, true, b"r")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, true, b"b")), (STAGED, None));
         assert_eq!(cells.in_use(), 2, "CONTROL: one buffer for each channel");
         face.clear_channel(true, Priority::DataHigh);
         assert!(
@@ -763,14 +760,14 @@ mod tests {
         let mut face = Face::new(LentStaging::over(&cells, 2));
         for reliable in [true, false] {
             assert_eq!(
-                read(&mut face, frag(reliable, 1, true, b"a")),
+                read(&mut face, frag(reliable, true, b"a")),
                 (Rejoined::of(Rejoin::NoBuffer, None), None)
             );
             assert!(!face.holds(reliable));
         }
         drop(held);
         assert_eq!(
-            read(&mut face, frag(true, 2, false, b"a")),
+            read(&mut face, frag(true, false, b"a")),
             (HANDED, Some(b"a".to_vec())),
             "CONTROL: a free buffer is claimed"
         );
@@ -783,17 +780,14 @@ mod tests {
         let mut table = Table::<3>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, 10, true, b"re")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(true, true, b"re")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, true, b"be")), (STAGED, None));
         assert_eq!(
-            read(&mut face, frag(false, 20, true, b"be")),
-            (STAGED, None)
-        );
-        assert_eq!(
-            read(&mut face, frag(true, 11, false, b"l")),
+            read(&mut face, frag(true, false, b"l")),
             (HANDED, Some(b"rel".to_vec()))
         );
         assert_eq!(
-            read(&mut face, frag(false, 21, false, b"st")),
+            read(&mut face, frag(false, false, b"st")),
             (HANDED, Some(b"best".to_vec()))
         );
     }
@@ -807,8 +801,8 @@ mod tests {
         let mut table = Table::<2>::new();
         let cells = table.cells();
         let mut face = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut face, frag(true, 1, true, b"ab")), (STAGED, None));
-        assert_eq!(read(&mut face, frag(false, 1, true, b"cd")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(true, true, b"ab")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, true, b"cd")), (STAGED, None));
         assert_eq!(
             cells.in_use(),
             2,
@@ -817,11 +811,8 @@ mod tests {
         drop(face);
         assert_eq!(cells.in_use(), 0, "the lost link's buffers went back");
         let mut again = Face::new(LentStaging::over(&cells, 2));
-        assert_eq!(read(&mut again, frag(true, 7, true, b"ef")), (STAGED, None));
-        assert_eq!(
-            read(&mut again, frag(false, 7, true, b"gh")),
-            (STAGED, None)
-        );
+        assert_eq!(read(&mut again, frag(true, true, b"ef")), (STAGED, None));
+        assert_eq!(read(&mut again, frag(false, true, b"gh")), (STAGED, None));
     }
 
     /// A group's buffers: three member rows, four chains open at most, each in a buffer of
@@ -836,7 +827,7 @@ mod tests {
         f: FaceFragment<'_>,
     ) -> (Rejoined, Option<Vec<u8>>) {
         let mut handed = None;
-        let rejoined = members.fragment(member, f, RING, |bytes| {
+        let rejoined = members.fragment(member, f, |bytes| {
             handed = Some(bytes.as_slice().to_vec());
         });
         (rejoined, handed)
@@ -851,20 +842,20 @@ mod tests {
         let cells = table.cells();
         let mut members = Members::new(LentStaging::over(&cells, 4));
         assert_eq!(
-            read_member(&mut members, 0, frag(true, 1, true, b"ab")),
+            read_member(&mut members, 0, frag(true, true, b"ab")),
             (STAGED, None)
         );
         assert_eq!(
-            read_member(&mut members, 1, frag(true, 1, true, b"xy")),
+            read_member(&mut members, 1, frag(true, true, b"xy")),
             (STAGED, None)
         );
         assert_eq!(cells.in_use(), 2, "a buffer for each member");
         assert_eq!(
-            read_member(&mut members, 0, frag(true, 2, false, b"c")),
+            read_member(&mut members, 0, frag(true, false, b"c")),
             (HANDED, Some(b"abc".to_vec()))
         );
         assert_eq!(
-            read_member(&mut members, 1, frag(true, 2, false, b"z")),
+            read_member(&mut members, 1, frag(true, false, b"z")),
             (HANDED, Some(b"xyz".to_vec()))
         );
         assert_eq!(cells.in_use(), 0);
@@ -879,16 +870,16 @@ mod tests {
         let mut table = Table::<4>::new();
         let cells = table.cells();
         let mut members = Members::new(LentStaging::over(&cells, 4));
-        let _ = read_member(&mut members, 0, frag(true, 1, true, b"ab"));
-        let _ = read_member(&mut members, 0, frag(false, 1, true, b"cd"));
-        let _ = read_member(&mut members, 1, frag(true, 1, true, b"xy"));
+        let _ = read_member(&mut members, 0, frag(true, true, b"ab"));
+        let _ = read_member(&mut members, 0, frag(false, true, b"cd"));
+        let _ = read_member(&mut members, 1, frag(true, true, b"xy"));
         assert_eq!(cells.in_use(), 3, "CONTROL: three buffers held");
         members.let_go(0);
         assert_eq!(cells.in_use(), 1, "the member's two given back");
         assert!(!members.holds(0, true) && !members.holds(0, false));
         assert!(members.holds(1, true), "the other member keeps its own");
         assert_eq!(
-            read_member(&mut members, 0, frag(true, 2, false, b"e")),
+            read_member(&mut members, 0, frag(true, false, b"e")),
             (HANDED, Some(b"e".to_vec())),
             "the row's next message is its own"
         );
@@ -915,22 +906,22 @@ mod tests {
             f: FaceFragment<'_>,
         ) -> (Rejoined, Option<Vec<u8>>) {
             let mut handed = None;
-            let rejoined = members.fragment(member, f, RING, |bytes| {
+            let rejoined = members.fragment(member, f, |bytes| {
                 handed = Some(bytes.as_slice().to_vec());
             });
             (rejoined, handed)
         }
         assert_eq!(
-            read(&mut members, 3, frag(true, 1, true, b"ab")),
+            read(&mut members, 3, frag(true, true, b"ab")),
             (STAGED, None)
         );
         assert!(members.holds(3, true), "the grown row holds its buffer");
         assert!(!members.holds(2, true), "the row before it is made empty");
         assert_eq!(
-            read(&mut members, 3, frag(true, 2, false, b"c")),
+            read(&mut members, 3, frag(true, false, b"c")),
             (HANDED, Some(b"abc".to_vec()))
         );
-        let _ = read(&mut members, 3, frag(false, 1, true, b"xy"));
+        let _ = read(&mut members, 3, frag(false, true, b"xy"));
         assert_eq!(cells.in_use(), 1, "CONTROL: the grown row holds a buffer");
         members.let_go_every();
         assert_eq!(cells.in_use(), 0, "the grown row's buffer went back");
@@ -945,7 +936,7 @@ mod tests {
         let cells = table.cells();
         let mut members = Members::new(LentStaging::over(&cells, 4));
         assert_eq!(
-            read_member(&mut members, 3, frag(true, 1, true, b"ab")),
+            read_member(&mut members, 3, frag(true, true, b"ab")),
             (Rejoined::of(Rejoin::Dropped, None), None)
         );
         assert_eq!(cells.in_use(), 0);
@@ -961,14 +952,14 @@ mod tests {
         let mut table = Table::<1>::new();
         let cells = table.cells();
         let mut members = Members::new(LentStaging::over(&cells, 1));
-        let _ = read_member(&mut members, 0, frag(true, 1, true, b"ab"));
+        let _ = read_member(&mut members, 0, frag(true, true, b"ab"));
         assert_eq!(
-            read_member(&mut members, 1, frag(true, 1, true, b"xy")),
+            read_member(&mut members, 1, frag(true, true, b"xy")),
             (Rejoined::of(Rejoin::NoBuffer, None), None)
         );
         assert!(!members.holds(1, true));
         assert_eq!(
-            read_member(&mut members, 0, frag(true, 2, false, b"c")),
+            read_member(&mut members, 0, frag(true, false, b"c")),
             (HANDED, Some(b"abc".to_vec())),
             "the member that holds the buffer completes its message"
         );
@@ -983,16 +974,16 @@ mod tests {
         let cells = table.cells();
         let mut members = Members::new(LentStaging::over(&cells, 4));
         members.bound_messages(3);
-        let _ = read_member(&mut members, 2, frag(true, 1, true, b"ab"));
+        let _ = read_member(&mut members, 2, frag(true, true, b"ab"));
         assert_eq!(
-            read_member(&mut members, 2, frag(true, 2, false, b"cd")),
+            read_member(&mut members, 2, frag(true, false, b"cd")),
             (
                 Rejoined::dropped(ReassemblyDropReason::CapacityOverflow),
                 None
             )
         );
         assert_eq!(
-            read_member(&mut members, 3, frag(true, 1, false, b"a")),
+            read_member(&mut members, 3, frag(true, false, b"a")),
             (Rejoined::of(Rejoin::Dropped, None), None),
             "a row past the table"
         );
@@ -1011,11 +1002,11 @@ mod tests {
         let members = unsafe { place.assume_init_mut() };
         assert!((0..3).all(|row| !members.holds(row, true) && !members.holds(row, false)));
         assert_eq!(
-            read_member(members, 1, frag(false, 5, true, b"ab")),
+            read_member(members, 1, frag(false, true, b"ab")),
             (STAGED, None)
         );
         assert_eq!(
-            read_member(members, 1, frag(false, 6, false, b"c")),
+            read_member(members, 1, frag(false, false, b"c")),
             (HANDED, Some(b"abc".to_vec()))
         );
         // SAFETY: written above; dropped once.
