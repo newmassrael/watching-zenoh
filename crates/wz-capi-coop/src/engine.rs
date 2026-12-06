@@ -10351,6 +10351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.drop_groups();
         }
+        // The ports go with the links, not with the engine: an entity the program keeps past the
+        // close holds the engine, and a port held for it would refuse the next bind of its address.
         self.engine
             .transport
             .links
@@ -10359,10 +10361,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();
             });
-        // The ports go with the links, not with the engine: an entity the program keeps past the
-        // close holds the engine, and a port held for it would refuse the next bind of its address.
-        #[cfg(feature = "listen")]
-        self.engine.transport.links.end_ports();
         // Every place but the dial role's went with its face's record, its row with it.
         for at in 1..self.session.faces.places() {
             self.session.faces.let_go(at);

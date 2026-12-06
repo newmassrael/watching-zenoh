@@ -4342,19 +4342,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// Let go of every port the session listens on, as a closed session is reached at none: zenoh's
-    /// close deletes each listener before it closes its transports
-    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`).
-    #[cfg(feature = "listen")]
-    pub fn end_ports(&mut self) {
-        #[cfg(feature = "listen-in-background")]
-        self.unbound.clear();
-        if !self.listeners.is_empty() {
-            self.moved();
-            self.listeners.clear();
-        }
-    }
-
     /// Let go of every dial under way, whose connection is then not made, and of every port.
     pub fn end_dials_and_ports<P: FacePlaces<F, N, Dial = L::Dial>>(&mut self, faces: &mut P) {
         self.moved();
@@ -4369,9 +4356,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         self.unbound.clear();
     }
 
-    /// End every face's link, whatever it is doing, telling an established peer so, after
-    /// `each` is shown the face. Each face's life is closed, which lets go of what it held; the
-    /// dial role's face stays, with no link and no redial; the others go.
+    /// End the session's links: every port it listens on is let go of first, as zenoh's close
+    /// deletes each listener before it closes its transports
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `let _ = pl.del_listener(ep).await;`), so
+    /// a closed session is reached at none whatever still holds it; then every face's link,
+    /// whatever it is doing, telling an established peer so, after `each` is shown the face. Each
+    /// face's life is closed, which lets go of what it held; the dial role's face stays, with no
+    /// link and no redial; the others go.
     pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
@@ -4379,6 +4370,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     ) {
         self.regenerated();
         self.moved();
+        #[cfg(feature = "listen")]
+        self.listeners.clear();
+        #[cfg(feature = "listen-in-background")]
+        self.unbound.clear();
         for (_, place) in faces.placed_mut() {
             let PlaceMut {
                 face,
@@ -9507,6 +9502,35 @@ mod tests {
         assert!(matches!(faces.accept_at(0), Some(Accepted::Idle)));
         assert_eq!(asked.get(), 1, "CONTROL: a port that listened is asked");
         assert!(faces.listens());
+    }
+
+    /// Ending the links lets every port go with them, one that listens and, with
+    /// `listen-in-background`, one the open could not listen on and kept to listen on again, so
+    /// a closed session holds no address bound. The CONTROL is each port held before the end.
+    /// Turned red by an end of the links that leaves a port, or a port kept apart, held.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn ending_the_links_lets_every_port_go() {
+        let open = Rc::new(Cell::new(PortOpen::Listening));
+        let (mut faces, _asked) = late_port(&open);
+        assert!(faces.listens(), "CONTROL: the port is held");
+        faces.end_faces(&mut (), |_| {});
+        assert!(!faces.listens(), "the port went with the links");
+        assert!(faces.accept_at(0).is_none(), "no port is asked");
+
+        #[cfg(feature = "listen-in-background")]
+        {
+            let pace = RetryPace::from(
+                wz_session_core::link_life::OpenRetry::Endless,
+                wz_session_core::link_life::PaceRule::PICO,
+                0,
+            );
+            faces.links.listen_again_at(1, pace, 100);
+            assert!(faces.listens(), "CONTROL: a port kept to listen on again");
+            faces.end_faces(&mut (), |_| {});
+            assert!(!faces.listens(), "the port kept apart went too");
+            assert_eq!(faces.links.ports_again_us(), None);
+        }
     }
 
     /// A port refused after the session listened on it and listened on again at a time is due
