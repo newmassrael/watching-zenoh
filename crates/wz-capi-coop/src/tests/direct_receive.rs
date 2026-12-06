@@ -207,6 +207,105 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
     });
 }
 
+/// One hand-out makes the calls of every kind one pin of the one table of entities began: a
+/// peer's query pinned between two subscribers on its key is handed to the queryable alone, and a
+/// Push on that key to the subscribers alone, each kind's record to its own kind's callback. The
+/// CONTROL is every count before the records. Turned red by the hand-out's queryable arm making
+/// no call for a query's walk (`Walk::Query` in `CoopEngine::call_pinned`), a query's pin that
+/// begins a call on a subscriber's row, or a Push's that begins one on a queryable's.
+#[cfg(feature = "queryable")]
+#[test]
+fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let samples = Arc::new(AtomicUsize::new(0));
+        let queries = Arc::new(AtomicUsize::new(0));
+        let subscribe = |samples: Arc<AtomicUsize>| {
+            engine
+                .declare_entity_on_wire(
+                    "demo/m/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            samples.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    },
+                )
+                .expect("the session declares the subscriber");
+        };
+        subscribe(samples.clone());
+        let asked = queries.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/m/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: crate::tests::answering(&engine, move |query, out| {
+                        asked.fetch_add(1, Ordering::Relaxed);
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        subscribe(samples.clone());
+        // Two subscribers on one key may be told the router as one declaration.
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        assert_eq!(
+            (
+                samples.load(Ordering::Relaxed),
+                queries.load(Ordering::Relaxed),
+                engine.queries_handed_by_the_read()
+            ),
+            (0, 0, 0),
+            "CONTROL: nothing is handed before the records"
+        );
+        router.send(Command::Query(3, "demo/m/a"));
+        sim.reads_until(&engine, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final"],
+            "the one queryable answered, then the Final"
+        );
+        assert_eq!(
+            (
+                samples.load(Ordering::Relaxed),
+                queries.load(Ordering::Relaxed),
+                engine.queries_handed_by_the_read()
+            ),
+            (0, 1, 1),
+            "the query reached the queryable alone"
+        );
+        router.send(Command::Push("demo/m/a", b"p"));
+        sim.reads_until(&engine, "the sample", || {
+            samples.load(Ordering::Relaxed) >= 2
+        });
+        assert_eq!(
+            (
+                samples.load(Ordering::Relaxed),
+                queries.load(Ordering::Relaxed)
+            ),
+            (2, 1),
+            "the sample reached the two subscribers alone"
+        );
+    });
+}
+
 /// One session's read hands a peer's reply, a peer's query and a peer's token each to what it
 /// reaches through the one hand-off of a lent record, by the record's kind: the reply to its get,
 /// the query to the queryable, the token to the liveliness subscriber, none to another's plane.

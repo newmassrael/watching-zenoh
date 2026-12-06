@@ -30,9 +30,10 @@ use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
+use wz_session_core::session_tables::PinnedSubscribers;
 
 use super::direct::{RecordActions, RecordsLent};
-use super::query::QueryableCall;
+use super::pinned::{QueryFrom, Walk};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation, and the calls that answer through the face's kind (a link's
@@ -139,21 +140,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand `query`, read under `held` for the face `records` reads, to each queryable it
     /// reaches, one call at a time with the session let go of: every row it reaches is pinned in
     /// the one hold that read it, a hold taken on its Final and a call begun on each
-    /// (`Self::pin_queryables`), and the calls are made after the lock in the table's order. Each
-    /// callback's replies are held in the face's open frame and its hold on the Final is let go of
-    /// after it (`run_queryable`). Then the query owes its Final, sent at once unless a callback
-    /// keeps the query, and what was held leaves with it.
+    /// (`Self::pin_walk`), and the calls are made after the lock in the table's order, by
+    /// the one hand-out every sample and token takes (`Self::call_pinned`). Each callback's
+    /// replies are held in the face's open frame and its hold on the Final is let go of after it
+    /// (`run_queryable`). Then the query owes its Final, sent at once unless a callback keeps the
+    /// query, and what was held leaves with it. Nothing of the hand-out reads the face the query
+    /// came from, whose replies wait where this held them: one walk for the engine, which a
+    /// link's face and a group's share. Each queryable is shown the node at the far end of that
+    /// face's link, read with the query.
     pub(super) fn hand_query(
         &self,
-        held: LiveCore<'_, L, C, Abi>,
+        mut held: LiveCore<'_, L, C, Abi>,
         records: &dyn QueryFace,
         query: &mut PinnedQuery<'_>,
     ) {
-        let generation = records.generation();
-        let mut calls = PinnedQueryables::<Abi::Queryable>::new();
-        let whole = self.pin_queryables(&held, query, generation, &mut calls);
-        #[cfg(feature = "link-peer")]
-        let link_peer = link_peer_of(&held.0.session.faces, records.face());
+        let from = QueryFrom {
+            generation: records.generation(),
+            #[cfg(feature = "link-peer")]
+            link_peer: link_peer_of(&held.0.session.faces, records.face()),
+        };
+        let (rid, qos) = (query.rid(), query.qos());
+        let mut walk = Walk::Query(query, from);
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
         // what else is sent, on this thread or another, goes at once. In the one-lock form the
@@ -164,18 +173,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        self.call_queryables(
-            &mut calls,
-            whole,
-            query,
-            generation,
-            #[cfg(feature = "link-peer")]
-            link_peer,
-        );
+        self.call_pinned(&mut calls, whole, walk, false);
         // A session closed by a callback sends nothing more.
         let live = self.live();
         if live.is_some() {
-            records.owe_query_final(query.rid(), query.qos());
+            records.owe_query_final(rid, qos);
         }
         #[cfg(wz_one_lock)]
         let _closed = live.is_none().then(|| self.core.lock());
@@ -187,78 +189,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
     }
-
-    /// Make the calls one pin began, `calls`, with `query`, one at a time with the session let go
-    /// of, in the table's order; a pin that did not reach the table's end (`whole`) is taken up
-    /// again under the session's lock where it stopped. A queryable undeclared since its pin, a
-    /// session's close among them, is handed nothing, its hold on the Final let go of all the same
-    /// (`run_queryable`). Nothing here reads the face the query came from, whose replies wait where
-    /// `hand_query` held them: one walk for the engine, which a link's face and a group's share,
-    /// rather than one compiled for each kind of face `hand_query` is instantiated for. Each
-    /// queryable is shown `link_peer`, the node at the far end of that face's link, read with it.
-    fn call_queryables(
-        &self,
-        calls: &mut PinnedQueryables<Abi::Queryable>,
-        mut whole: bool,
-        query: &mut PinnedQuery<'_>,
-        generation: u64,
-        #[cfg(feature = "link-peer")] link_peer: Option<SessionZid>,
-    ) {
-        // A read a callback makes reads nothing, so no record is handed out inside another's call.
-        self.deliveries.within(|_| loop {
-            // Pinned in the table's order, and taken in it.
-            while let Some(call) = calls.take() {
-                let record = query.record();
-                #[cfg(feature = "link-peer")]
-                let record = QueryRef {
-                    link_peer,
-                    ..record
-                };
-                self.run_queryable(&call, &record, generation);
-                #[cfg(test)]
-                self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
-                // A row undeclared while this call ran is let go of as its last call ends.
-                self.entity_call_ended(call.end());
-            }
-            if whole {
-                break;
-            }
-            // Room for a call on every row the table can hold, so only a table past its build's
-            // bound would leave rows to pin again.
-            let Some(held) = self.live() else {
-                break;
-            };
-            whole = self.pin_queryables(&held, query, generation, calls);
-        });
-    }
-
-    /// Pin under `held` every queryable `query` reaches from its place on, each with a hold taken
-    /// on the query's Final and a call begun on its row (`QueryPlane::admit_call`), into `calls`:
-    /// whether the walk reached the table's end. A row the query is refused at, for want of a row
-    /// for its Final, and one past the most calls its latch counts are passed.
-    fn pin_queryables(
-        &self,
-        held: &LiveCore<'_, L, C, Abi>,
-        query: &mut PinnedQuery<'_>,
-        generation: u64,
-        calls: &mut PinnedQueryables<Abi::Queryable>,
-    ) -> bool {
-        let rid = query.rid();
-        tables(&held.0.session.app).pin_queryables(query, calls, |row| {
-            self.plane
-                .admit_call(generation, rid, || QueryableCall::begin(row))
-        })
-    }
 }
-
-/// The calls of the queryables one query reaches, pinned in one hold of the tables
-/// (`SessionTables::pin_queryables`): room for a call on every row the table can hold, a row's
-/// address each, so one pin takes them all. Held in the walk's frame while the calls are made with
-/// the session let go of, so it takes no heap, its rows written only as calls are put
-/// (`bounded::PinnedCalls`) and lent to the calls' walk: a table of the static policy was written
-/// whole by its empty value and copied whole into the walk, about 180 instructions a query.
-type PinnedQueryables<Q> =
-    wz_session_core::bounded::PinnedCalls<QueryableCall<Q>, { caps::MAX_QUERYABLES }>;
 
 /// `query`, read under the session's lock, held past it for as long as `_record`, the record it
 /// was read off, is lent.
