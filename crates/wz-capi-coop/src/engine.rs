@@ -14182,7 +14182,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
         if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            if let Err(error) = self.route_own_put(keyexpr, put.payload, opts) {
+            if let Err(error) = self.route_own_put(keyexpr, put.payload, put.shm, opts) {
                 return FilteredPut::Sent(Err(error));
             }
         }
@@ -17035,7 +17035,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if let Some((rid, get)) = routed.get() {
             let asked = match asked_for.opts {
-                Some(opts) => self.route_get(rid, keyexpr, opts, ended),
+                Some(opts) => self.route_get(
+                    rid,
+                    keyexpr,
+                    opts,
+                    #[cfg(feature = "transport-shm")]
+                    asked_for.shm,
+                    ended,
+                ),
                 #[cfg(feature = "liveliness-get")]
                 None => self.route_snapshot(get, keyexpr, ended),
                 #[cfg(not(feature = "liveliness-get"))]

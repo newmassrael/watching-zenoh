@@ -1215,6 +1215,10 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # built under, its queryables and gets (`local-queryable` brings both, and a get of the
     # session's own queryables), its tokens and liveliness, its matching and its faces.
     "wz-capi-coop|hook|router,local-queryable,liveliness,liveliness-get,connectivity,get-to-peer|tests::router_role::"
+    # The router role with shared memory (`transport-shm`, which the router core carries beside
+    # it): the routing session's own buffer, put or asked with, sent to each face as its
+    # descriptor or its bytes as that face negotiated (`tests::router_role::routed_shared_memory::`).
+    "wz-capi-coop|hook|router,transport-shm,local-queryable,get-to-peer|tests::router_role::routed_shared_memory::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

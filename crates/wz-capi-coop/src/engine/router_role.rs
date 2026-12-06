@@ -1210,25 +1210,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
     /// the router, which routes it as a put of its local face: to each face whose peer declared
-    /// its key. The session's own subscribers are handed it by the session
-    /// (`Self::publish_to_subscribers`), so the router is asked for the faces alone. Nothing
-    /// while no router is made. Refused when the router cannot build the put or it is past what a
-    /// face may be sent whole, a bound every face shares.
+    /// its key. A payload that lies in the buffer of shared memory `shm` is routed as the buffer
+    /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
+    /// descriptor, any other its bytes, as the session's own legs send it without the router. The
+    /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
+    /// so the router is asked for the faces alone. Nothing while no router is made. Refused when
+    /// the router cannot build the put or it is past what a face may be sent whole, a bound every
+    /// face shares.
     pub(super) fn route_own_put(
         &self,
         keyexpr: &str,
         payload: &[u8],
+        shm: InShm<'_>,
         opts: &PublishOptions,
     ) -> Result<(), FanoutError> {
         let Some(router) = self.router() else {
             return Ok(());
         };
+        let remote = opts.clone().with_locality(Locality::Remote);
+        #[cfg(feature = "transport-shm")]
+        if let Some(buffer) = shm {
+            return router
+                .publish_shm_with(keyexpr, buffer.clone(), &remote)
+                .map_err(|_| FanoutError::ExceedsCapacity);
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = shm;
         router
-            .publish_with(
-                keyexpr,
-                payload,
-                &opts.clone().with_locality(Locality::Remote),
-            )
+            .publish_with(keyexpr, payload, &remote)
             .map_err(|_| FanoutError::ExceedsCapacity)
     }
 
@@ -1344,24 +1353,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`FaceRouter::local_get_to`), and tells the replies and the end it routes back to the
     /// session, which hands them to the get's row (`Self::hand_routed`). A query the wire cannot
     /// carry asks nothing, and its leg ends here, which `ended` notes for the caller to hand out.
-    /// Whether the router was asked.
+    /// A value that lies in the buffer of shared memory `shm` rides as the buffer
+    /// (`FaceRouter::local_get_shm`, `FaceRouter::local_get_to_shm`): each face whose peer reads
+    /// its protocol is sent its descriptor, any other its bytes. Whether the router was asked.
     #[cfg(feature = "query")]
     pub(super) fn route_get(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        #[cfg(feature = "transport-shm")] shm: InShm<'_>,
         ended: &core::cell::Cell<bool>,
     ) -> bool {
+        let meta = opts.query_metadata();
+        // The router attaches the buffer's descriptor as the value: a query built with the value's
+        // bytes as well would carry two, which the chain refuses.
+        #[cfg(feature = "transport-shm")]
+        let (meta, shm) = {
+            let mut meta = meta;
+            let shm = shm.map(|buffer| {
+                let encoding = meta.value.take().map(|(encoding, _)| encoding);
+                (buffer.clone(), encoding.unwrap_or_default())
+            });
+            (meta, shm)
+        };
         let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
-            wz_session_core::request_build::build_request_query_with_meta(
-                rid,
-                key,
-                &opts.query_metadata(),
-            )
-            .ok()
+            wz_session_core::request_build::build_request_query_with_meta(rid, key, &meta).ok()
         });
-        if let (Some(router), Some(request)) = (self.router(), request) {
+        let asked = self.router().zip(request).is_some_and(|(router, request)| {
+            #[cfg(feature = "transport-shm")]
+            if let Some((buffer, encoding)) = shm {
+                #[cfg(feature = "get-to-peer")]
+                if let Some(node) = opts.target_peer {
+                    return router
+                        .local_get_to_shm(&request, node.as_slice(), buffer, &encoding)
+                        .is_ok();
+                }
+                return router.local_get_shm(&request, buffer, &encoding).is_ok();
+            }
             // A get addressed to one node is sent to that node's face alone.
             #[cfg(feature = "get-to-peer")]
             if let Some(node) = opts.target_peer {
@@ -1369,6 +1398,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return true;
             }
             router.local_get(&request);
+            true
+        });
+        if asked {
             return true;
         }
         if let Some(mut held) = self.live() {

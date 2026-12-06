@@ -1056,12 +1056,15 @@ access-qos-overwrite = [
 # the process's client storage), acknowledging each slice through the counters the peer named. The
 # segments are the operating system's, so it needs a host with `std`. The open plan reads the
 # key. Off, the config's field holds no value, and a document's keys of it are inert, as upstream
-# built without shared memory reads them.
+# built without shared memory reads them. Beside `router` the router core carries it too: the
+# router sends the session's own buffer to each face as its descriptor or its bytes, as that face
+# negotiated, and acknowledges each slice a face's peer named.
 transport-shm = [
     "wz-runtime-coop/transport-shm",
     "wz-session-core/transport-shm",
     "wz-session-core/session-extshm",
     "wz-capi-port/transport-shm",
+    "wz-router-core?/session-extshm",
     "dep:wz-shm-host",
 ]
 # This engine's factory of the open plan (`open_plan`): what a zenoh configuration document means
