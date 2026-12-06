@@ -55,9 +55,7 @@
         "engine-tokio",
         "gossip",
         "multicast-transport",
-        "router-node",
-        "transport_quic",
-        "transport_quic_datagram"
+        "router-node"
       ],
       "forward": [
         "advanced",
@@ -96,6 +94,8 @@
         "timestamping",
         "transport_compression",
         "transport_multilink",
+        "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",

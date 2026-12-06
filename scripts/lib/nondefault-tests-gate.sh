@@ -1015,6 +1015,17 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # A build of that engine without `transport_vsock` refuses a `vsock/` endpoint by its scheme.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint"
+    # Its `quic/` links on that engine (`transport_quic`): a put each way over the streamed link,
+    # a dial that trusts another root refused, material that makes no TLS refused, a `rel=0`
+    # listener refused by its endpoint, and the scheme door listing the scheme. The filter is the
+    # shared word.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_quic|quic"
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_quic|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
+    # The link of QUIC datagrams alone (`transport_quic_datagram`): a put each way over `rel=0`,
+    # beside the streamed link's tests.
+    "wz-capi-c|hook|-default,os-host,transport_quic_datagram|quic"
+    # A build of that engine without `transport_quic` refuses a `quic/` endpoint by its text.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
