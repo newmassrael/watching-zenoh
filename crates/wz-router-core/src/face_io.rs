@@ -119,9 +119,15 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
     /// Gives back the link's place in its node's admission.
     fn release_link_admission(&self);
 
-    /// The session's transport counters, which an interceptor's drop is charged to.
+    /// Hands `charge` the session's transport counters, which an interceptor's drop is charged
+    /// to; a face whose session is gone charges nothing. Lent rather than returned: an engine
+    /// that reaches its session through the face's send place has no reference to hand out past
+    /// the time it holds that place.
     #[cfg(feature = "transport-stats")]
-    fn transport_stats(&self) -> &wz_session_core::stats::TransportStats;
+    fn with_transport_stats(
+        &self,
+        charge: impl FnOnce(&wz_session_core::stats::TransportStats) + Send,
+    );
 
     /// What the session's receive path has counted.
     #[cfg(feature = "resource-snapshot")]
@@ -162,6 +168,11 @@ pub trait FaceIo: Clone + Send + Sync + 'static {
         &self,
         peer_zid_hex: String,
         whatami: Option<String>,
-        weight: Option<wz_admin::adminspace::AdminLinkWeight>,
-    ) -> wz_admin::adminspace::AdminSession;
+        weight: Option<AdminLinkWeight>,
+    ) -> AdminSession;
 }
+
+/// The admin space's types [`FaceIo::admin_session`] is written in, and the row trait of a
+/// session's actions, for an engine that reaches the admin crate only through the router.
+#[cfg(feature = "adminspace-core")]
+pub use wz_admin::adminspace::{AdminLinkWeight, AdminSession, SessionAdminRow};

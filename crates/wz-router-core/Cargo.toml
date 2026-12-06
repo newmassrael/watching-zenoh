@@ -22,6 +22,7 @@ readme.workspace = true
 description = "The router's tables and interceptors, sans-I/O: the declaration and interest stores, their indexes, the return tables of routed queries and interests, and the interceptor chain."
 publish = false
 build = "build.rs"
+links = "wz_router_core"
 
 [lib]
 name = "wz_router_core"

@@ -50,6 +50,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, 
         send();
         Ok(())
     }
+
+    // No group of the engine is a face of its router yet (the group faces are T4's, section 2 of
+    // docs/design/t5-router-on-coop.md): the handle has no value, so the router holds no group.
+    #[cfg(wz_router_multicast_faces)]
+    type GroupTx = Infallible;
+
+    #[cfg(wz_router_multicast_faces)]
+    fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
+        match *tx {}
+    }
+
+    // The process's reader, the one a session's shared memory reads through unless the program
+    // hands it a storage of its own (`SessionShm::of_process`).
+    #[cfg(all(wz_router_transport_shm, feature = "transport-shm"))]
+    fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
+    }
+
+    #[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+    fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        Arc::new(NoSharedMemory)
+    }
+}
+
+/// The reader of a build whose sessions offer no shared memory (this crate's `transport-shm`
+/// off): no face of it negotiates any, so a descriptor its router is handed names no segment this
+/// node reads, and holds none.
+#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+struct NoSharedMemory;
+
+#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
+    fn resolve(&self, _: &wz_session_core::extshm::ShmDescriptor) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// The router of a session over `L`, its faces handles on the session's rows.
@@ -231,6 +266,114 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 
     fn release_link_admission(&self) {
         let _ = self.read(|actions| actions.release_link_admission());
+    }
+
+    #[cfg(wz_router_transport_stats)]
+    fn with_transport_stats(
+        &self,
+        charge: impl FnOnce(&wz_session_core::stats::TransportStats) + Send,
+    ) {
+        let _ = self.read(|actions| charge(&actions.tx.stats));
+    }
+
+    // A face whose link is gone has nothing left the router can read of what it counted.
+    #[cfg(wz_router_resource_snapshot)]
+    fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
+        self.read(|actions| actions.message_reading())
+            .unwrap_or_default()
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn is_shm(&self) -> bool {
+        self.read(|actions| actions.is_shm()).unwrap_or(false)
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn shm_admits(&self, protocol: u32) -> bool {
+        self.read(|actions| actions.shm_admits(protocol))
+            .unwrap_or(false)
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn send_network_message_relayed(
+        &self,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Result<bool, SendWireError> {
+        self.read(|actions| {
+            actions.send_network_message_relayed(msg, reliable, express, priority, holds)
+        })
+        .unwrap_or(Err(SendWireError::TransportUnavailable))
+    }
+
+    #[cfg(wz_router_session_extshm)]
+    fn acknowledge_shm_slice(&self, band: usize) {
+        let _ = self.read(|actions| actions.acknowledge_shm_slice(band));
+    }
+
+    // The handle is the target: each of its calls lends the session as every other call does.
+    #[cfg(wz_router_close_ingress)]
+    fn session_target(&self) -> &dyn wz_session_core::lifecycle_query::SessionTarget {
+        self
+    }
+
+    #[cfg(wz_router_adminspace)]
+    fn admin_session(
+        &self,
+        peer_zid_hex: String,
+        whatami: Option<String>,
+        weight: Option<wz_router_core::face_io::AdminLinkWeight>,
+    ) -> wz_router_core::face_io::AdminSession {
+        use wz_router_core::face_io::{AdminSession, SessionAdminRow};
+        let mut filed = Some((peer_zid_hex, whatami, weight));
+        let row = self
+            .read(|actions| {
+                let (peer_zid_hex, whatami, weight) = filed.take()?;
+                Some(SessionAdminRow::admin_session(
+                    &**actions,
+                    peer_zid_hex,
+                    whatami,
+                    weight,
+                ))
+            })
+            .flatten();
+        // A face whose link is gone is filed under what the router knows of it, with no link.
+        row.unwrap_or_else(|| {
+            let (peer_zid_hex, whatami, weight) = filed.take().unwrap_or_default();
+            AdminSession {
+                peer_zid_hex,
+                whatami,
+                weight,
+                ..AdminSession::default()
+            }
+        })
+    }
+}
+
+/// The face as the lifecycle close query reads and orders it, through the session its link holds:
+/// a face whose link is gone names no peer, so the query passes over it.
+#[cfg(wz_router_close_ingress)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>
+{
+    fn peer_zid(&self) -> Option<Vec<u8>> {
+        FaceIo::peer_zid(self)
+    }
+
+    fn close_ordered(&self) -> bool {
+        self.read(|actions| {
+            wz_session_core::lifecycle_query::SessionTarget::close_ordered(&**actions)
+        })
+        .unwrap_or(true)
+    }
+
+    fn order_close(&self) {
+        let _ = self.read(|actions| {
+            wz_session_core::lifecycle_query::SessionTarget::order_close(&**actions)
+        });
     }
 }
 

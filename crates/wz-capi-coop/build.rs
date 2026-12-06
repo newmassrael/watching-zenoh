@@ -66,12 +66,49 @@
 //! `DEP_WZ_SESSION_CORE_INTEREST_FUTURE`: the engine reconciles a face's kept Interests with what
 //! the application declared only where the core keeps them.
 //!
+//! And of which items of the router's face and engine the router core of the build declares, each
+//! as a cfg `wz_router_*` (`ROUTER_ITEMS`), from the core's own statement
+//! (`links = "wz_router_core"`), for the same reason: another crate in the graph can turn on the
+//! core's feature an item is under while this crate's `router` asks for none of them.
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
 //! `declarations-synced-event`), each a field of the state's places (`src/engine/state_places.rs`)
 //! in every form, so the state of a session whose tables take their memory on use has places only
 //! where one of them is built.
+
+/// The router core's statement of each of its features an item of a face or of its engine is under
+/// (`DEP_WZ_ROUTER_CORE_<KEY>`, `1` declared), and the cfg this crate writes that item under
+/// (`src/engine/router_role.rs`): Cargo unifies the router core's features across the graph, so this
+/// crate's `router` cannot say which items the core it is built with declares.
+const ROUTER_ITEMS: [(&str, &str); 7] = [
+    (
+        "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
+        "wz_router_transport_stats",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_RESOURCE_SNAPSHOT",
+        "wz_router_resource_snapshot",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_TRANSPORT_SHM",
+        "wz_router_transport_shm",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_SESSION_EXTSHM",
+        "wz_router_session_extshm",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_SESSION_CLOSE_INGRESS",
+        "wz_router_close_ingress",
+    ),
+    ("DEP_WZ_ROUTER_CORE_ADMINSPACE_CORE", "wz_router_adminspace"),
+    (
+        "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
+        "wz_router_multicast_faces",
+    ),
+];
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
@@ -196,6 +233,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
     if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
         println!("cargo:rustc-cfg=wz_interest_future");
+    }
+    for (var, cfg) in ROUTER_ITEMS {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+        println!("cargo:rerun-if-env-changed={var}");
+        if std::env::var(var).is_ok_and(|declared| declared == "1") {
+            println!("cargo:rustc-cfg={cfg}");
+        }
     }
     // A face's records are lent with what answers them only where a record is answered, names
     // the face's peer or is read by the shared memory the face's link negotiated; a build of none
