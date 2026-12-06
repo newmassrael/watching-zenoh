@@ -92,7 +92,6 @@ tokio_only!(
     "identity-make",
     "transport_quic",
     "transport_quic_datagram",
-    "transport_multilink",
     "transport_vsock"
 );
 // The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on

@@ -1981,12 +1981,14 @@ fn deliver_transport_event(
     };
 }
 
-/// The sample kind a face transition reports as.
+/// The sample kind a face transition reports as: an arrival, of a face or of a link that joined
+/// one, a put, a departure a delete.
 #[inline]
 fn kind_of(kind: FaceEventKind) -> z_sample_kind_t {
-    match kind {
-        FaceEventKind::Up => Z_SAMPLE_KIND_PUT,
-        FaceEventKind::Down => Z_SAMPLE_KIND_DELETE,
+    if kind.is_arrival() {
+        Z_SAMPLE_KIND_PUT
+    } else {
+        Z_SAMPLE_KIND_DELETE
     }
 }
 
@@ -2216,6 +2218,12 @@ unsafe fn declare_transport_listener(
         &*engine,
         FaceEventSink::of_arc(Arc::new(
             move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
+                // A link that joined a transport that stands, or left one, changes no transport:
+                // upstream's transport events listener is told no link
+                // (`zenoh/src/api/connectivity.rs` @ `fn new_link(&self, link: zenoh_link::Link) {`).
+                if !kind.of_face() {
+                    return;
+                }
                 if snapshot.is_multicast {
                     sink.deliver_or_hold(kind, &as_announced(snapshot), deliver_transport_event);
                 } else {

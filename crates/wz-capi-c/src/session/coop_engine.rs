@@ -1921,6 +1921,338 @@ mod tests {
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
     }
 
+    /// A peer that dials both endpoints another peer listens on, the two asking for two links to
+    /// one peer (`transport/unicast/max_links`), holds one transport to it over two links: the
+    /// listener lists the dialler's transport once and two links of it, and a put the dialler
+    /// makes reaches the listener's subscriber. Turned red by a build whose engine does not carry
+    /// the multilink extension, which refuses the open (`Z_EINVAL`), and by a second link that
+    /// does not join the transport its peer already has (a second transport, or one link).
+    #[cfg(all(
+        feature = "transport_multilink",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_peer_that_dials_twice_holds_one_transport_over_two_links() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::events::{
+            z_closure_link, z_closure_transport, z_info_links, z_info_transports,
+            z_moved_closure_link_t, z_moved_closure_transport_t, z_owned_closure_link_t,
+            z_owned_closure_transport_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        type Listed = std::sync::Mutex<Vec<[u8; 16]>>;
+        let (first, second) = (
+            wz_runtime_tokio_test_support::free_port(),
+            wz_runtime_tokio_test_support::free_port(),
+        );
+        let links = ("transport/unicast/max_links", "2".to_owned());
+        let quiet = ("scouting/multicast/enabled", "false".to_owned());
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each closure's context is 'static.
+        unsafe {
+            let (code, mut listener) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                (
+                    "listen/endpoints",
+                    format!("[\"tcp/127.0.0.1:{first}\", \"tcp/127.0.0.1:{second}\"]"),
+                ),
+                links.clone(),
+                quiet.clone(),
+            ]);
+            assert_eq!(code, Z_OK, "the peer that listens twice opens");
+            let (code, mut dialler) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                (
+                    "connect/endpoints",
+                    format!("[\"tcp/127.0.0.1:{first}\", \"tcp/127.0.0.1:{second}\"]"),
+                ),
+                links,
+                quiet,
+            ]);
+            assert_eq!(code, Z_OK, "the peer that dials twice opens");
+            let dialler_zid = crate::zid::z_info_zid(z_session_loan(&dialler)).id;
+
+            let links_of = |session: &z_owned_session_t| {
+                let listed: &'static Listed = Box::leak(Box::default());
+                let mut closure: z_owned_closure_link_t = std::mem::zeroed();
+                z_closure_link(
+                    &mut closure,
+                    Some(list_link),
+                    None,
+                    (listed as *const Listed).cast_mut().cast(),
+                );
+                assert_eq!(
+                    z_info_links(
+                        z_session_loan(session),
+                        (&mut closure as *mut z_owned_closure_link_t)
+                            .cast::<z_moved_closure_link_t>(),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                listed.lock().unwrap().clone()
+            };
+            let transports_of = |session: &z_owned_session_t| {
+                let listed: &'static Listed = Box::leak(Box::default());
+                let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
+                z_closure_transport(
+                    &mut closure,
+                    Some(list_transport),
+                    None,
+                    (listed as *const Listed).cast_mut().cast(),
+                );
+                assert_eq!(
+                    z_info_transports(
+                        z_session_loan(session),
+                        (&mut closure as *mut z_owned_closure_transport_t)
+                            .cast::<z_moved_closure_transport_t>(),
+                    ),
+                    Z_OK
+                );
+                listed.lock().unwrap().clone()
+            };
+            assert!(
+                within_stall(|| links_of(&listener).len() == 2),
+                "the listener holds two links: its links {:?} and transports {:?}, the dialler's \
+                 links {:?} and transports {:?}",
+                links_of(&listener),
+                transports_of(&listener),
+                links_of(&dialler),
+                transports_of(&dialler),
+            );
+            assert_eq!(
+                links_of(&listener),
+                vec![dialler_zid; 2],
+                "both are the dialler's"
+            );
+            assert_eq!(
+                transports_of(&listener),
+                vec![dialler_zid],
+                "one transport holds the two links"
+            );
+
+            let key = CString::new("wz/coop/multilink").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut at_listener = subscribe(&listener, ke, heard);
+            assert!(
+                send_until_heard(heard, || {
+                    let mut payload = payload_of(5);
+                    crate::put::z_put(
+                        z_session_loan(&dialler),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                }),
+                "the dialler's put reached the listener's subscriber"
+            );
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut at_listener as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut dialler as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut listener as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// What a link-events closure was told, into the `Told` at `context`: the zid of the peer of
+    /// each link put, and of each deleted.
+    #[cfg(all(
+        feature = "transport_multilink",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe extern "C" fn tell_link(
+        event: *mut crate::events::z_loaned_link_event_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        use crate::events::{z_link_event_kind, z_link_event_link, z_link_zid};
+        // SAFETY: as `tell_transport`.
+        unsafe {
+            let told = &*(context as *const Told);
+            let zid = z_link_zid(z_link_event_link(event)).id;
+            let into = if z_link_event_kind(event) == crate::abi::Z_SAMPLE_KIND_PUT {
+                &told.up
+            } else {
+                &told.down
+            };
+            into.lock().unwrap().push(zid);
+        }
+    }
+
+    /// A listener of `session`'s links that tells `told`, reporting none already up.
+    #[cfg(all(
+        feature = "transport_multilink",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe fn listen_links(
+        session: &z_owned_session_t,
+        told: &'static Told,
+    ) -> crate::events::z_owned_link_events_listener_t {
+        use crate::events::{
+            z_closure_link_event, z_declare_link_events_listener, z_moved_closure_link_event_t,
+            z_owned_closure_link_event_t, z_owned_link_events_listener_t,
+        };
+        // SAFETY: as `listen_transports`.
+        unsafe {
+            let mut closure: z_owned_closure_link_event_t = std::mem::zeroed();
+            z_closure_link_event(
+                &mut closure,
+                Some(tell_link),
+                None,
+                (told as *const Told).cast_mut().cast(),
+            );
+            let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_link_events_listener(
+                    z_session_loan(session),
+                    &mut listener,
+                    (&mut closure as *mut z_owned_closure_link_event_t)
+                        .cast::<z_moved_closure_link_event_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            listener
+        }
+    }
+
+    /// A link that joins a transport that stands is a link event alone, as upstream tells a link
+    /// added to a transport (`zenoh/src/api/connectivity.rs` @
+    /// `fn new_link(&self, link: zenoh_link::Link) {`): the listener of a peer that dials it at
+    /// two endpoints is told two links put and one transport put, and as the dialler closes two
+    /// links deleted and one transport. Turned red by a joined link told to no link listener (one
+    /// link put), or to the transport listener as a transport of its own (two transports put).
+    #[cfg(all(
+        feature = "transport_multilink",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event() {
+        use crate::abi::z_moved_session_t;
+        use crate::events::{
+            z_moved_link_events_listener_t, z_moved_transport_events_listener_t,
+            z_owned_link_events_listener_t, z_owned_transport_events_listener_t,
+            z_undeclare_link_events_listener, z_undeclare_transport_events_listener,
+        };
+
+        let (first, second) = (
+            wz_runtime_tokio_test_support::free_port(),
+            wz_runtime_tokio_test_support::free_port(),
+        );
+        let both = format!("[\"tcp/127.0.0.1:{first}\", \"tcp/127.0.0.1:{second}\"]");
+        let links = ("transport/unicast/max_links", "2".to_owned());
+        let quiet = ("scouting/multicast/enabled", "false".to_owned());
+        let links_told: &'static Told = Box::leak(Box::default());
+        let transports_told: &'static Told = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each closure's context is 'static.
+        unsafe {
+            let (code, mut listener) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", both.clone()),
+                links.clone(),
+                quiet.clone(),
+            ]);
+            assert_eq!(code, Z_OK, "the peer that listens twice opens");
+            let mut of_links = listen_links(&listener, links_told);
+            let mut of_transports = listen_transports(&listener, transports_told, false);
+            let (code, mut dialler) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("connect/endpoints", both),
+                links,
+                quiet,
+            ]);
+            assert_eq!(code, Z_OK, "the peer that dials twice opens");
+            let dialler_zid = crate::zid::z_info_zid(z_session_loan(&dialler)).id;
+
+            assert!(
+                within_stall(|| links_told.up.lock().unwrap().len() == 2),
+                "the listener is told two links: links {:?}, transports {:?}",
+                links_told.up.lock().unwrap(),
+                transports_told.up.lock().unwrap(),
+            );
+            assert_eq!(*links_told.up.lock().unwrap(), vec![dialler_zid; 2]);
+            assert_eq!(
+                *transports_told.up.lock().unwrap(),
+                vec![dialler_zid],
+                "one transport put"
+            );
+
+            z_session_drop((&mut dialler as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            assert!(
+                within_stall(|| links_told.down.lock().unwrap().len() == 2
+                    && !transports_told.down.lock().unwrap().is_empty()),
+                "the listener is told both links went: links {:?}, transports {:?}",
+                links_told.down.lock().unwrap(),
+                transports_told.down.lock().unwrap(),
+            );
+            assert_eq!(*links_told.down.lock().unwrap(), vec![dialler_zid; 2]);
+            assert_eq!(
+                *transports_told.down.lock().unwrap(),
+                vec![dialler_zid],
+                "one transport deleted"
+            );
+
+            assert_eq!(
+                z_undeclare_link_events_listener(
+                    (&mut of_links as *mut z_owned_link_events_listener_t)
+                        .cast::<z_moved_link_events_listener_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_transport_events_listener(
+                    (&mut of_transports as *mut z_owned_transport_events_listener_t)
+                        .cast::<z_moved_transport_events_listener_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut listener as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A build without `transport_multilink` refuses a config that asks for more than one link to
+    /// a peer, by the capability its engine does not carry, `Z_EINVAL`, before anything is
+    /// dialled, rather than open a session that holds one link where the config asked for more.
+    /// Turned red by a build whose engine says it carries the extension without carrying it.
+    #[cfg(not(feature = "transport_multilink"))]
+    #[test]
+    fn a_build_without_multilink_refuses_a_config_that_asks_for_more_links() {
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                ("transport/unicast/max_links", "2"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(
+                refused,
+                Some(NotOpened::Planned(PlanNotOpened::NotInBuild(
+                    wz_session_core::transport_mode::UnsupportedCapability {
+                        capability: "multilink",
+                        ..
+                    }
+                )))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
     /// A closure context that counts how often its `drop` ran.
     unsafe extern "C" fn count_drop(context: *mut std::ffi::c_void) {
         // SAFETY: every context handed to this is a live `AtomicUsize` of the test's.
