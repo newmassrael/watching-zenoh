@@ -5513,8 +5513,7 @@ fn column_hold_of<Abi: EngineCallbacks>(
     owner: *const core::ffi::c_void,
 ) -> Option<wz_capi_port::column::ColumnHold> {
     tables(app)
-        .subscribers()
-        .iter()
+        .entity_rows()
         .find_map(|(_, entity)| entity.callback().samples()?.hold_owned_by(owner))
 }
 
@@ -7512,6 +7511,17 @@ struct GetSend<'a> {
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
     ended: core::cell::RefCell<registry::GetColumn>,
+    /// Whether the egress gate of the link sent to last refused the request
+    /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
+    #[cfg(feature = "interceptors")]
+    answered_now: core::cell::Cell<bool>,
+    /// The places of the faces whose link's egress gate refused the request: each leg is held as
+    /// one its link took and answered at once, as upstream answers a refused request with its
+    /// Final and rejects a refused current Interest
+    /// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`), so the get
+    /// does not wait for it.
+    #[cfg(feature = "interceptors")]
+    answered: core::cell::RefCell<registry::GetColumn>,
     /// The buffer the query's value lies in, which each link whose peer reads it is sent the
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
@@ -7533,6 +7543,12 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     fn told(&self, at: usize, took: bool) {
         use wz_session_core::get_legs::LegColumn;
         let ended = self.ended_now.replace(false);
+        #[cfg(feature = "interceptors")]
+        if self.answered_now.replace(false) && took {
+            if let Ok(mut answered) = self.answered.try_borrow_mut() {
+                let _ = answered.owe(at, wz_session_core::get_legs::LegOwes::Final);
+            }
+        }
         let column = if took {
             &self.took
         } else if ended {
@@ -7657,6 +7673,24 @@ impl GetSend<'_> {
         Ok(ShmMessage { msg, reservation })
     }
 
+    /// Whether a link whose send of the request answered `sent` took it: one that sent it, and
+    /// one whose egress gate refused it, whose leg is answered at once (`Self::answered`). Why
+    /// any other refused it is kept for the get's refusal.
+    fn took(&self, sent: Result<(), SendWireError>) -> bool {
+        match sent {
+            Ok(()) => true,
+            #[cfg(feature = "interceptors")]
+            Err(SendWireError::EgressRefused) => {
+                self.answered_now.set(true);
+                true
+            }
+            Err(why) => {
+                self.refused.set(Some(why));
+                false
+            }
+        }
+    }
+
     /// Send the request to the link of `actions`: whether it took it.
     fn send_now<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -7676,18 +7710,16 @@ impl GetSend<'_> {
                             .shm
                             .and_then(|buffer| Self::send_shm(actions, parts, buffer))
                         {
-                            return sent.map_err(|why| self.refused.set(Some(why))).is_ok();
+                            return self.took(sent);
                         }
-                        actions
-                            .send_get_parts(parts)
-                            .map_err(|why| self.refused.set(Some(why)))
-                            .is_ok()
+                        self.took(actions.send_get_parts(parts))
                     }),
                 #[cfg(feature = "liveliness-get")]
-                None => actions
-                    .send_interest_liveliness_get(u64::from(rid), mapping_id, suffix)
-                    .map_err(|why| self.refused.set(Some(why)))
-                    .is_ok(),
+                None => self.took(actions.send_interest_liveliness_get(
+                    u64::from(rid),
+                    mapping_id,
+                    suffix,
+                )),
                 #[cfg(not(feature = "liveliness-get"))]
                 None => false,
             },
@@ -7712,6 +7744,10 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
         ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "interceptors")]
+        answered_now: core::cell::Cell::new(false),
+        #[cfg(feature = "interceptors")]
+        answered: core::cell::RefCell::new(registry::GetColumn::NONE),
         #[cfg(feature = "transport-shm")]
         shm: InShm::default(),
     };
@@ -7755,6 +7791,10 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "interceptors")]
+            answered_now: core::cell::Cell::new(false),
+            #[cfg(feature = "interceptors")]
+            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
@@ -8443,18 +8483,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
             return;
         }
         self.engine.verdicts_at.set(Some(inputs));
-        let rows = tables.kept_write_filters();
         let scoped = self.engine.policy.write_filter_scope() != WriteFilterScope::Off;
         let peers = self.peers();
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        published.ways.publish(rows);
+        published.ways.publish(tables.kept_write_filter_rows());
         // A group is no one node's link, so one the filters do not ask lets no write of a filter
         // addressed to a node through.
-        published.verdicts.publish(rows, |row| {
-            scoped
-                && (row.node().is_some() || !inputs.unasked)
-                && !tables.write_filter_row_open(row, &peers)
-        });
+        published
+            .verdicts
+            .publish(tables.kept_write_filter_rows(), |row| {
+                scoped
+                    && (row.node().is_some() || !inputs.unasked)
+                    && !tables.write_filter_row_open(row, &peers)
+            });
     }
 
     /// Whether an operation passes over a face whose link ended under it, before its send or in
@@ -9099,19 +9140,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The place in the replay's order of the declaration `prefix` names, when the entity going is
-    /// the last that holds it, and the links it was told to: read while the rows stand. `None`
-    /// when the entity's key is named by no declaration, or another entity holds it too. The one
-    /// reading of a last hold for every kind of entity and for the key's own release.
-    #[inline(never)]
-    fn prefix_retraction(&self, prefix: Option<KeyexprHandle>) -> Option<(usize, RowLinks)> {
-        let prefix = prefix?;
-        let row = tables(&self.session.app)
-            .keyexpr(prefix)
-            .filter(|row| row.holds() <= 1)?;
-        Some((self.place_of(DeclaredRow::of(prefix)), row.links()))
-    }
-
     /// Take the entity `row` names out of the tables, of any kind: the one body of a row's going,
     /// an undeclaration's and a declaration's taken back whole alike. Its row goes, every face's
     /// replay is moved past its place, the key expression declarations it held last are
@@ -9127,26 +9155,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tell: bool,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Option<Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>> {
-        // What the links are told is read while the row stands. A row of an earlier generation
-        // stands in no slot, and is retracted by nothing.
-        let (id, (prefix, named)) = tables(&self.session.app).entity_of(row)?;
-        // The links are asked while the rows stand, which are their places in the replay's order:
-        // the entity's, then the declarations', which come before every entity.
+        // The entity's place is read while the row and the declarations it holds stand, as every
+        // face's replay counts them until each retraction is told. A row of an earlier generation,
+        // or of another kind than its table's name says, is retracted by nothing.
         let place = self.place_of(row);
-        let keyexpr_place = self.prefix_retraction(prefix);
-        let named_place = self.prefix_retraction(named);
-        // The faces and groups told it are those its links admit.
-        let links = tables(&self.session.app).links_of(row);
-        let undeclared = tables_mut(&mut self.session.app).undeclare_row(row)?;
+        // What the links are told the tables read off the rows as they went: the entity's links,
+        // and the place and links of each declaration it held last.
+        let undeclared = tables_mut(&mut self.session.app).undeclare_entity(row)?;
         // The rows went before the links and the groups are told: a send never finds the tables
         // borrowed. The retraction names the key as the row named it, from the facts the row
         // handed as it went, which hold its key past the row.
         let gone = tell
-            .then(|| retraction_of(row.table, id, undeclared.retraction.as_ref()))
+            .then(|| retraction_of(row.table, undeclared.id, undeclared.retraction.as_ref()))
             .flatten();
-        self.retract(place, gone, links, legs);
-        self.retract_keyexpr(keyexpr_place, undeclared.keyexpr, legs);
-        self.retract_keyexpr(named_place, undeclared.named, legs);
+        self.retract(place, gone, undeclared.links, legs);
+        self.retract_keyexpr(undeclared.keyexpr, legs);
+        self.retract_keyexpr(undeclared.named, legs);
         Some(undeclared.taken)
     }
 
@@ -9201,10 +9225,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // let go of a hold through this one body.
     #[inline(never)]
     fn let_go_of_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>) {
-        let place = self.prefix_retraction(Some(row));
-        let retracted = tables_mut(&mut self.session.app).undeclare_keyexpr(row);
+        let gone = tables_mut(&mut self.session.app).let_go_of_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
-        self.retract_keyexpr(place, retracted, legs);
+        self.retract_keyexpr(gone, legs);
     }
 
     /// Take back the key expression declaration `row` names, which failed whole as it was announced
@@ -9218,20 +9241,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell the links whose peers were told of it, and each group the session joined, that the
-    /// declaration `mapping_id`, which lay at `place` in the replay's order and was told to the
-    /// links of its set, is retracted, once the tables let it go: what its last holder's going
-    /// sends, after the rows went, so a send never finds the tables borrowed.
+    /// declaration `gone` is retracted, at the place its rank gives it in the replay's order and
+    /// to the links of its set, once the tables let it go: what its last holder's going sends,
+    /// after the rows went, so a send never finds the tables borrowed. Nothing for a declaration
+    /// another holder still holds.
     #[inline(never)]
     fn retract_keyexpr(
         &mut self,
-        place: Option<(usize, RowLinks)>,
-        mapping_id: Option<ExprId>,
+        gone: Option<wz_session_core::session_tables::KeyexprGone>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) {
-        let (Some((place, links)), Some(mapping_id)) = (place, mapping_id) else {
+        let Some(gone) = gone else {
             return;
         };
-        self.retract(place, Some(Delta::KeyexprGone(mapping_id)), links, legs);
+        let place = self.place(DeclaredTable::Keyexprs, gone.rank.get());
+        self.retract(place, Some(Delta::KeyexprGone(gone.id)), gone.links, legs);
     }
 
     /// Ask each link, through `legs`, and each group the session joined for the tokens of the
@@ -9378,10 +9402,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         let tables = tables(&self.session.app);
-        let Some(filters) = tables.kept_write_filters() else {
-            return;
-        };
-        for (_, row) in filters.iter() {
+        for (_, row) in tables.kept_write_filter_rows() {
             if let Some(id) = row.group_ask_id() {
                 let wire = group::wire_key_of(tables.filter_wire_of(row));
                 let ask = group::FilterAsk {
@@ -16089,6 +16110,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
             ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            #[cfg(feature = "interceptors")]
+            answered_now: core::cell::Cell::new(false),
+            #[cfg(feature = "interceptors")]
+            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
         };
@@ -16281,6 +16306,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // Planned, or taken by its link where the build writes no plan.
                     Some(true) => {
                         let _ = planned.owe(at, wz_session_core::get_legs::LegOwes::Final);
+                        // A leg its link's egress gate refused is answered now: no Final of it
+                        // will come.
+                        #[cfg(feature = "interceptors")]
+                        if send.answered.borrow_mut().take(at) > 0 {
+                            let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
+                            self.note_ended_gets(&core.session, ended);
+                        }
                     }
                     // Refused now, or no wire, or no room in the plan: nothing goes out, and the leg
                     // is over. A last leg took the asker's own, so its end may end the get, which the
@@ -16347,11 +16379,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         drop(took);
-        if let (Some(get), false) = (planned_get, untaken.is_empty()) {
+        // The legs a plan's write found refused by their link's egress gate, each answered in the
+        // hold after the write, as a Final that came would be.
+        #[cfg(feature = "interceptors")]
+        let answered = send.answered.replace(registry::GetColumn::NONE);
+        #[cfg(feature = "interceptors")]
+        let none_answered = answered.is_empty();
+        #[cfg(not(feature = "interceptors"))]
+        let none_answered = true;
+        if let (Some(get), false) = (planned_get, untaken.is_empty() && none_answered) {
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
             };
             let core = &mut guard.0;
+            #[cfg(feature = "interceptors")]
+            {
+                let mut from = 0;
+                while let Some(at) = answered.next_owed(from) {
+                    from = at.saturating_add(1);
+                    let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
+                }
+            }
             // A face whose link ended under the write, which the session passes over, is not asked,
             // as one whose link went before the walk is not: no refusal of its is the get's.
             let link_ended = send.ended.borrow();

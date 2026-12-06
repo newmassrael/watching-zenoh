@@ -969,6 +969,12 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The traffic policy on the cooperative engine: a config's access control is the session's
+    # through `z_open` (`interceptors`), and a build without it refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,interceptors|\
+session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1544,6 +1550,10 @@ tests::arena::"
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
     "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
+    # A get and a liveliness get the egress rules deny (`interceptors`, `liveliness-get`) end at
+    # once with no reply, as a refused request is answered by its Final.
+    "wz-capi-coop|hook|connectivity,interceptors,listen,liveliness-get|\
+tests::access_rules::refused_asks::"
     # The rate and size limits and the QoS overwrite of a session's traffic policy
     # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
     # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
@@ -1561,6 +1571,9 @@ tests::traffic_rules::"
     "wz-capi-coop|hook|connectivity,listen,query,queryable,transport-shm|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it"
     "wz-capi-coop|hook|local-queryable,transport-shm|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer"
     "wz-capi-coop|hook|app-transport,group,query,queryable,threads,transport-shm|tests::group::shared_memory::"
+    # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
+    # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
+    "wz-capi-coop|hook|app-transport,group,transport-shm|tests::group::shared_memory::"
     "wz-capi-coop|hook|open-plan,transport-shm|open_plan::tests::the_documents_shared_memory_is_the_sessions"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).

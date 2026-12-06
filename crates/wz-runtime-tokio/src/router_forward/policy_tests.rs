@@ -18,7 +18,7 @@ fn router(self_zid: &[u8], policy: &SessionPolicy) -> RouterForwarder {
     RouterForwarder::for_node(
         WhatAmI::Router,
         Zid::from_slice(self_zid),
-        crate::node_clock::TimestampingEnabled::default(),
+        wz_node_time::node_clock::TimestampingEnabled::default(),
         policy,
         &wz_session_core::limits::RuntimeLimits::BUILD,
     )
@@ -65,7 +65,7 @@ fn a_second_link_is_judged_by_the_tie_order_of_the_snapshot() {
 #[cfg(feature = "time-hlc")]
 #[test]
 fn a_forwarder_stamps_by_the_clock_quality_of_the_snapshot() {
-    use crate::node_clock::DataStamp;
+    use wz_node_time::node_clock::DataStamp;
     use wz_session_core::policy::ClockQualityStamping;
     let mut built = 0;
     for value in [
@@ -102,7 +102,7 @@ fn a_forwarders_clock_is_bounded_by_the_runtime_limits_it_is_handed() {
         RouterForwarder::for_node(
             WhatAmI::Router,
             Zid::from_slice(LOCAL),
-            crate::node_clock::TimestampingEnabled::default(),
+            wz_node_time::node_clock::TimestampingEnabled::default(),
             &SessionPolicy::defaults(),
             limits,
         )
