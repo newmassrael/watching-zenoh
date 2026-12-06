@@ -123,28 +123,56 @@ fn open_member_with(
 }
 
 /// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, opens
-/// under zenoh-pico's group terms and under zenoh's, as a session of the Rust API opens one on the
-/// host's sockets: zenoh's rule of the JOIN, its QoS lanes, its group batch and the subscribers
-/// it announces on the group. The CONTROL is
-/// zenoh-pico's terms. Turned red by a group whose first step ends its session under either.
+/// under zenoh-pico's group terms and under each of zenoh's, as a session of the Rust API opens
+/// one on the host's sockets: zenoh's rule of the JOIN, its QoS lanes, its group batch, its cap
+/// of sessions and the subscribers it announces on the group. The CONTROL is zenoh-pico's terms.
+/// Turned red by a group whose first step ends its session under any of them.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
-    let zenoh = GroupProfile {
-        max_sessions: Some(1_000),
-        batch_size: 8_192,
-        is_qos: true,
-        join_rule: GroupJoinRule::Zenoh,
-        ..profile()
-    };
-    for (terms, profile, declarations) in [
+    let pico = profile();
+    let terms = [
+        ("CONTROL: zenoh-pico's", pico, GroupDeclarations::Entities),
         (
-            "CONTROL: zenoh-pico's",
-            profile(),
+            "zenoh's JOIN",
+            GroupProfile {
+                join_rule: GroupJoinRule::Zenoh,
+                ..pico
+            },
             GroupDeclarations::Entities,
         ),
-        ("zenoh's", zenoh, GroupDeclarations::Subscribers),
-    ] {
+        (
+            "QoS lanes",
+            GroupProfile {
+                is_qos: true,
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "zenoh's batch",
+            GroupProfile {
+                batch_size: 8_192,
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "a cap of sessions",
+            GroupProfile {
+                max_sessions: Some(1_000),
+                ..pico
+            },
+            GroupDeclarations::Entities,
+        ),
+        (
+            "subscribers announced",
+            pico,
+            GroupDeclarations::Subscribers,
+        ),
+    ];
+    let mut refused = Vec::new();
+    for (named, profile, declarations) in terms {
         let config = CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
@@ -163,9 +191,10 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             .closed();
         match Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy) {
             Ok(member) => wz_capi_port::SessionDrive::close(&*member),
-            Err(why) => panic!("the peer under {terms} terms did not open: {why:?}"),
+            Err(why) => refused.push(format!("{named}: {why:?}")),
         }
     }
+    assert!(refused.is_empty(), "refused under {refused:?}");
 }
 
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
