@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A forwarder's machines read the snapshot its creator handed [`RouterForwarder::for_node`], not
+//! A forwarder's machines read the snapshot its creator handed [`FaceRouter::for_node`], not
 //! the build: each test selects every value the build's domain allows and observes it.
 
 use super::test_session::TestRouter as RouterForwarder;
@@ -125,7 +125,7 @@ fn a_forwarders_clock_is_bounded_by_the_runtime_limits_it_is_handed() {
 }
 
 /// A forwarder's hosted queryables stage their replies under the session limits its creator
-/// handed it ([`RouterForwarder::with_limits`]), and under the build's when it was handed none.
+/// handed it ([`FaceRouter::with_limits`]), and under the build's when it was handed none.
 #[test]
 fn a_forwarder_stages_hosted_replies_under_the_limits_it_was_handed() {
     use wz_session_core::limit_binding::{LimitSpec, Quota};

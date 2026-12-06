@@ -911,10 +911,10 @@ pub fn charge_interceptor_drop<F: FaceIo>(
     let pl_bytes = class.payload.map_or(0, |p| p.pl_bytes);
     match flow {
         crate::interceptor::InterceptorFlow::Ingress => {
-            face.transport_stats().inc_rx_drop(reason, 1, pl_bytes)
+            face.with_transport_stats(|stats| stats.inc_rx_drop(reason, 1, pl_bytes))
         }
         crate::interceptor::InterceptorFlow::Egress => {
-            face.transport_stats().inc_tx_drop(reason, 1, pl_bytes)
+            face.with_transport_stats(|stats| stats.inc_tx_drop(reason, 1, pl_bytes))
         }
     }
 }

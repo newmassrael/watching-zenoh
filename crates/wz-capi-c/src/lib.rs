@@ -85,13 +85,7 @@ macro_rules! tokio_only {
         ));
     )*};
 }
-tokio_only!(
-    "gossip",
-    "multicast-transport",
-    "router-node",
-    "transport_quic",
-    "transport_quic_datagram",
-);
+tokio_only!("gossip", "multicast-transport", "router-node",);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.

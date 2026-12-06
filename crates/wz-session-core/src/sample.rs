@@ -266,6 +266,29 @@ impl TimestampHint {
     }
 }
 
+/// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
+/// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
+/// judge a duplicate delivery by this pair (`unique_timestamps`), so a router's egress lines,
+/// its boundary decisions and a peer's receptions name one message by it. Formatted only when a
+/// line is written.
+#[cfg(feature = "alloc")]
+pub struct TimestampText<'a>(pub Option<&'a TimestampHint>);
+
+#[cfg(feature = "alloc")]
+impl core::fmt::Display for TimestampText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self.0 {
+            Some(ts) => write!(
+                f,
+                "{:016x}/{}",
+                ts.time,
+                crate::zid_hex::zid_to_zenoh_hex(&ts.zid)
+            ),
+            None => f.write_str("none"),
+        }
+    }
+}
+
 /// The uhlc-faithful ordering key for a timestamp: `(time, zid-as-16-byte
 /// little-endian array)`. The SSOT every `alloc` consumer compares on —
 /// the storage newer-wins gate ([`timestamp_strictly_newer`]), the storage
