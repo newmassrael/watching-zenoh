@@ -4699,9 +4699,10 @@ struct LinkTurn {
     ended: bool,
     /// Whether the look found the face's link up (`LinkPhase::Up`), and, once its turn carried it
     /// out, still up past its replay's turn: whether the engine's router holds it
-    /// (`CoopEngine::hold_in_router`).
+    /// (`CoopEngine::hold_in_router`). A cell, so the carrying out that ends the link writes it
+    /// through the shared turn every other build hands it.
     #[cfg(feature = "router")]
-    up: bool,
+    up: core::cell::Cell<bool>,
 }
 
 /// What the session's bookkeeping left to carry out once its lock is let go of
@@ -4752,7 +4753,7 @@ impl LinkTurn {
         brought_up: false,
         ended: false,
         #[cfg(feature = "router")]
-        up: false,
+        up: core::cell::Cell::new(false),
     };
 }
 
@@ -8221,7 +8222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             brought_up,
             ended,
             #[cfg(feature = "router")]
-            up: Self::link_up(core, face),
+            up: core::cell::Cell::new(Self::link_up(core, face)),
         };
         // Whether the dial role's life is past its open's first walk with no link, where the
         // session goes on without it (`UnicastLink::open_settled`): what an open that listens
@@ -8248,7 +8249,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // with nothing but the read slot held: its hold of the face reads the face through the
         // face's send place.
         #[cfg(feature = "router")]
-        self.hold_in_router(face, turn.up, turn.brought_up);
+        self.hold_in_router(face, turn.up.get(), turn.brought_up);
         // What the open waits for (`Self::open_links`): the dial role's link standing past its
         // replay's first turn, or, where the open listens, its life at rest with no link.
         #[cfg(feature = "listen")]
@@ -8265,7 +8266,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the session's lock let go of: the tokens
     /// a lost link left to retract and, unless the session ended, the turn of the replay it owes.
     /// Answers whether the link the look brought up stands past that turn.
-    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &mut LinkTurn) -> bool {
+    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &LinkTurn) -> bool {
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
         #[cfg(wz_finals_kept)]
@@ -8308,9 +8309,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.arm_life(face, now_us);
             // The router lets go of a link the replay's turn ended, as of one the look lost.
             #[cfg(feature = "router")]
-            {
-                turn.up = false;
-            }
+            turn.up.set(false);
             return false;
         }
         turn.brought_up
