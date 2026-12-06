@@ -270,8 +270,10 @@ count_emitted() {
 # (vendor/sce/sce-build/src/forge/document_digest.rs), which is the `source-hash` header of every
 # backend run here except c11, whose run folds the `--deploy` file into its header. A c11 unit is
 # held to the identity its side's other backends read from their headers. Once held, normalize_tree
-# masks the literal and the rest of the file is compared as before. On a failure DIGEST_NOTE says
-# which file and returns 1.
+# masks the literal and the rest of the file is compared as before. A backend that also names a unit
+# by the digest (Kotlin's `SCE_DOCUMENT_DIGEST_<16 hex>`) carries the same identity in that name, so
+# the name's hex is held and masked like the literal. On a failure DIGEST_NOTE says which file and
+# returns 1.
 declare -A DOCUMENT_ID=()
 DIGEST_NOTE=""
 hold_document_digest() {
@@ -298,7 +300,9 @@ hold_document_digest() {
                 DIGEST_NOTE="$(basename "$f"): document digest $digest is not $want"
                 return 1
             fi
-        done < <(grep -E 'SCE_DOCUMENT_DIGEST|SceDocumentDigest' "$f" | grep -oE '0x[0-9a-f]{16}')
+        done < <(grep -E 'SCE_DOCUMENT_DIGEST|SceDocumentDigest' "$f" \
+            | grep -oE '0x[0-9a-f]{16}|(SCE_DOCUMENT_DIGEST|SceDocumentDigest)_[0-9a-f]{16}' \
+            | sed -E 's/^(SCE_DOCUMENT_DIGEST|SceDocumentDigest)_/0x/')
     done
     return 0
 }
@@ -388,6 +392,7 @@ normalize_tree() {
             -e 's/SCE-MAP: [^"[:space:]]\{1,\}:[0-9]\{1,\}/SCE-MAP: <STRIPPED>/'
             -e 's/generated-at: [0-9]\{1,\}/generated-at: <STRIPPED>/'
             -e '/SCE_DOCUMENT_DIGEST\|SceDocumentDigest/s/0x[0-9a-f]\{16\}/<DOCUMENT_DIGEST>/g'
+            -e 's/\(SCE_DOCUMENT_DIGEST\|SceDocumentDigest\)_[0-9a-f]\{16\}/\1_<DOCUMENT_DIGEST>/g'
             -e 's/SCXML L[0-9]\{1,\}:/SCXML L<L>:/g'
             -e 's/_l[0-9]\{1,\}(/_l<L>(/g'
             -e 's/__STEM__L[0-9]\{1,\}(/__STEM__L<L>(/g'

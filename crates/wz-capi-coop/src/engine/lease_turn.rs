@@ -104,7 +104,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 lease.now_ms.set(now_ms);
                 let mut entry = None;
                 for (at, wire) in core.up_wires_at() {
-                    let _ = legs.own(at, wire, &mut entry);
+                    let _ = legs.own(at, &wire, &mut entry);
                 }
                 Ok((now_ms, tick_ms))
             })

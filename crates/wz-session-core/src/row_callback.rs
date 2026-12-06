@@ -846,10 +846,7 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
     /// table of entities naming its table, carries that kind's begin alone, where
     /// [`RowCallback::begin`] carries every kind's.
     #[inline]
-    pub fn begin_of(
-        &self,
-        kind: ListenerKind,
-    ) -> Option<ListenerCall<S::Call, L::Call, T::Call, Q::Call, M::Call>> {
+    pub fn begin_of(&self, kind: ListenerKind) -> Option<<Self as RowCallback>::Call> {
         match (kind, self) {
             (ListenerKind::Samples, Self::Samples(callback)) => {
                 callback.begin().map(ListenerCall::Samples)

@@ -1,108 +1,118 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The periodic jobs of a session: what [`wz_capi_port::SessionApi::start_ticker`] hands the
-//! cooperative engine.
+//! The periodic jobs of a session, as the session's state holds them: a relation of the jobs' rows,
+//! each with its period and its next due, which an engine with no task of its own to run them in
+//! keeps under the session's lock and runs as the session is stepped.
 //!
-//! The engine has no task to run them in. A job is due when the session is stepped after its
-//! time, and the wait a step makes is cut short to its time ([`Tickers::next_due_ms`]), as it is
-//! for a get's deadline and a replay's next turn. A job runs OUTSIDE the session's lock, because
-//! what it does (publish a beacon, say) takes that lock: [`Tickers::take_next_due`] moves the due
-//! ones out under it one at a time, and [`Tickers::rearm`] puts each back after its run. The job is
-//! its runner's while it runs, so a run clones nothing and a job stopped meanwhile is let go of by
-//! its runner once the run is over. Its row stands until then, so a stop made on another thread
-//! waits until the row is free (`wz_capi_port::Tickers::stop_ticker`), and one made inside the run
-//! returns at once: the run is a delivery of the session, which the session's one join reads.
+//! A job is due when the session is stepped after its time, and the wait a step makes is cut short
+//! to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the session's lock, because what
+//! it does (publish a beacon, say) takes that lock: [`PeriodicJobs::take_next_due`] moves the due
+//! ones out under it one at a time, and [`PeriodicJobs::rearm`] puts each back after its run. The
+//! job is its runner's while it runs, so a run clones nothing and a job stopped meanwhile is let go
+//! of by its runner once the run is over. Its row stands until then, so a stop made on another
+//! thread waits until the row is free ([`PeriodicJobs::holds`]).
+//!
+//! The job (`J`) and what its row holds beside it (`H`, let go of with the row) are the engine's
+//! types; an engine whose session's due is read off a count of the relation's changes counts them
+//! ([`MoveCount`]), and one that reads the due at every wait counts nothing ([`NoMoves`]).
 
-use wz_capi_port::{Tick, TickerId};
+use crate::bounded::{BoundedVec, CapacityFull, Static};
+use crate::caps::MAX_TICKERS;
 
-/// The engine's hold of the place of the column that owns a job ([`Tick::owner`]), kept in the
-/// job's row and let go of with the row, after the job's last run: a build without columns keeps
-/// none.
-#[cfg(feature = "advanced")]
-pub(super) type JobHold = Option<wz_capi_port::column::ColumnHold>;
-/// A build without columns holds no place for a job.
-#[cfg(not(feature = "advanced"))]
-#[derive(Default)]
-pub(super) struct JobHold;
-use wz_session_core::bounded::{BoundedVec, CapacityFull, Static};
-use wz_session_core::caps::MAX_TICKERS;
+/// The id of one periodic job, given by the engine that starts it.
+pub type JobId = u64;
 
-#[allow(unused_imports)]
-use crate::prelude::*;
+/// How the relation counts the changes of the jobs' dues: what an engine that reads the session's
+/// due off such a count reads ([`MoveCount`]), or nothing ([`NoMoves`]).
+pub trait DueMoves: Default {
+    /// The jobs' dues may change now.
+    fn moved(&mut self);
+}
 
-/// One periodic job.
-struct Entry {
-    id: TickerId,
+/// No count of the changes: the session's due is read at every wait.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoMoves;
+
+impl DueMoves for NoMoves {
+    #[inline(always)]
+    fn moved(&mut self) {}
+}
+
+/// The changes of the jobs' dues since the relation was made, a count that moves at every change
+/// and only then reads equal.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MoveCount(u32);
+
+impl DueMoves for MoveCount {
+    #[inline]
+    fn moved(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
+/// One periodic job's row.
+struct Entry<J, H> {
+    id: JobId,
     period_ms: u64,
     /// When it is next due; [`u64::MAX`] while it runs, so it is never run alongside itself.
     due_ms: u64,
     /// The job; `None` while it runs, as its runner holds it then.
-    tick: Option<Tick>,
+    tick: Option<J>,
     /// Whether a thread runs it now.
     running: bool,
     /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
     stopped: bool,
-    /// What the job holds of the column that owns it, let go of with its row.
-    hold: JobHold,
+    /// What the row holds beside the job, let go of with the row.
+    hold: H,
 }
 
-/// A job a full table refused ([`Tickers::start`]), handed back with its row's hold, for its
-/// taker to let go of with no lock held. Nothing reads them: they are held only to be dropped,
+/// A job a full relation refused ([`PeriodicJobs::start`]), handed back with its row's hold, for
+/// its taker to let go of with no lock held. Nothing reads them: they are held only to be dropped,
 /// the job before its hold, in the order a stopped job's taker lets them go.
-pub(super) struct Refused {
-    _job: Option<Tick>,
-    _hold: JobHold,
+pub struct Refused<J, H> {
+    _job: Option<J>,
+    _hold: H,
 }
 
-/// What a stop found ([`Tickers::stop`]).
+/// What a stop found ([`PeriodicJobs::stop`]).
 #[must_use]
-pub(super) enum Stopped {
+pub enum Stopped<J, H> {
     /// No job of the id is held.
     Not,
     /// The job was waiting for its run: handed out with its row's hold, its row free, for its taker
     /// to let go of with no lock held.
-    Taken(Tick, JobHold),
+    Taken(J, H),
     /// The job runs now: its row stands until that run has ended and the job has been let go of
-    /// ([`Tickers::holds`]).
+    /// ([`PeriodicJobs::holds`]).
     Running,
 }
 
 /// The session's periodic jobs, in a table of the build's rows (`MAX_TICKERS`) that lies in the
 /// session itself: no start takes memory.
-pub(super) struct Tickers {
-    entries: BoundedVec<Entry, MAX_TICKERS, Static>,
+pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves> {
+    entries: BoundedVec<Entry<J, H>, MAX_TICKERS, Static>,
     /// The jobs the table holds at once, at most the build's.
     rows: usize,
-    /// The changes of the jobs' dues since the table was made, a count that moves at every change
-    /// and only then reads equal: what the session's due is read off (`Core::due_inputs`).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    moves: u32,
+    /// The changes of the jobs' dues, as the engine counts them.
+    moves: M,
 }
 
-impl Tickers {
+impl<J, H> PeriodicJobs<J, H, MoveCount> {
+    /// The count of the changes of the jobs' dues: what the session's due is read off.
+    #[inline]
+    pub fn moves(&self) -> u32 {
+        self.moves.0
+    }
+}
+
+impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// A table that holds `rows` jobs, at most the build's: no start takes memory.
-    pub(super) fn reserved(rows: usize) -> Self {
+    pub fn reserved(rows: usize) -> Self {
         Self {
             entries: BoundedVec::new_static(),
             rows: rows.min(MAX_TICKERS),
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            moves: 0,
-        }
-    }
-
-    /// The count of the changes of the jobs' dues (`Self::moves`'s field).
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pub(super) fn moves(&self) -> u32 {
-        self.moves
-    }
-
-    /// The jobs' dues may change now: counted where the session's due is read off the count.
-    #[inline]
-    fn moved(&mut self) {
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        {
-            self.moves = self.moves.wrapping_add(1);
+            moves: M::default(),
         }
     }
 
@@ -111,21 +121,23 @@ impl Tickers {
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
     /// what the job holds may take the session's lock as it goes.
-    pub(super) fn start(
+    pub fn start(
         &mut self,
-        id: TickerId,
+        id: JobId,
         period_ms: u64,
-        tick: Tick,
-        hold: JobHold,
+        tick: J,
+        hold: H,
         now_ms: u64,
-    ) -> Result<(), Refused> {
-        if self.entries.len() >= self.rows {
+    ) -> Result<(), Refused<J, H>> {
+        // The rows are at most the build's (`Self::reserved`): read so here, a push that passes
+        // this has room by the table's own bound as well, and no refusal of it is built.
+        if self.entries.len() >= self.rows.min(MAX_TICKERS) {
             return Err(Refused {
                 _job: Some(tick),
                 _hold: hold,
             });
         }
-        self.moved();
+        self.moves.moved();
         let period_ms = period_ms.max(1);
         self.entries
             .push(Entry {
@@ -147,27 +159,33 @@ impl Tickers {
     /// let go of with no lock held, as what it holds may take the session's lock as it goes. A job
     /// that runs now is marked stopped and keeps its row until its runner has let it go
     /// ([`Self::rearm`], [`Self::let_go`]).
-    pub(super) fn stop(&mut self, id: TickerId) -> Stopped {
-        self.moved();
-        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+    pub fn stop(&mut self, id: JobId) -> Stopped<J, H> {
+        self.moves.moved();
+        // One walk: the row found is the one a waiting job is taken from.
+        let Some((at, entry)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id)
+        else {
             return Stopped::Not;
         };
-        if !entry.running {
-            return match self.entries.take_next_where(&mut 0, |entry| entry.id == id) {
-                Some(Entry {
-                    tick: Some(tick),
-                    hold,
-                    ..
-                }) => Stopped::Taken(tick, hold),
-                _ => Stopped::Not,
-            };
+        if entry.running {
+            entry.stopped = true;
+            return Stopped::Running;
         }
-        entry.stopped = true;
-        Stopped::Running
+        match self.entries.take(at) {
+            Some(Entry {
+                tick: Some(tick),
+                hold,
+                ..
+            }) => Stopped::Taken(tick, hold),
+            _ => Stopped::Not,
+        }
     }
 
     /// Whether job `id` still holds its row: waiting, running, or stopped and not yet let go of.
-    pub(super) fn holds(&self, id: TickerId) -> bool {
+    pub fn holds(&self, id: JobId) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
     }
 
@@ -176,14 +194,9 @@ impl Tickers {
     /// go of the lock. A job that runs now stays, marked stopped, its row standing until its runner
     /// has let it go ([`Self::let_go`]): a stop of it waits for that whether or not the session
     /// closed meanwhile, so no stop returns while its job still runs. No job starts after this.
-    pub(super) fn take_all(&mut self) -> Self {
-        self.moved();
-        let mut taken = Self {
-            entries: BoundedVec::new_static(),
-            rows: 0,
-            #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-            moves: 0,
-        };
+    pub fn take_all(&mut self) -> Self {
+        self.moves.moved();
+        let mut taken = Self::reserved(0);
         while let Some(entry) = self.entries.take_next_where(&mut 0, |entry| !entry.running) {
             // The table it moves to is as large as this one.
             let _ = taken.entries.push(entry);
@@ -196,9 +209,9 @@ impl Tickers {
     }
 
     /// When the earliest job is next due, if any is waiting. A job that is running has no time.
-    // One body: each wait that weighs the tickers' due inlined the scan of the rows.
+    // One body: each wait that weighs the jobs' due inlined the scan of the rows.
     #[inline(never)]
-    pub(super) fn next_due_ms(&self) -> Option<u64> {
+    pub fn next_due_ms(&self) -> Option<u64> {
         self.entries
             .iter()
             .map(|entry| entry.due_ms)
@@ -209,7 +222,7 @@ impl Tickers {
     /// The job that has been due the longest at `now_ms`, moved out for its run and its row marked
     /// as running. One at a time and not all that are due: a job that stops another must find it
     /// not yet started.
-    pub(super) fn take_next_due(&mut self, now_ms: u64) -> Option<(TickerId, Tick)> {
+    pub fn take_next_due(&mut self, now_ms: u64) -> Option<(JobId, J)> {
         let entry = self
             .entries
             .iter_mut()
@@ -219,7 +232,7 @@ impl Tickers {
         entry.due_ms = u64::MAX;
         entry.running = true;
         let id = entry.id;
-        self.moved();
+        self.moves.moved();
         Some((id, tick))
     }
 
@@ -229,14 +242,8 @@ impl Tickers {
     /// job is gone ([`Self::let_go`]): one that answered `false`, and one stopped while it ran. A
     /// row the close took is gone already, and its job is handed out all the same.
     #[must_use]
-    pub(super) fn rearm(
-        &mut self,
-        id: TickerId,
-        tick: Tick,
-        goes_on: bool,
-        now_ms: u64,
-    ) -> Option<Tick> {
-        self.moved();
+    pub fn rearm(&mut self, id: JobId, tick: J, goes_on: bool, now_ms: u64) -> Option<J> {
+        self.moves.moved();
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return Some(tick);
         };
@@ -254,8 +261,11 @@ impl Tickers {
     /// stop waiting for it ([`Self::holds`]) returns. The row's hold is handed out, for the runner
     /// to let go of with no lock held.
     #[must_use]
-    pub(super) fn let_go(&mut self, id: TickerId) -> JobHold {
-        self.moved();
+    pub fn let_go(&mut self, id: JobId) -> H
+    where
+        H: Default,
+    {
+        self.moves.moved();
         self.entries
             .take_next_where(&mut 0, |entry| entry.id == id && entry.stopped)
             .map(|entry| entry.hold)
@@ -266,31 +276,41 @@ impl Tickers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::callbacks::PeriodicJob;
 
-    /// What a job no column owns holds of one: nothing.
-    fn unowned() -> JobHold {
-        #[cfg(feature = "advanced")]
-        {
-            None
+    /// A job that goes on, holding a count of what it was made with until it is let go of.
+    struct Job {
+        _held: Option<alloc::sync::Arc<()>>,
+    }
+
+    impl PeriodicJob for Job {
+        fn call(&self) -> bool {
+            true
         }
-        #[cfg(not(feature = "advanced"))]
-        {
-            JobHold
-        }
+    }
+
+    /// What a job's row holds beside it, as a build whose jobs no column owns holds.
+    #[derive(Default)]
+    struct Hold;
+
+    /// The relation as an engine that reads the session's due off its count holds it.
+    type Tickers = PeriodicJobs<Job, Hold, MoveCount>;
+
+    /// What a job's row holds beside it: nothing.
+    fn unowned() -> Hold {
+        Hold
     }
 
     /// A job that goes on.
-    fn job() -> Tick {
-        Tick::shared(|| true)
+    fn job() -> Job {
+        Job { _held: None }
     }
 
     /// A job that goes on and holds a count of `held` until it is let go of.
-    fn holding(held: &alloc::sync::Arc<()>) -> Tick {
-        let kept = alloc::sync::Arc::clone(held);
-        Tick::shared(move || {
-            let _ = &kept;
-            true
-        })
+    fn holding(held: &alloc::sync::Arc<()>) -> Job {
+        Job {
+            _held: Some(alloc::sync::Arc::clone(held)),
+        }
     }
 
     /// Every job is handed out at once and the table holds none after; what a job holds goes
@@ -341,6 +361,24 @@ mod tests {
             "the row let go of is taken again"
         );
         assert_eq!(tickers.next_due_ms(), Some(5));
+    }
+
+    /// A stop takes the row of its id from among the others and leaves theirs, and a stop of an id
+    /// no row holds finds nothing. Turned red by a stop that takes another row than the one its
+    /// walk found.
+    #[test]
+    fn a_stop_takes_its_own_row_from_among_the_others() {
+        let mut tickers = Tickers::reserved(3);
+        for (id, period_ms) in [(1, 10), (2, 20), (3, 30)] {
+            assert!(tickers.start(id, period_ms, job(), unowned(), 0).is_ok());
+        }
+        assert!(matches!(tickers.stop(2), Stopped::Taken(..)));
+        assert!(!tickers.holds(2), "the stopped job's row is free");
+        assert!(tickers.holds(1) && tickers.holds(3), "the others stand");
+        assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
+        assert_eq!(tickers.next_due_ms(), Some(30), "the last job's due stands");
+        assert!(matches!(tickers.stop(9), Stopped::Not));
+        assert!(tickers.holds(3));
     }
 
     /// A table asked for more rows than the build holds takes the build's and refuses the start
@@ -528,9 +566,8 @@ mod tests {
     /// Every change of the jobs' dues moves the table's count, and a reading moves it not, so the
     /// session's due read off the count is read anew after each change and only then: a start, a
     /// job taken for its run, its rearm, a stop and the close's taking of every job each move it.
-    /// Turned red by a change that leaves the count as it stood (`Tickers::moved` left out of it),
+    /// Turned red by a change that leaves the count as it stood (`DueMoves::moved` left out of it),
     /// whose next due a hold would leave unread in the session's word.
-    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[test]
     fn every_change_of_the_jobs_dues_moves_the_count() {
         /// That `tickers`' count moved past `seen`, which it is then.

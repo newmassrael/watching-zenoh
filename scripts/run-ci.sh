@@ -12912,8 +12912,10 @@ layer_c1g_cargo_test_observer() {
     # the fixed-backing one above does not. 4 = what that command PRINTED. 4 -> 7: a peer whose
     # tables are lent is answered in the rows it was lent, and its interest and liveliness answers
     # drain in place (6dbd65eae); PRINTED by hosted run 45486715960, whose red printed 7.
+    # 7 -> 5: answers are written as they are asked, so the liveliness drain's test and the
+    # held-`Final` drain's test left (9510a18f32, f74bef3f55); 5 = what that command PRINTED.
     wz_test_args wz-session-core slot_observer_heap
-    _runci_guarded_test C1g 7 \
+    _runci_guarded_test C1g 5 \
         cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
     # R3315 -- the observer's place. The observer is 16 KB and the Zephyr node's stack is
     # 32 KB: a value of it passed through an install cost the node's main function 69 KB of

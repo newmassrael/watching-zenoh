@@ -51,12 +51,14 @@ pub fn parse_dictionary(text: &str) -> Result<CredentialTable, DictionaryError> 
         if line.is_empty() {
             continue;
         }
-        let idx = line.find(':').ok_or(DictionaryError::MissingSeparator)?;
-        let user = line[..idx].trim();
+        let (user, password) = line
+            .split_once(':')
+            .ok_or(DictionaryError::MissingSeparator)?;
+        let user = user.trim();
         if user.is_empty() {
             return Err(DictionaryError::EmptyUser);
         }
-        let password = line[idx + 1..].trim();
+        let password = password.trim();
         if password.is_empty() {
             return Err(DictionaryError::EmptyPassword);
         }
