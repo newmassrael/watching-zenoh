@@ -26,6 +26,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use wz_session_core::encoding::{packed_no_schema, ID_APPLICATION_JSON};
+#[cfg(feature = "local-subscriber")]
+use wz_session_core::face::FaceEventKind;
 use wz_session_core::face::{FaceSnapshot, LinkSnapshot};
 use wz_session_core::json::{escape_into, push_str_array};
 use wz_session_core::keyexpr_match::keyexpr_intersects;
@@ -290,6 +292,45 @@ impl SessionAdmin {
         }
         written
     }
+
+    /// What the space publishes of the change `event` of the face `face`, as upstream's session
+    /// publishes its transport and link events (`zenoh/src/api/admin.rs:193-301`): each key under
+    /// the session's prefix and the JSON put there, `None` for a delete. A face's change tells its
+    /// transport and each of its links, the transport first where it comes and last where it goes;
+    /// a change of one link of a face that stands tells that link alone. Upstream tells a lost
+    /// last link and then its transport (`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`)
+    /// but a transport it closes alone (`:154-176`); the face's down here does not say which, so it
+    /// tells both. A face whose role the
+    /// wire does not name tells nothing, as it is answered nothing.
+    #[cfg(feature = "local-subscriber")]
+    pub(super) fn told(
+        &self,
+        event: FaceEventKind,
+        face: &FaceSnapshot,
+    ) -> Vec<(String, Option<String>)> {
+        let Some(whatami) = WhatAmI::from_wire(face.whatami) else {
+            return Vec::new();
+        };
+        let arrival = event.is_arrival();
+        let transport = transport_key(face);
+        let mut told: Vec<(String, Option<String>)> = face
+            .links
+            .iter()
+            .map(|link| {
+                let link = LinkFields::of(face, link);
+                (
+                    format!("{}/{transport}/{}", self.prefix, link.key()),
+                    arrival.then(|| link.json()),
+                )
+            })
+            .collect();
+        if event.of_face() {
+            let body = arrival.then(|| transport_json(face, whatami, self.shm));
+            let at = if arrival { 0 } else { told.len() };
+            told.insert(at, (format!("{}/{transport}", self.prefix), body));
+        }
+        told
+    }
 }
 
 #[cfg(test)]
@@ -473,6 +514,41 @@ mod tests {
             .1
             .contains("\"is_streamed\":false,\"interfaces\":[],\"auth_identifier\":null"));
         assert!(replies.0[1].1.ends_with("\"reliability\":\"BestEffort\"}"));
+    }
+
+    /// A face that comes is told as its transport put and then each of its links put, under the
+    /// keys the queryables answer them by; one that goes as each link deleted and then its
+    /// transport. Turned red by a change told under another key, a delete that carries a body,
+    /// or a transport told after its links where it comes.
+    #[cfg(feature = "local-subscriber")]
+    #[test]
+    fn a_face_that_comes_and_goes_is_told_as_its_transport_and_links() {
+        let admin = SessionAdmin::new(&zid(0x01), false);
+        let face = face(false, vec![tcp_link()]);
+        let mut answered = Replies::default();
+        admin.answer(
+            core::slice::from_ref(&face),
+            "@/1/session/**",
+            false,
+            &mut answered,
+        );
+        let came = admin.told(FaceEventKind::Up, &face);
+        assert_eq!(
+            came,
+            answered
+                .0
+                .iter()
+                .map(|(key, body)| (key.clone(), Some(body.clone())))
+                .collect::<Vec<_>>()
+        );
+        let went = admin.told(FaceEventKind::Down, &face);
+        assert_eq!(
+            went,
+            vec![
+                (answered.0[1].0.clone(), None),
+                (answered.0[0].0.clone(), None)
+            ]
+        );
     }
 
     /// The advanced publisher's queryable is matched under its own prefix and answers under the
