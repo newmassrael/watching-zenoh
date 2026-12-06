@@ -19,10 +19,10 @@
 //! read off the message and no alias table is asked ([`HeldFaceContext`]), or the bytes of one
 //! ([`SharedCarrier`]).
 
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
 use std::cell::OnceCell;
 use std::sync::Weak;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
 
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::*;

@@ -571,9 +571,15 @@ impl AdminViews {
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
     /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView,
+    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView<
+        wz_runtime_tokio::router_forward::TokioFace,
+        wz_runtime_tokio::sync::PlainLocks,
+    >,
     /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView,
+    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView<
+        wz_runtime_tokio::router_forward::TokioFace,
+        wz_runtime_tokio::sync::PlainLocks,
+    >,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
     /// Where the router's listeners can be reached.

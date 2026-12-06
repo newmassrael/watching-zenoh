@@ -18,7 +18,7 @@
 //! they enforce come alone with `interceptor-rules`, for the reader of a node's document, which
 //! compiles the document into them.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "std")), no_std)]
 
 #[cfg(any(
     feature = "routing-peer",
@@ -112,6 +112,16 @@ pub mod router_engine;
 
 #[cfg(feature = "routing-peer")]
 pub mod router_inbound;
+
+// A host's locks, wake and dial queue as a router's engine, which a host engine runs the router
+// over, naming only what is its own.
+#[cfg(all(feature = "std", feature = "routing-peer"))]
+pub mod host_router;
+
+// The router itself: its tables, its routes and its egress, over a face and locks an engine names.
+// It needs `std` (its threads and clock), which the `router` feature turns on.
+#[cfg(feature = "router")]
+pub mod router_forward;
 
 // The route memo of a routing node: a route per (source, keyexpr), computed once and served until
 // a table it was read from changes, upstream's `Routes<T>` on the routing `Resource`. Its locks
