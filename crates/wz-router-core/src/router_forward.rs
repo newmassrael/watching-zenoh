@@ -3485,6 +3485,11 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     alias_legs_served: Counter,
     #[cfg(test)]
     alias_legs_kept: Counter,
+    /// The heads of a fan-out's key named by the dictionary made (`shared-key-ids`): one for each
+    /// fan-out that sent a face under `shared` the shared bytes, however many such faces of one
+    /// dictionary it sent them to. Counted in test builds only, as the legs above are.
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    named_heads: Counter,
     /// Count of the client carriers made by copying the Put routed: one for each fan-out of a Put
     /// that had to be re-keyed or have its source reset, none for a literal that names no source,
     /// which is lent as it came ([`client_carrier`]).
@@ -5776,6 +5781,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             alias_legs_served: Counter::new(),
             #[cfg(test)]
             alias_legs_kept: Counter::new(),
+            #[cfg(all(test, feature = "shared-key-ids"))]
+            named_heads: Counter::new(),
             frame_table_reads: Counter::new(),
             recomputes: Counter::new(),
             trees_delay: Self::DEFAULT_TREES_DELAY,
@@ -6337,6 +6344,12 @@ impl<
     #[cfg(test)]
     fn alias_legs(&self) -> (usize, usize) {
         (self.alias_legs_served.get(), self.alias_legs_kept.get())
+    }
+
+    /// The heads of a fan-out's key named by the dictionary made so far (see the field).
+    #[cfg(all(test, feature = "shared-key-ids"))]
+    fn named_heads(&self) -> usize {
+        self.named_heads.get()
     }
 
     /// The reads of the tables the faces' frames took for their reading messages (see the field).

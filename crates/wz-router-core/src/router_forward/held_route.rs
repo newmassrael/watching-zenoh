@@ -225,20 +225,23 @@ impl<'a> SharedCarrier<'a> {
 
     /// `encoded`, the carrier's bytes, as the face of `runtime` is sent them: under the head of
     /// the key named by the dictionary where the face names keys by one (`shared-key-ids`), made
-    /// for the first such face and kept for the fan-out, so that no face is encoded for. `None`
-    /// where no head was made for the face's dictionary: the face is sent a message of its own.
+    /// for the first such face and kept for the fan-out, so that no face is encoded for; `on_make`
+    /// runs when it is made. `None` where no head was made for the face's dictionary: the face is
+    /// sent a message of its own.
     #[cfg(feature = "shared-key-ids")]
     pub(super) fn spliced_to<'e, F: FaceIo, L: RouterEngine>(
         &'e self,
         encoded: &'e EncodedPush,
         runtime: &FaceRuntime<F, L>,
+        on_make: impl FnOnce(),
     ) -> Option<SplicedPush<'e>> {
         let Some(ids) = runtime.key_form.naming_ids() else {
             return Some(encoded.spliced());
         };
-        let named = self
-            .named
-            .get_or_init(|| NamedHead::of(ids, encoded, self.relay.keyexpr()));
+        let named = self.named.get_or_init(|| {
+            on_make();
+            NamedHead::of(ids, encoded, self.relay.keyexpr())
+        });
         match named.for_ids(ids) {
             HeadFor::Literal => Some(encoded.spliced()),
             HeadFor::Named(head) => Some(encoded.spliced_under(head)),
@@ -253,6 +256,7 @@ impl<'a> SharedCarrier<'a> {
         &'e self,
         encoded: &'e EncodedPush,
         _runtime: &FaceRuntime<F, L>,
+        _on_make: impl FnOnce(),
     ) -> Option<SplicedPush<'e>> {
         Some(encoded.spliced())
     }

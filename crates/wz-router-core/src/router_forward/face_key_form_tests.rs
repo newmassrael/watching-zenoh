@@ -490,15 +490,15 @@ fn each_face_of_a_fan_out_is_sent_the_put_in_its_own_form() {
     assert_eq!(d, all_whole, "CONTROL: D under `declared`");
 }
 
-/// A face whose link holds another dictionary than the one the fan-out's head was made for, here
-/// one of the same entries but not the same value, is sent a message of its own named by its
-/// own: B and C are both sent the Put by the id. Turned red by a head served to a face of another
-/// dictionary unchecked (`NamedHead::for_ids`), or a face of another dictionary sent the literal.
-#[test]
-fn a_face_of_another_dictionary_is_sent_its_own_message_named_by_it() {
+/// The heads made for one fan-out of A's put on `lab/rig/alpha` to B and C, both under `shared`
+/// and subscribed to `lab/**`, C holding B's dictionary when `same` and another value of the same
+/// entries otherwise, and the keys each was sent.
+fn fanned_to_two_under_shared(same: bool) -> (usize, Vec<Wire>, Vec<Wire>) {
+    let ids = dictionary();
+    let other = if same { Arc::clone(&ids) } else { dictionary() };
     let (a, _) = face(0xAA, false);
-    let (b, sink_b) = keyed_face(0xBB, &dictionary(), KeyWireForm::Shared);
-    let (c, sink_c) = keyed_face(0xCC, &dictionary(), KeyWireForm::Shared);
+    let (b, sink_b) = keyed_face(0xBB, &ids, KeyWireForm::Shared);
+    let (c, sink_c) = keyed_face(0xCC, &other, KeyWireForm::Shared);
     let fwd = router_of(&[&a, &b, &c]);
     for at in 1..=2 {
         bring(
@@ -514,8 +514,120 @@ fn a_face_of_another_dictionary_is_sent_its_own_message_named_by_it() {
         FaceId(0),
         push(build_push_literal("lab/rig/alpha", b"alpha")),
     );
-    assert_eq!(wire_keys(&sink_b, is_push), [(41, None, true)], "B");
-    assert_eq!(wire_keys(&sink_c, is_push), [(41, None, true)], "C");
+    let heads = fwd.on_tables().named_heads();
+    (
+        heads,
+        wire_keys(&sink_b, is_push),
+        wire_keys(&sink_c, is_push),
+    )
+}
+
+/// One head serves every face of a fan-out that names keys by one dictionary: B and C, which hold
+/// the same, are sent the shared bytes under the one head made for the first of them. Turned red
+/// by a head made for each face (`SharedCarrier::spliced_to` not keeping it), or a fan-out that
+/// sends such faces a message of their own and makes no head.
+#[test]
+fn faces_of_one_dictionary_share_the_one_head_their_fan_out_made() {
+    assert_eq!(
+        fanned_to_two_under_shared(true),
+        (1, vec![(41, None, true)], vec![(41, None, true)])
+    );
+}
+
+/// The CONTROL of the test above: a face whose link holds another dictionary than the one the
+/// head was made for, one of the same entries but not the same value, is served no head and is
+/// sent a message of its own named by its own dictionary, so B and C are still both sent the put
+/// by the id and one head is made. Turned red by a head served to a face of another dictionary
+/// unchecked (`NamedHead::for_ids`), a head made for it, or the face sent the literal.
+#[test]
+fn a_face_of_another_dictionary_is_sent_its_own_message_named_by_it() {
+    assert_eq!(
+        fanned_to_two_under_shared(false),
+        (1, vec![(41, None, true)], vec![(41, None, true)])
+    );
+}
+
+/// The keys B, under `shared`, and C, under the literal form, both holding the dictionary and
+/// subscribed to `lab/**`, are sent of A's puts on `lab/rig/alpha` and `lab/mark` under an egress
+/// rule that denies a put on `denied`. B has declared the id the router names `lab/rig/alpha` by
+/// as a key of its own, `lab/elsewhere`: a rule that judged the key as named, in B's spaces, would
+/// read that key and not the router's.
+#[cfg(feature = "access-acl")]
+fn sent_under_egress_denying(denied: &str) -> [Vec<Wire>; 2] {
+    use crate::interceptor::{
+        AclConfig, AclFlow, AclMessage, AclPolicy, AclRule, InterceptorConfig, Permission,
+        SubjectSelector,
+    };
+    let ids = dictionary();
+    let (a, _) = face(0xAA, false);
+    let (b, sink_b) = keyed_face(0xBB, &ids, KeyWireForm::Shared);
+    let (c, sink_c) = keyed_face(0xCC, &ids, KeyWireForm::Literal);
+    let fwd = router_of(&[&a, &b, &c]);
+    fwd.set_interceptors(
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject: SubjectSelector::Any,
+                key_exprs: vec![denied.to_owned()],
+                messages: vec![AclMessage::Put],
+                flow: AclFlow::Egress,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        })),
+    );
+    for at in 1..=2 {
+        bring(
+            &fwd,
+            FaceId(at),
+            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+        );
+    }
+    bring(
+        &fwd,
+        FaceId(1),
+        declare(wz_session_core::declare_build::build_declare_kexpr(
+            41,
+            "lab/elsewhere",
+        )),
+    );
+    sink_b.reset();
+    sink_c.reset();
+    for (key, payload) in [("lab/rig/alpha", b"alpha"), ("lab/mark", b"mark1")] {
+        bring(&fwd, FaceId(0), push(build_push_literal(key, payload)));
+    }
+    [wire_keys(&sink_b, is_push), wire_keys(&sink_c, is_push)]
+}
+
+/// The egress rules judge the key the router routed, before it is named for the face: a rule
+/// denying `lab/rig/alpha` keeps the put from B, which would be sent it by the dictionary's id, as
+/// from C, which would be sent it whole. Turned red by naming moved before `admit_outbound` in
+/// `FaceRouter::egress_through`: the rule then reads B's own key for the id and lets the put by.
+#[cfg(feature = "access-acl")]
+#[test]
+fn the_egress_rules_judge_the_key_before_it_is_named_for_the_face() {
+    assert_eq!(
+        sent_under_egress_denying("lab/rig/alpha"),
+        [vec![whole("lab/mark")], vec![whole("lab/mark")]]
+    );
+}
+
+/// The CONTROL of the test above: a rule on another key lets both puts by, to B by the id and to
+/// C whole. Turned red as the test above is, where a named put is judged with no key the rule can
+/// read and dropped.
+#[cfg(feature = "access-acl")]
+#[test]
+fn the_egress_rules_on_another_key_let_the_named_put_by() {
+    assert_eq!(
+        sent_under_egress_denying("lab/other"),
+        [
+            vec![(41, None, true), whole("lab/mark")],
+            vec![whole("lab/rig/alpha"), whole("lab/mark")],
+        ]
+    );
 }
 
 /// A peer that announced itself a router is sent every key whole under `shared`, as a session

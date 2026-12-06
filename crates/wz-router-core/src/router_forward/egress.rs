@@ -786,7 +786,8 @@ impl<
             self.hold_and_recheck(dest, face, msg, reliable, express, priority);
             return Credited::Held;
         }
-        let Some(spliced) = carrier.spliced_to(encoded, face.runtime) else {
+        let Some(spliced) = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())
+        else {
             let Some(msg) = message() else {
                 return Credited::Refused;
             };
@@ -835,7 +836,7 @@ impl<
         priority: Priority,
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
-        let spliced = carrier.spliced_to(encoded, face.runtime)?;
+        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())?;
         match face
             .runtime
             .actions
@@ -845,6 +846,12 @@ impl<
             Err(UnsentShared::Failed(_)) => Some(false),
             Err(_) => None,
         }
+    }
+
+    /// A head of a fan-out's key named by the dictionary was made: counted in test builds only.
+    fn note_named_head(&self) {
+        #[cfg(all(test, feature = "shared-key-ids"))]
+        self.named_heads.bump();
     }
 
     /// [`FaceRouter::hold`], and a gate it asserted read against the destination again.
