@@ -20179,13 +20179,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Where a node beside the host dials the session: its ports as bound, a port named 0 by the
     // one the stack chose and an unspecified one by the host's addresses, without the loopback
     // ones, read off the ports before the host's addresses are, with the session's lock let go.
-    #[cfg(feature = "host-locators")]
+    // As a Hello names them to a node beside this host, and as the admin space lists them:
+    // upstream's one list for all three.
+    #[cfg(any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    ))]
     fn listen_locators(&self) -> Vec<String> {
         let listening: Vec<wz_runtime_coop::session_drive::Locator> =
             self.live().map_or_else(Vec::new, |core| {
                 core.0.engine.transport.links.listening().collect()
             });
-        crate::host_locators::reachable(&listening)
+        crate::advertised::Advertised::of(listening.into_iter()).remote
     }
 
     #[cfg(feature = "connectivity")]
@@ -20206,14 +20211,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .map(|gossip| vec![(String::from("north"), gossip.graph_text())])
             })
             .unwrap_or_default()
-    }
-
-    // Read as a Hello names them to a node beside this host, upstream's one list for both.
-    #[cfg(all(feature = "admin-space", feature = "listen"))]
-    fn listen_locators(&self) -> Vec<String> {
-        self.live().map_or_else(Vec::new, |core| {
-            crate::advertised::Advertised::of(core.0.engine.transport.links.listening()).remote
-        })
     }
 
     #[cfg(feature = "connectivity")]

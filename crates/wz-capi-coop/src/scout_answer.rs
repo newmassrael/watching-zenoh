@@ -32,8 +32,6 @@ use wz_session_core::scout_responder::{
 };
 use wz_session_core::WhatAmI;
 
-use crate::host_locators;
-
 /// The host's datagram socket, which the group is heard on and a Hello leaves by.
 #[cfg(unix)]
 type AnswerSocket = wz_runtime_posix::net::PosixUdpSocket;
@@ -204,24 +202,19 @@ impl ScoutAnswer {
 
 /// Who the session is to a node that scouts: its role `whatami`, its zid `zid` in its wire
 /// form, and the locators its ports in `listening` are reached at, read at each answer as
-/// upstream reads its listeners' at each Hello, so a port bound since is named. A port bound to
-/// the unspecified address stands for the host's addresses, listed with the loopback ones for an
-/// asker on this host and without them for one beside it, as upstream lists them
-/// ([`host_locators::advertised_on`]); when the host's addresses cannot be read it stands for
-/// none. A locator two ports expand to is listed once. `None` for a zid no
-/// Hello carries, which a session's wire form never is.
+/// upstream reads its listeners' at each Hello, so a port bound since is named: listed with the
+/// loopback ones for an asker on this host and without them for one beside it
+/// ([`crate::advertised::Advertised`]). `None` for a zid no Hello carries, which a session's wire
+/// form never is.
 pub(crate) fn identity(
     whatami: WhatAmI,
     zid: &[u8],
     listening: impl Iterator<Item = Locator>,
 ) -> Option<ResponderIdentity> {
-    let listening: Vec<Locator> = listening.collect();
-    let local = host_locators::host_addresses_for(&listening);
-    let advertised =
-        |exclude_loopback: bool| host_locators::advertised_on(&listening, &local, exclude_loopback);
-    ResponderIdentity::try_new(whatami, zid.to_vec(), advertised(false))
+    let advertised = crate::advertised::Advertised::of(listening);
+    ResponderIdentity::try_new(whatami, zid.to_vec(), advertised.local)
         .ok()
-        .map(|identity| identity.with_noloopback_locators(advertised(true)))
+        .map(|identity| identity.with_noloopback_locators(advertised.remote))
 }
 
 #[cfg(test)]

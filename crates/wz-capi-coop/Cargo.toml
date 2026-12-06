@@ -292,7 +292,7 @@ scout-survey = ["scout", "std"]
 # addresses, read where the host's other runtime reads them (`wz-host-net`). zenoh-pico's peer
 # answers no Scout, so the pico ABI leaves it off.
 scout-answer = ["scout-survey", "host-locators"]
-# Where the session's ports are reached, read off the host (`host_locators`): each port as bound,
+# Where the session's ports are reached, read off the host (`advertised`): each port as bound,
 # and an unspecified one by the host's own addresses (`wz-host-net`), which a Hello names and
 # `SessionApi::listen_locators` answers. A host's alone; the pico ABI leaves it off.
 host-locators = ["listen", "dep:wz-host-net"]

@@ -1206,7 +1206,7 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     "wz-capi-coop|hook|atomic-tx,listen|engine::link_sets::publish_refusals::"
     "wz-capi-coop|hook|atomic-tx,listen|tests::atomic_tx::"
     # Where the session's ports are reached, read off the host (`host-locators`).
-    "wz-capi-coop|hook|host-locators|host_locators::"
+    "wz-capi-coop|hook|host-locators|advertised::"
     # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
     # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
     # the face that declared its key (`tests::router_role::`, 1).

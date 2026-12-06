@@ -306,9 +306,10 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
-// Where the session's ports are reached, which a Hello and the admin space name.
+// Where the session's ports are reached, which a Hello, the admin space and the session's answer
+// to where it listens name.
 #[cfg(any(
-    feature = "scout-answer",
+    feature = "host-locators",
     all(feature = "admin-space", feature = "listen")
 ))]
 mod advertised;
@@ -326,9 +327,6 @@ pub mod scout;
 // A node that is found: the Scouts of the session's scouting group answered by its read.
 #[cfg(feature = "scout-answer")]
 pub mod scout_answer;
-// Where the session's ports are reached, as a node beside the host dials them.
-#[cfg(feature = "host-locators")]
-mod host_locators;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
