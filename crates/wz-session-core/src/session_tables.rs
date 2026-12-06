@@ -1898,7 +1898,7 @@ pub struct MatchingRow<Cb> {
     #[cfg(feature = "key-matching-listener")]
     owns_filter: bool,
     /// The status its callback was last handed: one apart from its filter's is owed to it
-    /// ([`SessionTables::take_owed_matching`]), so a change and the change back before the first
+    /// (`SessionTables::owed_status`), so a change and the change back before the first
     /// was handed owe it nothing.
     told: Cell<bool>,
     callback: Cb,
@@ -5782,44 +5782,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         None
     }
 
-    /// The first matching listener at or after `cursor` whose callback is owed its filter's status
-    /// (the one [`Self::next_matching_change`] recorded, not handed to the callback yet) and runs
-    /// no call: a call begun on its row, made once the tables are let go, with the listener and
-    /// the status, now recorded as handed. A listener whose call runs stays owed, for the walk
-    /// its caller makes after that call ends to find, so two calls of one never overlap and each
-    /// is told the status it is owed last. End the call with [`RowCallback::end`]; when that says
-    /// it was the last of a row undeclared meanwhile, let the row go with
-    /// [`Self::release_entity_over`].
-    pub fn take_owed_matching(
-        &self,
-        cursor: &mut usize,
-    ) -> Option<(
-        MatchingListenerHandle,
-        bool,
-        <F::Matching as RowCallback>::Call,
-    )> {
-        const {
-            assert!(row_may_lie_in::<F::Matching, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        // Tables that keep no write filter keep no matching listener.
-        self.write_filters_table()?;
-        loop {
-            let (handle, row) = self.next_entity(cursor)?;
-            let Some(listener) = listener_of::<F, P>(row) else {
-                continue;
-            };
-            let now = self
-                .kept_write_filter(listener.filter)
-                .is_some_and(|filter| filter.matching.get());
-            if listener.told.get() == now || listener.callback.running() {
-                continue;
-            }
-            let Some(call) = listener.callback.begin() else {
-                continue;
-            };
-            listener.told.set(now);
-            return Some((handle.tag(), now, call));
-        }
+    /// The status the matching listener `row` is owed, `None` for a row of another kind, one owed
+    /// nothing, or one a call of which runs: owed is its filter's status (the one
+    /// [`Self::next_matching_change`] recorded) when it is not the one it was last told. A
+    /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
+    /// find, so two calls of one never overlap and each is told the status it is owed last.
+    fn owed_status<'r>(&self, row: &'r Subscriber<F, P>) -> Option<(&'r Matching<F>, bool)> {
+        let listener = listener_of::<F, P>(row)?;
+        let now = self
+            .kept_write_filter(listener.filter)
+            .is_some_and(|filter| filter.matching.get());
+        (listener.told.get() != now && !listener.callback.running()).then_some((listener, now))
     }
 
     // ---- pending gets ----------------------------------------------------------------------
@@ -6485,50 +6458,85 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .filter(move |(_, row)| keyexpr_intersects(text(&row.key.key), key))
     }
 
-    /// Every row `fan` reaches from its place on, each with a call begun on its row, in one hold
-    /// of the tables: the calls pushed to `calls` in the table's order, each of its row's kind. A
-    /// message's fan reaches the subscribers, matched by the rule every walk of them keeps
-    /// (`row_reaches`), a peer's message put to the key gate once, at the walk's first pin, by the
-    /// rule [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan ([`PinnedFanOut::token`]) reaches the liveliness
-    /// subscribers, by the rule every token fan keeps (`token_reaches`). One walk of the one table
-    /// serves both, as zenoh-pico's one trigger of its subscriptions takes the kind as data
-    /// (`vendor/zenoh-pico/src/session/subscription.c` @
+    /// Every row `reach` reaches from its place on, each with a call begun on its row's callback
+    /// by `begin`, in one hold of the tables: the calls put in `calls` (any room a pin takes,
+    /// `bounded::PinRoom`) in the table's order. The one pin of the one table of entities,
+    /// whatever its record: a row is taken only when its kind's calls are handed the record
+    /// `reach` pins for ([`KindFacts::record`]), and then only when the rule every walk of that
+    /// record keeps matches it: a message's fan reaches the subscribers by `row_reaches`, a peer's
+    /// message put to the key gate once, at the walk's first pin, by the rule
+    /// [`crate::pubsub::LocalSubscribers::deliver_from_peer`] keeps; a peer token's fan
+    /// ([`PinnedFanOut::token`]) reaches the liveliness subscribers by `token_reaches`; a peer's
+    /// query reaches the queryables by the rule of every fan-out of a peer's query; a verdict's
+    /// reach takes one matching listener a pin, the first owed its filter's status
+    /// (`Self::owed_status`), recorded as told as it is taken. One walk of
+    /// the one table serves them all, as zenoh-pico's one trigger of its subscriptions takes the
+    /// kind as data (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
-    /// Whether the walk reached the table's end; `false` only when `calls` had no room for a row
-    /// reached, where `fan` is left so that the next pin begins with that row. The calls are what
-    /// the message or the token is handed to once the tables are let go: a row declared after this
-    /// pin is not among them, and a row undeclared after it keeps its slot until its call here has
-    /// ended. End each call with [`RowCallback::end`]; when it was the last call of a row
-    /// undeclared meanwhile, let the row go with [`Self::release_drained_row`].
+    /// `begin` answers none for a row it passes. Whether the walk reached the table's end;
+    /// `false` when `calls` had no room for a row reached, where `reach` is left so that the
+    /// next pin begins with that row, or when a verdict's listener was taken (`PinReach::whole`). The calls are what the record is handed to once the
+    /// tables are let go: a row declared after this pin is not among them, and a row undeclared
+    /// after it keeps its slot until its call here has ended. End each call with
+    /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
+    /// go with [`Self::release_drained_row`].
+    pub fn pin<C>(
+        &mut self,
+        mut reach: PinReach<'_, '_>,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&SubscriberCallback<F>) -> Option<C>,
+    ) -> bool {
+        const {
+            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
+        }
+        if !self.reach_admitted(&mut reach) {
+            return true;
+        }
+        let mut cursor = reach.next();
+        loop {
+            let place = cursor;
+            let Some((_, row)) = self.next_entity(&mut cursor) else {
+                reach.resume_at(cursor);
+                return reach.whole();
+            };
+            if !reach.reaches(self, row) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                reach.resume_at(place);
+                return false;
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+        }
+    }
+
+    /// [`Self::pin`] of a message's or a peer token's fan, each row's call begun by its own
+    /// callback.
     pub fn pin_subscribers(
         &mut self,
         fan: &mut PinnedFanOut<'_>,
         calls: &mut impl crate::bounded::PinRoom<<SubscriberCallback<F> as RowCallback>::Call>,
     ) -> bool {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        if !self.fan_admitted(fan) {
-            return true;
-        }
-        let mut cursor = fan.next;
-        loop {
-            let place = cursor;
-            let Some((_, row)) = self.next_entity(&mut cursor) else {
-                fan.next = cursor;
-                return true;
-            };
-            if !fan_reaches(fan, row) {
-                continue;
-            }
-            if calls.room_left() == 0 {
-                fan.next = place;
-                return false;
-            }
-            if let Some(call) = row.callback.begin() {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
+        self.pin(
+            PinReach::Fan(fan),
+            calls,
+            <SubscriberCallback<F> as RowCallback>::begin,
+        )
+    }
+
+    /// Whether `reach` may reach a row at all: a peer's message is put to the key gate once, at
+    /// its walk's first pin ([`Self::fan_admitted`]); a query reaches none in tables that keep
+    /// no queryable, and a verdict none in tables that keep no write filter, which keep no
+    /// matching listener.
+    fn reach_admitted(&mut self, reach: &mut PinReach<'_, '_>) -> bool {
+        match reach {
+            PinReach::Fan(fan) => self.fan_admitted(fan),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            PinReach::Query(_) => Self::QUERYABLE_ROWS,
+            PinReach::Verdict { .. } => self.write_filters_table().is_some(),
         }
     }
 
@@ -6546,68 +6554,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         !fan.reaches_none
-    }
-
-    /// Every queryable `query` reaches from its place on, in one hold of the tables, each row's
-    /// callback handed to `begin`, which begins a call on it and answers the call, or none for a
-    /// row it passes: the calls put in `calls` (any room a pin takes, `bounded::PinRoom`) in the
-    /// table's order, matched by the rule every
-    /// fan-out of a peer's query keeps. The one pinned walk a sample's and a token's take
-    /// ([`Self::pin_subscribers`]), as zenoh-pico takes the queryables a query reaches under its
-    /// lock and calls each after it (`vendor/zenoh-pico/src/session/queryable.c` @
-    /// `_Z_SET_IF_OK(ret, __unsafe_z_get_session_queryables_by_key(zn, key, is_remote, _Z_RC_IN_VAL(qle_infos)));`):
-    /// a row declared after this pin is not among the calls, and a row undeclared after it keeps
-    /// its slot until its call here has ended. Whether the walk reached the table's end; `false`
-    /// only when `calls` had no room for a row reached, where `query` is left so that the next
-    /// pin begins with that row.
-    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-    pub fn pin_queryables<C>(
-        &self,
-        query: &mut crate::query::pinned::PinnedQuery<'_>,
-        calls: &mut impl crate::bounded::PinRoom<C>,
-        mut begin: impl FnMut(&F::Queryable) -> Option<C>,
-    ) -> bool {
-        const {
-            assert!(row_may_lie_in::<SubscriberCallback<F>, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
-        }
-        if !Self::QUERYABLE_ROWS {
-            return true;
-        }
-        let mut cursor = query.reached_from();
-        loop {
-            let place = cursor;
-            let Some((_, row)) = self.next_entity(&mut cursor) else {
-                query.resume_at(cursor);
-                return true;
-            };
-            let Some(callback) = row.callback.queries() else {
-                continue;
-            };
-            let found = QueryableRef {
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "declare-queryable",
-                    any(feature = "liveliness-token", feature = "declare-subscriber")
-                ))]
-                id: u64::from(row.id),
-                pattern: text(&row.key.key),
-                facts: row.facts,
-                origin: row.origin,
-                links: row.links,
-                complete: row.complete,
-            };
-            if !query.reaches(found) {
-                continue;
-            }
-            if calls.room_left() == 0 {
-                query.resume_at(place);
-                return false;
-            }
-            if let Some(call) = begin(callback) {
-                let kept = calls.put(call).is_ok();
-                debug_assert!(kept, "room for the call was found before it began");
-            }
-        }
     }
 
     /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
@@ -7584,14 +7530,21 @@ pub struct PinnedFanOut<'k> {
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 
-/// The most rows of one kind the subscribers' one table holds: what one pin takes at once
+/// The most rows of one kind one pin reaches in the one table of entities: the subscribers a
+/// message reaches, the liveliness subscribers a token reaches, or the queryables a query reaches
+/// (a query's pin, [`SessionTables::pin`], fills the same room). What one pin takes at once
 /// ([`PinnedSubscribers`]).
-pub const PINNED_ROWS: usize =
-    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > caps::MAX_SUBSCRIPTIONS {
-        caps::MAX_LIVELINESS_SUBSCRIPTIONS
-    } else {
-        caps::MAX_SUBSCRIPTIONS
-    };
+pub const PINNED_ROWS: usize = {
+    let mut most = caps::MAX_SUBSCRIPTIONS;
+    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > most {
+        most = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
+    }
+    let queryables = caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES);
+    if QUERYABLE_ROWS_BUILT && queryables > most {
+        most = queryables;
+    }
+    most
+};
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
 /// intersects the key, and, of a historical token, only one that asked for history. Whether the
@@ -7617,15 +7570,26 @@ enum FanReach {
     Tokens { historical: bool },
 }
 
-/// Whether `fan` reaches `row`: a row of the fan's kind, matched by the rule every walk of that
-/// kind keeps (`row_reaches` for a message, `token_reaches` for a peer token).
+/// Whether `row` is of a kind whose calls are handed `record` ([`KindFacts::record`]). Each
+/// reach asks it in the arm that names its record, not once before the walk: a record read ahead
+/// of the walk is a loop invariant the walk would be compiled again for, once per record.
+fn handed<Key: KeyBacking, S, L, T, Q, M>(
+    row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
+    record: KindRecord,
+) -> bool {
+    row.callback.kind().facts().record == record
+}
+
+/// Whether `fan` reaches `row`: a row of the kind its record is handed to ([`handed`]), matched
+/// by the rule every walk of that kind keeps (`row_reaches` for a message, `token_reaches` for a
+/// peer token).
 fn fan_reaches<Key: KeyBacking, S, L, T, Q, M>(
     fan: &PinnedFanOut<'_>,
     row: &SubscriberRow<Key, Listener<S, L, T, Q, M>>,
 ) -> bool {
     match fan.reach {
         FanReach::Samples { remote, facts } => {
-            row.callback.samples().is_some()
+            handed(row, KindRecord::Sample)
                 && row_reaches(
                     &RowRef {
                         pattern: text(&row.key.key),
@@ -7639,9 +7603,92 @@ fn fan_reaches<Key: KeyBacking, S, L, T, Q, M>(
                 )
         }
         FanReach::Tokens { historical } => {
-            row.callback.tokens().is_some()
+            handed(row, KindRecord::Token)
                 && row.links.admits(fan.face)
                 && token_reaches(row, fan.key, historical)
+        }
+    }
+}
+
+/// What one pin of the one table of entities walks for ([`SessionTables::pin`]): a message's or
+/// a peer token's fan, a peer's query, or the verdicts the matching listeners are owed. Each says the record its rows' calls are handed
+/// ([`KindRecord`]), the rule a row of that record is matched by, and the place the next row is
+/// looked for from, which it keeps across the pins of one walk.
+pub enum PinReach<'w, 'k> {
+    /// A message's or a peer token's fan.
+    Fan(&'w mut PinnedFanOut<'k>),
+    /// A peer's query.
+    #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+    Query(&'w mut crate::query::pinned::PinnedQuery<'k>),
+    /// The verdicts the matching listeners are owed, one listener a pin, so each call is told the
+    /// status its own pin found: `now`, the status the listener taken is owed, which its call is
+    /// told; `taken`, whether this pin took one, `false` as each pin begins.
+    Verdict {
+        /// The status the listener taken is owed.
+        now: &'w mut bool,
+        /// Whether this pin took a listener.
+        taken: bool,
+    },
+}
+
+impl PinReach<'_, '_> {
+    /// The place the next row is looked for from. A verdict's walk looks from the table's first
+    /// row at every pin, so a listener owed again while its call ran is found once it ended.
+    fn next(&self) -> usize {
+        match self {
+            Self::Fan(fan) => fan.next,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.reached_from(),
+            Self::Verdict { .. } => 0,
+        }
+    }
+
+    /// The walk goes on from `place`.
+    fn resume_at(&mut self, place: usize) {
+        match self {
+            Self::Fan(fan) => fan.next = place,
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => query.resume_at(place),
+            Self::Verdict { .. } => {}
+        }
+    }
+
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
+    /// listener is pinned again, for the next listener owed.
+    fn whole(&self) -> bool {
+        !matches!(self, Self::Verdict { taken: true, .. })
+    }
+
+    /// Whether the walk reaches `row` of `tables`: a row of the kind its record is handed to
+    /// ([`handed`]), matched by its record's rule; a verdict's reaches the first listener owed a
+    /// status and no row after it, the status recorded as told as the listener is taken, as its
+    /// call is told it.
+    // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
+    // being the same at every row.
+    #[inline(never)]
+    fn reaches<F: RowCallbacks, P: Storage>(
+        &mut self,
+        tables: &SessionTables<F, P>,
+        row: &Subscriber<F, P>,
+    ) -> bool {
+        match self {
+            Self::Fan(fan) => fan_reaches(fan, row),
+            #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
+            Self::Query(query) => {
+                handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
+            }
+            Self::Verdict { now, taken } => {
+                if *taken {
+                    return false;
+                }
+                let Some((listener, owed)) = tables.owed_status(row) else {
+                    return false;
+                };
+                listener.told.set(owed);
+                **now = owed;
+                *taken = true;
+                true
+            }
         }
     }
 }
