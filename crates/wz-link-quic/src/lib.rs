@@ -19,7 +19,9 @@
 //! whole, behind its length, from one stream before another's, so the link reads every stream as
 //! one. A connection that agreed on the datagram companion (`zenoh-mr`, `zenoh-ms-mr`) carries the
 //! link's best-effort batches on its datagrams, one batch to each with no length before it, and a
-//! read gives each such datagram as a frame behind the length it came without.
+//! read gives each such datagram as a frame behind the length it came without. A connection of
+//! datagrams alone (`QuicCarriage::Datagrams`) opens no stream and carries every batch so, as
+//! upstream's link of QUIC datagrams does.
 //!
 //! Every call into a connection or a listener drives its endpoint first: the datagrams the socket
 //! holds are handed to quinn-proto, the timers that came due are run, and what the connections
@@ -42,7 +44,7 @@ use quinn_proto::{ClientConfig, ServerConfig, TransportConfig, VarInt};
 use wz_runtime_coop::quic_link::QuicOpen;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket};
-use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
+use wz_session_core::locator::{QuicCarriage, QuicStreamChoice};
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -82,25 +84,25 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
     fn dial(
         &self,
         at: SocketAddr,
-        streams: QuicStreams,
+        carriage: QuicCarriage,
         peer: DialPeer<'_>,
     ) -> Result<QuicConnection<U>, LinkOpenError> {
         let tls = self.tls.client().ok_or(LinkOpenError::Unsupported)?;
-        let config = client_config(tls, streams)?;
+        let config = client_config(tls, carriage)?;
         let socket = U::bind(&self.net, unspecified(at)).map_err(bind_refused::<U>)?;
         let name = server_name(at, peer);
-        QuicConnection::dial(socket, config, at, &name)
+        QuicConnection::dial(socket, config, at, &name, carriage.is_datagrams())
     }
 
     fn listen(
         &self,
         at: SocketAddr,
-        streams: QuicStreams,
+        carriage: QuicCarriage,
     ) -> Result<QuicListener<U>, LinkOpenError> {
         let tls = self.tls.server().ok_or(LinkOpenError::Unsupported)?;
-        let config = server_config(tls, streams)?;
+        let config = server_config(tls, carriage)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        Ok(QuicListener::new(socket, config))
+        Ok(QuicListener::new(socket, config, carriage.is_datagrams()))
     }
 }
 
@@ -122,54 +124,59 @@ fn server_name(at: SocketAddr, peer: DialPeer<'_>) -> String {
     }
 }
 
-/// The application protocols a link of `streams` offers, as their ALPN tokens, in upstream's order
-/// of preference.
-fn alpn(streams: QuicStreams) -> Vec<Vec<u8>> {
-    streams
+/// The application protocols a link of `carriage` offers, as their ALPN tokens, in upstream's
+/// order of preference.
+fn alpn(carriage: QuicCarriage) -> Vec<Vec<u8>> {
+    carriage
         .offer()
         .into_iter()
         .map(|protocol| protocol.token().to_vec())
         .collect()
 }
 
-/// What a connection of `streams` lets its peer open: the one bidirectional stream, and a
-/// unidirectional stream per priority above `Control` unless a stream per priority is off, as
-/// upstream sets both (`io/zenoh-link-commons/src/quic/unicast.rs` @
-/// `quic_transport_conf.max_concurrent_bidi_streams(1u8.into());`).
-fn transport(streams: QuicStreams) -> Arc<TransportConfig> {
-    let uni = match streams.multistream {
-        QuicStreamChoice::Disabled => 0,
-        QuicStreamChoice::Enabled | QuicStreamChoice::Auto => UNI_STREAMS,
+/// What a connection of `carriage` lets its peer open: on a streamed link the one bidirectional
+/// stream, and a unidirectional stream per priority above `Control` unless a stream per priority is
+/// off, as upstream sets both (`io/zenoh-link-commons/src/quic/unicast.rs` @
+/// `quic_transport_conf.max_concurrent_bidi_streams(1u8.into());`); on a link of datagrams no
+/// stream at all (`io/zenoh-link-commons/src/quic/utils.rs` @
+/// `self.0.max_concurrent_bidi_streams(0u8.into());`).
+fn transport(carriage: QuicCarriage) -> Arc<TransportConfig> {
+    let (bidi, uni): (u8, u8) = match carriage {
+        QuicCarriage::Streams(streams) => match streams.multistream {
+            QuicStreamChoice::Disabled => (1, 0),
+            QuicStreamChoice::Enabled | QuicStreamChoice::Auto => (1, UNI_STREAMS),
+        },
+        QuicCarriage::Datagrams => (0, 0),
     };
     let mut transport = TransportConfig::default();
-    transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    transport.max_concurrent_bidi_streams(VarInt::from(bidi));
     transport.max_concurrent_uni_streams(VarInt::from(uni));
     Arc::new(transport)
 }
 
-/// A dial's quinn config: `tls` offering the protocols of `streams`. A config quinn cannot run
+/// A dial's quinn config: `tls` offering the protocols of `carriage`. A config quinn cannot run
 /// QUIC over (no TLS 1.3 suite) is one the trust cannot make.
 fn client_config(
     tls: &rustls::ClientConfig,
-    streams: QuicStreams,
+    carriage: QuicCarriage,
 ) -> Result<ClientConfig, LinkOpenError> {
     let mut tls = tls.clone();
-    tls.alpn_protocols = alpn(streams);
+    tls.alpn_protocols = alpn(carriage);
     let crypto = QuicClientConfig::try_from(tls).map_err(|_| LinkOpenError::Unsupported)?;
     let mut config = ClientConfig::new(Arc::new(crypto));
-    config.transport_config(transport(streams));
+    config.transport_config(transport(carriage));
     Ok(config)
 }
 
 /// A listener's quinn config, as [`client_config`] makes a dial's.
 fn server_config(
     tls: &rustls::ServerConfig,
-    streams: QuicStreams,
+    carriage: QuicCarriage,
 ) -> Result<Arc<ServerConfig>, LinkOpenError> {
     let mut tls = tls.clone();
-    tls.alpn_protocols = alpn(streams);
+    tls.alpn_protocols = alpn(carriage);
     let crypto = QuicServerConfig::try_from(tls).map_err(|_| LinkOpenError::Unsupported)?;
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(transport(streams));
+    config.transport_config(transport(carriage));
     Ok(Arc::new(config))
 }

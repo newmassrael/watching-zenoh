@@ -35,7 +35,7 @@
 //! A removal that leaves its node with no member and no child keeps the node, for a member that
 //! comes back to the same key: a key declared and withdrawn again and again is the common churn,
 //! and dropping its path each time made the next declaration build it again. Such nodes are
-//! counted, and once there are more of them than [`dead_bound`] allows for the members held, one
+//! counted, and once there are more of them than `dead_bound` allows for the members held, one
 //! sweep prunes every empty branch. So the nodes past what the members need are at most that
 //! bound times a key's depth, and the sweep's cost, a read of the index and a write of the
 //! branches it prunes, is spread over the removals that filled the bound. An index left with no
@@ -303,7 +303,7 @@ impl<M: Hash + Eq + Clone> KeyexprIndex<M> {
 
     /// Take `member` out from under `keyexpr`, saying whether it was there. A member not there
     /// writes nothing. The keyexpr is split once, for the read and the removal. The node it leaves
-    /// empty is kept, and swept with the others past [`dead_bound`] (see the module
+    /// empty is kept, and swept with the others past `dead_bound` (see the module
     /// documentation).
     pub fn remove(&mut self, keyexpr: &str, member: &M) -> bool {
         let chunks: Vec<&str> = keyexpr.split('/').collect();

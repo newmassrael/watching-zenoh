@@ -81,7 +81,11 @@ EXCLUSIONS = {
     # preset names `api-compat-pico`; `api-compat-c` is its alternative, not an
     # addition. The wz facade turns enabling both into a compile_error, so this
     # exclusion records a constraint the code already enforces.
-    "api-compat-c": ("alt-abi", "this preset offers the zenoh-pico C ABI"),
+    "api-compat-c": ("alt-abi", "the zenoh-pico C ABI is wz's, and the two share `z_*`"),
+    # The zenoh-pico C ABI runs its sessions on its own cooperative engine, whose lend-only
+    # session the tokio runtime this preset runs on refuses in one build graph; the facade refuses
+    # the two together, so the C library is built on its own and not in this preset.
+    "api-compat-pico": ("own-engine", "its C library runs on its own engine, not on tokio"),
     # Same shape one layer up: the preset names `runtime-tokio`, and an alternate
     # executor is a replacement for it rather than a companion to it.
     "runtime-async-std": ("alt-runtime", "this preset runs on tokio"),
@@ -188,13 +192,36 @@ def _predicate_alt_runtime(atom, entry):
 
 
 def _predicate_alt_abi(atom, entry):
-    """An `api-compat-*` OTHER than the one this preset carries.
+    """An `api-compat-*` OTHER than wz's own C ABI, the zenoh-pico one.
 
     Mirrors the alt-platform / alt-runtime predicates: the exclusion is legitimate
-    only while the atom really is an alternative to a member, so naming an atom
+    only while the atom really is an alternative to wz's C ABI, so naming an atom
     that is not an `api-compat-*` fails here rather than being taken on trust.
     """
     return atom.startswith("api-compat-") and atom != "api-compat-pico"
+
+
+_WZ_FEATURES = None
+
+
+def _wz_features():
+    """The facade's `[features]`, read once for the predicates that read the manifest."""
+    global _WZ_FEATURES
+    if _WZ_FEATURES is None:
+        _WZ_FEATURES = cargo_features(WZ_MANIFEST)
+    return _WZ_FEATURES
+
+
+def _predicate_own_engine(atom, entry):
+    """An `api-compat-*` whose C library the facade builds on its own engine.
+
+    Its feature turns on the library's `os-host` (the cooperative engine on a
+    host), which the tokio runtime this preset runs on refuses in one build graph,
+    read from the manifest: an ABI that stops naming its own engine stops
+    qualifying, and is then a member or an alternative again.
+    """
+    edges = _wz_features().get(atom, [])
+    return atom.startswith("api-compat-") and any(e.endswith("/os-host") for e in edges)
 
 
 def _predicate_out_of_scope(atom, entry):
@@ -220,6 +247,7 @@ PREDICATES = {
     "alt-platform": (_predicate_alt_platform, "a `platform-*` other than platform-linux"),
     "alt-runtime": (_predicate_alt_runtime, "a `runtime-*` other than the tokio set"),
     "alt-abi": (_predicate_alt_abi, "an `api-compat-*` other than api-compat-pico"),
+    "own-engine": (_predicate_own_engine, "an `api-compat-*` whose feature names `os-host`"),
     "out-of-scope": (_predicate_out_of_scope, "an inventory reason tagged OUT-OF-SCOPE"),
     "unbuilt": (_predicate_unbuilt, "an inventory reason tagged UNBUILT"),
 }

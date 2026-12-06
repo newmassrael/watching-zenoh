@@ -2265,6 +2265,26 @@ impl Sim {
         self.net.state().dialled_from(host, to)
     }
 
+    /// End the stream whose dialling end is bound at `at` both ways, as a network that drops the
+    /// connection: each end reads what was written to it, then the end. What a test that loses
+    /// one link of several to a peer cuts.
+    #[cfg(all(
+        feature = "transport-multilink",
+        feature = "listen",
+        feature = "connectivity"
+    ))]
+    pub(super) fn end_stream_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let dialling = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if let Some(id) = dialling {
+            net.end_stream(id);
+        }
+    }
+
     /// From now on record what the streams of the stream address `at` carry, both ways, as a
     /// capture on a host's port reads it: what a test that asserts the framing of a stream reads
     /// ([`Self::tapped`]). One address at a time; tapping another starts over.
@@ -2684,12 +2704,7 @@ impl StandIn {
 
     /// Read and send again after a [`Self::freeze`], as a node that hung and came back: what
     /// reached the end meanwhile is read when the world next turns the stand-in.
-    #[cfg(all(
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "local-queryable"
-    ))]
+    #[cfg(feature = "listen")]
     pub(super) fn thaw(&self) {
         self.inner.frozen.set(false);
     }

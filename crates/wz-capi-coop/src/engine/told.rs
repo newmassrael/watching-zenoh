@@ -12,10 +12,13 @@
 //! (`Core::full_for_untold`). A history of the faces reads them as the changes taken out announced
 //! them (`Core::announced_face_link_at`), from those places and nothing kept beside them.
 //!
-//! A session's unicast face holds one link (no build of this engine aggregates links), so a face's
-//! place holds one row.
+//! A session's unicast face holds one link, so a face's place holds one row, but in a build that
+//! joins a second link to a peer to the face it is up to (`wz_face_joins`): a face that holds
+//! joined links is listed a row for each, read off the face's actions under the session's lock.
 
 use super::*;
+#[cfg(feature = "link-facts")]
+use wz_runtime_coop::faces::LinkCounts;
 use wz_session_core::face::{EndNames, EndpointId, LinkTexts, NumberedRow, RowTexts, TextId};
 use wz_session_core::face_plane::{Announced, UntoldChange};
 
@@ -94,6 +97,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Where the first change lies: a face's place, or the peer row of a member of a group.
         enum First {
             Face(usize),
+            // The change of one link of a face, held in the place of its own row.
+            #[cfg(wz_face_joins)]
+            Link(usize),
             #[cfg(feature = "group")]
             Member(wz_session_core::face_table::PeerId),
         }
@@ -102,6 +108,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if let Some(stamp) = place.told.untold.first() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Face(at)));
+                }
+            }
+            #[cfg(wz_face_joins)]
+            if let Some(stamp) = place.told.links.first() {
+                if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
+                    first = Some((stamp, First::Link(at)));
                 }
             }
         }
@@ -138,6 +150,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.engine.let_go_if_spent(&mut self.session, at);
                 Some((stamp, change))
             }
+            // A link that joined is told by the row it joined as, or by the row it went as when
+            // its departure is untold too; the face's own link, lost while joined links carry
+            // the face, by the row the face came up with.
+            #[cfg(wz_face_joins)]
+            First::Link(at) => {
+                let place = self.session.faces.place_mut(at)?;
+                // Told by the texts copied as the link changed, not read again here.
+                let change = match place.told.links.take_first()? {
+                    UntoldChange::Came(went) => went
+                        .or_else(|| place.told.joined.clone())
+                        .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts)),
+                    UntoldChange::Went((row, texts)) => Some((FaceEventKind::LinkDown, row, texts)),
+                };
+                self.engine.let_go_if_spent(&mut self.session, at);
+                Some((stamp, change))
+            }
             #[cfg(feature = "group")]
             First::Member(id) => {
                 // The row's place is read before the change is taken: a departure told frees it.
@@ -167,8 +195,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
     /// face's from what its link said as it came up, then each group member's, a peer row of its
     /// group's face, copied in place with nothing allocated.
-    pub(super) fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.face_link_saying(at, |_, _, _| (), |_| ())
+    pub(super) fn face_link_at(
+        &self,
+        at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
+    ) -> Option<(FaceLinkRow, LinkTexts)> {
+        self.face_link_saying(at, direct, |_, _, _| (), |_| ())
             .map(|(row, texts, ())| (row, texts))
     }
 
@@ -181,9 +213,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn face_link_facts_at(
         &self,
         at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
         self.face_link_saying(
             at,
+            direct,
             |face, row, facts| wz_capi_port::LinkFacts {
                 role: facts.role(),
                 declarations_synced: wz_capi_port::LinkFacts::synced(
@@ -191,9 +225,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     facts.peer_hat,
                     row.peer.remote_subscribers().initial_declarations_final(),
                 ),
-                // Read through what the face's wire keeps of its session, with no lend of the
+                // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
-                lost_frames: face.link.wire().and_then(FaceSession::lost_frames),
+                lost_frames: face.link.placed().and_then(LinkCounts::lost_frames),
             },
             wz_capi_port::LinkFacts::unstated,
         )
@@ -205,13 +239,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_link_saying<T>(
         &self,
         at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
         face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
         member_says: impl FnOnce(&FaceLinkRow) -> T,
     ) -> Option<(FaceLinkRow, LinkTexts, T)> {
         let mut at = at;
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        for (_, place) in self.session.faces.placed() {
+        for (index, place) in self.session.faces.placed() {
             let face = place.face;
             let Some(facts) = face.facts(place.row) else {
                 continue;
@@ -219,7 +254,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(row) = facts.standing_row() else {
                 continue;
             };
-            // A face holds one link, the row its facts keep: past it the cursor moves on by one.
+            #[cfg(wz_face_joins)]
+            {
+                let mut names = EndNames::default();
+                match joined_row_at(direct, index, at, &mut names) {
+                    Some(Ok(joined)) => {
+                        let texts = FaceTexts {
+                            names: Some(&names),
+                            #[cfg(feature = "group")]
+                            groups,
+                        };
+                        let (row, texts) = LinkTexts::copied(&joined, &texts);
+                        let said = face_says(face, place.row, facts);
+                        return Some((row, texts, said));
+                    }
+                    Some(Err(links)) => {
+                        at = at.saturating_sub(links);
+                        continue;
+                    }
+                    None => {}
+                }
+            }
+            #[cfg(not(wz_face_joins))]
+            let _ = (index, direct);
+            // A face of its own link alone, the row its facts keep: past it the cursor moves on by
+            // one.
             match at.checked_sub(1) {
                 Some(rest) => at = rest,
                 None => {
@@ -327,11 +386,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
     /// upstreams report it, read from its peer row of the group's face (`group`).
-    pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {
+    pub(super) fn standing_faces(
+        &self,
+        direct: &direct::DirectRows<L, C, Abi>,
+    ) -> Vec<FaceSnapshot> {
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
-        let faces = rows.placed().filter_map(|(_, place)| {
+        let faces = rows.placed().filter_map(|(index, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
@@ -347,7 +409,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            face.facts(place.row)?.snapshot(&link, &texts)
+            let snapshot = face.facts(place.row)?.snapshot(&link, &texts)?;
+            #[cfg(wz_face_joins)]
+            let snapshot = with_joined_links(direct, index, snapshot);
+            #[cfg(not(wz_face_joins))]
+            let _ = (index, direct);
+            Some(snapshot)
         });
         #[cfg(feature = "group")]
         let faces = faces.chain(self.engine.groups.placed().flat_map(|(place, group)| {
@@ -380,6 +447,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         full_for_untold(faces.faces().count(), untold, self.engine.config.max_faces)
     }
+}
+
+/// The row of link `at` of the face at `index` of the face table, its row of `direct`, where its links are not its
+/// own alone (`DirectFace::joined_links_of`), the names of its ends kept in `names`: `Ok` with
+/// it, `Err` with the face's count of links where it has no link `at`; `None` for a face of
+/// its own link alone, whose facts' row is its one row.
+#[cfg(wz_face_joins)]
+fn joined_row_at<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    index: usize,
+    at: usize,
+    names: &mut EndNames,
+) -> Option<Result<FaceLinkRow, usize>> {
+    let row = direct.get(index)?;
+    // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
+    // caller holds as it reads the faces.
+    unsafe { row.joined_links_of(|actions| FaceLinkRow::at_of_actions(actions, at, names)) }?
+}
+
+/// The links of the face at `index` of the face table, each named by its ends, where its links
+/// are not its own alone: `face`'s one link, the row its facts keep, stands for each of them in
+/// what the links of a face share (its kind, its MTU, its band), as the tokio engine's snapshot
+/// reads every link of a face off its actions (`FaceSnapshot::of_actions`).
+#[cfg(wz_face_joins)]
+fn with_joined_links<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    index: usize,
+    mut face: FaceSnapshot,
+) -> FaceSnapshot {
+    let Some(row) = direct.get(index) else {
+        return face;
+    };
+    // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
+    // caller holds as it reads the faces.
+    let Some(ends) = (unsafe { row.joined_links_of(|actions| actions.link_endpoints_all()) })
+    else {
+        return face;
+    };
+    let Some(first) = face.links.first().cloned() else {
+        return face;
+    };
+    face.links = ends
+        .into_iter()
+        .map(|ends| LinkSnapshot {
+            src: ends.src.as_str().into(),
+            dst: ends.dst.as_str().into(),
+            ..first.clone()
+        })
+        .collect();
+    face
 }
 
 /// A watcher of the faces' snapshots told through the session's watch of rows, in a place of its
@@ -424,6 +545,13 @@ impl SnapshotsOfRows {
     }
 
     fn row(&self, kind: FaceEventKind, told: &NumberedRow) {
+        // A link that joined a face that stands or left it is its row alone: the face's other
+        // rows are no part of the change.
+        #[cfg(wz_face_joins)]
+        if !kind.of_face() {
+            self.sink.tell(kind, &FaceSnapshot::of_link_row(told));
+            return;
+        }
         let whole = self.gathering.lock().row(told);
         // Handed on with the gathering let go of: the watcher may reach back into the session,
         // whose next face's rows would wait on it.

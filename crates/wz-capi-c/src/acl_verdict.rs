@@ -7,9 +7,9 @@
 //! # Why this library and not the dissect one
 //!
 //! The question takes a zenoh config document, and the reader of that document
-//! and the compile of its `access_control` subtree live in `wz-runtime-tokio`'s
+//! and the compile of its `access_control` subtree live in `wz-open-plan`'s
 //! `zenoh_config`, behind `access-acl`, which this library already links for
-//! the open and for the config verdict. The analysis surfaces reach no
+//! the open and for the config verdict, on either engine. The analysis surfaces reach no
 //! configuration at all (`scripts/lib/analysis_surface_config_free.py`), so a
 //! door there would either pull the runtime in or read the document a second
 //! way. Here the verdict is the router's by construction: the document goes
@@ -58,7 +58,7 @@ use wz_open_plan::zenoh_config::{
     acl_config_with_origins, AclRuleOrigin, CompiledAcl, ZENOH_LAYOUT_VERSION,
 };
 use wz_open_plan::zenoh_config_finding::{BlamedSite, Finding};
-use wz_runtime_tokio::interceptor::{
+use wz_router_core::interceptor::{
     AclDecision, AclFlow, AclJudgement, AclMessage, AclPolicy, Attribute, DecidedBy,
     PartialSubject, Permission, Zid,
 };

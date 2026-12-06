@@ -45,7 +45,7 @@ use core::mem::size_of;
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows_sys::Win32::Networking::WinSock as ws;
+use windows_sys::Win32::Networking::WinSock as winsock;
 use wz_runtime_coop::ClockSource;
 
 use crate::windows_arith;
@@ -57,6 +57,9 @@ wz_runtime_coop::with_heap_link_seams! {
 pub mod completion;
 pub mod group;
 pub mod net;
+// The host's COM ports as the lines of the cooperative engine's serial links.
+#[cfg(feature = "serial")]
+pub mod serial;
 pub mod stream;
 // Winsock's TCP connections, the counter and the generator as what the cooperative engine's
 // WebSocket links open with.
@@ -213,9 +216,9 @@ pub(crate) fn startup() -> Result<(), WindowsNetError> {
     if STARTED.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut data = ws::WSADATA::default();
+    let mut data = winsock::WSADATA::default();
     // SAFETY: `data` is a live `WSADATA` the call writes.
-    let rc = unsafe { ws::WSAStartup(0x0202, &mut data) };
+    let rc = unsafe { winsock::WSAStartup(0x0202, &mut data) };
     if rc != 0 {
         return Err(WindowsNetError::Startup(rc));
     }
@@ -226,14 +229,14 @@ pub(crate) fn startup() -> Result<(), WindowsNetError> {
 /// The calling thread's last Winsock error.
 pub(crate) fn last_error() -> i32 {
     // SAFETY: reads the calling thread's own error slot.
-    unsafe { ws::WSAGetLastError() }
+    unsafe { winsock::WSAGetLastError() }
 }
 
 /// The system's family number of `at`: `AF_INET` or `AF_INET6`.
 pub(crate) fn family_of(at: &SocketAddr) -> i32 {
     match at {
-        SocketAddr::V4(_) => i32::from(ws::AF_INET),
-        SocketAddr::V6(_) => i32::from(ws::AF_INET6),
+        SocketAddr::V4(_) => i32::from(winsock::AF_INET),
+        SocketAddr::V6(_) => i32::from(winsock::AF_INET6),
     }
 }
 
@@ -244,42 +247,42 @@ pub(crate) fn open_socket(
     at: &SocketAddr,
     kind: i32,
     protocol: i32,
-) -> Result<ws::SOCKET, WindowsNetError> {
+) -> Result<winsock::SOCKET, WindowsNetError> {
     startup()?;
     // SAFETY: value arguments and no protocol description.
     let socket = unsafe {
-        ws::WSASocketW(
+        winsock::WSASocketW(
             family_of(at),
             kind,
             protocol,
             core::ptr::null(),
             0,
-            ws::WSA_FLAG_OVERLAPPED | ws::WSA_FLAG_NO_HANDLE_INHERIT,
+            winsock::WSA_FLAG_OVERLAPPED | winsock::WSA_FLAG_NO_HANDLE_INHERIT,
         )
     };
-    if socket == ws::INVALID_SOCKET {
+    if socket == winsock::INVALID_SOCKET {
         return Err(WindowsNetError::Socket(last_error()));
     }
     Ok(socket)
 }
 
 /// Close `socket`. A failure leaves nothing for the caller to do: the socket is gone either way.
-pub(crate) fn close(socket: ws::SOCKET) {
+pub(crate) fn close(socket: winsock::SOCKET) {
     // SAFETY: the caller's own socket, closed exactly once.
-    unsafe { ws::closesocket(socket) };
+    unsafe { winsock::closesocket(socket) };
 }
 
 /// Set the socket option `name` of `level` on `socket` to `value`: the code when the system
 /// refuses.
 pub(crate) fn set_option<T>(
-    socket: ws::SOCKET,
+    socket: winsock::SOCKET,
     level: i32,
     name: i32,
     value: &T,
 ) -> Result<(), i32> {
     // SAFETY: `value` is a live `T` and the length passed is its size.
     let rc = unsafe {
-        ws::setsockopt(
+        winsock::setsockopt(
             socket,
             level,
             name,
@@ -295,17 +298,17 @@ pub(crate) fn set_option<T>(
 }
 
 /// Switch the boolean socket option `name` of `level` on for `socket` (a `BOOL` of 1).
-pub(crate) fn set_flag(socket: ws::SOCKET, level: i32, name: i32) -> Result<(), i32> {
+pub(crate) fn set_flag(socket: winsock::SOCKET, level: i32, name: i32) -> Result<(), i32> {
     set_option(socket, level, name, &1_i32)
 }
 
 /// Make `socket` non-blocking or blocking (`ioctlsocket(FIONBIO)`): the code when the system
 /// refuses. A connection a non-blocking listener hands over is non-blocking on Windows, and is
 /// made blocking here, as a dialled one is.
-pub(crate) fn set_nonblocking(socket: ws::SOCKET, on: bool) -> Result<(), i32> {
+pub(crate) fn set_nonblocking(socket: winsock::SOCKET, on: bool) -> Result<(), i32> {
     let mut mode = u32::from(on);
     // SAFETY: `mode` is a live `u32` the call reads.
-    if unsafe { ws::ioctlsocket(socket, ws::FIONBIO, &mut mode) } != 0 {
+    if unsafe { winsock::ioctlsocket(socket, winsock::FIONBIO, &mut mode) } != 0 {
         return Err(last_error());
     }
     Ok(())
@@ -314,7 +317,7 @@ pub(crate) fn set_nonblocking(socket: ws::SOCKET, on: bool) -> Result<(), i32> {
 /// Keep `socket` from a child process the program starts: `false` when the system refuses. A
 /// socket this module opens is made so; one `accept` hands over is asked again here, as the
 /// POSIX half sets close-on-exec on an accepted descriptor.
-pub(crate) fn keep_from_children(socket: ws::SOCKET) -> bool {
+pub(crate) fn keep_from_children(socket: winsock::SOCKET) -> bool {
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
     // SAFETY: a socket is a kernel handle the call takes by value.
     unsafe { SetHandleInformation(socket as HANDLE, HANDLE_FLAG_INHERIT, 0) != 0 }
@@ -324,16 +327,16 @@ pub(crate) fn keep_from_children(socket: ws::SOCKET) -> bool {
 /// listener, or an error the next read reports) within `timeout_ms` milliseconds; at once when
 /// it already has, and without waiting at 0. A failed wait is a quiet socket: the read that
 /// follows reads and reports the error.
-pub(crate) fn poll_readable(socket: ws::SOCKET, timeout_ms: i32) -> bool {
+pub(crate) fn poll_readable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
     #[cfg(test)]
     READABLE_POLLS.with(|polls| polls.set(polls.get() + 1));
-    let mut fd = ws::WSAPOLLFD {
+    let mut fd = winsock::WSAPOLLFD {
         fd: socket,
-        events: ws::POLLRDNORM,
+        events: winsock::POLLRDNORM,
         revents: 0,
     };
     // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
-    let ready = unsafe { ws::WSAPoll(&mut fd, 1, timeout_ms) };
+    let ready = unsafe { winsock::WSAPoll(&mut fd, 1, timeout_ms) };
     ready > 0 && fd.revents != 0
 }
 
@@ -352,30 +355,30 @@ std::thread_local! {
 /// Whether `socket` takes more bytes (or has failed, which the write that follows reports) within
 /// `timeout_ms` milliseconds; at once when it already does. A failed wait is a socket that did not
 /// become writable.
-pub(crate) fn poll_writable(socket: ws::SOCKET, timeout_ms: i32) -> bool {
-    let mut fd = ws::WSAPOLLFD {
+pub(crate) fn poll_writable(socket: winsock::SOCKET, timeout_ms: i32) -> bool {
+    let mut fd = winsock::WSAPOLLFD {
         fd: socket,
-        events: ws::POLLWRNORM,
+        events: winsock::POLLWRNORM,
         revents: 0,
     };
     // SAFETY: one live `WSAPOLLFD`; the timeout bounds the wait.
-    let ready = unsafe { ws::WSAPoll(&mut fd, 1, timeout_ms) };
+    let ready = unsafe { winsock::WSAPoll(&mut fd, 1, timeout_ms) };
     ready > 0 && fd.revents != 0
 }
 
 /// The address an IPv4 address is in Winsock's form.
-pub(crate) fn in_addr(address: Ipv4Addr) -> ws::IN_ADDR {
-    ws::IN_ADDR {
-        S_un: ws::IN_ADDR_0 {
+pub(crate) fn in_addr(address: Ipv4Addr) -> winsock::IN_ADDR {
+    winsock::IN_ADDR {
+        S_un: winsock::IN_ADDR_0 {
             S_addr: u32::from_ne_bytes(address.octets()),
         },
     }
 }
 
 /// An IPv6 address in Winsock's form.
-pub(crate) fn in6_addr(address: Ipv6Addr) -> ws::IN6_ADDR {
-    ws::IN6_ADDR {
-        u: ws::IN6_ADDR_0 {
+pub(crate) fn in6_addr(address: Ipv6Addr) -> winsock::IN6_ADDR {
+    winsock::IN6_ADDR {
+        u: winsock::IN6_ADDR_0 {
             Byte: address.octets(),
         },
     }
@@ -385,18 +388,18 @@ pub(crate) fn in6_addr(address: Ipv6Addr) -> ws::IN6_ADDR {
 /// holding a `SOCKADDR_IN` or a `SOCKADDR_IN6`, and the length of the one it holds. The one
 /// conversion between it and [`SocketAddr`], both ways.
 pub(crate) struct RawAddr {
-    storage: ws::SOCKADDR_STORAGE,
+    storage: winsock::SOCKADDR_STORAGE,
     len: i32,
 }
 
 impl RawAddr {
     /// `at` in Winsock's form, for a call that reads an address (`bind`, `connect`, `sendto`).
     pub(crate) fn of(at: SocketAddr) -> Self {
-        let mut storage = ws::SOCKADDR_STORAGE::default();
+        let mut storage = winsock::SOCKADDR_STORAGE::default();
         let len = match at {
             SocketAddr::V4(v4) => {
-                let sin = ws::SOCKADDR_IN {
-                    sin_family: ws::AF_INET,
+                let sin = winsock::SOCKADDR_IN {
+                    sin_family: winsock::AF_INET,
                     sin_port: v4.port().to_be(),
                     sin_addr: in_addr(*v4.ip()),
                     sin_zero: [0; 8],
@@ -404,25 +407,28 @@ impl RawAddr {
                 // SAFETY: `SOCKADDR_STORAGE` is large and aligned enough for every socket address
                 // Winsock has, so a `SOCKADDR_IN` written at its start is in bounds.
                 unsafe {
-                    core::ptr::write((&mut storage as *mut ws::SOCKADDR_STORAGE).cast(), sin)
+                    core::ptr::write((&mut storage as *mut winsock::SOCKADDR_STORAGE).cast(), sin)
                 };
-                size_of::<ws::SOCKADDR_IN>()
+                size_of::<winsock::SOCKADDR_IN>()
             }
             SocketAddr::V6(v6) => {
-                let sin6 = ws::SOCKADDR_IN6 {
-                    sin6_family: ws::AF_INET6,
+                let sin6 = winsock::SOCKADDR_IN6 {
+                    sin6_family: winsock::AF_INET6,
                     sin6_port: v6.port().to_be(),
                     sin6_flowinfo: v6.flowinfo(),
                     sin6_addr: in6_addr(*v6.ip()),
-                    Anonymous: ws::SOCKADDR_IN6_0 {
+                    Anonymous: winsock::SOCKADDR_IN6_0 {
                         sin6_scope_id: v6.scope_id(),
                     },
                 };
                 // SAFETY: as for the IPv4 form: the storage holds any socket address.
                 unsafe {
-                    core::ptr::write((&mut storage as *mut ws::SOCKADDR_STORAGE).cast(), sin6)
+                    core::ptr::write(
+                        (&mut storage as *mut winsock::SOCKADDR_STORAGE).cast(),
+                        sin6,
+                    )
                 };
-                size_of::<ws::SOCKADDR_IN6>()
+                size_of::<winsock::SOCKADDR_IN6>()
             }
         };
         Self {
@@ -434,19 +440,19 @@ impl RawAddr {
     /// Room for any address, for a call that writes one (`recvfrom`, `getsockname`, `accept`).
     pub(crate) fn empty() -> Self {
         Self {
-            storage: ws::SOCKADDR_STORAGE::default(),
-            len: size_of::<ws::SOCKADDR_STORAGE>() as i32,
+            storage: winsock::SOCKADDR_STORAGE::default(),
+            len: size_of::<winsock::SOCKADDR_STORAGE>() as i32,
         }
     }
 
     /// The address, for a call that reads it.
-    pub(crate) fn as_ptr(&self) -> *const ws::SOCKADDR {
-        (&self.storage as *const ws::SOCKADDR_STORAGE).cast()
+    pub(crate) fn as_ptr(&self) -> *const winsock::SOCKADDR {
+        (&self.storage as *const winsock::SOCKADDR_STORAGE).cast()
     }
 
     /// The address, for a call that writes it.
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut ws::SOCKADDR {
-        (&mut self.storage as *mut ws::SOCKADDR_STORAGE).cast()
+    pub(crate) fn as_mut_ptr(&mut self) -> *mut winsock::SOCKADDR {
+        (&mut self.storage as *mut winsock::SOCKADDR_STORAGE).cast()
     }
 
     /// The length a call reads.
@@ -466,10 +472,10 @@ impl RawAddr {
     pub(crate) fn to_socket_addr(&self) -> Option<SocketAddr> {
         let len = usize::try_from(self.len).unwrap_or(0);
         match self.storage.ss_family {
-            ws::AF_INET if len >= size_of::<ws::SOCKADDR_IN>() => {
+            winsock::AF_INET if len >= size_of::<winsock::SOCKADDR_IN>() => {
                 // SAFETY: Winsock wrote an `AF_INET` address, which is a `SOCKADDR_IN`, and the
                 // storage is aligned for it.
-                let sin = unsafe { &*(self.as_ptr() as *const ws::SOCKADDR_IN) };
+                let sin = unsafe { &*(self.as_ptr() as *const winsock::SOCKADDR_IN) };
                 // SAFETY: every member of the address union is the same four bytes.
                 let address = unsafe { sin.sin_addr.S_un.S_addr };
                 Some(SocketAddr::V4(SocketAddrV4::new(
@@ -477,10 +483,10 @@ impl RawAddr {
                     u16::from_be(sin.sin_port),
                 )))
             }
-            ws::AF_INET6 if len >= size_of::<ws::SOCKADDR_IN6>() => {
+            winsock::AF_INET6 if len >= size_of::<winsock::SOCKADDR_IN6>() => {
                 // SAFETY: Winsock wrote an `AF_INET6` address, which is a `SOCKADDR_IN6`, and the
                 // storage is aligned for it.
-                let sin6 = unsafe { &*(self.as_ptr() as *const ws::SOCKADDR_IN6) };
+                let sin6 = unsafe { &*(self.as_ptr() as *const winsock::SOCKADDR_IN6) };
                 // SAFETY: every member of the address union is the same sixteen bytes, and every
                 // member of the scope union the same four.
                 let (octets, scope) =
@@ -500,8 +506,8 @@ impl RawAddr {
 /// The address a `getsockname` or `getpeername` of `socket` reports: the code when the call
 /// fails, `WSAEAFNOSUPPORT` when it names a family other than the two.
 pub(crate) fn name_of(
-    socket: ws::SOCKET,
-    call: unsafe extern "system" fn(ws::SOCKET, *mut ws::SOCKADDR, *mut i32) -> i32,
+    socket: winsock::SOCKET,
+    call: unsafe extern "system" fn(winsock::SOCKET, *mut winsock::SOCKADDR, *mut i32) -> i32,
 ) -> Result<SocketAddr, i32> {
     let mut name = RawAddr::empty();
     // SAFETY: `name`'s storage and length are live and writable, and the length is its size.
@@ -509,7 +515,7 @@ pub(crate) fn name_of(
     if rc != 0 {
         return Err(last_error());
     }
-    name.to_socket_addr().ok_or(ws::WSAEAFNOSUPPORT)
+    name.to_socket_addr().ok_or(winsock::WSAEAFNOSUPPORT)
 }
 
 /// The addresses Winsock's resolver (`getaddrinfo`, of `ws2_32`, whose sockets the process already
@@ -526,16 +532,17 @@ pub(crate) fn resolve(
     if startup().is_err() {
         return 0;
     }
-    let hints = ws::ADDRINFOA {
-        ai_family: i32::from(ws::AF_UNSPEC),
-        ai_socktype: ws::SOCK_STREAM,
+    let hints = winsock::ADDRINFOA {
+        ai_family: i32::from(winsock::AF_UNSPEC),
+        ai_socktype: winsock::SOCK_STREAM,
         ..Default::default()
     };
-    let mut answers: *mut ws::ADDRINFOA = core::ptr::null_mut();
+    let mut answers: *mut winsock::ADDRINFOA = core::ptr::null_mut();
     // SAFETY: `text` ends in a 0 byte, `hints` is live for the call, and the call writes
     // `answers`, which is freed below once read.
     let failed =
-        unsafe { ws::getaddrinfo(text.as_ptr(), core::ptr::null(), &hints, &mut answers) } != 0;
+        unsafe { winsock::getaddrinfo(text.as_ptr(), core::ptr::null(), &hints, &mut answers) }
+            != 0;
     if failed {
         return 0;
     }
@@ -551,17 +558,19 @@ pub(crate) fn resolve(
         }
     }
     // SAFETY: `answers` is the list the call made, freed once, and nothing read of it is held.
-    unsafe { ws::freeaddrinfo(answers) };
+    unsafe { winsock::freeaddrinfo(answers) };
     count
 }
 
 /// The address of one answer of the resolver, at `port`; `None` for a family other than the two.
-fn answered_address(answer: &ws::ADDRINFOA, port: u16) -> Option<SocketAddr> {
+fn answered_address(answer: &winsock::ADDRINFOA, port: u16) -> Option<SocketAddr> {
     if answer.ai_addr.is_null() {
         return None;
     }
     let mut raw = RawAddr::empty();
-    let len = answer.ai_addrlen.min(size_of::<ws::SOCKADDR_STORAGE>());
+    let len = answer
+        .ai_addrlen
+        .min(size_of::<winsock::SOCKADDR_STORAGE>());
     // SAFETY: the answer's address holds `ai_addrlen` bytes, and `len` is no more than those nor
     // than the storage's room.
     unsafe {
@@ -612,38 +621,38 @@ impl SocketEvent {
     /// one call (`WSAEnumNetworkEvents`): a reset of the event alone would lose an end recorded
     /// before it, which is never recorded again.
     #[inline]
-    pub(crate) fn before_read(&self, socket: ws::SOCKET) {
+    pub(crate) fn before_read(&self, socket: winsock::SOCKET) {
         if !self.selected.load(Ordering::Acquire) || self.ended.load(Ordering::SeqCst) {
             return;
         }
         let event = self.event.load(Ordering::Relaxed);
-        let mut recorded = ws::WSANETWORKEVENTS::default();
+        let mut recorded = winsock::WSANETWORKEVENTS::default();
         // SAFETY: a socket the caller holds open, this value's event (made before `selected` was
         // set and closed only by its drop), and a record live and writable for the call.
-        if unsafe { ws::WSAEnumNetworkEvents(socket, event, &mut recorded) } != 0 {
+        if unsafe { winsock::WSAEnumNetworkEvents(socket, event, &mut recorded) } != 0 {
             // Nothing was cleared: the wait stays as it was, and the read that follows answers.
             return;
         }
-        if recorded.lNetworkEvents as u32 & ws::FD_CLOSE != 0 {
+        if recorded.lNetworkEvents as u32 & winsock::FD_CLOSE != 0 {
             self.ended.store(true, Ordering::SeqCst);
         }
         // Read after the clear, so a clear on another thread that found the end first and set the
         // event before this one cleared it still leaves it set.
         if self.ended.load(Ordering::SeqCst) {
             // SAFETY: as above.
-            unsafe { ws::WSASetEvent(event) };
+            unsafe { winsock::WSASetEvent(event) };
         }
     }
 
     /// End `socket`'s association, so it may be made blocking again: whether none is held now.
     /// The socket's next naming to a wait associates it again.
-    pub(crate) fn let_go(&self, socket: ws::SOCKET) -> bool {
+    pub(crate) fn let_go(&self, socket: winsock::SOCKET) -> bool {
         if !self.selected.load(Ordering::Acquire) {
             return true;
         }
         // SAFETY: value arguments on a socket the caller holds open; no event and no mask end the
         // association.
-        if unsafe { ws::WSAEventSelect(socket, 0, 0) } != 0 {
+        if unsafe { winsock::WSAEventSelect(socket, 0, 0) } != 0 {
             return false;
         }
         self.selected.store(false, Ordering::Release);
@@ -654,7 +663,7 @@ impl SocketEvent {
     /// and [`Self::let_go`] ended the association: whether it is associated now. A socket no wait
     /// named has no event, and none is made here.
     #[cfg(feature = "host-multicast")]
-    pub(crate) fn select_again(&self, socket: ws::SOCKET, mask: u32) -> bool {
+    pub(crate) fn select_again(&self, socket: winsock::SOCKET, mask: u32) -> bool {
         let event = self.event.load(Ordering::Acquire);
         if event == 0 {
             return false;
@@ -664,7 +673,7 @@ impl SocketEvent {
         }
         // SAFETY: value arguments on a socket the caller holds open and this value's event, made
         // by the naming that came before and closed only by this value's drop.
-        if unsafe { ws::WSAEventSelect(socket, event, mask as i32) } != 0 {
+        if unsafe { winsock::WSAEventSelect(socket, event, mask as i32) } != 0 {
             return false;
         }
         self.selected.store(true, Ordering::Release);
@@ -678,7 +687,7 @@ impl Drop for SocketEvent {
         if event != 0 {
             // SAFETY: the event is this value's own and nothing waits on it once its socket's
             // value goes.
-            unsafe { ws::WSACloseEvent(event) };
+            unsafe { winsock::WSACloseEvent(event) };
         }
     }
 }
@@ -690,7 +699,7 @@ impl SocketEvent {
     /// refuses either, which a wait of this platform's looks at within a millisecond.
     pub(crate) fn wait_on(
         &self,
-        socket: ws::SOCKET,
+        socket: winsock::SOCKET,
         mask: u32,
     ) -> wz_runtime_coop::session_drive::WaitOn {
         use wz_runtime_coop::session_drive::WaitOn;
@@ -703,12 +712,12 @@ impl SocketEvent {
     /// The event, associated with `socket` for `mask`; `None` when the system made none or
     /// refused the association. Two threads that name the socket at once keep one event, and
     /// associate it twice with the same mask, which is the same association.
-    fn selected(&self, socket: ws::SOCKET, mask: u32) -> Option<ws::WSAEVENT> {
+    fn selected(&self, socket: winsock::SOCKET, mask: u32) -> Option<winsock::WSAEVENT> {
         let mut event = self.event.load(Ordering::Acquire);
         if event == 0 {
             // SAFETY: no argument; a manual-reset event, not set.
-            let made = unsafe { ws::WSACreateEvent() };
-            if made == ws::WSA_INVALID_EVENT {
+            let made = unsafe { winsock::WSACreateEvent() };
+            if made == winsock::WSA_INVALID_EVENT {
                 return None;
             }
             event = match self
@@ -718,14 +727,14 @@ impl SocketEvent {
                 Ok(_) => made,
                 Err(kept) => {
                     // SAFETY: the event was made above and named nowhere else.
-                    unsafe { ws::WSACloseEvent(made) };
+                    unsafe { winsock::WSACloseEvent(made) };
                     kept
                 }
             };
         }
         if !self.selected.load(Ordering::Acquire) {
             // SAFETY: value arguments on a socket the caller holds open and this value's event.
-            if unsafe { ws::WSAEventSelect(socket, event, mask as i32) } != 0 {
+            if unsafe { winsock::WSAEventSelect(socket, event, mask as i32) } != 0 {
                 return None;
             }
             self.selected.store(true, Ordering::Release);
@@ -744,7 +753,7 @@ impl SocketEvent {
 pub struct WindowsWaits;
 
 // A wait set is waited on whole by one call, which takes at most this many events.
-const _: () = assert!(crate::WAIT_SET_SOCKETS <= ws::WSA_MAXIMUM_WAIT_EVENTS as usize);
+const _: () = assert!(crate::WAIT_SET_SOCKETS <= winsock::WSA_MAXIMUM_WAIT_EVENTS as usize);
 
 /// Where the events of a wait past its wakes start, moved on by every wait: the system answers the
 /// first set event of the array, so a link that is ready at every wait keeps no other behind it
@@ -855,17 +864,17 @@ fn wait_on_events<'s>(
     // link or the session that named it), distinct, at most the system's limit; the timeout
     // bounds the wait, and the wait is not alertable.
     let got = unsafe {
-        ws::WSAWaitForMultipleEvents(named.len() as u32, named.as_ptr(), 0, timeout_ms, 0)
+        winsock::WSAWaitForMultipleEvents(named.len() as u32, named.as_ptr(), 0, timeout_ms, 0)
     };
-    if got == ws::WSA_WAIT_FAILED {
+    if got == winsock::WSA_WAIT_FAILED {
         return None;
     }
-    let at = got.wrapping_sub(ws::WSA_WAIT_EVENT_0.unsigned_abs()) as usize;
+    let at = got.wrapping_sub(winsock::WSA_WAIT_EVENT_0.unsigned_abs()) as usize;
     // A timeout's answer lies past the events named.
     let found = named.get(at).map(|&found| {
         if at < wakes {
             // SAFETY: a wake's event, live while its session names it.
-            unsafe { ws::WSAResetEvent(found as ws::WSAEVENT) };
+            unsafe { winsock::WSAResetEvent(found as winsock::WSAEVENT) };
         }
         found as usize
     });
@@ -945,15 +954,15 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
 /// A session's wake: an event of its own, set by a waker from any thread and reset by the wait
 /// that finds it set. It owns the event and closes it when dropped; its waker is the event's handle
 /// and counts nothing ([`EVENT_WAKER`]), so it takes no memory.
-pub struct EventWake(ws::WSAEVENT);
+pub struct EventWake(winsock::WSAEVENT);
 
 impl EventWake {
     /// A wake not set; `None` when the system made no event.
     fn made() -> Option<Self> {
         startup().ok()?;
         // SAFETY: no argument; a manual-reset event, not set.
-        let event = unsafe { ws::WSACreateEvent() };
-        if event == ws::WSA_INVALID_EVENT {
+        let event = unsafe { winsock::WSACreateEvent() };
+        if event == winsock::WSA_INVALID_EVENT {
             return None;
         }
         Some(Self(event))
@@ -961,10 +970,10 @@ impl EventWake {
 }
 
 /// Set the wake whose event is `event`.
-fn set_wake(event: ws::WSAEVENT) {
+fn set_wake(event: winsock::WSAEVENT) {
     // SAFETY: a wake's event, which its owner closes only after every waker of it is let go of
     // (`SessionWake::waker`).
-    unsafe { ws::WSASetEvent(event) };
+    unsafe { winsock::WSASetEvent(event) };
 }
 
 /// The waker of an [`EventWake`]: its word is the event's handle, carried as the address of no
@@ -981,7 +990,7 @@ unsafe fn event_waker_clone(data: *const ()) -> core::task::RawWaker {
 }
 
 unsafe fn event_waker_wake(data: *const ()) {
-    set_wake(data as usize as ws::WSAEVENT);
+    set_wake(data as usize as winsock::WSAEVENT);
 }
 
 unsafe fn event_waker_drop(_data: *const ()) {}
@@ -1007,7 +1016,7 @@ impl Drop for EventWake {
     fn drop(&mut self) {
         // SAFETY: the event is this wake's own, closed once, after the session that named it to
         // its waits let go of every waker of it.
-        unsafe { ws::WSACloseEvent(self.0) };
+        unsafe { winsock::WSACloseEvent(self.0) };
     }
 }
 }
@@ -1080,8 +1089,14 @@ mod tests {
             let raw = RawAddr::of(at);
             assert_eq!(raw.to_socket_addr(), Some(at));
             let (family, size) = match at {
-                SocketAddr::V4(_) => (i32::from(ws::AF_INET), size_of::<ws::SOCKADDR_IN>()),
-                SocketAddr::V6(_) => (i32::from(ws::AF_INET6), size_of::<ws::SOCKADDR_IN6>()),
+                SocketAddr::V4(_) => (
+                    i32::from(winsock::AF_INET),
+                    size_of::<winsock::SOCKADDR_IN>(),
+                ),
+                SocketAddr::V6(_) => (
+                    i32::from(winsock::AF_INET6),
+                    size_of::<winsock::SOCKADDR_IN6>(),
+                ),
             };
             assert_eq!(family_of(&at), family);
             assert_eq!(raw.size() as usize, size);

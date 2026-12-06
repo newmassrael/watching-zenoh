@@ -80,7 +80,7 @@ pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZRes
 /// pico's unicast UDP link (`link-udp`, `Z_FEATURE_LINK_UDP_UNICAST`), `tls/` with its secure
 /// channel (`tls-mbedtls`), `serial/` with the host's ttys (`transport-link-serial`),
 /// `unixpipe/`, which pico has no link for, with the host's named FIFOs
-/// (`transport-link-unixpipe`, on Linux and Android; inert on a host with none), `ws/` with WebSocket links over the host's TCP
+/// (`transport-link-unixpipe`, on Linux, Android and macOS; inert on a host with none), `ws/` with WebSocket links over the host's TCP
 /// (`transport-link-ws`), and `quic/`, which pico has no link for either, with the host's QUIC
 /// connections (`transport-link-quic`). A group is no unicast endpoint and is not judged here.
 fn link_built(scheme: Scheme) -> bool {
@@ -91,13 +91,14 @@ fn link_built(scheme: Scheme) -> bool {
         Scheme::Serial => cfg!(feature = "transport-link-serial"),
         Scheme::Ws => cfg!(feature = "transport-link-ws"),
         Scheme::Quic => cfg!(feature = "transport-link-quic"),
-        Scheme::Unixpipe => cfg!(all(
-            feature = "transport-link-unixpipe",
-            any(target_os = "linux", target_os = "android")
-        )),
+        Scheme::Unixpipe => cfg!(all(feature = "transport-link-unixpipe", unix)),
         Scheme::Unnamed | Scheme::Other | Scheme::UnixsockStream | Scheme::Vsock | Scheme::Reth => {
             false
         }
+        // wz's own name of the link of QUIC datagrams, a tag where another crate of the build
+        // carries that link (`wz_core_quic_datagram`), which no switch of this library carries.
+        #[cfg(wz_core_quic_datagram)]
+        Scheme::QuicDatagram => false,
     }
 }
 
@@ -438,10 +439,7 @@ mod tests {
             ("quic/127.0.0.1:7447", cfg!(feature = "transport-link-quic")),
             (
                 "unixpipe//tmp/wz-pipe#file_mask=384",
-                cfg!(all(
-                    feature = "transport-link-unixpipe",
-                    any(target_os = "linux", target_os = "android")
-                )),
+                cfg!(all(feature = "transport-link-unixpipe", unix)),
             ),
         ] {
             let expected = if built {

@@ -47,8 +47,8 @@ use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    IdleWait, LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
+    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
+    LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -119,21 +119,32 @@ type LinkTime<T> = CoopTime<<T as TransportFaces>::Clock>;
 #[cfg(feature = "listen")]
 pub type AcceptedOf<T> = (OpenedOf<T>, Option<DialEndpoint>, usize);
 
-/// What the cell of the actions of a link over the transport of `T` holds, and the place a face's
-/// row keeps for the actions of the link it places itself ([`PumpPlace::actions`]).
-pub type ActionsCellOf<T> = ActionsCell<LinkRuntime<T>, LinkTime<T>>;
+/// What a face's row keeps of the session of a link over the transport of `T` it places itself
+/// ([`PumpPlace::session`]).
+pub type RowSessionOf<T> = RowSession<LinkRuntime<T>, LinkTime<T>>;
 
-/// What the cell of a link's actions holds: the actions, and beside them the two halves they hold,
-/// the link's own state and the session's kernel, which the actions reach by references that
-/// count nothing (`TransportState::place_actions`). The last handle on the actions drops the
-/// three in the order they are declared, the actions first, whose drop reaches no half.
+/// The session of a link as its owner's row keeps it: the cell of the link's actions, and apart
+/// from it the session's kernel the actions reach by a reference that counts nothing
+/// (`TransportState::place_actions`). Dropped whole, the two go in the order they are declared,
+/// the cell first, whose actions' drop reaches no kernel. The kernel of a face a second link
+/// joins is held by both links' actions and may outlive the cell of the link the face came up on,
+/// so with `transport-multilink` the two are dropped apart as well ([`RowSession::drop_cell`],
+/// [`RowSession::drop_kernel`]).
+pub struct RowSession<R: SessionRuntime, T: TimeSource> {
+    cell: ActionsCell<R, T>,
+    kernel: SessionCore<R, T>,
+}
+
+/// What the cell of a link's actions holds: the actions, and beside them the link's own state,
+/// which the actions reach by a reference that counts nothing, as they reach the session's kernel
+/// beside the cell ([`RowSession`]). The cell's drop drops the two in the order they are
+/// declared, the actions first, whose drop reaches no half.
 pub struct ActionsCell<R: SessionRuntime, T: TimeSource> {
     actions: SessionLinkActions<R, T>,
     link: LinkState<R>,
-    core: SessionCore<R, T>,
-    /// The actions reach `link` and `core`, fields of this same value, by references that count
-    /// nothing: the value is written in its place and never moved, and a borrow of it as a whole,
-    /// its drop's, must not take those fields from the references.
+    /// The actions reach `link`, a field of this same value, by a reference that counts nothing:
+    /// the value is written in its place and never moved, and a borrow of it as a whole, its
+    /// drop's, must not take that field from the reference.
     _pinned: core::marker::PhantomPinned,
 }
 
@@ -187,13 +198,9 @@ pub trait TransportFaces {
             <Self::Lock as LockKind>::LinkCount,
         >>::Sink,
     >;
-    /// What a face holds of its link while the link is up or in its handshake: the session's half
-    /// of the link itself, or a handle on the place that holds it apart from the session's state.
-    type Wire: FaceWire;
     /// The engine's record of one face.
     type Face: FaceRecord<
         <Self::Lock as LockKind>::LinkCount,
-        Wire = Self::Wire,
         Pump = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Pump,
         Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
     >;
@@ -265,6 +272,7 @@ pub type GroupOf<T> = <T as TransportFaces>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
 pub type FaceRowsOf<T> = <T as TransportFaces>::Places;
@@ -445,19 +453,19 @@ pub struct PumpPlace<'p, T: TransportFaces, E> {
     /// resolves through and which the owner retires before it lets the link's bytes go
     /// ([`PlacedWire::held`]).
     pub gate: &'p RowGate<DueWordOf<T>>,
-    /// The place in the owner's row the link's actions are written in, with the two halves they
-    /// hold ([`ActionsCell`]), holding nothing: every handle on the actions is a reference into
-    /// it that counts nothing ([`CoopActions`]), and the owner drops the value there once it
-    /// let go of every holder of one, keeping the place unmoved until then.
-    pub actions: NonNull<ActionsCellOf<T>>,
+    /// The place in the owner's row the link's session is written in, its actions with the link's
+    /// state and the session's kernel ([`RowSession`]), holding nothing: every handle on the
+    /// actions is a reference into it that counts nothing ([`CoopActions`]), and the owner drops
+    /// the value there once it let go of every holder of one, keeping the place unmoved until then.
+    pub session: NonNull<RowSessionOf<T>>,
 }
 
 /// Where a link's making places its actions and the gate its sends resolve the link through, in
 /// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
-/// its due in (`None`, its own), the place its actions are written in and the row's gate.
+/// its due in (`None`, its own), the place its session is written in and the row's gate.
 struct RowLend<'g, T: TransportFaces> {
     due: Option<DueLend<DueWordOf<T>>>,
-    actions: NonNull<ActionsCellOf<T>>,
+    session: NonNull<RowSessionOf<T>>,
     gate: &'g RowGate<DueWordOf<T>>,
 }
 
@@ -473,26 +481,28 @@ struct PlacedActions<T: TransportFaces> {
 /// in its owner's row where `due` lends one.
 ///
 /// # Safety
-/// `at` is the place of a whole [`ActionsCell`], aligned and holding nothing, which stays where
-/// it lies and whose value is dropped only once every handle on the actions is let go of: the
+/// `at` is the place of a whole [`RowSession`], aligned and holding nothing, which stays where
+/// it lies and whose values are dropped only once every handle on the actions is let go of: the
 /// halves are written whole before the handles on them are made, the handles are kept by the
-/// actions alone, and the cell neither moves nor drops the halves while a handle on the actions
+/// actions alone, and the place neither moves nor drops the halves while a handle on the actions
 /// lives, the actions dropped before them.
 // Always inlined: its one caller held these values in its own frame.
 #[inline(always)]
 unsafe fn write_actions<T: TransportFaces>(
-    at: *mut ActionsCellOf<T>,
+    at: *mut RowSessionOf<T>,
     place: LinkPlaceOf<T>,
     params: SessionInitParams,
     clock: LinkTime<T>,
     due: Option<DueLend<DueWordOf<T>>>,
 ) {
-    // SAFETY: `at` is the place of a whole cell's value, aligned and holding nothing (the
-    // caller's), so its fields are places of their types, apart and holding nothing.
+    // SAFETY: `at` is the place of a whole session's value, aligned and holding nothing (the
+    // caller's), so its fields, and the cell's, are places of their types, apart and holding
+    // nothing.
     unsafe {
-        core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
-        let link = core::ptr::addr_of_mut!((*at).link);
-        let kernel = core::ptr::addr_of_mut!((*at).core);
+        let cell = core::ptr::addr_of_mut!((*at).cell);
+        let kernel = core::ptr::addr_of_mut!((*at).kernel);
+        core::ptr::addr_of_mut!((*cell)._pinned).write(core::marker::PhantomPinned);
+        let link = core::ptr::addr_of_mut!((*cell).link);
         let Ok(actions) = SessionLinkActions::<LinkRuntime<T>, LinkTime<T>>::build_placed(
             place,
             params,
@@ -510,14 +520,65 @@ unsafe fn write_actions<T: TransportFaces>(
                 ))
             },
         );
-        core::ptr::addr_of_mut!((*at).actions).write(actions);
+        core::ptr::addr_of_mut!((*cell).actions).write(actions);
     }
 }
 
-/// The actions a link's making wrote in its owner's row (`RowLend::actions`), dropped there if
-/// the making is refused after them, so the row's place holds nothing again. Declared before what
+/// The body of [`super::bind_kernel`], which writes the fields of a session's row.
+///
+/// # Safety
+/// As [`super::bind_kernel`].
+#[cfg(feature = "transport-multilink")]
+pub(super) unsafe fn bind_kernel<T: TransportFaces>(
+    at: NonNull<RowSessionOf<T>>,
+    face: NonNull<RowSessionOf<T>>,
+) {
+    // SAFETY: the caller's contract: the cell at `at` is whole, so its actions' field is a
+    // place of its type, written with no reader of it, and `face`'s kernel stays.
+    unsafe {
+        let kernel = NonNull::new_unchecked(core::ptr::addr_of_mut!((*face.as_ptr()).kernel));
+        core::ptr::addr_of_mut!((*at.as_ptr()).cell.actions.core)
+            .write(PlacedRef::of_place(kernel));
+    }
+}
+
+/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
+/// the face's kernel, and each half dropped when its last holder goes.
+#[cfg(feature = "transport-multilink")]
+impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
+    /// The actions of the session at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole cell, which stays while the borrow lives.
+    pub unsafe fn actions<'a>(at: NonNull<Self>) -> &'a SessionLinkActions<R, T> {
+        // SAFETY: the caller's contract.
+        unsafe { &*core::ptr::addr_of!((*at.as_ptr()).cell.actions) }
+    }
+
+    /// Drop the cell of the session at `at`, its actions and the link's state, and leave its
+    /// kernel where it lies.
+    ///
+    /// # Safety
+    /// `at` holds a whole cell, which nothing reaches after this.
+    pub unsafe fn drop_cell(at: NonNull<Self>) {
+        // SAFETY: the caller's contract.
+        unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at.as_ptr()).cell)) };
+    }
+
+    /// Drop the kernel of the session at `at`.
+    ///
+    /// # Safety
+    /// `at` holds a whole kernel, which no actions hold any more and nothing reaches after this.
+    pub unsafe fn drop_kernel(at: NonNull<Self>) {
+        // SAFETY: the caller's contract.
+        unsafe { core::ptr::drop_in_place(core::ptr::addr_of_mut!((*at.as_ptr()).kernel)) };
+    }
+}
+
+/// The session a link's making wrote in its owner's row (`RowLend::session`), dropped there if
+/// the making is refused after it, so the row's place holds nothing again. Declared before what
 /// the making builds, it goes after every handle on the actions made on the way.
-struct RowWritten<T: TransportFaces>(Option<NonNull<ActionsCellOf<T>>>);
+struct RowWritten<T: TransportFaces>(Option<NonNull<RowSessionOf<T>>>);
 
 impl<T: TransportFaces> RowWritten<T> {
     /// The making is whole: what it wrote stays, the owner's to drop.
@@ -665,8 +726,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// two halves they hold (its own state and the session's kernel) and the gate every send of
     /// them resolves the link through, and what keeps the link while its session runs.
     ///
-    /// The actions are written in the place the owner's row lends (`RowLend::actions`) and sent
-    /// through the row's gate. They reach the halves by references that count nothing, neither
+    /// The actions are written in the place the owner's row lends (`RowLend::session`), the
+    /// kernel beside their cell, and sent through the row's gate. They reach the halves by
+    /// references that count nothing, neither
     /// half is a value of a frame on the way to its place, and nothing on the link is counted: its
     /// owner is the hold, whose drop retires the gate before the link goes.
     /// With `link-admission`, under the session's policy of that name, the link has its place in
@@ -688,21 +750,21 @@ impl<T: TransportFaces> TransportState<T> {
         // link that ends its handshake is a face of its own.
         #[cfg(feature = "link-admission")]
         let admits = params.policy.link_admission();
-        let RowLend { due, actions, gate } = row;
+        let RowLend { due, session, gate } = row;
         // SAFETY: the gate lies in the owner's row, which stays where it lies longer than
         // any link it holds; the link lies in the cell the hold keeps, whose drop retires
         // the gate before the bytes go, and which the owner lets go of only with every hold
         // of the link let go of (`PlacedWire::held`).
         let place = unsafe { gate.place(NonNull::from(&*sink)) };
-        let at = actions.as_ptr();
-        // SAFETY: the row's place is aligned for a whole cell's value and holds nothing
-        // (`PumpPlace::actions`), so the actions are written whole there; the handle is a
-        // reference to their field, which the owner keeps where it lies, and drops, only
-        // once every handle on the actions is let go of.
+        let at = session.as_ptr();
+        // SAFETY: the row's place is aligned for a whole session's value and holds nothing
+        // (`PumpPlace::session`), so the actions and their halves are written whole there; the
+        // handle is a reference to their field, which the owner keeps where it lies, and drops,
+        // only once every handle on the actions is let go of.
         let handle = unsafe {
             write_actions::<T>(at, place, params, clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
-                (*at).actions
+                (*at).cell.actions
             )))
         };
         let placed = PlacedActions {
@@ -730,6 +792,32 @@ impl<T: TransportFaces> TransportState<T> {
     ) -> wz_session_core::policy::KeyWireForm {
         self.key_forms
             .form_of(endpoint.map(|endpoint| endpoint.text(&self.endpoints)))
+    }
+
+    /// The offer of the link dialled to or taken on `endpoint`: the session's, with the QoS band
+    /// and class the endpoint states (`prio`, `rel`) in place of the session's, on a session that
+    /// offers the QoS transport (`session-extqos`). An endpoint that states neither gives a link
+    /// that states neither, as upstream reads the metadata of the link's endpoint alone, and only
+    /// where it offers QoS
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`).
+    #[cfg(feature = "session-extqos")]
+    fn offer_of(&self, endpoint: Option<&DialEndpoint>) -> SessionOffer {
+        use wz_session_core::transport_mode::TransportMode;
+        let qos_link = match endpoint {
+            Some(endpoint) if self.offer.mode == TransportMode::Qos => {
+                let view = wz_session_core::endpoint::read_endpoint(endpoint.text(&self.endpoints));
+                // Every endpoint a link is made on was read by the reader of its text first
+                // (`crate::locator_text`), which refuses one whose values do not read.
+                wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        SessionOffer {
+            qos_link,
+            ..self.offer
+        }
     }
 
     /// The statement of the link dialled to or taken on `endpoint` apart from the session's, when
@@ -983,10 +1071,10 @@ impl<T: TransportFaces> TransportState<T> {
             end,
             stage,
             due,
-            actions,
+            session,
             gate,
         } = place;
-        let row = RowLend { due, actions, gate };
+        let row = RowLend { due, session, gate };
         let mut written = RowWritten(None);
         let built = self.build_wire(calls, opened, opened_as, making, row, &mut written)?;
         let pump = self
@@ -1025,7 +1113,11 @@ impl<T: TransportFaces> TransportState<T> {
             role,
             endpoint,
         } = opened_as;
-        #[cfg(not(any(feature = "link-settings", feature = "shared-key-ids")))]
+        #[cfg(not(any(
+            feature = "link-settings",
+            feature = "shared-key-ids",
+            feature = "session-extqos"
+        )))]
         let _ = endpoint;
         // SAFETY: the pump goes to its owner's row, and the sink to the hold beside it, which
         // outlives every read of the pump (`PlacedWire::held`).
@@ -1041,7 +1133,7 @@ impl<T: TransportFaces> TransportState<T> {
         // row lends: a link made after the open takes no memory of the heap for them, and nothing
         // on the link is counted. What is written in the row goes again if the making is refused
         // after it.
-        let at = row.actions;
+        let at = row.session;
         // The width the link offers and the origin it announces, where its endpoint states them
         // apart from the session's (`link-settings`): the width in the parameters its handshake
         // reads, the origin among its handshake's facts, read where the Open's origin is decided.
@@ -1082,7 +1174,10 @@ impl<T: TransportFaces> TransportState<T> {
             feature = "transport-shm"
         ))]
         {
+            #[cfg(not(feature = "session-extqos"))]
             let staged = actions.apply_offer(&self.offer);
+            #[cfg(feature = "session-extqos")]
+            let staged = actions.apply_offer(&self.offer_of(endpoint));
             debug_assert!(
                 staged.is_ok(),
                 "the open admits only an offer its build carries: {staged:?}"

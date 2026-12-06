@@ -174,7 +174,15 @@ os-host = [
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
-peer = ["engine-tokio", "scout", "wz-capi-core/peer"]
+# Each engine holds them, the cooperative one as its listening role (`wz-capi-coop`'s `listen`)
+# and its answer to the Scouts of the session's scouting group (`scout-answer`), which zenoh's
+# peer gives, so it selects neither.
+peer = [
+    "scout",
+    "wz-capi-core?/peer",
+    "wz-capi-coop?/listen",
+    "wz-capi-coop?/scout-answer",
+]
 # A `udp/` endpoint to dial; `scout` implies it, the scouting group being a UDP one. Each engine
 # dials one, the cooperative engine over the host's datagram links, which a build without it does
 # not link, so it selects neither.
@@ -188,14 +196,16 @@ timestamping = [
     "wz-capi-coop?/timestamping",
     "wz-capi-coop?/stamp-received",
 ]
-# `z_scout`, the hello family, and a client finding its router by scouting.
-scout = ["engine-tokio", "link-udp", "wz-capi-core/scout"]
+# `z_scout`, the hello family, and a client finding its router by scouting. Both engines scout as
+# zenoh does, the cooperative engine on the host's sockets (`wz-capi-coop`'s `scout-survey`), so it
+# selects neither.
+scout = ["link-udp", "wz-capi-core?/scout", "wz-capi-coop?/scout-survey"]
 # A scouting window's ask socket bound to the family wildcard where the host lists no multicast
 # interface, as zenoh-c's `z_scout` asks on `[::]`: the session's `scout-wildcard-ask` policy turns
-# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`).
+# it on, and the zenoh-c original's own value is on (`deploy/wz-config.toml`). Both engines' scouts
+# read the policy, so it selects neither.
 scout-wildcard-ask = [
-    "engine-tokio",
-    "wz-capi-core/scout-wildcard-ask",
+    "wz-capi-core?/scout-wildcard-ask",
     "wz-session-core/carries-scout-wildcard-ask",
 ]
 # A session's own put delivered to its own subscribers, and its own get to its own queryables, as
@@ -226,18 +236,19 @@ local-queryable = [
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
 # subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
 # `interest-answer` and `interest-future` policies turn each on, and the zenoh-c original's own
-# values are on (`deploy/wz-config.toml`).
+# values are on (`deploy/wz-config.toml`). Each engine answers and keeps them, the cooperative one
+# through `wz-capi-coop`'s features of the same names, so they select neither.
 interest-answer = [
-    "engine-tokio",
     "peer",
     "interest-future",
-    "wz-capi-core/interest-answer",
+    "wz-capi-core?/interest-answer",
+    "wz-capi-coop?/interest-answer",
     "wz-session-core/carries-interest-answer",
 ]
 interest-future = [
-    "engine-tokio",
     "peer",
-    "wz-capi-core/interest-future",
+    "wz-capi-core?/interest-future",
+    "wz-capi-coop?/interest-future",
     "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
@@ -245,25 +256,42 @@ query = ["wz-capi-core?/query", "wz-capi-coop?/query"]
 # `z_declare_queryable` and the replies, the answering end of a query.
 queryable = ["wz-capi-core?/queryable", "wz-capi-coop?/queryable"]
 # The liveliness token and subscriber, which both engines declare through the port, so it selects
-# neither.
-liveliness = ["wz-capi-port/liveliness", "wz-capi-core?/liveliness", "wz-capi-coop?/liveliness"]
+# neither. zenoh's session tells its own subscribers its own tokens, which the cooperative engine
+# carries as `liveliness-to-self`.
+liveliness = [
+    "wz-capi-port/liveliness",
+    "wz-capi-core?/liveliness",
+    "wz-capi-coop?/liveliness",
+    "wz-capi-coop?/liveliness-to-self",
+]
 # The snapshot get of the liveliness plane; it is a query, which both engines ask through the
-# port, so it selects neither.
-liveliness-get = ["liveliness", "query", "wz-capi-core?/liveliness-get", "wz-capi-coop?/liveliness-get"]
+# port, so it selects neither. zenoh's session answers it with its own tokens too.
+liveliness-get = [
+    "liveliness",
+    "query",
+    "wz-capi-core?/liveliness-get",
+    "wz-capi-coop?/liveliness-get",
+]
 # The advanced publisher and subscriber, with the plane they replay through.
 #
 # The publisher and the subscriber are the neutral `wz-ext-pubsub`'s: the publisher's composite
 # on a plane of this session and the subscriber hosted over the engine's port
-# (`docs/advanced-pubsub-on-a-neutral-core.md`), as the pico ABI's are. Its gets are the engine's
-# requesting end, which the core is built with and which exports nothing: `query` itself is the
-# C `z_get` and the querier, and `advanced` does not select them.
+# (`docs/advanced-pubsub-on-a-neutral-core.md`), as the pico ABI's are, so it selects neither
+# engine. Its gets are the engine's requesting end, which the engine is built with and which
+# exports nothing: `query` itself is the C `z_get` and the querier, and `advanced` does not
+# select them. On the cooperative engine the beacon and the subscriber's periodic gets are its
+# periodic jobs (`ticker`), and the subscriber's machine is a column of its row (`advanced`).
 advanced = [
-    "engine-tokio",
     "liveliness",
     "queryable",
     "timestamping",
-    "wz-capi-core/advanced",
-    "wz-capi-core/query",
+    "wz-capi-core?/advanced",
+    "wz-capi-core?/query",
+    "wz-capi-coop?/query",
+    "wz-capi-coop?/ticker",
+    "wz-capi-coop?/advanced",
+    # The miss listeners a C subscriber holds, any number of them, each removed by its id.
+    "wz-session-core/listener-sets",
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/advanced-publisher",
@@ -284,8 +312,7 @@ advanced = [
 # `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
 # hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
 advanced-periodic-at-declare = [
-    "engine-tokio",
-    "wz-capi-core/advanced-periodic-at-declare",
+    "wz-capi-core?/advanced-periodic-at-declare",
     "wz-ext-pubsub?/periodic-jobs-at-declare",
 ]
 # The group membership of zenoh-ext (`zenoh-ext/src/group.rs` @ `pub async fn join<T>(`). Both
@@ -318,14 +345,25 @@ router-node = ["engine-tokio", "peer", "multicast-transport", "query", "queryabl
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
 # path) when it opens, and a path it cannot read fails the open; a `tls/` dial verifies the name
 # it dials against the peer's certificate, as upstream does when `verify_name_on_connect` is
-# left unstated.
-transport_tls = ["engine-tokio", "wz-runtime-tokio/transport-link-tls", "wz-capi-core/transport_tls"]
+# left unstated. On either engine: the tokio one's runtime link, and on the cooperative one
+# (`os-host`) the host's streams under rustls (`wz-capi-coop`'s `tls-rustls`), zenoh's own TLS
+# library, so the two engines' channels verify alike.
+transport_tls = [
+    # The reader of the `transport/link/tls` keys, which the plan reads the material by on
+    # either engine; without it a document that states them is refused by those keys.
+    "wz-open-plan/transport-link-tls",
+    "wz-capi-core?/transport_tls",
+    "wz-runtime-tokio?/transport-link-tls",
+    "wz-capi-coop?/tls-rustls",
+]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
 # zid a node's commander list names. OFF by default: the certificate writer it links cost the
 # default library 147,929 B (hosted C1cs) for a door a client calls once; a consumer that makes
-# its identity turns it on.
-identity-make = ["engine-tokio", "transport_tls", "wz-capi-core/identity-make"]
+# its identity turns it on. On either engine: the files are the host's own calls
+# (`wz-runtime-posix`'s `file`, a declared node's maker's), the key and certificate rcgen's, and
+# the read-back the rustls identity the coop engine's TLS link presents (`wz-tls-rustls`).
+identity-make = ["transport_tls", "dep:wz-runtime-posix", "dep:wz-tls-rustls", "dep:rcgen"]
 # `wz_capi_c_lifecycle_key` and `wz_capi_c_lifecycle_read` (`src/lifecycle.rs`): a node's lifecycle
 # verbs from a client. OFF by default: zenoh-c has no such doors, and they cost every build about
 # 19 KB (hosted C1cs); a client that asks a node's verbs turns it on. The doors are pure calls
@@ -384,24 +422,35 @@ switch-doors = [
 transport_quic = ["engine-tokio", "wz-runtime-tokio/transport-link-quic", "wz-capi-core/transport_quic"]
 # The `quic-datagram/` link, on the `quic/` link's connection.
 transport_quic_datagram = ["engine-tokio", "transport_quic", "wz-capi-core/transport_quic_datagram"]
-# The `ws/` link, dial and accept.
-transport_ws = ["engine-tokio", "wz-capi-core/transport_ws"]
-# The `unixsock-stream/` link, dial and accept, on a Unix target.
-transport_unixsock-stream = ["engine-tokio", "wz-capi-core/transport_unixsock-stream"]
+# The `ws/` link, dial and accept. On either engine: the tokio one's runtime link, and on the
+# cooperative one (`os-host`) the WebSocket links `wz-runtime-posix` lays over the host's TCP.
+transport_ws = ["wz-capi-core?/transport_ws", "wz-runtime-posix?/ws"]
+# The `unixsock-stream/` link, dial and accept, on a Unix target. Both engines carry it, the
+# cooperative one over the host's Unix-domain stream sockets (`wz-runtime-posix`'s
+# `unixsock-stream`), so it selects neither.
+transport_unixsock-stream = [
+    "wz-capi-core?/transport_unixsock-stream",
+    "wz-runtime-posix?/unixsock-stream",
+]
 # The multilink establishment extension. A session holds one link per peer, which is what
-# upstream does at its default `transport/unicast/max_links` of 1.
-transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
+# upstream does at its default `transport/unicast/max_links` of 1. Each engine runs it, the
+# cooperative one through `wz-capi-coop`'s `transport-multilink`, where a later link to a peer
+# the session holds joins that peer's transport, so it selects neither.
+transport_multilink = ["wz-capi-core?/transport_multilink", "wz-capi-coop?/transport-multilink"]
 # The public-key handshake: a config stating the RSA identity of `transport/auth/pubkey`
 # presents it to the peers the node dials and asks it of the peers the node accepts. As
 # upstream's, the set of peer keys a node built from its config admits is empty, so such a node
 # reaches the peers it dials and admits no peer that dials it. A build without the feature
-# refuses a config that states any of the four keys.
-auth_pubkey = ["engine-tokio", "wz-runtime-tokio/access-extauth-pubkey", "wz-capi-core/auth_pubkey"]
+# refuses a config that states any of the four keys. Each engine runs the method on its links
+# from what the open plan read, so `auth_pubkey` selects neither.
+auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
-transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]
-transport_unixpipe = ["engine-tokio", "wz-capi-core/transport-link-unixpipe"]
-transport_vsock = ["engine-tokio", "wz-capi-core/transport-link-vsock"]
+transport_serial = ["wz-capi-core?/transport-link-serial", "wz-capi-coop?/serial-host"]
+transport_unixpipe = ["wz-capi-core?/transport-link-unixpipe", "wz-capi-coop?/unixpipe-host"]
+# Both engines carry the `vsock/` link, the cooperative one over the host's vsock sockets
+# (`wz-runtime-posix`'s `vsock`), so it selects neither.
+transport_vsock = ["wz-capi-core?/transport-link-vsock", "wz-runtime-posix?/vsock"]
 # The per-link transport counters, off by default as zenoh-c's are. The counts are kept on each
 # session's link state (`SessionLinkActions::stats_report` in the runtime) and no door of this
 # ABI reads them: zenoh-c has no C surface for them either, and reports them through its admin
@@ -546,11 +595,22 @@ transport_compression = ["wz-capi-core?/transport_compression", "wz-capi-coop?/t
 # config that states one of its keys is refused by the key. Each engine runs the method on its
 # links from what the open plan read, so `auth_usrpwd` selects neither.
 auth_usrpwd = ["wz-capi-core?/auth_usrpwd", "wz-capi-coop?/auth-usrpwd"]
-# The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`),
-# compiled and enforced on every face. Off, a config that states one fails the open. The runtime's
-# `access-acl` is named here as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`)
-# names the access control's compile and engine types itself.
-interceptors = ["engine-tokio", "wz-capi-core/interceptors", "wz-runtime-tokio/access-acl"]
+# The traffic policy a node's config states (`access_control`, `low_pass_filter`, `downsampling`
+# and the QoS overwrite of `qos/network`), compiled and enforced on every face. Off, a config that
+# states one fails the open. Each engine builds its chains from what the open plan read, so
+# `interceptors` selects neither. The router core's access control and the reader's compile of it
+# are named as well because `wz_capi_c_config_acl_verdicts` (with `config-verdict`) names their
+# types itself.
+interceptors = [
+    "wz-capi-core?/interceptors",
+    "wz-capi-coop?/interceptors",
+    "wz-capi-coop?/access-downsampling",
+    "wz-capi-coop?/access-quota",
+    "wz-capi-coop?/access-qos-overwrite",
+    "dep:wz-router-core",
+    "wz-router-core/access-acl",
+    "wz-open-plan/access-acl",
+]
 
 [dependencies]
 # The ABI stamp this artifact carries as an ELF note (beside `WZ_CAPI_C_ABI_REVISION` in `abi.rs`).
@@ -594,8 +654,18 @@ wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
-# The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`).
+# The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`),
+# and the files the identity door makes and reads (`identity-make`).
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
+# The access control's types, which `wz_capi_c_config_acl_verdicts` judges a config's policy with
+# (`interceptors`), whichever engine the library runs on.
+wz-router-core = { path = "../wz-router-core", optional = true }
+# The identity door's read-back of the files it made (`identity-make`): the identity a `tls/` link
+# presents, which refuses a key that is not the certificate's, and the zid it names.
+wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
+# The identity door's key and self-signed certificate (`identity-make`), written as PEM; `ring`,
+# the provider every rustls config of the tree uses.
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"], optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
 # `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
@@ -708,7 +778,10 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # runtime of its own, so the finding half is pinned alone. (R3071 made a session answer for
 # itself, and two rows there use one; the stand-in stays for the rows that need a node whose zid
 # and locator are the test's to choose.) Dev-only; both are already in the graph.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder"] }
+# `listener_auth` dials a listener with credentials from the runtime's own dial
+# (`session-extauth`), the far end of a test of either engine's listener: a build on the
+# cooperative engine reaches the runtime's tokio half through no feature of this crate.
+wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["scouting-responder", "session-extauth"] }
 # The config doors' tests read the document they emit back through the reader, which a build of
 # the cooperative engine does not otherwise turn on. Dev-only; already in the graph.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }

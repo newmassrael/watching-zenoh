@@ -281,6 +281,30 @@ fn iface_selector_v4(iface: &str) -> Result<Option<Ipv4Addr>, PlanError> {
     }
 }
 
+/// The one interface that holds `address`, by its index, with the address itself: refused when
+/// none or several hold it, and left on the system's interface, after `unresolved`, where this
+/// host cannot tell. Inlined, so the locator's reading of an address literal is the code it was
+/// before a scouting asker shared it.
+#[inline(always)]
+fn pinned_by_holder(
+    address: Ipv6Addr,
+    unresolved: impl FnOnce(),
+) -> Result<Option<PinnedV6>, PlanError> {
+    let mut holders = [0u32; HOLDERS_TOLD];
+    match interfaces::interface_indices_of_address(IpAddr::V6(address), &mut holders) {
+        Ok(Kept {
+            len: 1,
+            more: false,
+        }) => Ok(holders.first().map(|&index| PinnedV6 { index, address })),
+        Ok(kept) => Err(PlanError::IfaceHolders(kept.len)),
+        Err(IfaceResolveError::Undetermined) => {
+            unresolved();
+            Ok(None)
+        }
+        Err(e) => Err(PlanError::Iface(e)),
+    }
+}
+
 /// The `#iface=` of an IPv6 group, as the index its join and its egress take and the address of
 /// it a link sends from: an address literal is the one interface that holds it, with the address
 /// itself; a name is that interface's own index, once the interface is shown to be there, up,
@@ -290,19 +314,7 @@ fn iface_selector_v6(iface: &str) -> Result<Option<PinnedV6>, PlanError> {
         return Err(PlanError::IfaceFamily);
     }
     if let Some(address) = read_ipv6_addr(iface.as_bytes()) {
-        let mut holders = [0u32; HOLDERS_TOLD];
-        return match interfaces::interface_indices_of_address(IpAddr::V6(address), &mut holders) {
-            Ok(Kept {
-                len: 1,
-                more: false,
-            }) => Ok(holders.first().map(|&index| PinnedV6 { index, address })),
-            Ok(kept) => Err(PlanError::IfaceHolders(kept.len)),
-            Err(IfaceResolveError::Undetermined) => {
-                unresolved(iface);
-                Ok(None)
-            }
-            Err(e) => Err(PlanError::Iface(e)),
-        };
+        return pinned_by_holder(address, || unresolved(iface));
     }
     let mut first = [IpAddr::V6(Ipv6Addr::UNSPECIFIED)];
     match interfaces::unicast_addresses_of_interface(iface, &IpAddr::is_ipv6, &mut first) {
@@ -356,8 +368,8 @@ impl<'a> Plan<'a> {
     }
 
     /// A plan of `group` that pins no interface and joins no other group: what a scouting window
-    /// reads the group by, which no locator's keys shape.
-    #[cfg(all(feature = "scout-group-socket", feature = "host-multicast"))]
+    /// reads the group by, and a node that answers Scouts, which no locator's keys shape.
+    #[cfg(feature = "host-multicast")]
     fn unpinned(group: IpAddr) -> Self {
         match group {
             IpAddr::V4(group) => Self::V4 {
@@ -386,6 +398,31 @@ impl<'a> Plan<'a> {
             }),
             IpAddr::V6(_) => Err(PlanError::IfaceFamily),
         }
+    }
+
+    /// A plan of the IPv6 `group` pinned to the one interface that holds `local`, as an `#iface=`
+    /// address literal pins it, and to none for the unspecified address; an IPv4 group is
+    /// refused, as `pinned_v4` refuses an IPv6 one.
+    #[cfg(feature = "host-multicast")]
+    fn pinned_v6(group: IpAddr, local: Ipv6Addr) -> Result<Self, PlanError> {
+        let IpAddr::V6(group) = group else {
+            return Err(PlanError::IfaceFamily);
+        };
+        let iface = if local.is_unspecified() {
+            None
+        } else {
+            pinned_by_holder(local, || {
+                wz_session_core::diag_warn!(
+                    "scout: the interface of {local} is not resolved on this platform; the Scout \
+                     leaves by the system's"
+                );
+            })?
+        };
+        Ok(Self::V6 {
+            group,
+            iface,
+            joins: &[],
+        })
     }
 
     /// Whether the locator resolved to an interface: an `#iface=` this host could not resolve
@@ -428,7 +465,7 @@ impl<'a> Plan<'a> {
     /// What a scouting window's group socket binds: the group itself where the platform lets a
     /// socket be bound to one. Windows binds the IPv4 wildcard whatever the family, as upstream's
     /// scouting socket does there.
-    #[cfg(all(feature = "scout-group-socket", feature = "host-multicast"))]
+    #[cfg(feature = "host-multicast")]
     fn scout_bind_addr(&self, port: u16) -> SocketAddr {
         if cfg!(unix) {
             self.peer(port)
@@ -1073,6 +1110,59 @@ pub fn bind_scout_group<S: MulticastSocket>(
     Ok(bound)
 }
 
+/// Where a node that answers Scouts hears its group ([`bind_scout_answer`]), by an IPv4 address
+/// of each interface.
+#[cfg(feature = "host-multicast")]
+#[derive(Debug, Clone, Copy)]
+pub enum AnswerOn<'a> {
+    /// The interfaces the config names (`scouting/multicast/interface`): the membership and the
+    /// egress on the first, and the group joined on each of the rest beside it. None named is the
+    /// system's choice, as an unnamed one is.
+    Named(&'a [Ipv4Addr]),
+    /// Every interface that can carry multicast: the membership on the system's choice, and the
+    /// group joined on each of these beside it.
+    Every(&'a [Ipv4Addr]),
+}
+
+/// The socket a node answers the Scouts of `group` on `port` by: bound as a window's group
+/// socket is, joined where `on` says, as zenoh's scouting socket is joined on every interface it
+/// scouts on, the Hellos it sends to the group with `hops` for their hop limit, non-blocking. An
+/// IPv6 group is joined once, on the system's choice of interface. A refused IPv4 membership (an
+/// interface the first already holds, or one gone since it was listed) is passed over, as
+/// upstream's scouting socket goes on past a join it is refused.
+#[cfg(feature = "host-multicast")]
+pub fn bind_scout_answer<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    on: AnswerOn<'_>,
+    hops: Option<u8>,
+) -> Result<Bound<S>, S::Error> {
+    let (plan, beside) = match (group, on) {
+        (IpAddr::V4(_), AnswerOn::Named([first, rest @ ..])) => (
+            Plan::pinned_v4(group, *first).unwrap_or_else(|_| Plan::unpinned(group)),
+            rest,
+        ),
+        (_, AnswerOn::Named(_)) => (Plan::unpinned(group), &[][..]),
+        (_, AnswerOn::Every(all)) => (Plan::unpinned(group), all),
+    };
+    let bound = joined_on::<S>(
+        &plan,
+        plan.scout_bind_addr(port),
+        true,
+        Loopback::OsDefault,
+        hops,
+    )?;
+    if let IpAddr::V4(group) = group {
+        for iface in beside {
+            let _ = bound
+                .socket
+                .join_group(IpAddr::V4(group), GroupInterface::V4(*iface));
+        }
+    }
+    bound.socket.make_nonblocking()?;
+    Ok(bound)
+}
+
 /// The socket a scouting window asks `group` on `port` from by the interface that holds
 /// `local`: bound to `local` on a port the system picks, leaving by that interface, non-blocking,
 /// and every other option the system's. The address is handed over as the address it is, so no
@@ -1094,6 +1184,70 @@ pub fn bind_scout_asker<S: MulticastSocket>(
         socket,
         peer: plan.peer(port),
     })
+}
+
+/// The socket a scouting window asks the IPv6 `group` on `port` from by the interface that holds
+/// `local`, as zenoh's scout makes one (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `let idx = zenoh_util::net::get_index_of_interface(IpAddr::V6(addr))?;`): bound to the IPv6
+/// wildcard on a port the system picks, since an IPv6 address may need a scope to be bound to,
+/// and leaving by the index of the one interface that holds `local`, or by the system's
+/// interface for the unspecified address. Non-blocking, every other option the system's. An
+/// IPv4 group, or an address no interface or several hold, is refused before a socket exists.
+#[cfg(feature = "host-multicast")]
+pub fn bind_scout_asker_v6<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    local: Ipv6Addr,
+) -> Result<Bound<S>, MulticastError<S::Error>> {
+    let plan = Plan::pinned_v6(group, local)?;
+    let socket = S::bind(&(), SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
+        .map_err(MulticastError::Socket)?;
+    socket
+        .make_nonblocking()
+        .and_then(|()| plan.pin_egress(&socket))
+        .map_err(MulticastError::Socket)?;
+    Ok(Bound {
+        socket,
+        peer: plan.peer(port),
+    })
+}
+
+/// An address a scouting window asks by: an IPv4 one, the only family zenoh-pico's scout asks
+/// by, or an address of either family, as zenoh's asks by the interfaces its config names.
+#[cfg(feature = "host-multicast")]
+pub trait AskAddress: Copy {
+    /// The ask socket of this address for `group` on `port`.
+    fn bind_asker<S: MulticastSocket>(
+        self,
+        group: IpAddr,
+        port: u16,
+    ) -> Result<Bound<S>, MulticastError<S::Error>>;
+}
+
+#[cfg(feature = "host-multicast")]
+impl AskAddress for Ipv4Addr {
+    #[inline(always)]
+    fn bind_asker<S: MulticastSocket>(
+        self,
+        group: IpAddr,
+        port: u16,
+    ) -> Result<Bound<S>, MulticastError<S::Error>> {
+        bind_scout_asker(group, port, self)
+    }
+}
+
+#[cfg(feature = "host-multicast")]
+impl AskAddress for IpAddr {
+    fn bind_asker<S: MulticastSocket>(
+        self,
+        group: IpAddr,
+        port: u16,
+    ) -> Result<Bound<S>, MulticastError<S::Error>> {
+        match self {
+            Self::V4(local) => bind_scout_asker(group, port, local),
+            Self::V6(local) => bind_scout_asker_v6(group, port, local),
+        }
+    }
 }
 
 /// The send socket of a link, made from its plan: bound to the address the plan laid, leaving by
@@ -2520,6 +2674,61 @@ mod tests {
             ),
             Err(MulticastError::Plan(PlanError::IfaceFamily))
         ));
+    }
+
+    /// An IPv6 asker is bound to the IPv6 wildcard, leaves by the index of the interface that
+    /// holds its address (the loopback's, for `::1`) and writes to the group; the unspecified
+    /// address leaves it on the system's interface, an IPv4 group is refused, and an address of
+    /// either family is asked by through [`AskAddress`]. Needs the host's IPv6 loopback. Turned
+    /// red by an IPv6 asker bound to its address, left on the system's interface where its address
+    /// names one, or made for an IPv4 group.
+    #[test]
+    fn an_ipv6_asker_leaves_by_the_interface_that_holds_its_address() {
+        let group = IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x1));
+        let asker = bind_scout_asker_v6::<PosixUdpSocket>(group, 7446, Ipv6Addr::LOCALHOST)
+            .expect("an asker by the loopback");
+        assert_eq!(asker.peer, SocketAddr::new(group, 7446));
+        assert_eq!(asker.socket.local().ip(), IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+        let mut holders = [0u32; 1];
+        let kept =
+            interfaces::interface_indices_of_address(IpAddr::V6(Ipv6Addr::LOCALHOST), &mut holders)
+                .expect("the host's interfaces");
+        assert_eq!(kept.len, 1, "CONTROL: one interface holds ::1");
+        let egress = option(
+            &asker.socket,
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MULTICAST_IF,
+            -1,
+        );
+        assert_eq!(u32::try_from(egress).ok(), holders.first().copied());
+
+        let unpinned = bind_scout_asker_v6::<PosixUdpSocket>(group, 7446, Ipv6Addr::UNSPECIFIED)
+            .expect("an asker by the system's interface");
+        let plain = PosixUdpSocket::bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
+            .expect("a socket that sets no option");
+        assert_eq!(
+            option(
+                &unpinned.socket,
+                libc::IPPROTO_IPV6,
+                libc::IPV6_MULTICAST_IF,
+                -1
+            ),
+            option(&plain, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_IF, -1),
+        );
+
+        assert!(matches!(
+            bind_scout_asker_v6::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446, Ipv6Addr::LOCALHOST),
+            Err(MulticastError::Plan(PlanError::IfaceFamily))
+        ));
+        assert!(IpAddr::V6(Ipv6Addr::LOCALHOST)
+            .bind_asker::<PosixUdpSocket>(group, 7446)
+            .is_ok());
+        assert!(IpAddr::V4(Ipv4Addr::LOCALHOST)
+            .bind_asker::<PosixUdpSocket>(IpAddr::V4(GROUP), 7446)
+            .is_ok());
+        assert!(IpAddr::V4(Ipv4Addr::LOCALHOST)
+            .bind_asker::<PosixUdpSocket>(group, 7446)
+            .is_err());
     }
 
     /// A scouting window's group plan is the plan of a locator that states no key: no interface,

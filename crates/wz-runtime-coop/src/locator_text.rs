@@ -9,7 +9,9 @@
 //! network resolves as the dial begins; the readers of an address, [`parse_locator`] and
 //! [`parse_listen_locator`], refuse a name as [`DialRefused::BadAddress`]. Another scheme,
 //! or upstream's `?metadata` / `#config` parts, as [`DialRefused::Unsupported`]: no link here
-//! honours them, and opening one anyway would quietly drop what the writer asked for. Both are
+//! honours them, and opening one anyway would quietly drop what the writer asked for. A build
+//! with the QoS metadata of a link (`session-extqos`) reads an IP endpoint's `prio` and `rel`,
+//! which its link offers in its handshake. Both are
 //! permanent for the text. A build with serial links (`serial`) reads `serial/` too, with the
 //! `#config` that is that link's own (`wz_session_core::locator_grammar`); without it the scheme
 //! is one more this build does not carry; a build with unixpipe links (`unixpipe`) reads
@@ -26,15 +28,19 @@
 
 use core::net::SocketAddr;
 
+#[cfg(feature = "vsock")]
+use crate::session_drive::VsockLocator;
 use crate::session_drive::{LinkProto, Locator};
 #[cfg(feature = "serial")]
 use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 #[cfg(feature = "unixpipe")]
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
+#[cfg(feature = "unixsock-stream")]
+use crate::session_drive::{UnixsockLocator, UnixsockPath};
 use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
-use wz_session_core::locator::QuicStreams;
+use wz_session_core::locator::{QuicCarriage, QuicStreams};
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -74,9 +80,9 @@ pub enum NamedLink {
     /// A WebSocket link.
     #[cfg(feature = "ws")]
     Ws,
-    /// A QUIC link that offers these streams.
+    /// A QUIC link that carries its frames so.
     #[cfg(feature = "quic")]
-    Quic(QuicStreams),
+    Quic(QuicCarriage),
 }
 
 impl NamedLink {
@@ -103,7 +109,7 @@ impl NamedLink {
             #[cfg(feature = "ws")]
             NamedLink::Ws => Locator::ws(at),
             #[cfg(feature = "quic")]
-            NamedLink::Quic(streams) => Locator::quic(at, streams),
+            NamedLink::Quic(carriage) => Locator::quic_carrying(at, carriage),
         }
     }
 }
@@ -381,24 +387,72 @@ fn reading(endpoint: &str) -> Reading<'_> {
         Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
         #[cfg(feature = "unixpipe")]
         Scheme::Unixpipe => return Reading::Read(unixpipe_endpoint(endpoint)),
+        #[cfg(feature = "unixsock-stream")]
+        Scheme::UnixsockStream => return Reading::Read(unixsock_endpoint(&view)),
+        #[cfg(feature = "vsock")]
+        Scheme::Vsock => return Reading::Read(vsock_endpoint(&view)),
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
-        Scheme::Quic => {
-            return match quic_streams(&view) {
-                Ok(streams) => Reading::Ip(
-                    NamedLink::Quic(streams),
-                    EndpointView {
-                        tail: false,
-                        ..view
-                    },
-                ),
-                Err(refused) => Reading::Read(Err(refused)),
-            }
-        }
+        Scheme::Quic => return quic_reading(view, false),
+        #[cfg(feature = "quic-datagram")]
+        Scheme::QuicDatagram => return quic_reading(view, true),
         _ => return Reading::Read(Err(DialRefused::Unsupported)),
     };
+    #[cfg(feature = "session-extqos")]
+    let view = match qos_view(view, link) {
+        Ok(view) => view,
+        Err(refused) => return Reading::Read(Err(refused)),
+    };
     Reading::Ip(link, view)
+}
+
+/// The view of an IP scheme's text with the QoS band and class its endpoint states read off its
+/// `?metadata` span (`session-extqos`): `prio` and `rel`, which upstream's transport reads into
+/// the link's `QoSLink` state whatever the protocol
+/// (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @ `let metadata = endpoint.metadata();`),
+/// read as the session core reads them (`wz_session_core::extqos::qos_link_from_metadata`). A span
+/// of those keys alone leaves no part to refuse. A value upstream refuses is
+/// [`DialRefused::BadAddress`], the text naming no link; `rel=1` on `udp/`, which names
+/// upstream's reliable UDP link, which this engine does not carry, is [`DialRefused::Unsupported`].
+/// Any other key, an empty span or a `#config` part is left to the IP reader, which refuses it.
+#[cfg(feature = "session-extqos")]
+fn qos_view(view: EndpointView<'_>, link: NamedLink) -> Result<EndpointView<'_>, DialRefused> {
+    use wz_session_core::locator::config_span_keys;
+    use wz_session_core::reliability::Reliability;
+    if view.metadata.is_empty()
+        || !view.config.is_empty()
+        || config_span_keys(view.metadata).any(|key| !matches!(key, "prio" | "rel"))
+    {
+        return Ok(view);
+    }
+    let stated = wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+        .map_err(|_| DialRefused::BadAddress)?;
+    if matches!(link, NamedLink::Ip(LinkProto::Udp))
+        && stated.and_then(|stated| stated.reliability) == Some(Reliability::Reliable)
+    {
+        return Err(DialRefused::Unsupported);
+    }
+    Ok(EndpointView {
+        tail: false,
+        ..view
+    })
+}
+
+/// The reading of a QUIC endpoint's text, `datagrams` where its scheme names the link of
+/// datagrams alone whatever its `rel` (`Scheme::QuicDatagram`).
+#[cfg(feature = "quic")]
+fn quic_reading(view: EndpointView<'_>, datagrams: bool) -> Reading<'_> {
+    match quic_carriage(&view, datagrams) {
+        Ok(carriage) => Reading::Ip(
+            NamedLink::Quic(carriage),
+            EndpointView {
+                tail: false,
+                ..view
+            },
+        ),
+        Err(refused) => Reading::Read(Err(refused)),
+    }
 }
 
 /// The socket address an IP scheme's endpoint names, read for a stack that opens IPv6 links when
@@ -437,33 +491,63 @@ fn socket_addr<const IPV6: bool>(
     Ok(at)
 }
 
-/// The streams a `quic/` endpoint's text asks its link to offer, read off its `?metadata` span
-/// as upstream's QUIC link reads it
-/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`): `multistream`
-/// and `mixed_rel`, each `0`, `1` or `auto`, and `rel=1`, which names the streamed link this
-/// is. `rel=0` names upstream's link of QUIC datagrams alone, which this engine does not carry,
-/// and any other key no link here honours: both [`DialRefused::Unsupported`], as is a `#config`
-/// span, whose TLS material reaches the dial apart from the text. A value upstream refuses is
-/// [`DialRefused::BadAddress`], the text naming no link either reads.
+/// How a `quic/` endpoint's text asks its link to carry its frames, read off its `?metadata` span
+/// as upstream's QUIC links read it. `rel=0` names upstream's link of QUIC datagrams alone
+/// (`io/zenoh-link/src/lib.rs` @ `#[cfg(all(feature = "transport_quic", feature = "transport_quic_datagram"))]`),
+/// as wz's own `quic-datagram/` scheme does whatever its `rel` (`datagrams`), as the session core
+/// reads it (`Proto::QuicDatagram`): a link of datagrams, which reads no stream key, as
+/// upstream's does not. Any other text names the streamed link, its `multistream` and `mixed_rel` keys, each `0`, `1`
+/// or `auto`, read as upstream's streamed link reads them
+/// (`io/zenoh-link-commons/src/quic/unicast.rs` @ `fn compute_alpn_protocols(`).
+///
+/// A build with the QoS metadata of a link (`session-extqos`) reads its `prio` too, the band its
+/// link offers in its handshake whatever the protocol, as on an IP link (`qos_view`).
+///
+/// A key no link here honours is [`DialRefused::Unsupported`], as is a `#config` span, whose TLS
+/// material reaches the dial apart from the text, and a link of datagrams in a build without them
+/// (`quic-datagram`), as upstream refuses `rel=0` without `transport_quic_datagram`. A value
+/// upstream refuses is [`DialRefused::BadAddress`], the text naming no link either reads.
 #[cfg(feature = "quic")]
-fn quic_streams(view: &EndpointView<'_>) -> Result<QuicStreams, DialRefused> {
+fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriage, DialRefused> {
     use wz_session_core::locator::{config_span_keys, config_span_value};
     if !view.config.is_empty() {
         return Err(DialRefused::Unsupported);
     }
-    if config_span_keys(view.metadata)
-        .any(|key| !matches!(key, "multistream" | "mixed_rel" | "rel"))
-    {
+    let reads = |key: &str| {
+        matches!(key, "multistream" | "mixed_rel" | "rel")
+            || (cfg!(feature = "session-extqos") && key == "prio")
+    };
+    if config_span_keys(view.metadata).any(|key| !reads(key)) {
         return Err(DialRefused::Unsupported);
     }
     // Upstream parses `rel` as a `u8` and compares it with its two classes
     // (`commons/zenoh-protocol/src/core/mod.rs` @ `impl FromStr for Reliability {`).
-    match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
-        None | Some(Ok(1)) => {}
-        Some(Ok(0)) => return Err(DialRefused::Unsupported),
+    let best_effort = match config_span_value(view.metadata, "rel").map(str::parse::<u8>) {
+        None | Some(Ok(1)) => false,
+        Some(Ok(0)) => true,
         Some(_) => return Err(DialRefused::BadAddress),
+    };
+    #[cfg(feature = "session-extqos")]
+    wz_session_core::extqos::qos_link_from_metadata(view.metadata)
+        .map_err(|_| DialRefused::BadAddress)?;
+    if best_effort || datagrams {
+        return quic_datagrams();
     }
-    QuicStreams::from_metadata(view.metadata).map_err(|_| DialRefused::BadAddress)
+    QuicStreams::from_metadata(view.metadata)
+        .map(QuicCarriage::Streams)
+        .map_err(|_| DialRefused::BadAddress)
+}
+
+/// The carriage of a link of QUIC datagrams, in a build that carries one.
+#[cfg(feature = "quic-datagram")]
+fn quic_datagrams() -> Result<QuicCarriage, DialRefused> {
+    Ok(QuicCarriage::Datagrams)
+}
+
+/// A build without links of QUIC datagrams refuses the text that names one.
+#[cfg(all(feature = "quic", not(feature = "quic-datagram")))]
+fn quic_datagrams() -> Result<QuicCarriage, DialRefused> {
+    Err(DialRefused::Unsupported)
 }
 
 /// A `serial/` endpoint's text read into its locator. A line that cannot be read, or a device path
@@ -513,6 +597,72 @@ fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
         path,
         file_mask: read.file_mask,
     }))
+}
+
+/// A `unixsock-stream/` endpoint's text read into its locator: the path taken verbatim, as
+/// upstream's link takes the address
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`). An empty path, or one
+/// longer than a row of the build names after the scheme ([`UnixsockPath`]), is
+/// [`DialRefused::BadAddress`]. Upstream's link reads no config key and no metadata, so a `?` or
+/// `#` part is [`DialRefused::Unsupported`], as on every IP scheme here. A listener reads the
+/// same text: a path has no port for the stack to choose.
+#[cfg(feature = "unixsock-stream")]
+fn unixsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
+    if view.tail {
+        return Err(DialRefused::Unsupported);
+    }
+    let path = UnixsockPath::new(view.address).ok_or(DialRefused::BadAddress)?;
+    Ok(Locator::UnixsockStream(UnixsockLocator { path }))
+}
+
+/// A `vsock/` endpoint's text read into its locator: `<cid>:<port>`, cut at its one `:`, each a
+/// number or one of the kernel's names for one, the names in any case and `-1` the same as the
+/// wildcard, as upstream's link reads the address
+/// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
+/// `pub fn get_vsock_addr(address: Address<'_>) -> ZResult<VsockAddr> {`). An address of any
+/// other shape is [`DialRefused::BadAddress`]; a `?` or `#` part is [`DialRefused::Unsupported`],
+/// as on every IP scheme here. A listener reads the same text: a port of `VMADDR_PORT_ANY` is the
+/// kernel's to choose.
+#[cfg(feature = "vsock")]
+fn vsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
+    use wz_session_core::locator::{
+        VMADDR_CID_ANY, VMADDR_CID_HOST, VMADDR_CID_HYPERVISOR, VMADDR_CID_LOCAL, VMADDR_PORT_ANY,
+    };
+    if view.tail {
+        return Err(DialRefused::Unsupported);
+    }
+    let (cid, port) = view
+        .address
+        .split_once(':')
+        .ok_or(DialRefused::BadAddress)?;
+    let number = |text: &str, names: &[(&str, u32)]| {
+        names
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(text))
+            .map(|(_, value)| *value)
+            .or_else(|| text.parse::<u32>().ok())
+    };
+    let cid = number(
+        cid,
+        &[
+            ("VMADDR_CID_HYPERVISOR", VMADDR_CID_HYPERVISOR),
+            ("VMADDR_CID_HOST", VMADDR_CID_HOST),
+            ("VMADDR_CID_LOCAL", VMADDR_CID_LOCAL),
+            ("VMADDR_CID_ANY", VMADDR_CID_ANY),
+            ("-1", VMADDR_CID_ANY),
+        ],
+    )
+    .ok_or(DialRefused::BadAddress)?;
+    let port = number(
+        port,
+        &[
+            ("VMADDR_PORT_ANY", VMADDR_PORT_ANY),
+            ("-1", VMADDR_PORT_ANY),
+        ],
+    )
+    .ok_or(DialRefused::BadAddress)?;
+    Ok(Locator::Vsock(VsockLocator { cid, port }))
 }
 
 #[cfg(test)]
@@ -618,7 +768,7 @@ mod tests {
             ("tcp/0x7f.1:7447", DialRefused::BadAddress),
             ("tcp/0x7f000001:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.256:7447", DialRefused::BadAddress),
-            ("tcp/localhost:7447?prio=1", DialRefused::Unsupported),
+            ("tcp/localhost:7447?iface=eth0", DialRefused::Unsupported),
             ("tcp/localhost:7447#iface=eth0", DialRefused::Unsupported),
             ("quicx/localhost:7447", DialRefused::Unsupported),
         ] {
@@ -721,7 +871,7 @@ mod tests {
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
+            ("tcp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
             ("tcp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
         ] {
@@ -743,8 +893,9 @@ mod tests {
 
     /// The host name a dial's text names is the host the resolver is handed when it is a name, and
     /// none for an address, whether or not the reader of addresses reads it first, nor for a text
-    /// no dial reads. Turned red by an address taken for a name (a channel would check the
-    /// certificate against the address's text as a name), or by a name kept with its port.
+    /// no dial reads (a `quic/` one in a build without QUIC links). Turned red by an address taken
+    /// for a name (a channel would check the certificate against the address's text as a name), by
+    /// a name kept with its port, or by a QUIC dial whose handshake is handed no name.
     #[test]
     fn the_host_name_of_a_dial_is_the_name_its_text_writes() {
         for (text, name) in [
@@ -755,8 +906,11 @@ mod tests {
             ("tls/[::1]:7447", None),
             ("tls/127.1:7447", None),
             ("tls/localhost", None),
-            ("tls/localhost:7447?rel=1", None),
-            ("quic/localhost:7447", None),
+            ("tls/localhost:7447?iface=eth0", None),
+            (
+                "quic/localhost:7447",
+                cfg!(feature = "quic").then_some("localhost"),
+            ),
             ("", None),
         ] {
             std::assert_eq!(dial_host_name(text), name, "{text}");
@@ -826,7 +980,7 @@ mod tests {
             ("tcp/[::1]:0", DialRefused::BadAddress),
             ("tcp/[fe80::1%eth0]:7447", DialRefused::BadAddress),
             ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
-            ("tcp/[::1]:7447?prio=1", DialRefused::Unsupported),
+            ("tcp/[::1]:7447?iface=eth0", DialRefused::Unsupported),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
@@ -843,11 +997,11 @@ mod tests {
         for (text, why) in [
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tlsx/127.0.0.1:7447", DialRefused::Unsupported),
-            ("tls/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
-            ("tcp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
+            ("tls/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
+            ("tcp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
             ("tcp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1:7447#iface=eth0", DialRefused::Unsupported),
-            ("udp/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
+            ("udp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
             ("udp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1", DialRefused::BadAddress),
             ("udp/127.0.0.1:0", DialRefused::BadAddress),
@@ -1004,7 +1158,7 @@ mod tests {
     fn a_ws_text_upstream_would_not_read_is_refused() {
         for (text, why) in [
             ("ws/127.0.0.1:7447#tout=1000", DialRefused::Unsupported),
-            ("ws/127.0.0.1:7447?rel=1", DialRefused::Unsupported),
+            ("ws/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
             ("ws/router.local:7447", DialRefused::BadAddress),
             ("ws/127.0.0.1:0", DialRefused::BadAddress),
             ("ws/", DialRefused::BadAddress),
@@ -1012,6 +1166,83 @@ mod tests {
             ("ws127.0.0.1:7447", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
+    }
+
+    /// A build with the QoS metadata of a link reads an IP endpoint's `prio` and `rel` and the
+    /// address before them, for a dial, a host name handed on and a port to listen on alike; a
+    /// value upstream refuses names no link, `rel=1` on `udp/` names the reliable UDP link this
+    /// engine does not carry, and another key, an empty span or a config part is refused as
+    /// before. Turned red by a reader that refuses the band, or that takes a value upstream
+    /// refuses, or a key no link here honours beside it.
+    #[cfg(feature = "session-extqos")]
+    #[test]
+    fn an_ip_text_reads_the_qos_band_and_class_its_endpoint_states() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        for (text, locator) in [
+            ("tcp/127.0.0.1:7447?prio=1-3", Locator::tcp(at)),
+            ("tls/127.0.0.1:7447?rel=1;prio=6", Locator::tls(at)),
+            ("udp/127.0.0.1:7447?rel=0", Locator::udp(at)),
+            ("udp/127.0.0.1:7447?prio=7", Locator::udp(at)),
+        ] {
+            std::assert_eq!(parse_locator(text), Ok(locator), "{text}");
+            std::assert_eq!(
+                read_dial_address(text),
+                Ok(DialTarget::At(locator)),
+                "{text}"
+            );
+        }
+        std::assert_eq!(
+            parse_listen_locator("tcp/0.0.0.0:0?prio=7"),
+            Ok(Locator::tcp(SocketAddr::from(([0, 0, 0, 0], 0))))
+        );
+        std::assert_eq!(
+            dial_host_name("tcp/router.example:7447?prio=2"),
+            Some("router.example")
+        );
+        std::assert!(read_dial_host("tcp/127.0.0.1:7447?prio=2").is_ok());
+        for (text, why) in [
+            ("tcp/127.0.0.1:7447?prio=5-2", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447?prio=8", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447?rel=2", DialRefused::BadAddress),
+            ("udp/127.0.0.1:7447?rel=1", DialRefused::Unsupported),
+            (
+                "tcp/127.0.0.1:7447?prio=1;iface=eth0",
+                DialRefused::Unsupported,
+            ),
+            (
+                "tcp/127.0.0.1:7447?prio=1#iface=eth0",
+                DialRefused::Unsupported,
+            ),
+            ("tcp/127.0.0.1:7447?", DialRefused::Unsupported),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+            std::assert_eq!(read_dial_host(text).map(|_| ()), Err(why), "{text}");
+        }
+        #[cfg(feature = "ws")]
+        std::assert_eq!(
+            parse_locator("ws/127.0.0.1:7447?prio=2"),
+            Ok(Locator::ws(at))
+        );
+    }
+
+    /// A build without the QoS metadata of a link refuses an endpoint that states a band or a
+    /// class, as one no link here honours, rather than opening a link that drops it. Turned red by
+    /// a reader that takes the keys where no link offers them.
+    #[cfg(not(feature = "session-extqos"))]
+    #[test]
+    fn a_build_without_the_qos_metadata_refuses_an_endpoint_that_states_it() {
+        for text in [
+            "tcp/127.0.0.1:7447?prio=1",
+            "tls/127.0.0.1:7447?prio=1-3",
+            "udp/127.0.0.1:7447?rel=0",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+            std::assert_eq!(
+                read_dial_host(text).map(|_| ()),
+                Err(DialRefused::Unsupported),
+                "{text}"
+            );
         }
     }
 
@@ -1079,20 +1310,13 @@ mod tests {
         );
     }
 
-    /// A `quic/` text that names what this engine's QUIC link does not carry is refused, never
-    /// opened without it: upstream's link of datagrams alone (`rel=0`), a key no link here
-    /// honours, a config part, and a value upstream refuses. Turned red by a reader that opens
-    /// a streamed link for any of them.
+    /// A `quic/` text that names what this engine's QUIC links do not carry is refused, never
+    /// opened without it: a key no link here honours, a config part, and a value upstream
+    /// refuses. Turned red by a reader that opens a link for any of them.
     #[cfg(feature = "quic")]
     #[test]
     fn a_quic_text_this_link_does_not_carry_is_refused() {
         for (text, why) in [
-            ("quic/127.0.0.1:7447?rel=0", DialRefused::Unsupported),
-            ("quic/127.0.0.1:7447?prio=1", DialRefused::Unsupported),
-            (
-                "quic/127.0.0.1:7447?rel=1;prio=1-5",
-                DialRefused::Unsupported,
-            ),
             (
                 "quic/127.0.0.1:7447#root_ca_certificate=x",
                 DialRefused::Unsupported,
@@ -1106,6 +1330,55 @@ mod tests {
             ("quic/127.0.0.1:7447?mixed_rel=2", DialRefused::BadAddress),
             ("quic/127.0.0.1:0", DialRefused::BadAddress),
             ("quic/router.local:7447", DialRefused::BadAddress),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(why), "{text}");
+        }
+    }
+
+    /// A build without the QoS metadata of a link refuses a `quic/` text that states a band, as one
+    /// no link here honours. Turned red by a reader that opens the link and drops the band.
+    #[cfg(all(feature = "quic", not(feature = "session-extqos")))]
+    #[test]
+    fn a_quic_text_that_states_a_band_is_refused_without_the_qos_metadata() {
+        for text in [
+            "quic/127.0.0.1:7447?prio=1",
+            "quic/127.0.0.1:7447?rel=0;prio=1",
+            "quic/127.0.0.1:7447?rel=1;prio=1-5",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+    }
+
+    /// A build with the QoS metadata of a link reads a `quic/` text's `prio` beside its stream
+    /// keys: the link it names is the one the text names without it, a band upstream refuses
+    /// names no link, and a key no link here honours beside it is refused as before. Turned red
+    /// by a reader that refuses the band on QUIC, takes a value upstream refuses, or lets the band
+    /// change the link.
+    #[cfg(all(feature = "quic", feature = "session-extqos"))]
+    #[test]
+    fn a_quic_text_reads_the_qos_band_its_endpoint_states() {
+        for (text, without) in [
+            ("quic/127.0.0.1:7447?prio=1", "quic/127.0.0.1:7447"),
+            (
+                "quic/127.0.0.1:7447?rel=1;prio=1-5",
+                "quic/127.0.0.1:7447?rel=1",
+            ),
+            (
+                "quic/127.0.0.1:7447?multistream=0;prio=6-7",
+                "quic/127.0.0.1:7447?multistream=0",
+            ),
+        ] {
+            let read = parse_locator(text);
+            std::assert!(read.is_ok(), "{text}: {read:?}");
+            std::assert_eq!(read, parse_locator(without), "{text}");
+        }
+        for (text, why) in [
+            ("quic/127.0.0.1:7447?prio=8", DialRefused::BadAddress),
+            ("quic/127.0.0.1:7447?prio=5-2", DialRefused::BadAddress),
+            (
+                "quic/127.0.0.1:7447?prio=1;iface=eth0",
+                DialRefused::Unsupported,
+            ),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
         }
@@ -1126,15 +1399,84 @@ mod tests {
             multistream: wz_session_core::locator::QuicStreamChoice::Disabled,
             ..QuicStreams::DEFAULT
         };
-        std::assert_eq!(name.link(), NamedLink::Quic(streams));
+        std::assert_eq!(name.link(), NamedLink::Quic(streams.into()));
         std::assert!(!name.link().names_peer_by_address());
+        #[cfg(not(feature = "quic-datagram"))]
         std::assert_eq!(
             read_dial_target("quic/router.example:7447?rel=0", true),
             Err(DialRefused::Unsupported)
         );
+        #[cfg(feature = "quic-datagram")]
+        {
+            let Ok(DialTarget::Named(name)) =
+                read_dial_target("quic/router.example:7447?rel=0", true)
+            else {
+                panic!("a host name of a link of datagrams is handed to the resolver");
+            };
+            std::assert_eq!(name.link(), NamedLink::Quic(QuicCarriage::Datagrams));
+        }
         std::assert_eq!(
             read_dial_host("quic/router.example:7447?multistream=x"),
             Err(DialRefused::BadAddress)
+        );
+    }
+
+    /// A `quic/` text whose `rel` reads `0`, and wz's own `quic-datagram/` whatever its `rel`,
+    /// name a link of datagrams alone: read at their socket address, the stream keys beside them
+    /// not read, as upstream's link of datagrams reads none, and written back as upstream writes
+    /// that link's locator, `rel=0` alone. A key no link honours is still refused. Turned red by a
+    /// reader that opens a streamed link for `rel=0`, refuses a stream key beside it, or writes
+    /// the locator without its `rel=0`.
+    #[cfg(feature = "quic-datagram")]
+    #[test]
+    fn a_quic_text_of_datagrams_is_read_as_a_link_of_datagrams() {
+        let at = SocketAddr::from(([127, 0, 0, 1], 7447));
+        let datagrams = Locator::quic_carrying(at, QuicCarriage::Datagrams);
+        for text in [
+            "quic/127.0.0.1:7447?rel=0",
+            "quic/127.0.0.1:7447?rel=0;multistream=1;mixed_rel=x",
+            "quic-datagram/127.0.0.1:7447",
+            "quic-datagram/127.0.0.1:7447?rel=1",
+        ] {
+            std::assert_eq!(parse_locator(text), Ok(datagrams), "{text}");
+        }
+        std::assert_eq!(datagrams.text().finish(), Ok("quic/127.0.0.1:7447?rel=0"));
+        std::assert_eq!(
+            parse_listen_locator("quic/127.0.0.1:0?rel=0"),
+            Ok(Locator::quic_carrying(
+                SocketAddr::from(([127, 0, 0, 1], 0)),
+                QuicCarriage::Datagrams
+            ))
+        );
+        for text in [
+            "quic-datagram/127.0.0.1:7447?prio=1",
+            "quic-datagram/127.0.0.1:7447#root_ca_certificate=x",
+        ] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("quic/127.0.0.1:7447?rel=1"),
+            Ok(Locator::quic(at, QuicStreams::DEFAULT)),
+            "CONTROL: rel=1 names the streamed link"
+        );
+    }
+
+    /// A build with QUIC links and none of QUIC datagrams refuses the texts that name one, as
+    /// upstream refuses `rel=0` without `transport_quic_datagram`, and reads a streamed link's
+    /// as before. Turned red by a reader that opens a streamed link for a text of datagrams.
+    #[cfg(all(feature = "quic", not(feature = "quic-datagram")))]
+    #[test]
+    fn a_build_without_quic_datagrams_refuses_the_texts_that_name_them() {
+        for text in ["quic/127.0.0.1:7447?rel=0", "quic-datagram/127.0.0.1:7447"] {
+            std::assert_eq!(parse_locator(text), Err(DialRefused::Unsupported), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("quic/127.0.0.1:7447"),
+            Ok(Locator::quic(
+                SocketAddr::from(([127, 0, 0, 1], 7447)),
+                QuicStreams::DEFAULT
+            )),
+            "CONTROL: the streamed link"
         );
     }
 
@@ -1292,6 +1634,118 @@ mod tests {
         std::assert!(
             end.len() <= wz_session_core::caps::MAX_LOCATOR_LEN,
             "the end of a link over the longest path fits a row"
+        );
+    }
+
+    /// A unixsock-stream locator read from its text writes that text back, to dial and to listen
+    /// on, and is no IP locator. Turned red by a reader that drops the absolute path's own `/`, or
+    /// reads the text as another kind.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_locator_is_written_as_it_was_read() {
+        for text in ["unixsock-stream//tmp/wz.sock", "unixsock-stream/rel.sock"] {
+            let read = parse_locator(text).expect("a dialable unixsock-stream locator");
+            std::assert_eq!(read.text().finish(), Ok(text), "{text}");
+            std::assert_eq!(read.as_ip(), None, "{text}");
+            std::assert_eq!(parse_listen_locator(text), Ok(read), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("unixsock-stream//tmp/wz.sock")
+                .ok()
+                .and_then(Locator::as_unixsock_stream),
+            Some(UnixsockLocator {
+                path: UnixsockPath::new("/tmp/wz.sock").expect("short"),
+            })
+        );
+    }
+
+    /// A unixsock-stream text this engine cannot open a link from is refused for good, with the
+    /// reason: no path, or one past what a row names, is a bad address; a metadata or config part
+    /// is one no link here reads. Turned red by a reader that takes a tail into the path, as
+    /// upstream's grammar never does.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_text_that_names_no_path_or_a_tail_is_refused() {
+        use crate::session_drive::UNIXSOCK_PATH_LEN;
+        for (text, refused) in [
+            ("unixsock-stream/", DialRefused::BadAddress),
+            (
+                "unixsock-stream//tmp/wz.sock?prio=1",
+                DialRefused::Unsupported,
+            ),
+            (
+                "unixsock-stream//tmp/wz.sock#mode=1",
+                DialRefused::Unsupported,
+            ),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(refused), "{text}");
+        }
+        let longest = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN));
+        std::assert!(parse_locator(&longest).is_ok());
+        let past = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN + 1));
+        std::assert_eq!(parse_locator(&past), Err(DialRefused::BadAddress));
+    }
+
+    /// A vsock text is read as upstream reads it: numbers, the kernel's names in any case and
+    /// `-1` for a wildcard, written back as numbers, to dial and to listen on alike. Turned red by
+    /// a reader that takes a name in one case alone, or writes a name where the number goes.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_text_is_read_with_the_kernels_names_and_written_as_numbers() {
+        for (text, written) in [
+            ("vsock/3:7447", "vsock/3:7447"),
+            ("vsock/VMADDR_CID_LOCAL:7447", "vsock/1:7447"),
+            ("vsock/vmaddr_cid_host:1", "vsock/2:1"),
+            ("vsock/VMADDR_CID_HYPERVISOR:0", "vsock/0:0"),
+            (
+                "vsock/VMADDR_CID_ANY:VMADDR_PORT_ANY",
+                "vsock/4294967295:4294967295",
+            ),
+            ("vsock/-1:-1", "vsock/4294967295:4294967295"),
+        ] {
+            let read = parse_locator(text).expect("a dialable vsock locator");
+            std::assert_eq!(read.text().finish(), Ok(written), "{text}");
+            std::assert_eq!(read.as_ip(), None, "{text}");
+            std::assert_eq!(parse_listen_locator(text), Ok(read), "{text}");
+        }
+    }
+
+    /// A vsock text this engine opens no link from is refused for good, with the reason: an
+    /// address that is not two parts about one `:`, or a part that is neither a number nor a
+    /// name, is a bad address; a metadata or config part one no link here reads. Turned red by a
+    /// reader that cuts at the last `:` and takes the rest as the context.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_text_of_another_shape_is_refused() {
+        for (text, refused) in [
+            ("vsock/", DialRefused::BadAddress),
+            ("vsock/3", DialRefused::BadAddress),
+            ("vsock/3:4:5", DialRefused::BadAddress),
+            ("vsock/three:4", DialRefused::BadAddress),
+            ("vsock/3:-2", DialRefused::BadAddress),
+            ("vsock/3:4294967296", DialRefused::BadAddress),
+            ("vsock/3:7447?prio=1", DialRefused::Unsupported),
+            ("vsock/3:7447#x=1", DialRefused::Unsupported),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(refused), "{text}");
+        }
+    }
+
+    /// A build without vsock links refuses a vsock text as a scheme it does not carry.
+    #[cfg(not(feature = "vsock"))]
+    #[test]
+    fn a_build_without_vsock_links_refuses_a_vsock_text() {
+        std::assert_eq!(parse_locator("vsock/3:7447"), Err(DialRefused::Unsupported));
+    }
+
+    /// A build without unixsock-stream links refuses a unixsock-stream text as a scheme it does
+    /// not carry.
+    #[cfg(not(feature = "unixsock-stream"))]
+    #[test]
+    fn a_build_without_unixsock_links_refuses_a_unixsock_text() {
+        std::assert_eq!(
+            parse_locator("unixsock-stream//tmp/wz.sock"),
+            Err(DialRefused::Unsupported)
         );
     }
 

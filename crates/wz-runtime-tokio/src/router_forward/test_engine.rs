@@ -157,10 +157,12 @@ impl RouterEngine for TestLocks {
     type GroupTx = mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
     type Runtime = super::test_session::TestRuntime;
 
-    const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
+    // No bound of its own, as a host engine stages what its configuration says.
+    const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
 
     fn now() -> Duration {
-        crate::interceptor_now()
+        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        EPOCH.get_or_init(std::time::Instant::now).elapsed()
     }
 
     #[cfg(feature = "transport-shm")]
@@ -223,7 +225,7 @@ pub(crate) trait SessionFaces {
     /// Face `id` gone.
     fn deregister(&self, id: FaceId);
     /// A link joined to face `primary` as `joined`.
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn register_joined(
         &self,
         joined: FaceId,
@@ -231,7 +233,7 @@ pub(crate) trait SessionFaces {
         actions: &Arc<SessionLinkActions<Self::Runtime, Self::Time>>,
     );
     /// The joined link `joined` gone.
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn deregister_joined(&self, joined: FaceId);
     /// Why the router refuses the session, if it does.
     fn refuses_face(
@@ -286,7 +288,7 @@ where
         RouterInbound::deregister(self, id);
     }
 
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn register_joined(
         &self,
         joined: FaceId,
@@ -301,7 +303,7 @@ where
         );
     }
 
-    #[cfg(any(feature = "transport-multilink", feature = "session-close-ingress"))]
+    #[cfg(feature = "session-close-ingress")]
     fn deregister_joined(&self, joined: FaceId) {
         RouterInbound::deregister_joined(self, joined);
     }

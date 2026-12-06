@@ -607,15 +607,9 @@ type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
@@ -644,15 +638,9 @@ type TtyLinks = NetLinks;
 /// (`transport-link-unixpipe`) on a host that opens them (`coop_host::WithUnixpipe`). On a host
 /// with no named FIFO (Windows) the feature is inert, so the fallback is negated with the feature
 /// AND its hosts together.
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipeLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipeLinks = TtyLinks;
 
 /// The links a cooperative session opens over the host: [`PipeLinks`], and its QUIC connections
@@ -3036,20 +3024,23 @@ fn unicast_endpoints<'a>(
     }
 }
 
-/// The endpoints `stated` names to dial, as views written in `views`, in the order they are
-/// dialled: as many as the region holds a row for (`REGION_DIALS`). The open counts every one
-/// stated, so a config that states more is refused by the engine under `MAX_STATIC_CONNECT`
-/// before any text is written.
+/// The endpoints `stated` names to dial, read in one walk: as views written in `views`, in the
+/// order they are dialled, as many as the region holds a row for (`REGION_DIALS`), and the count
+/// of every one stated, so a config that states more is refused by the engine under
+/// `MAX_STATIC_CONNECT` before any text is written.
+// One walk: the open reads its stated dials here alone, each read checked as pico's open reads it.
 fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
     views: &'v mut [&'a str; REGION_DIALS],
-) -> &'v [&'a str] {
+) -> (&'v [&'a str], wz_capi_coop::open_source::Counted) {
     let mut written: usize = 0;
-    for (view, text) in views.iter_mut().zip(stated) {
-        *view = text;
-        written = written.saturating_add(1);
-    }
-    views.get(..written).unwrap_or_default()
+    let counted = wz_capi_coop::open_source::Counted::of(stated.inspect(|&text| {
+        if let Some(view) = views.get_mut(written) {
+            *view = text;
+            written = written.saturating_add(1);
+        }
+    }));
+    (views.get(..written).unwrap_or_default(), counted)
 }
 
 /// The first `written` of the scout's locators `views` the open dials, kept in their order at
@@ -3150,25 +3141,33 @@ mod unicast_endpoint_tests {
     fn every_stated_dial_is_dialled_in_the_order_read() {
         let mut views = [""; REGION_DIALS];
         let stated = ["tcp/10.0.0.3:7447", "tcp/10.0.0.2:7447"];
-        let dial = stated_dials(stated.iter().copied(), &mut views);
+        let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
+        assert_eq!(counted.count, stated.len(), "every one stated is counted");
         let endpoints = unicast_endpoints(dial, &None, &["tcp/10.0.0.9:7447"]);
         assert_eq!(endpoints.dial.views, dial);
         assert_eq!(endpoints.listen, EndpointTextList::NONE);
     }
 
     /// The views hold as many endpoints as the region dials; the rest are left to the engine's
-    /// refusal of the count the open hands it. Turned red by views written past the region's
-    /// rows, or a first endpoint not the first read.
+    /// refusal of the count the open hands it, which counts them all. Turned red by views written
+    /// past the region's rows, a first endpoint not the first read, or a count that stops where
+    /// the views do (the walk of `stated_dials` cut at the region's rows).
     #[test]
     fn the_stated_dials_past_the_regions_rows_are_left_out_of_the_views() {
         let mut views = [""; REGION_DIALS];
         let stated: Vec<String> = (0..=REGION_DIALS)
-            .map(|at| format!("tcp/10.0.0.{at}:7447"))
+            .map(|at| format!("udp/10.0.0.{at}:7447"))
             .collect();
-        let dial = stated_dials(stated.iter().map(String::as_str), &mut views);
+        let (dial, counted) = stated_dials(stated.iter().map(String::as_str), &mut views);
         assert_eq!(dial.len(), REGION_DIALS);
-        assert_eq!(dial.first().copied(), Some("tcp/10.0.0.0:7447"));
+        assert_eq!(dial.first().copied(), Some("udp/10.0.0.0:7447"));
+        assert_eq!(
+            counted.count,
+            REGION_DIALS + 1,
+            "the one past the rows is counted"
+        );
+        assert_eq!(counted.udp, REGION_DIALS + 1, "each as the link it names");
     }
 
     /// A config that states nothing dials what the scout found, in the order it found them, read
@@ -4198,11 +4197,12 @@ unsafe fn open_on_coop(
     let mut found_views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let found: &[&str] = {
-        let written = scouted
-            .as_ref()
-            .map_or(0, |node| node.views(&mut found_views));
+        // Their rows as a slice whose length is data: a walk of the array itself is unrolled into
+        // one judgement of each locator it holds.
+        let rows = wz_session_core::bounded::rows_of_mut(&mut found_views);
+        let written = scouted.as_ref().map_or(0, |node| node.views(&mut *rows));
         // The scout's answer is read as the stated endpoints are, before anything is opened.
-        match dialled_found(&mut found_views, written) {
+        match dialled_found(rows, written) {
             Ok(found) => found,
             Err(code) => return code,
         }
@@ -4226,10 +4226,15 @@ unsafe fn open_on_coop(
     // transport's link: the listen locator when there is one, a group's included, the first
     // connect locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
     // `// First, try to open the optional listen locator.`).
+    // The endpoints the config states to dial, read once: the views the engine writes into its
+    // rows, as many as the region holds, and the count of every one, the scout's added below.
+    let mut dial_views = [""; REGION_DIALS];
+    let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
+    let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
     let transport_endpoint = group
         .or(listen)
-        .or_else(|| dialled_endpoints(stated).next())
+        .or_else(|| stated_views.first().copied())
         .or_else(|| found.first().copied())
         .map(String::from);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
@@ -4252,12 +4257,9 @@ unsafe fn open_on_coop(
     let dial_list = if joins_a_group {
         wz_capi_coop::open_source::Counted::default()
     } else {
-        wz_capi_coop::open_source::Counted::of(
-            dialled_endpoints(stated).chain(found.iter().copied()),
-        )
+        stated_count.and(found.iter().copied())
     };
     let (unicast_listens, unicast_dials) = (listen_list.count, dial_list.count);
-    let dials_stated = dialled_endpoints(stated).next().is_some();
     let dial_set = dial_set(dial_whatami, !joins_a_group && dials_stated);
     // A datagram link reads into a buffer of the batch the session advertises, as pico's UDP link
     // reads into one of its `BATCH_UNICAST_SIZE`: no peer's batch is larger once the two have
@@ -4350,10 +4352,7 @@ unsafe fn open_on_coop(
     let links = crate::coop_host::with_serial(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
     // locator is dialled and listened on over them, on the hosts that open them.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
     // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
@@ -4451,12 +4450,7 @@ unsafe fn open_on_coop(
     };
     // The unicast endpoints where the config and the scout's answers keep them, none beside a
     // group: the engine reads and writes each into its row as it assembles the session.
-    let mut dial_views = [""; REGION_DIALS];
-    let dial_texts: &[&str] = if joins_a_group {
-        &[]
-    } else {
-        stated_dials(dialled_endpoints(stated), &mut dial_views)
-    };
+    let dial_texts: &[&str] = if joins_a_group { &[] } else { stated_views };
     let listen_text = listen.filter(|_| !joins_a_group);
     let found: &[&str] = if joins_a_group { &[] } else { found };
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
@@ -4526,6 +4520,11 @@ unsafe fn open_on_coop(
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
+                // Interest and reads no token of its own
+                // (`vendor/zenoh-pico/src/net/liveliness.c` @
+                // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
+                liveliness_to_self: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.
@@ -4548,7 +4547,11 @@ unsafe fn open_on_coop(
                 pubkey: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
+                // zenoh-pico judges nothing a peer sends.
+                traffic_policy: None,
                 shared_memory: None,
+                // zenoh-pico's peer answers no Scout.
+                scout_answer: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -7088,10 +7091,7 @@ mod socket_place_tests {
                 size_of::<crate::coop_host::SerialStream>(),
                 align_of::<crate::coop_host::SerialStream>(),
             ),
-            #[cfg(all(
-                feature = "transport-link-unixpipe",
-                any(target_os = "linux", target_os = "android")
-            ))]
+            #[cfg(all(feature = "transport-link-unixpipe", unix))]
             (
                 "unixpipe FIFOs",
                 size_of::<crate::coop_host::PipeStream>(),

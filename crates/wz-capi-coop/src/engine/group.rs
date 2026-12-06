@@ -2350,9 +2350,10 @@ pub(super) trait GroupPush {
     /// the message hands it over at its flush.
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
 
-    /// Whether the group is one of shared memory, which a message whose payload or value lies in
-    /// a buffer of shared memory is sent the descriptor of (`GroupTx::publish_shm`).
-    #[cfg(feature = "transport-shm")]
+    /// Whether the group is one of shared memory, which a query whose value lies in a buffer of
+    /// shared memory is sent the descriptor of (`GroupFace::ask_shm`); a put reads its group's own
+    /// mark where it is sent (`GroupTx::publish_shm`).
+    #[cfg(all(feature = "transport-shm", feature = "query"))]
     fn is_shm(&self) -> bool;
 
     /// Hand `f` the sink a member's query is answered through, which sends each answer at once.
@@ -2376,7 +2377,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.stage.push_encoded(message)
     }
 
-    #[cfg(feature = "transport-shm")]
+    #[cfg(all(feature = "transport-shm", feature = "query"))]
     fn is_shm(&self) -> bool {
         self.shm
     }

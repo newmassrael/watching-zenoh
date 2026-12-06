@@ -447,6 +447,10 @@ pub mod sink;
 // holds of the program.
 pub mod callbacks;
 
+// The periodic jobs of a session as its state holds them: the rows an engine with no task of its
+// own runs as the session is stepped.
+pub mod periodic_jobs;
+
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;
@@ -1399,7 +1403,7 @@ pub mod session_timers;
 pub mod tx_buf;
 
 // A slot a link lent for one outbound frame, as a [`tx_buf::TxBuf`]: the
-// session half of `BoxedLinkDriver::tx_slot_acquire` (ARCHITECTURE section
+// session half of `BoxedLinkDriver::tx_lend` (ARCHITECTURE section
 // 9.1, "the codec writes directly into a pool slot"). It allocates nothing
 // itself (it is a pointer into memory the link owns) and is gated with
 // `link`, the module that defines the link driver trait it borrows.
@@ -3050,7 +3054,6 @@ pub mod multicast_tx;
 // link's conduit's. Its writes of a network message are gated inside by the messages it sends.
 #[cfg(all(
     any(feature = "session-multicast", feature = "session-unicast"),
-    feature = "codec-frame",
     feature = "storage-profile"
 ))]
 pub mod send_place;

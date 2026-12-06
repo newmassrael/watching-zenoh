@@ -1521,6 +1521,7 @@ fn client_config() -> CoopConfig {
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
+        liveliness_to_self: None,
         namespace: None,
         gossip: None,
         transport_mode: None,
@@ -1529,7 +1530,9 @@ fn client_config() -> CoopConfig {
         lease_beside_read: None,
         pubkey: None,
         max_links: None,
+        traffic_policy: None,
         shared_memory: None,
+        scout_answer: None,
     }
 }
 
@@ -1558,12 +1561,17 @@ fn open_with_policy(
 }
 
 /// The policies of a session that admits its links (`link-admission` on), which upstream leaves
-/// off. Its users are `one_face` and the listener's tests of `one_thread`.
+/// off. Its users are `one_face`, the listener's tests of `one_thread` and `multilink_join`.
 #[cfg(all(
     feature = "link-admission",
     any(
         not(feature = "threads"),
-        all(feature = "query", feature = "queryable")
+        all(feature = "query", feature = "queryable"),
+        all(
+            feature = "transport-multilink",
+            feature = "listen",
+            feature = "connectivity"
+        )
     )
 ))]
 fn admitting() -> wz_session_core::policy::SessionPolicy {
@@ -1702,20 +1710,20 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .open_acceptor(0)
         .expect("bind the router's end")
         .into_sink();
-    let grant = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+    let lent = sink
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("the stand-in's link lends its session a slot");
-    let (base, len) = sink.tx_slot_storage(grant.slot);
+    let (grant, base, len) = (lent.grant, lent.base, lent.len);
     assert!(!base.is_null(), "the slot is memory");
     assert!(
         len >= grant.headroom + usize::from(batch),
         "a slot of {len} bytes holds a batch of {batch} after its headroom"
     );
     let second = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("a second slot while the first is out");
     sink.tx_slot_abort(grant.slot);
-    sink.tx_slot_abort(second.slot);
+    sink.tx_slot_abort(second.grant.slot);
 
     #[cfg(not(wz_on_use))]
     assert!(
@@ -1731,24 +1739,24 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .into_sink();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+            .tx_lend(usize::from(batch), Priority::DEFAULT)
             .expect("CONTROL: a link given no storage lends its session's slots")
     });
-    for grant in &held {
+    for lent in &held {
         assert_eq!(
-            plain.tx_slot_storage(grant.slot).1,
+            lent.len,
             plain.link_rx_capacity(),
             "CONTROL: each as long as its receive buffer"
         );
     }
     assert!(
         plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+            .tx_lend(usize::from(batch), Priority::DEFAULT)
             .is_none(),
         "CONTROL: and none past them while they are out"
     );
-    for grant in held {
-        plain.tx_slot_abort(grant.slot);
+    for lent in held {
+        plain.tx_slot_abort(lent.grant.slot);
     }
 }
 
@@ -5498,6 +5506,21 @@ mod rsa_identity;
 // The multilink extension a session's links run when it holds more than one link to a peer.
 #[cfg(feature = "transport-multilink")]
 mod multilink_offer;
+// A second link to a peer a face is up to, joining that face or refused.
+#[cfg(feature = "transport-multilink")]
+mod multilink_join;
+// The access control of the session's faces, judging what each face's peer sends and what each
+// link sends.
+#[cfg(feature = "interceptors")]
+mod access_rules;
+// The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
+// and each link.
+#[cfg(any(
+    feature = "access-downsampling",
+    feature = "access-quota",
+    feature = "access-qos-overwrite"
+))]
+mod traffic_rules;
 // The shared memory a session's links negotiate, and the stamp it leaves on each face's tables.
 #[cfg(feature = "transport-shm")]
 mod shared_memory;
@@ -5515,6 +5538,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// A peer found by the engine's own scout over the host's loopback multicast.
+#[cfg(feature = "scout-answer")]
+mod scout_answer;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
@@ -5547,9 +5573,15 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
+#[cfg(all(feature = "quic", feature = "listen"))]
+mod host_quic;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;
+// Sessions over the host's named FIFOs, their links composed as every ABI's are.
+#[cfg(all(feature = "unixpipe-host", feature = "listen", target_os = "linux"))]
+mod host_unixpipe;
 mod in_place;
 // The joins of a teardown made on a host thread while a step lets a place go on another.
 #[cfg(all(
@@ -5616,7 +5648,7 @@ mod one_face;
     )
 ))]
 mod one_thread;
-// The open's handshake, a turn of its own where the read steps each face itself (`direct`).
+// The open's handshake, read by a program's reads where the read steps each face itself.
 mod open_turn;
 // A read task's step and its callbacks where the session's one lock keeps every value.
 #[cfg(wz_one_lock)]
@@ -5683,7 +5715,8 @@ mod link_policies;
 /// read task runs beside the program's calls with no face's locks to hold its values under: a
 /// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
-/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// was handed it), or whose faces join a second link to their peer (`transport-multilink` with
+/// `listen`), whose rows share a kernel no face's lock guards. Such a build plans no send apart from the session's lock (`wz_plans`) and
 /// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
 /// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
 /// one-lock form plans or face places.
@@ -5696,7 +5729,9 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let one_lock = cfg!(feature = "threads") && !face_locks;
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
+    assert_eq!(cfg!(wz_face_joins), face_joins);
+    let one_lock = cfg!(feature = "threads") && (!face_locks || face_joins);
     assert_eq!(cfg!(wz_one_lock), one_lock);
     assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
     assert!(!(one_lock && cfg!(wz_face_places)));

@@ -136,10 +136,21 @@ impl RecordingLinkDriver {
 
     /// Discard all recorded frames — lets a test ignore set-up emits (e.g. a
     /// register-time bootstrap flood) so a later `frame_count()` counts only
-    /// the frames the operation under test produced. Gated like its consumer, the
-    /// forwarder's tests of a link joined to a session (`router_forward::joined_link_tests`),
-    /// so a deny-warnings lane without them does not see it as dead code.
-    #[cfg(all(feature = "routing-router-hat", feature = "transport-multilink"))]
+    /// the frames the operation under test produced. Gated like its consumers, the
+    /// forwarder's tests of a link joined to a session (`router_forward::joined_link_tests`)
+    /// and of the config driving the forwarder (`config::forwarder_tests`), so a deny-warnings
+    /// lane without them does not see it as dead code.
+    #[cfg(all(
+        feature = "routing-router-hat",
+        any(
+            feature = "transport-multilink",
+            feature = "access-acl",
+            all(
+                feature = "zenoh-config",
+                any(feature = "access-downsampling", feature = "access-quota")
+            )
+        )
+    ))]
     pub(crate) fn reset(&self) {
         self.frames
             .lock()

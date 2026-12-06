@@ -215,7 +215,7 @@ impl<S: LinkstateStorage> LinkstateIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: LinkstateFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -1075,19 +1075,16 @@ impl<'a> LinkstateView<'a> {
     /// with what the frame says, and no arm's body is installed before it is
     /// read. Every read is total, each refusal is recorded in the reader and the
     /// first of them is the frame's verdict.
-    pub fn read(cursor: &mut SceReader<'a>) -> Self {
-        Self::read_with(cursor, &mut ())
-    }
-
-    /// [`Self::read`], each entry of every chain the frame holds, this view's
-    /// and those of every body it reads, shown to `_hook` right after the entry
-    /// is read (docs/adr/0130). What the hook refuses is the frame's refusal.
-    /// The hook is generic, so a read with `()` is [`Self::read`] itself. A
-    /// view that embeds, dispatches to or lists this one reads it through this
-    /// one function, out of line where the set reads it from two sites or more
-    /// so that no site holds a copy (docs/adr/0136, docs/adr/0137).
+    ///
+    /// No read of this view reaches a chain, so no hook is shown an entry: the
+    /// body is read here, one function whatever hook [`Self::read_with`] is
+    /// handed (docs/adr/0195), and a view that embeds, dispatches to or lists
+    /// this one reads it through this one function, out of line where the set
+    /// reads it from two sites or more so that no site holds a copy
+    /// (docs/adr/0136, docs/adr/0137).
     #[inline(never)]
-    pub fn read_with<H: LinkstateHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+    pub fn read(cursor: &mut SceReader<'a>) -> Self {
+        let _hook = &mut ();
         // Streaming decode (SSOT selection: `needs_streaming`).
         // The positional `raw[byte_off]` path is valid only when every
         // field's absolute offset is fixed at codegen time; this branch
@@ -1216,6 +1213,15 @@ impl<'a> LinkstateView<'a> {
             options_h: cursor.settle(if (options & 0x08u8) != 0 { weights.ok_or(CodecError::PresentIfMismatch).and_then(|_s| ::sce_forge_runtime::codec::Aligned::new(links, _s).ok_or(CodecError::InconsistentSource)).map(|_m0| LinkstateOptionsH::H { links_weights: _m0 }) } else { Ok(LinkstateOptionsH::NotH { links }) }),
         }
 
+    }
+
+    /// [`Self::read`], under the name every view reads with a chain hook
+    /// (docs/adr/0130): no read of this view reaches a chain, so `_hook` is
+    /// shown nothing and the read is one body whatever the hook
+    /// (docs/adr/0195).
+    #[inline(always)]
+    pub fn read_with<H: LinkstateHook<'a>>(cursor: &mut SceReader<'a>, _hook: &mut H) -> Self {
+        Self::read(cursor)
     }
 
     /// [`Self::decode_into`] with each chain entry shown to `hook`
@@ -1403,9 +1409,9 @@ impl<'a, D> LinkstateIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Linkst
             zid: self.zid.into_option().map(|_v| _v.store::<S, LinkstateZidField>()).transpose()?.into(),
             whatami: self.whatami,
             num_locators: self.num_locators,
-            locators: self.locators.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in::<S>())).transpose()?.into(),
+            locators: ::sce_forge_runtime::codec::try_collect_optional(self.locators, |_e| _e.try_into_owned_in::<S>())?,
             links_len: self.links_len,
-            options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: { let (links, weights) = links_weights.into_parts(); ::sce_forge_runtime::codec::Aligned::new(::sce_forge_runtime::codec::try_collect_bounded(links, Ok)?, ::sce_forge_runtime::codec::try_collect_bounded(weights, Ok)?).expect("a projection keeps a list's count") } }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
+            options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::try_collect_aligned(links_weights, Ok, Ok)? }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
         })
     }
 
@@ -1515,9 +1521,9 @@ impl<'a, D> LinkstateIn<::sce_forge_runtime::codec::Lent<'a, D>> where D: Linkst
             zid: self.zid.into_option().map(|_v| ::sce_forge_runtime::codec::Bounded::from_built(<S as ::sce_forge_runtime::codec::OriginBytes<LinkstateZidField>>::bytes_from(origin, _v.into_inner().as_slice()))).transpose()?.into(),
             whatami: self.whatami,
             num_locators: self.num_locators,
-            locators: self.locators.into_option().map(|_v| ::sce_forge_runtime::codec::try_collect_bounded(_v, |_e| _e.try_into_owned_in_origin::<S>(origin))).transpose()?.into(),
+            locators: ::sce_forge_runtime::codec::try_collect_optional(self.locators, |_e| _e.try_into_owned_in_origin::<S>(origin))?,
             links_len: self.links_len,
-            options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: { let (links, weights) = links_weights.into_parts(); ::sce_forge_runtime::codec::Aligned::new(::sce_forge_runtime::codec::try_collect_bounded(links, Ok)?, ::sce_forge_runtime::codec::try_collect_bounded(weights, Ok)?).expect("a projection keeps a list's count") } }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
+            options_h: match self.options_h { LinkstateOptionsH::H { links_weights } => LinkstateOptionsH::H { links_weights: ::sce_forge_runtime::codec::try_collect_aligned(links_weights, Ok, Ok)? }, LinkstateOptionsH::NotH { links } => LinkstateOptionsH::NotH { links: ::sce_forge_runtime::codec::try_collect_bounded(links, Ok)? }, },
         })
     }
 }

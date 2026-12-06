@@ -46,12 +46,14 @@ description = "zenoh-pico-compatible C ABI (cdylib) over the wz cooperative sess
 # a host links no test of the image, whose lock, threads and tick rate are the board's
 # (`wz_os_*` of `deploy/zephyr-common/wz_os_zephyr.c`, `WZ_TICKS_PER_SEC`). `single-thread` is
 # refused beside `multi-thread`, so the host's arm of one thread is a set of its own, which gives
-# up the image and `multi-thread`, and every other set gives it up. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
+# up the image and `multi-thread`, and every other set gives it up. A library has one `tls/` link
+# (`src/lib.rs`): the host's set takes rustls (`transport-link-tls`), the host's own channel, and the
+# arm of one thread takes Mbed TLS (`tls-mbedtls`), so each channel is built by one set. `pinning-lock` reaches every feature, so it is in no set: `refused` names it.
 [package.metadata.wz-docs]
 refused = ["pinning-lock"]
 feature-sets = [
-    { name = "host", except = ["os-zephyr", "single-thread"] },
-    { name = "host-single-thread", except = ["os-zephyr", "multi-thread"] },
+    { name = "host", except = ["os-zephyr", "single-thread", "tls-mbedtls"] },
+    { name = "host-single-thread", except = ["os-zephyr", "multi-thread", "transport-link-tls"] },
     { name = "zephyr", except = [
         "os-host",
         "single-thread",
@@ -1099,6 +1101,12 @@ link-admission = [
 # session's configured cookie, empty, as zenoh-pico's does; nothing is drawn for a cookie or its
 # key, and the library links no cookie codec and no MAC.
 accept-cookie = ["peer", "wz-capi-coop?/accept-cookie"]
+# `transport-qos`: the engine's QoS transport (`wz-capi-coop`'s feature of the same name), each
+# link offering a conduit for each priority where its session asks for one. The zenoh-pico door
+# states no QoS mode, so its sessions ask for none, and off as zenoh-pico has none; it is here for
+# a build that carries the cooperative runtime's QoS transport beside this library (the `wz`
+# facade's `transport-qos`), whose engine then implements the runtime it runs on.
+transport-qos = ["wz-capi-coop?/transport-qos"]
 # `face-send-places`: each face of a peer its own send place (`wz-capi-coop`'s
 # `face-send-places`): a put to one peer does not wait behind a send to another, a droppable one
 # passes a peer another send holds over, and a declaration holds every peer's place before the
@@ -1249,12 +1257,12 @@ multi-thread = ["wz-capi-coop?/threads"]
 single-thread = ["wz-host-sync?/one-thread"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
-# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs (`wz-runtime-posix`'s `unixpipe`, Linux
-# and Android) beside its sockets (`src/coop_host.rs`). Another Unix host is refused by name
-# (`src/lib.rs`); on a host with no named FIFO (Windows) the feature is inert, as upstream's
-# unixpipe link is. Without it a `unixpipe/` endpoint is a locator no link opens, and the open
-# fails.
-transport-link-unixpipe = ["wz-runtime-posix?/unixpipe"]
+# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
+# its sockets, as every ABI composes them (`wz-capi-coop`'s `unixpipe-host`: `wz-runtime-posix`'s
+# `unixpipe`, Linux, Android and macOS). Another Unix host is refused by name there; on a host with
+# no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is. Without it a
+# `unixpipe/` endpoint is a locator no link opens, and the open fails.
+transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 
 # The `quic/` link, dial and accept, off by default. Like unixpipe, quic is no zenoh-pico link:
 # zenoh-pico has no quic scheme to dial or accept, so both sides are wz's. Its TLS is the twelve
@@ -1309,9 +1317,9 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 transport-link-ws = ["wz-runtime-posix?/ws"]
 # The `serial/<device>#baudrate=<n>` link, dial and accept: zenoh-pico's
 # `Z_FEATURE_LINK_SERIAL` (default 0). The listener serves one peer at a time, as one line
-# carries one; the dial runs the serial-link handshake before the session's, over the host's ttys
-# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets, composed as the engine
-# composes them for every ABI (`wz-capi-coop`'s `serial-host`).
+# carries one; the dial runs the serial-link handshake before the session's, over the host's serial
+# lines (`wz-runtime-posix`'s, ttys on Linux, Android and macOS, COM ports on Windows) beside its
+# sockets, composed as the engine composes them for every ABI (`wz-capi-coop`'s `serial-host`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
 transport-link-serial = ["wz-capi-coop?/serial-host"]
 # Never built: every other feature of this crate but `default`, for a repository that pins wz and
@@ -1404,6 +1412,7 @@ pinning-lock = [
     "interest-future",
     "link-admission",
     "accept-cookie",
+    "transport-qos",
     "face-send-places",
     "concurrent-reads",
     "reassembly-router",

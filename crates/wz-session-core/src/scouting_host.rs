@@ -322,6 +322,14 @@ pub const SCOUTING_WHAT_DEFAULT: u8 = 0x03;
 /// The tick a host that polls its sockets paces its window by, in milliseconds.
 pub const SCOUT_TICK_MS: u64 = 50;
 
+/// The first window of a scout that asks again and its longest one, in milliseconds: a Scout goes
+/// out at the start of each, and the next window is twice the last, as zenoh's scout paces its
+/// Scouts (`zenoh/src/net/runtime/orchestrator.rs` @ `const SCOUT_PERIOD_INCREASE_FACTOR: u32 = 2;`).
+/// zenoh-pico's scout asks once for its whole budget and reads neither.
+pub const SCOUT_INITIAL_PERIOD_MS: u64 = 1_000;
+/// See [`SCOUT_INITIAL_PERIOD_MS`].
+pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
+
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
 /// writes it (`udp/[ff05::231]:7446`). The text is cut by the grammar's one reader of an endpoint
 /// ([`crate::endpoint::read_endpoint`]) and the address read by the image's one reader of

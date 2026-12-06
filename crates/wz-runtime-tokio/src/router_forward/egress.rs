@@ -196,7 +196,7 @@ impl<L: RouterLocks> Drop for GatedGuard<'_, L> {
 /// The defaults are four batches for a face (the link's own queue is two) and sixty-four
 /// mebibytes for the router, which is two hundred and fifty-six faces each at its own budget.
 /// They bound memory and are not tuned to a measured load; a host sized for more or less sets
-/// its own ([`RouterForwarder::with_egress_budget`]).
+/// its own ([`FaceRouter::with_egress_budget`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EgressBudget {
     /// The bytes one destination face may hold.
@@ -570,7 +570,7 @@ impl<L: RouterEngine> Credit<L> {
     }
 }
 
-/// A read-only handle on what the router holds back (see [`RouterForwarder::egress_view`]).
+/// A read-only handle on what the router holds back (see [`FaceRouter::egress_view`]).
 #[derive(Clone)]
 pub struct EgressView<L: RouterEngine = crate::sync::PlainLocks>(Arc<Credit<L>>);
 
@@ -1433,7 +1433,7 @@ mod lane_queue_tests {
     /// past what its destination holds.
     #[test]
     fn the_count_of_a_lanes_messages_follows_its_queue_each_time_it_is_let_go() {
-        let lane = LaneQueue::<crate::sync::PlainLocks>::default();
+        let lane = LaneQueue::<super::super::test_engine::TestLocks>::default();
         assert!(lane.holds_nothing(), "nothing held");
         lane.guard().push_back(held_put(10));
         assert!(!lane.holds_nothing(), "one held");
@@ -1460,7 +1460,7 @@ mod gated_faces_tests {
     /// every way the gates are written: an entry, a removal and a retain.
     #[test]
     fn the_count_of_gated_faces_follows_the_map_each_time_it_is_let_go() {
-        let gated = GatedFaces::<crate::sync::PlainLocks>::default();
+        let gated = GatedFaces::<super::super::test_engine::TestLocks>::default();
         assert!(gated.none(), "no face gated");
         gated
             .guard()
