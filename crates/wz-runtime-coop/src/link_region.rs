@@ -152,9 +152,10 @@ pub unsafe fn held_bytes<'a>(base: *mut u8, capacity: usize, from: usize, end: u
     unsafe { core::slice::from_raw_parts(base.add(from), end.saturating_sub(from)) }
 }
 
-/// A link's claim on the outbound slots its session's links share (`TX_POOL_SLOTS`): one slot
-/// at a time, taken for a grant and given back at its send or abort, or once a frame the stream
-/// took in part is written. The one account of the session's slots for every form of the link's
+/// A link's claim on the spare outbound slots its session's links share beyond each link's own
+/// (`TX_POOL_SLOTS`): one slot at a time, taken for a grant and given back at its send or abort,
+/// or once the rest of a frame the stream took in part is written or moved into the link's own
+/// slot (`TxRegion::settle`). The one account of the session's slots for every form of the link's
 /// memory: a slot of a pool lent from the arena holds the frame's bytes, and one of a count of no
 /// bytes bounds a link that encodes into a slot of its own.
 pub struct PoolClaim<F: CellFlag = Cell<bool>> {
@@ -404,10 +405,22 @@ impl<F: CellFlag> TxRegion<F> {
     }
 
     /// Take the memory of slot `slot` for a grant: always there but in a pool the session's links
-    /// share, where `false` is a pool with none free. The reserved slot is the link's own: no
-    /// count or pool is asked for it.
+    /// share, where `false` is a pool with none free, or a link whose own slot holds what it waits
+    /// to write ([`Self::own_waits`]). The reserved slot is the link's own: no count or pool is
+    /// asked for it.
     fn claim(&self, slot: usize) -> bool {
-        self.reserved() == Some(slot) || self.claim_of().is_none_or(PoolClaim::claim)
+        self.reserved() == Some(slot)
+            || (!self.own_waits() && self.claim_of().is_none_or(PoolClaim::claim))
+    }
+
+    /// Whether the link's own slot ([`Self::reserved`]) is out: it holds the rest of a frame the
+    /// stream took in part ([`Self::settle`]), or a frame of the link's own. While it is, the
+    /// link borrows no slot of its pool or count, so no frame of it waits behind that rest in a
+    /// slot the session's other links share: a sender finds no room, as zenoh-pico's finds its one
+    /// write buffer taken until the stream took the batch.
+    fn own_waits(&self) -> bool {
+        self.reserved()
+            .is_some_and(|own| self.book.is_out(slot_name(own)))
     }
 
     /// The memory of slot `slot` is not the link's any more: a pooled slot goes back to its pool,
@@ -440,8 +453,9 @@ impl<F: CellFlag> TxRegion<F> {
     /// of the link's own beside the one it holds of its session's count or pool, which only a send
     /// that may take it is lent ([`Self::acquire_for`]), and which no count or pool bounds. A
     /// link that keeps one has a slot for the frame a peer waits on (a handshake's answer, a
-    /// query's `Final`) whatever its session's other links hold. Memory that is all the link's
-    /// own keeps none: no other link takes its slots.
+    /// query's `Final`) whatever its session's other links hold, and a place for the rest of a
+    /// frame its stream took in part ([`Self::settle`]). Memory that is all the link's own keeps
+    /// none: no other link takes its slots.
     pub fn reserved(&self) -> Option<usize> {
         (self.claim_of().is_some() && self.count > RESERVED_SLOT).then_some(RESERVED_SLOT)
     }
@@ -530,18 +544,55 @@ impl<F: CellFlag> TxRegion<F> {
     /// Whether the slot the link holds may stay held past the call that holds it by the session's
     /// choice (a batch frame left open for the messages after it): memory of the link's own
     /// always may; a slot of a pool may while the pool keeps another free for the session's other
-    /// links. A frame the stream took in part keeps its slot whatever this says: what it owes is
-    /// written by the link's steps as the stream takes it, and a link that finds no slot free
-    /// meanwhile is congested ([`Self::claimable`]).
+    /// links. A frame the stream took in part keeps its slot whatever this says, moved into the
+    /// link's own slot where it has one ([`Self::settle`]): what it owes is written by the link's
+    /// steps as the stream takes it, and a link that finds no slot free meanwhile is congested
+    /// ([`Self::claimable`]).
     pub fn spare(&self) -> bool {
         self.claim_of().is_none_or(PoolClaim::spare)
     }
 
     /// Whether a grant would find a slot's memory now: memory of the link's own always may be
     /// asked (the book says whether one is out); a pool may, while the link holds its slot or the
-    /// pool has one free.
+    /// pool has one free, and its own slot holds nothing it waits to write ([`Self::own_waits`]).
     pub fn claimable(&self) -> bool {
-        self.claim_of().is_none_or(PoolClaim::claimable)
+        self.claim_of()
+            .is_none_or(|claim| !self.own_waits() && claim.claimable())
+    }
+
+    /// Where the rest of a frame the stream took in part, bytes `from .. end` of `slot`, waits to
+    /// be written: the link's own slot ([`Self::reserved`]) where `slot` is one it borrowed of
+    /// its pool or count and its own is free, the bytes moved there and the borrowed slot given
+    /// back, so a peer that reads slowly holds none of the slots the session's other links share;
+    /// `slot` itself otherwise. The owed bytes keep their place in the slot, both slots being
+    /// as long. Out of line: one body for every link that writes a stream.
+    #[cfg(feature = "session-unicast-accept")]
+    #[inline(never)]
+    pub fn settle(&self, slot: TxSlot, from: usize, end: usize) -> TxSlot {
+        let Some(own) = self.reserved() else {
+            return slot;
+        };
+        let own_slot = slot_name(own);
+        if slot == own_slot || self.book.is_out(own_slot) {
+            return slot;
+        }
+        let (borrowed, capacity) = self.storage(slot);
+        let (kept, _) = self.storage(own_slot);
+        let end = end.min(capacity);
+        let from = from.min(end);
+        // SAFETY: both are slots of the region, `capacity` bytes long, and distinct: the borrowed
+        // one is held by the link for the frame it owes, and its own is not out, so nothing else
+        // reads or writes either while the rest is copied, and `from .. end` lies inside each.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                borrowed.add(from),
+                kept.add(from),
+                end.saturating_sub(from),
+            );
+        }
+        self.book.lend(own, 0);
+        self.release(slot);
+        own_slot
     }
 
     /// [`Self::claimable`] for a send at `priority`: true too while a send that may take the
@@ -1138,6 +1189,59 @@ mod tests {
             (1, None),
             "CONTROL: a place of no bytes keeps no slot"
         );
+    }
+
+    /// The rest of a frame the stream took in part, in a slot the link borrowed of its pool, moves
+    /// into the link's own slot: the borrowed slot is back in the pool for the other link, the
+    /// bytes are where they were in the slot, and the link borrows nothing more until its own slot
+    /// is free. The CONTROL is the link whose place holds no slot: the rest stays in the pool's
+    /// slot and the other link finds none. Turned red by a `settle` that keeps the borrowed slot,
+    /// copies the bytes elsewhere in the slot, or a link that borrows while its own slot waits.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn the_rest_of_a_frame_waits_in_the_links_own_slot_not_the_pools() {
+        let pool = table(8, 1);
+        let places = table(8, 2);
+        let slow = TxRegion::pooled(PoolClaim::over(pool, 2), places.claim().expect("a place"));
+        let other = TxRegion::pooled(PoolClaim::over(pool, 2), places.claim().expect("a place"));
+        let lent = slow
+            .lend_for(0, Priority::DEFAULT)
+            .expect("the pool's slot");
+        assert_eq!(lent.grant.slot, TxSlot(0));
+        // SAFETY: the slot was lent just now, 8 bytes long, and is this test's alone.
+        unsafe { core::ptr::copy_nonoverlapping(b"framerst".as_ptr(), lent.base, 8) };
+        let kept = slow.settle(lent.grant.slot, 5, 8);
+        assert_eq!(kept, TxSlot(1), "the link's own slot");
+        assert_eq!(pool.in_use(), 0, "the borrowed slot is back");
+        // SAFETY: the link holds its own slot for the rest, which nothing writes.
+        assert_eq!(unsafe { slow.held(kept, 5, 8) }, b"rst");
+        assert!(slow.acquire(0).is_none() && !slow.claimable());
+        assert!(
+            !slow.claimable_for(Priority::Control),
+            "its own slot is out"
+        );
+        let theirs = other
+            .acquire(0)
+            .expect("the pool's slot for the other link");
+        other.release(theirs.slot);
+        slow.release(kept);
+        assert!(
+            slow.claimable(),
+            "its own slot written, the link borrows again"
+        );
+
+        let no_place = table(0, 1);
+        let bare = TxRegion::pooled(PoolClaim::over(pool, 2), no_place.claim().expect("a place"));
+        let lent = bare
+            .lend_for(0, Priority::DEFAULT)
+            .expect("the pool's slot");
+        assert_eq!(bare.settle(lent.grant.slot, 5, 8), lent.grant.slot);
+        assert_eq!(pool.in_use(), 1, "CONTROL: the rest keeps the pool's slot");
+        assert!(
+            other.acquire(0).is_none(),
+            "CONTROL: none for the other link"
+        );
+        bare.release(lent.grant.slot);
     }
 
     /// A pool's buffer is held from the first ask for the bytes until the region is idle, and a

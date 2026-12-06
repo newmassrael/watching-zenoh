@@ -318,8 +318,8 @@ impl GroupPlan {
 /// tables, its replay and its watchers is the session's to carry out, with the values this
 /// answers.
 pub struct TransportState<T: TransportFaces> {
-    /// Whether the links' pool of outbound slots is smaller than the links (`TX_POOL_SLOTS`), so
-    /// that a link may find every slot held by another link's frame its stream has not finished:
+    /// Whether the links' spare outbound slots are fewer than the links (`TX_POOL_SLOTS`), so that
+    /// a link may find every spare slot held by another link's frame being written:
     /// a publish that may not be dropped then waits for a slot with nothing of the session held
     /// (the engine's publish to a link).
     #[cfg(feature = "listen")]

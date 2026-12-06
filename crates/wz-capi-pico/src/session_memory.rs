@@ -17,8 +17,9 @@
 //!   (`PICO_UNICAST_BATCH_BYTES`), as no batch the two sides of a link agree on is larger: on the
 //!   tokio engine as many batches as the queue sizes the snapshot states, one size for each
 //!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine the slots its arena lends the
-//!   links, which a frame is encoded into and sent from with no queue behind: a pool the links
-//!   share in a build that listens (`TX_POOL_SLOTS`), a slot each (`LINK_TX_SLOTS`) otherwise;
+//!   links, which a frame is encoded into and sent from with no queue behind: in a build that
+//!   listens a place for each link and spare slots the links share (`TX_POOL_SLOTS`), a slot each
+//!   (`LINK_TX_SLOTS`) otherwise;
 //! - the links' receive buffers: on the tokio engine each link's read storage the open states
 //!   (upstream's default, one buffer of the widest batch, `RX_BUFFER_SIZE`); on the cooperative
 //!   engine buffers of the advertised batch, which no batch the two sides of a link agree on

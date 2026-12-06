@@ -2101,6 +2101,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                     tx.took(taken);
                     if taken < want {
                         front.from = front.from.saturating_add(taken);
+                        // What the stream did not take waits in the link's own slot, not in one
+                        // its session's other links share.
+                        #[cfg(feature = "session-unicast-accept")]
+                        {
+                            front.slot = tx.region().settle(front.slot, front.from, front.end);
+                        }
                         tx.owed().set(Some(front));
                         return false;
                     }
@@ -5248,11 +5254,23 @@ mod tests {
         );
     }
 
-    /// Links of a pool of `slots` outbound slots of 32 bytes with `places` places, and the tables.
+    /// Links of a pool of `slots` outbound slots of 32 bytes with `places` places of no bytes,
+    /// which keep no slot of the link's own, and the tables.
     #[cfg(feature = "session-unicast-accept")]
     fn pooled_tx_links(
         places: usize,
         slots: usize,
+    ) -> (crate::link_storage::LinkTables, std::vec::Vec<StreamFlow>) {
+        pooled_tx_links_placed(places, slots, 0)
+    }
+
+    /// [`pooled_tx_links`] with places of `place_len` bytes: a place a slot long is each link's
+    /// own slot.
+    #[cfg(feature = "session-unicast-accept")]
+    fn pooled_tx_links_placed(
+        places: usize,
+        slots: usize,
+        place_len: usize,
     ) -> (crate::link_storage::LinkTables, std::vec::Vec<StreamFlow>) {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
@@ -5261,7 +5279,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let bytes = Arena::counted_cells_bytes(34, 1).expect("fits")
-            + [(32, slots), (0, places)]
+            + [(32, slots), (place_len, places)]
                 .iter()
                 .map(|&(size, count)| Arena::byte_cells_bytes(size, count).expect("fits"))
                 .sum::<usize>();
@@ -5279,7 +5297,9 @@ mod tests {
             .lend_counted_cells_of(34, 1)
             .expect("the receive pool");
         let tx = arena.lend_byte_cells(32, slots).expect("the slot pool");
-        let at = arena.lend_byte_cells(0, places).expect("the places");
+        let at = arena
+            .lend_byte_cells(place_len, places)
+            .expect("the places");
         let tables = crate::link_storage::LinkTables::pooled(rx, tx, at);
         let links = (0..places)
             .map(|_| {
@@ -5351,6 +5371,67 @@ mod tests {
         assert!(!links[0].owes());
         assert_eq!(links[0].pipe().writes.borrow().concat(), batch(b"slow!"));
         assert_eq!(tables.tx_in_use(), 0, "written, its slot is back");
+    }
+
+    /// A peer that reads slowly holds none of the pool's slots: the rest of the frame its stream
+    /// took in part waits in its link's own slot, so the other link sends through the pool's one
+    /// slot meanwhile, and the slow link lends nothing more until it has written the rest, which it
+    /// then writes whole. The CONTROL is the same pool with places that keep no slot of the
+    /// link's own: the rest holds the pool's slot and the other link finds none. Turned red by a
+    /// rest left in the slot it was lent from (`TxRegion::settle`), or by a link that borrows a
+    /// slot of the pool while its own holds a rest.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_slow_peer_holds_no_slot_the_other_links_send_through() {
+        let (tables, links) = pooled_tx_links_placed(2, 1, 32);
+        assert_eq!(
+            send_lent(&links[0], b"slow!", Some(3)),
+            LinkSendOutcome::Sent
+        );
+        assert!(links[0].owes(), "the rest is owed");
+        assert_eq!(
+            tables.tx_in_use(),
+            0,
+            "in the link's own slot, not the pool's"
+        );
+        assert!(
+            links[0].tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            "nothing more while the rest waits"
+        );
+        for round in 0..3u8 {
+            assert_eq!(
+                send_lent(&links[1], &[b'a' + round; 4], None),
+                LinkSendOutcome::Sent
+            );
+        }
+        assert_eq!(
+            links[1].pipe().writes.borrow().len(),
+            3,
+            "every frame, whole"
+        );
+        links[0].pipe().takes.set(None);
+        links[0].service();
+        assert!(!links[0].owes());
+        assert_eq!(links[0].pipe().writes.borrow().concat(), batch(b"slow!"));
+        assert!(
+            links[0].tx_slot_acquire(16, Priority::DEFAULT).is_some(),
+            "written, it borrows again"
+        );
+
+        let (tables, links) = pooled_tx_links(2, 1);
+        assert_eq!(
+            send_lent(&links[0], b"slow!", Some(3)),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            tables.tx_in_use(),
+            1,
+            "CONTROL: the rest holds the pool's slot"
+        );
+        assert!(
+            links[1].tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            "CONTROL: the other link finds none"
+        );
     }
 
     /// A link of a pool whose every slot another link holds for a frame its stream has not

@@ -2397,8 +2397,8 @@ const RX_PARTS: [&str; 3] = [
     "link receive heads",
 ];
 
-/// The parts of the pool of outbound slots the links share (`TX_POOL_SLOTS`, at most one for each
-/// link).
+/// The parts of the spare outbound slots the links share beyond each link's place
+/// (`TX_POOL_SLOTS`, at most one for each link).
 #[cfg(feature = "listen")]
 const TX_PARTS: [&str; 2] = ["link transmit flags", "link transmit slots"];
 

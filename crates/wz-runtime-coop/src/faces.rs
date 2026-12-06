@@ -2526,9 +2526,10 @@ impl IdleWait {
 /// What a publish that waits for an outbound slot waits on ([`LinkSupervisor::owing_waits`]), in
 /// the publishing thread's own frame: publishes on several threads may wait at once, each with
 /// nothing of the session held, so none shares a buffer of the session's, and none takes one of
-/// the heap. A link owes its stack the rest of a frame only from an outbound slot it holds, so the
-/// links that owe are at most the build's `TX_POOL_SLOTS`, and at most the faces a session holds
-/// (`MAX_FACES` and the dial role's): a publish waits for a slot only while the slots are fewer.
+/// the heap. The wait is for the first of them, and the write that follows looks at every link,
+/// so the room is the fewer of the spare slots a listening session's links borrow
+/// (`TX_POOL_SLOTS`) and the faces a session holds (`MAX_FACES` and the dial role's): a link that
+/// owes past it is written by that write as any other.
 pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
 
 /// The room of [`OwingWaits`]: the fewer of the build's outbound slots and its faces.
@@ -4089,15 +4090,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             .filter(|wire| wire.owes_write())
             .filter_map(|wire| wire.input_wait());
         for on in owing {
-            let pushed = waits.push(LinkWait::input_or_room(on));
-            // Each link that owes holds one of the pool's slots, so more never owe than
-            // `OWING_WAITS`: one past it is a link that owes with no slot, which a test build
-            // names rather than wait on fewer links than owe.
-            debug_assert!(
-                pushed.is_ok(),
-                "more links owe a write than the outbound slots they hold ({OWING_WAITS})"
-            );
-            if pushed.is_err() {
+            // A link keeps the rest it owes in its own slot, so more may owe than the room holds:
+            // the wait is for the first, and the write after it looks at every link.
+            if waits.push(LinkWait::input_or_room(on)).is_err() {
                 break;
             }
         }
@@ -9130,13 +9125,13 @@ mod tests {
         );
     }
 
-    /// More links owing a write than `OWING_WAITS` is a link that owes with no outbound slot of
-    /// the pool, which a test build names. Turned red by a gathering that cuts the waits short in
-    /// silence.
-    #[cfg(all(feature = "session-unicast-accept", debug_assertions))]
+    /// More links owing a write than `OWING_WAITS`, each keeping its rest in its own slot, fill
+    /// the waits from the first that owes, the wait being for the first, and the rest are left to
+    /// the write after it. Turned red by a gathering that names the excess as a fault or loses the
+    /// first link that owes.
+    #[cfg(feature = "session-unicast-accept")]
     #[test]
-    #[should_panic(expected = "more links owe a write than the outbound slots they hold")]
-    fn more_links_owing_than_the_slots_they_hold_is_named_in_a_test_build() {
+    fn more_links_owing_than_the_waits_hold_keep_the_first() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let past = OWING_WAITS.saturating_add(1);
@@ -9152,7 +9147,13 @@ mod tests {
             };
             assert!(faces.place_face(id, owing).is_ok(), "room for each face");
         }
-        let _ = faces.owing_waits();
+        let waits = faces.owing_waits();
+        assert_eq!(waits.len(), OWING_WAITS, "as many as the room holds");
+        assert_eq!(
+            waits.first(),
+            Some(&LinkWait::input_or_room(WaitOn::Socket(3))),
+            "the first link that owes"
+        );
     }
 
     /// A wait on links is the stack's for the whole time, and leaves in its buffer what the stack

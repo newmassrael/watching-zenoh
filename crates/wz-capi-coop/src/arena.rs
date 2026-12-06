@@ -37,10 +37,13 @@
 //! - the buffers of the links the session may hold: a pool of receive buffers of the batch the
 //!   session advertises, a streamed batch's length counted inside it, as many as
 //!   `RX_POOL_BUFFERS` and no more than the links, which a link holds only while it holds part of
-//!   a batch or something it was asked to keep; a pool of slots of that length to encode frames
-//!   into, as many as `TX_POOL_SLOTS` and no more than the links, of which a link holds
-//!   [`LINK_TX_SLOTS`] at a time from its grant to its send; and a place for each link; each table
-//!   with the flags that say which buffers are lent (`TransportRows::links_from`). The batch is
+//!   a batch or something it was asked to keep; the outbound pool of slots of that length to
+//!   encode frames into: a place for each link, its own slot, which the rest of a frame its stream
+//!   took in part waits in, and spare slots besides, as many as `TX_POOL_SLOTS` and no more than
+//!   the links, of which a link borrows [`LINK_TX_SLOTS`] at a time from its grant to its send; so
+//!   the pool is the links and the fewer of `TX_POOL_SLOTS` and the links, and a peer that reads
+//!   slowly holds no spare slot; each table with the flags that say which buffers are lent
+//!   (`TransportRows::links_from`). The batch is
 //!   the config's, held to the session's `PICO_UNICAST_BATCH_BYTES` under the build's; these are
 //!   the rows lent when the session opens, first. Where the tables take their memory on use none
 //!   of them is laid out: each link holds a receive buffer and [`LINK_TX_SLOTS`] slots of the
@@ -1135,16 +1138,17 @@ const TX_BASIS: &str = "TX_POOL_SLOTS";
 #[cfg(not(feature = "listen"))]
 const TX_BASIS: &str = "PICO_UNICAST_BATCH_BYTES";
 
-/// The slots each link holds at once to encode its frames into, from the pool its session's links
-/// share (`TX_POOL_SLOTS`): one, as zenoh-pico keeps one write buffer
+/// The spare slots each link borrows at once to encode its frames into, of the pool its session's
+/// links share (`TX_POOL_SLOTS`): one, as zenoh-pico keeps one write buffer
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `static z_result_t _z_transport_tx_send_t_msg_inner(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`).
 /// The batch a session holds open is sent before a message that does not join it takes the slot:
 /// a transport message drains the open batch first (`send_close_with_reason`, `send_keep_alive`),
-/// and a frame of the other reliability closes it. A stream link keeps the slot of a frame it has
-/// not written whole until it has, so the next frame asks for room within its message's wait,
-/// which writes it (`wait_for_room`), and a message that asks for a slot meanwhile writes it first
-/// (`StreamFlow::tx_lend` in `wz-runtime-coop`).
+/// and a frame of the other reliability closes it. A stream link keeps the rest of a frame it has
+/// not written whole in its own place until it has, the borrowed slot given back, and borrows none
+/// meanwhile, so the next frame asks for room within its message's wait, which writes it
+/// (`wait_for_room`), and a message that asks for a slot meanwhile writes it first
+/// (`StreamFlow::tx_lend`, `TxRegion::settle` in `wz-runtime-coop`).
 pub const LINK_TX_SLOTS: usize = 1;
 
 // A link of a pool holds one slot at a time (`wz_runtime_coop::link_region::TxRegion`).
@@ -1415,9 +1419,10 @@ pub struct TransportRows {
     /// link). None where the tables take their memory on use, whose links hold their own.
     #[cfg(not(wz_on_use))]
     rx_buffers: usize,
-    /// The outbound slots of the pool those links share (`TX_POOL_SLOTS`, at most one for each
-    /// link): where the tables take their memory on use, each link holds its own slot and this
-    /// counts how many of them may hold a frame at once, so the bound is the same in both forms.
+    /// The spare outbound slots those links share beyond each link's place (`TX_POOL_SLOTS`, at
+    /// most one for each link): where the tables take their memory on use, each link holds its own
+    /// slots and this counts how many of them may hold a frame being written at once, so the bound
+    /// is the same in both forms.
     #[cfg(any(not(wz_on_use), feature = "listen"))]
     tx_slots: usize,
     /// The length of a link's receive buffer and of each of its slots.
@@ -1575,10 +1580,10 @@ impl TransportRows {
     }
 
     /// The source of a listening session's links where the tables take their memory on use,
-    /// bounded by the count of the outbound slots they share where those are fewer than the links
-    /// (`TX_POOL_SLOTS`), the count's flags at `slots`: each link then sends from its own slot
-    /// only while it holds one of the count, as a link of the arena's pool sends from a slot of
-    /// it, so a publish finds every slot held where it would in the lent form.
+    /// bounded by the count of the spare outbound slots they share where those are fewer than the
+    /// links (`TX_POOL_SLOTS`), the count's flags at `slots`: each link then writes a frame from
+    /// its own slot only while it holds one of the count, as a link of the arena's pool borrows a
+    /// spare slot of it, so a publish finds every slot held where it would in the lent form.
     ///
     /// # Safety
     /// `slots` points at `caps::TX_POOL_SLOTS` flags, each free, used by nothing else, which stay
@@ -1607,10 +1612,10 @@ impl TransportRows {
     }
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
-    /// share, each held by a link only while it holds something of its own in it, the pool of
-    /// outbound slots they share, each held by a link from its grant to its send
-    /// ([`LINK_TX_SLOTS`] at a time), and a place for each link the session may hold, which the
-    /// session's links claim as they open and give back as they go.
+    /// share, each held by a link only while it holds something of its own in it, the spare
+    /// outbound slots they share, each borrowed by a link from its grant to its send
+    /// ([`LINK_TX_SLOTS`] at a time), and a place for each link the session may hold, its own
+    /// slot, which the session's links claim as they open and give back as they go.
     #[cfg(not(wz_on_use))]
     pub(crate) fn links_from(&self, lend: &mut TableLender<'_>) -> LinkTables<LinkCellFlag> {
         let rx = lend.counted_cells_of::<LinkCellFlag>(self.link_bytes, self.rx_buffers);
@@ -2186,10 +2191,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 link_bytes,
             );
             // A place for each link, which bounds the links that open where the slots are a
-            // pool, and is the link's reserved slot: a slot of its own beside the one it holds of
-            // the pool, which only the frames its peer waits on take (`TxStore::reserved`), so a
-            // handshake's answer or a query's `Final` is never left waiting on the slots the
-            // session's other links hold.
+            // pool, and is the link's reserved slot: a slot of its own beside the one it borrows
+            // of the pool, which only the frames its peer waits on take (`TxStore::reserved`), so
+            // a handshake's answer or a query's `Final` is never left waiting on the slots the
+            // session's other links hold, and which the rest of a frame its stream took in part
+            // waits in, so a peer that reads slowly holds no spare slot (`TxRegion::settle`).
             #[cfg(feature = "listen")]
             self.put_table(
                 [ArenaPart::LinkPlaces, ArenaPart::LinkReserveSlots],
@@ -2485,9 +2491,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.transport.link_bytes
     }
 
-    /// Whether the outbound slots the links share are fewer than the links (`TX_POOL_SLOTS`), so
-    /// that a link may find every slot held: a slot of the arena's pool, or, where the tables take
-    /// their memory on use, one of the count a link's own slot is sent from under.
+    /// Whether the spare outbound slots the links share are fewer than the links
+    /// (`TX_POOL_SLOTS`), so that a link may find every spare slot held: a spare slot of the
+    /// arena's pool, or, where the tables take their memory on use, one of the count a link's own
+    /// slot is sent from under.
     #[cfg(feature = "listen")]
     pub fn tx_pool_short(&self) -> bool {
         self.transport.tx_slots < self.transport.links
@@ -2964,10 +2971,12 @@ const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> 
 /// The receive buffers and the outbound slots of `links` links under `limits`. A build that
 /// listens lends pools the links share, each holding a buffer only while it holds part of a batch
 /// or something it was asked to keep (`wz_runtime_coop::link_region::RxRegion::pooled`) and a
-/// slot from its grant to its send, or until a frame its stream took in part is written
-/// (`wz_runtime_coop::link_region::TxRegion`): the pool's limit, and no more than the links, as a
-/// buffer no link can take is memory nothing uses. A build that only dials holds its dial and the
-/// faces it attaches, and lends each link a buffer and a slot of its own.
+/// spare slot from its grant to its send, the rest of a frame its stream took in part moved into
+/// the link's own place (`wz_runtime_coop::link_region::TxRegion::settle`): the pool's limit, and
+/// no more than the links, as a buffer no link can take is memory nothing uses. The places are
+/// the links' own and laid out beside the spare slots (`TransportRows::links_from`). A build
+/// that only dials holds its dial and the faces it attaches, and lends each link a buffer and a
+/// slot of its own.
 const fn pooled_buffers(
     links: usize,
     limits: &SessionLimits,

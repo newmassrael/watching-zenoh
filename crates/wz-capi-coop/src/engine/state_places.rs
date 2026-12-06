@@ -280,9 +280,9 @@ pub(crate) struct OwnState<Rec: 'static, Abi: EngineCallbacks> {
     /// a key is an allocation of its own, which points at its budget, so the budget lies where it
     /// never moves while a key of it lives.
     keys: MaybeUninit<KeyBudget>,
-    /// The flags of the count of the outbound slots a listening session's links share, each free
-    /// at zero (`TransportRows::bound_links`): the links' sources and their links reach them by
-    /// a handle, so they lie where they never move while a link lives.
+    /// The flags of the count of the spare outbound slots a listening session's links share, each
+    /// free at zero (`TransportRows::bound_links`): the links' sources and their links reach them
+    /// by a handle, so they lie where they never move while a link lives.
     #[cfg(feature = "listen")]
     tx_slots: [crate::arena::LinkSlotFlag; caps::TX_POOL_SLOTS],
 }

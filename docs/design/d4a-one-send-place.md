@@ -133,7 +133,7 @@ Out of scope:
 |---|---|---|
 | 3a | `9e385268b9`: a link lends a slot and its memory in one answer (`tx_lend`, `TxLent`) | queued |
 | 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place | this branch |
-| 3b2 | one place per link in the shared pool, with arena bytes for 1, 4 and 8 accept links | next |
+| 3b2 | a link owes its rest in its own place; `TX_POOL_SLOTS` counts the spare slots | this branch |
 | 3c | lwIP, Zephyr and serial | after 3b2 |
 | 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | after 3c |
 
@@ -225,6 +225,37 @@ Out of scope:
   (`io/zenoh-transport/src/unicast/universal/link.rs:370-371`), each within the keep-alive
   period. The coop link writes what its stream takes without waiting, as it writes what it owes
   at close; a batch the stream does not take is lost, as upstream's is on its flush timeout.
+
+### 3b2, as agreed with the coordinator
+
+- A listening session's outbound pool is a place for each link, its own slot, and spare slots
+  the links borrow: `TX_POOL_SLOTS` of them and no more than the links. So the pool is
+  links + min(`TX_POOL_SLOTS`, links). The place is claimed as the link opens (a session with no
+  place left refuses the link), and only the frames its peer waits on take it
+  (`TxRegion::reserved_for`), as before.
+- A frame the stream took in part moves its rest into the link's place and gives the spare slot
+  back (`TxRegion::settle`, called by `write_owed`). While the place is out the link borrows
+  none (`TxRegion::claim`, `claimable`), so a peer that reads slowly holds one place of its own
+  and no spare slot: the other links send through the pool, and there is no head-of-line block
+  between links. Where the place is out when the frame is cut (a frame its peer waits on is
+  being written), the rest stays in the borrowed slot until it is written.
+- On use each link holds two slots of its own under a count of no bytes; `settle` moves the rest
+  into the second, and the count is given back the same way.
+- The arena is unchanged: the places and the spare slots were laid out before this step, so the
+  bytes are the same before and after. For a batch B and L links, the outbound rows are
+  span(T) + span(T B) + span(L) + span(L B), T = min(`TX_POOL_SLOTS`, L), each span rounded up
+  to 16. At B = 2048 and `TX_POOL_SLOTS` = 4 (pico preset 2):
+
+| links | spare slots | outbound bytes, before | after | pico preset, before | after |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 4,128 | 4,128 | 4,128 | 4,128 |
+| 4 | 4 (2) | 16,416 | 16,416 | 12,320 | 12,320 |
+| 8 | 4 (2) | 24,608 | 24,608 | 20,512 | 20,512 |
+
+- Unchanged: `OWING_WAITS` (min of `TX_POOL_SLOTS` and the faces), the `tx_slots` array, the
+  pico preset's value 2, and `hold_remainder` / `hold_remainder_within`. More links may owe
+  than `OWING_WAITS` holds now; the drive waits on the first, and the write after the wait looks
+  at every link.
 
 ### The depth of a place
 
