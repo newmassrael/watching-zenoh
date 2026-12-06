@@ -328,13 +328,12 @@ fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
     });
 }
 
-/// A write of the routing session's publisher goes to the router whatever the session's own reading
-/// of its filter says, as what the faces' peers declare reaches the router and not the session; a
-/// write that brings nothing of its own is answered as the general publish's. That the session's
-/// filter reads nothing matching (C declared its key after the router was made) is the control.
-/// Turned red by a filter that holds the write back on the session's reading
-/// (`CoopEngine::holds_back_in`: C hears nothing), or a plain write sent the plain way, which the
-/// router is never handed (`CoopEngine::put_on_links`).
+/// The routing session's write filter reads what the faces' peers declare off the router, which
+/// they declare to: it matches nothing until C declares its key, and then C's subscriber. A write
+/// of its publisher goes to the router, and a write that brings nothing of its own is answered as
+/// the general publish's. Turned red by a filter read off the faces' peers (`Core::peers`: it
+/// never reads C's subscriber), or a plain write sent the plain way, which the router is never
+/// handed (`CoopEngine::put_on_links`).
 #[test]
 fn a_routing_sessions_filtered_write_goes_to_the_router() {
     each_seed(|seed| {
@@ -344,7 +343,6 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
         assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-        let at_c = hearing(&c, KEY);
         let filter = hub
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -363,8 +361,12 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
         sim.turns_to_rest();
         assert!(
             hub.write_filter_active(filter),
-            "CONTROL: the session's own reading of its filter matches nothing"
+            "CONTROL: nothing matches the filter before C declares its key"
         );
+        let at_c = hearing(&c, KEY);
+        sim.turns_until("the filter to read C's subscriber off the router", || {
+            !hub.write_filter_active(filter)
+        });
         let params = PublishOptions::put()
             .plain_put_params()
             .expect("a plain put");
