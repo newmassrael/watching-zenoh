@@ -3472,4 +3472,96 @@ mod routed_aggregation {
             assert_eq!(after, [1, 0], "the aggregate goes with its last subscriber");
         });
     }
+
+    /// The keys of the node's subscribers in [`a_routed_sample_reaches_each_subscriber_its_key_intersects`]:
+    /// the first five on the aggregate `demo/**`, wildcards among them and one on the aggregate's
+    /// own key, and the last on a key the aggregate does not include though it intersects it,
+    /// hosted on its own key.
+    const SUBSCRIBERS: [&str; 6] = [
+        "demo/a",
+        "demo/*",
+        "demo/**",
+        "demo/a/**",
+        "demo/*/b",
+        "*/a",
+    ];
+
+    /// The keys B puts on, in order, each payload its key: concrete keys, a key outside the
+    /// aggregate, and a key with a wildcard.
+    const PUTS: [&str; 5] = ["demo/a", "demo/a/b", "demo/c/b", "other/a", "demo/*/b"];
+
+    /// What each subscriber of [`SUBSCRIBERS`] hears of [`PUTS`], each once, as zenoh's
+    /// intersection of the put's key and the subscriber's reads them
+    /// (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`), written out by hand
+    /// and not by the matcher under test: `**` matches no chunk or any, `*` one chunk, and keys of
+    /// different chunk counts with no `**` meet nowhere.
+    const HEARD: [&[&str]; 6] = [
+        &["demo/a"],
+        &["demo/a"],
+        &["demo/a", "demo/a/b", "demo/c/b", "demo/*/b"],
+        &["demo/a", "demo/a/b", "demo/*/b"],
+        &["demo/a/b", "demo/c/b", "demo/*/b"],
+        &["demo/a", "other/a"],
+    ];
+
+    /// What each subscriber of [`SUBSCRIBERS`] on a router node under `aggregation` heard of B's
+    /// [`PUTS`], each payload as text, in the order heard.
+    fn heard_under(seed: u64, aggregation: DeclarationAggregation) -> Vec<Vec<String>> {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(hub_host(), node_config());
+        assert!(engine.set_declaration_aggregation(aggregation));
+        let (hub, hub_at) = handed_hub(&sim, engine);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let _c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        let heard_by: Vec<Heard> = SUBSCRIBERS
+            .iter()
+            .map(|key| hearing_from(&hub, key, Locality::Any).0)
+            .collect();
+        sim.turns_to_rest();
+        for key in PUTS {
+            put(&b, key, key.as_bytes());
+        }
+        let expected: usize = HEARD.iter().map(|keys| keys.len()).sum();
+        sim.turns_until("every subscriber to hear what reaches it", || {
+            heard_by.iter().map(|got| heard(got).len()).sum::<usize>() >= expected
+        });
+        sim.turns_to_rest();
+        heard_by
+            .iter()
+            .map(|got| {
+                heard(got)
+                    .into_iter()
+                    .map(|payload| String::from_utf8(payload).expect("a key's text"))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// A sample the router hands an aggregate reaches each subscriber on it whose key the
+    /// sample's intersects, as zenoh's session hands it, wildcards on either side and a subscriber
+    /// on the aggregate's own key among them, and once: a subscriber the aggregate intersects but
+    /// does not include, hosted on its own key, is not handed it again through the aggregate. The
+    /// CONTROL, run first, is the same node handed no aggregate, each subscriber hosted on its own
+    /// key, which hears the same table. Turned red by a hand-out that reads inclusion where
+    /// zenoh reads intersection, or that hands the aggregate's sample to a subscriber not on it
+    /// (`hand_routed_sample`), or a matcher that disagrees with zenoh's intersection
+    /// (`keyexpr_match::keyexpr_intersects`).
+    #[test]
+    fn a_routed_sample_reaches_each_subscriber_its_key_intersects() {
+        let table: Vec<Vec<String>> = HEARD
+            .iter()
+            .map(|keys| keys.iter().map(|key| (*key).to_owned()).collect())
+            .collect();
+        each_seed(|seed| {
+            assert_eq!(
+                heard_under(seed, DeclarationAggregation::none()),
+                table,
+                "CONTROL: each subscriber on its own key"
+            );
+            let aggregated = DeclarationAggregation::new(vec!["demo/**".to_owned()], Vec::new())
+                .expect("a key expression, in a build that matches inclusion");
+            assert_eq!(heard_under(seed, aggregated), table);
+        });
+    }
 }
