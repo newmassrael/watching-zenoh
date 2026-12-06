@@ -60,6 +60,8 @@ use wz_rest::RestAdmin;
 
 const ITER_CAP: usize = 64;
 const VERSION: &str = "0.4.2";
+/// The bridge's long version, which its build script handed this package's targets.
+const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 const NODE_ZID: &[u8] = &[0x02, 0x02, 0x02, 0x02];
 
 /// Send one raw HTTP request to `addr` and read the whole response (the bridge
@@ -260,7 +262,7 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
                 &format!("@/{zid_hex}/{whatami}/plugins/{PLUGIN_ID}"),
                 &format!(
                     "{{\"name\":\"{PLUGIN_ID}\",\"id\":\"{PLUGIN_ID}\",\
-                     \"version\":\"{VERSION}\",\"long_version\":null,\
+                     \"version\":\"{VERSION}\",\"long_version\":\"{LONG_VERSION}\",\
                      \"path\":\"__static_lib__\",\"state\":\"Started\""
                 )
             )),

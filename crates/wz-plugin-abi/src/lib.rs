@@ -31,11 +31,11 @@
 //! [`PluginEntry::compatibility`] is the `plugin-abi-compat` atom. It compares
 //! three things the host knows and the plugin declares:
 //!
-//! 1. `abi_major` — must be EQUAL. A major bump means the vtable's meaning
-//!    changed, and no amount of size agreement makes that safe.
-//! 2. `abi_minor` — the plugin's must be `<=` the host's. A host may know more
-//!    fields than the plugin fills; a plugin that expects a NEWER host is
-//!    rejected, because the field it wants may not exist here.
+//! 1. `abi_major` — must be EQUAL. A major bump means the vtable changed, in
+//!    meaning or in shape, and no amount of size agreement makes that safe.
+//! 2. `abi_minor` — the plugin's must be `<=` the host's. A host may give a
+//!    meaning the plugin never uses; a plugin that expects a NEWER host is
+//!    rejected, because the meaning it wants may not exist here.
 //! 3. `vtable_size` / `vtable_align` — must match the host's own
 //!    `size_of`/`align_of`. This is the check that catches the case the version
 //!    numbers cannot: the same declared ABI compiled against a struct that
@@ -73,9 +73,20 @@ mod generated {
 /// gate passes.
 pub const ENTRY_SYMBOL: &[u8] = b"wz_plugin_entry\0";
 
-/// The ABI major this host speaks. Bumped when a vtable field changes MEANING.
+/// The ABI major this host speaks. Bumped when a vtable field changes meaning,
+/// and when one is added.
+///
+/// An added field is a major bump, not a minor one: it changes the vtable's
+/// size, which the layout check holds equal at every minor, and a host that
+/// read the new field through an older plugin's vtable would read past it.
+/// What a plugin states beyond the vtable without a break is a symbol of its
+/// own that a host looks for and does without when it is absent, as
+/// [`LONG_VERSION_SYMBOL`]: a host that does not look for it loads the plugin
+/// as before, and a plugin that does not export it loads as before.
 pub const ABI_MAJOR: u32 = 1;
-/// The ABI minor this host speaks. Bumped when a vtable field is APPENDED.
+/// The ABI minor this host speaks. Bumped for a change an older plugin still
+/// meets, one that leaves the vtable's shape alone: a new meaning the host gives
+/// a return code, which a plugin built before it never returns.
 pub const ABI_MINOR: u32 = 0;
 
 /// The signature of [`ENTRY_SYMBOL`].
@@ -237,6 +248,28 @@ pub struct PluginVTable {
     pub stop: unsafe extern "C" fn() -> c_int,
 }
 
+/// The symbol a plugin MAY export to state its long version, NUL-terminated
+/// for `dlsym`, of type [`LongVersionFn`]. The admin space reports it beside
+/// [`PluginVTable::version`], as upstream's vtable carries
+/// `plugin_long_version` (`plugins/zenoh-plugin-trait/src/vtable.rs` @
+/// `pub plugin_long_version`); upstream's plugins state `v` and the git
+/// description of their build. A plugin that exports none states no long
+/// version, and the admin space reports `null` for it.
+///
+/// A symbol and not a vtable field, so that adding it moved neither the
+/// vtable's shape nor [`ABI_MAJOR`]: a plugin built before it passes the gate
+/// and loads as it did.
+pub const LONG_VERSION_SYMBOL: &[u8] = b"wz_plugin_long_version\0";
+
+/// The signature of [`LONG_VERSION_SYMBOL`].
+///
+/// # Safety
+/// The returned pointer must be a NUL-terminated UTF-8 string valid for the
+/// lifetime of the loaded library; the host copies it at load, so a `static`
+/// string satisfies it. A host calls it only after the plugin's entry passed
+/// the gate.
+pub type LongVersionFn = unsafe extern "C" fn() -> *const c_char;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,6 +415,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A plugin built before the long version symbol keeps passing the gate:
+    /// the major is the first one and the vtable is the first one's five
+    /// entries.
+    ///
+    /// # Control
+    ///
+    /// Adding the long version to the vtable, or moving the major, reds this:
+    /// such a plugin is then refused, by its size or by its major.
+    #[test]
+    fn a_plugin_built_before_the_long_version_symbol_still_passes() {
+        let first = 5 * core::mem::size_of::<unsafe extern "C" fn() -> c_int>() as u32;
+        assert_eq!(ABI_MAJOR, 1);
+        assert_eq!(host_size(), first, "the vtable is the first major's");
+        assert_eq!(
+            entry(1, 0, first, host_align()).compatibility(),
+            Compatibility::Ok
+        );
     }
 
     #[test]

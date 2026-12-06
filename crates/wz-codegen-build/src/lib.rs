@@ -33,6 +33,7 @@ use std::process::Command;
 
 mod oracle_store;
 mod pico_oracle;
+mod plugin_version;
 mod scratch;
 pub mod spawn;
 mod zenohd_oracle;
@@ -44,6 +45,7 @@ pub use oracle_store::{
 pub use pico_oracle::{
     assert_oracle_provenance, assert_zenoh_pico_oracle_fresh, mbedtls_prefix, zenoh_pico_build_root,
 };
+pub use plugin_version::{emit_plugin_long_version, PLUGIN_LONG_VERSION_ENV};
 pub use scratch::ScratchDir;
 pub use spawn::{judge, SceCodegen, SceResources, SpawnRefusal};
 pub use zenohd_oracle::{

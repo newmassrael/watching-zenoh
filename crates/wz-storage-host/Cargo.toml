@@ -58,7 +58,6 @@ plugins = [
     "dep:wz-admin",
     "dep:zenoh-util",
     "dep:serde_json",
-    "dep:git-version",
 ]
 
 [dependencies]
@@ -84,10 +83,12 @@ log = { version = "0.4", optional = true }
 # The document a plugin's check is handed (`JsonKeyValueMap`), and its JSON text.
 zenoh-util = { path = "../wz-zenoh-util", optional = true }
 serde_json = { version = "1.0.145", optional = true }
-# The plugin's long version, made by the macro upstream's plugins make theirs with.
-git-version = { version = "0.3.9", optional = true }
 # The path the admin space reports of a plugin or a volume built into the program.
 wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-core"] }
+
+[build-dependencies]
+# The plugin's long version, asked of git as upstream's plugins ask it (`build.rs`).
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [dev-dependencies]
 # The sessions a test opens run on the cooperative engine and listen on the loopback.

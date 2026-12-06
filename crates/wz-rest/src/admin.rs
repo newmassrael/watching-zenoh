@@ -39,6 +39,14 @@ use std::sync::{Arc, Mutex};
 /// and a host that spells it itself can spell it differently from the record.
 pub const PLUGIN_ID: &str = "rest";
 
+/// The bridge's long version, as upstream's REST plugin states its own
+/// (`plugins/zenoh-plugin-rest/src/lib.rs` @
+/// `const PLUGIN_LONG_VERSION: &'static str = plugin_long_version!();`): `v` and
+/// `git describe --always --dirty=-modified` of the crate's tree, or `v` and the crate's version
+/// when the build has no git, as the build script asks it.
+#[cfg(feature = "adminspace-plugins-handlers")]
+const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
+
 /// The live serving state of one bridge, shared between the accept loop that
 /// owns it and the admin handler that reports it.
 ///
@@ -172,6 +180,7 @@ impl RestAdmin {
                 Some(version),
                 AdminPluginState::Started,
             )
+            .with_long_version(LONG_VERSION)
             .with_status_leaves(status_leaves(version, addr)),
         )
     }
@@ -259,6 +268,8 @@ mod tests {
         assert_eq!(rec.id, PLUGIN_ID);
         assert_eq!(rec.name, PLUGIN_ID);
         assert_eq!(rec.version.as_deref(), Some("9.9.9"));
+        assert_eq!(rec.long_version.as_deref(), Some(LONG_VERSION));
+        assert!(LONG_VERSION.starts_with('v'), "{LONG_VERSION}");
         assert_eq!(rec.state, AdminPluginState::Started);
         assert_eq!(
             rec.path,

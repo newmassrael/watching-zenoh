@@ -52,7 +52,10 @@ use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 
 use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
-use wz_plugin_abi::{Compatibility, EntryFn, PluginEntry, PluginVTable, ENTRY_SYMBOL, OK};
+use wz_plugin_abi::{
+    Compatibility, EntryFn, LongVersionFn, PluginEntry, PluginVTable, ENTRY_SYMBOL,
+    LONG_VERSION_SYMBOL, OK,
+};
 
 /// Why a load or start refused.
 ///
@@ -155,6 +158,7 @@ pub struct DynamicPlugin {
     id: String,
     name: String,
     version: String,
+    long_version: Option<String>,
     path: PathBuf,
     state: AdminPluginState,
     vtable: *const PluginVTable,
@@ -166,6 +170,7 @@ impl std::fmt::Debug for DynamicPlugin {
         f.debug_struct("DynamicPlugin")
             .field("id", &self.id)
             .field("version", &self.version)
+            .field("long_version", &self.long_version)
             .field("path", &self.path)
             .field("state", &self.state)
             .finish_non_exhaustive()
@@ -196,6 +201,25 @@ unsafe fn copy_cstr(
             path: path.to_path_buf(),
             field,
         })
+}
+
+/// The long version a plugin states through the ABI's optional symbol, or `None` for a library
+/// that exports none, which a plugin built before the symbol is.
+///
+/// Called only after the library's entry passed the gate, so that a library that is not a plugin
+/// runs nothing beyond its entry before it is refused.
+fn stated_long_version(
+    library: &libloading::Library,
+    path: &Path,
+) -> Result<Option<String>, PluginError> {
+    // SAFETY: the symbol's type is the ABI contract's `LongVersionFn`, the same trust the entry
+    // symbol is resolved under.
+    let Ok(getter) = (unsafe { library.get::<LongVersionFn>(LONG_VERSION_SYMBOL) }) else {
+        return Ok(None);
+    };
+    // SAFETY: the contract is a NUL-terminated UTF-8 string valid for the library's lifetime,
+    // copied at once.
+    unsafe { copy_cstr(getter(), path, "long_version") }.map(Some)
 }
 
 impl DynamicPlugin {
@@ -261,11 +285,13 @@ impl DynamicPlugin {
         let id = unsafe { copy_cstr((vt.id)(), &path, "id") }?;
         let name = unsafe { copy_cstr((vt.name)(), &path, "name") }?;
         let version = unsafe { copy_cstr((vt.version)(), &path, "version") }?;
+        let long_version = stated_long_version(&library, &path)?;
 
         Ok(Self {
             id,
             name,
             version,
+            long_version,
             path,
             state: AdminPluginState::Loaded,
             vtable,
@@ -345,11 +371,10 @@ impl DynamicPlugin {
             id: self.id.clone(),
             name: self.name.clone(),
             version: Some(self.version.clone()),
-            // Upstream reads a loaded library's long version off its vtable
-            // (`dynamic_plugin.rs` @ `v.vtable.plugin_long_version`); the wz plugin
-            // ABI carries no such entry, so the record says none, as upstream's says
-            // of a plugin it has no vtable of.
-            long_version: None,
+            // Read at load, as upstream reads a loaded library's off its vtable
+            // (`dynamic_plugin.rs` @ `v.vtable.plugin_long_version`); `None` for a
+            // plugin that exports no long version.
+            long_version: self.long_version.clone(),
             path: self.path.display().to_string(),
             state: self.state,
             // R311y828 — a dlopen'd plugin publishes no admin sub-tree: the wz
@@ -738,6 +763,16 @@ mod tests {
         }
     }
 
+    /// A library that exports no long version symbol, as a plugin built before it, states none,
+    /// and that is not a refusal. The library is this test program's own, a real loaded object that
+    /// is not a plugin.
+    #[test]
+    fn a_library_without_the_long_version_symbol_states_none() {
+        let library: libloading::Library = libloading::os::unix::Library::this().into();
+        let stated = stated_long_version(&library, Path::new("this program"));
+        assert!(matches!(stated, Ok(None)), "got {stated:?}");
+    }
+
     #[test]
     fn the_real_example_loads_starts_and_stops() {
         let Some(so) = require_example() else {
@@ -746,6 +781,17 @@ mod tests {
         let mut plugin = DynamicPlugin::load(&so).expect("the example plugin loads");
         assert_eq!(plugin.id(), "wz_example");
         assert_eq!(plugin.state(), AdminPluginState::Loaded);
+        // The version from its vtable slot, the crate's, and the long version from the optional
+        // symbol: `v` and what the example's build answered of git, or of its version.
+        assert_eq!(plugin.version, "0.1.0");
+        let long_version = plugin
+            .long_version
+            .as_deref()
+            .expect("the example exports one");
+        assert!(
+            long_version.starts_with('v') && long_version.len() > 1,
+            "the long version symbol states upstream's shape\n  got: {long_version}"
+        );
 
         plugin.start(None).expect("it starts");
         assert_eq!(plugin.state(), AdminPluginState::Started);
@@ -796,6 +842,10 @@ mod tests {
         assert_eq!(records[0].state, AdminPluginState::Declared);
         assert_eq!(records[0].id, "wz_absent");
         assert_eq!(
+            records[0].long_version, None,
+            "nor a long version, as upstream's says of a plugin it has not loaded"
+        );
+        assert_eq!(
             records[0].version, None,
             "a library that never opened yielded no version, and inventing one \
              would assert the very fact this state exists to call unknown"
@@ -831,6 +881,10 @@ mod tests {
         let plugin = DynamicPlugin::load(&so).expect("loads");
         let rec = plugin.admin_record();
         assert_eq!(rec.id, "wz_example");
+        assert_eq!(
+            rec.long_version, plugin.long_version,
+            "the record carries the long version the plugin stated"
+        );
         assert_ne!(
             rec.path,
             wz_admin::adminspace::WZ_STATIC_PLUGIN_PATH,

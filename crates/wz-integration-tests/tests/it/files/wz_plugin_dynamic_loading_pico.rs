@@ -282,6 +282,12 @@ fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
         "the plugin's own version string and its Started state come back through \
          the vtable getters\n  got: {dynamic}"
     );
+    // The long version, from the plugin's optional symbol: `v` before the example's git
+    // description or its crate version, where a null would say the host found no symbol.
+    assert!(
+        dynamic.contains(r#""long_version":"v"#),
+        "the plugin's long version comes back through its optional symbol\n  got: {dynamic}"
+    );
 
     // ── the STATIC record, in the SAME reply set — the contrast that makes the
     //    path field a discriminator rather than a string ──

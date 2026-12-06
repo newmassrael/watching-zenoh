@@ -89,9 +89,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The storage manager's long version, made as upstream's storage manager makes its own
 /// (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @ `plugin_long_version!()`, which is
 /// `git_version!(prefix = "v", cargo_prefix = "v")` in `plugins/zenoh-plugin-trait/src/plugin.rs`):
-/// `git describe --always --dirty=-modified` of the crate's tree, or the crate's version when the
-/// build has no git; both with `v` before them.
-const LONG_VERSION: &str = git_version::git_version!(prefix = "v", cargo_prefix = "v");
+/// `v` and `git describe --always --dirty=-modified` of the crate's tree, or `v` and the crate's
+/// version when the build has no git, as the build script asks it.
+const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 
 /// What the admin space reports of the manager, as its thread left it after the last step.
 #[derive(Default)]
