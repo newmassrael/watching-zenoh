@@ -57,7 +57,8 @@ pub mod socket {
     /// `NET_IPPROTO_UDP`.
     pub const IPPROTO_UDP: c_int = 17;
     /// `ZSOCK_MSG_DONTWAIT` (`include/zephyr/net/socket.h`): a read that
-    /// returns at once when nothing is queued.
+    /// returns at once when nothing is queued, a send that takes only what the
+    /// stack has room for now.
     pub const MSG_DONTWAIT: c_int = 0x40;
     /// `ZSOCK_SHUT_RDWR`: end a connection in both directions.
     pub const SHUT_RDWR: c_int = 2;
@@ -73,6 +74,9 @@ pub mod socket {
     pub const TCP_NODELAY: c_int = 1;
     /// `ZSOCK_POLLIN` (`include/zephyr/net/socket.h`).
     pub const POLLIN: c_short = 1;
+    /// `ZSOCK_POLLOUT` (`include/zephyr/net/socket.h`, beside `ZSOCK_POLLIN`): the socket
+    /// takes bytes now.
+    pub const POLLOUT: c_short = 4;
     /// `NET_IPPROTO_IP`, the `level` of the IPv4 socket options below
     /// (`include/zephyr/net/net_ip.h`).
     pub const IPPROTO_IP: c_int = 0;

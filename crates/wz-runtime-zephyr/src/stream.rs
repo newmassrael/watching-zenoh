@@ -13,9 +13,12 @@
 //! the socket is a descriptor and its two ends. The image needs `CONFIG_NET_TCP`; without it a
 //! connect fails and the dial is refused.
 //!
-//! A write blocks until the stack took every byte; a read never blocks, its readiness asked of
-//! `poll` (with a zero timeout) rather than read off `recv`'s `EAGAIN`, because `errno` is out of
-//! the FFI's reach, as [`net`] does for datagrams. `TCP_NODELAY` is set, as zenoh and zenoh-pico
+//! Neither a write nor a read blocks: each asks `poll` (with a zero timeout) whether the stack
+//! takes bytes or holds some, rather than read `EAGAIN` off the call, because `errno` is out of
+//! the FFI's reach, as [`net`] does for datagrams. A write takes what the stack has room for now
+//! and the link owes the rest, which it waits for room to write outside the write
+//! ([`StreamSocket::wait_writable`]), so a peer that reads slowly holds up no read and no other
+//! link of the thread. `TCP_NODELAY` is set, as zenoh and zenoh-pico
 //! set it on every TCP link.
 //!
 //! [`net`]: crate::net
@@ -31,8 +34,8 @@ use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamS
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::socket::{
     accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
-    shutdown, PollFd, SockLen, IPPROTO_TCP, POLLIN, SHUT_RDWR, SOCK_STREAM, SOL_SOCKET,
-    SO_REUSEADDR, TCP_NODELAY,
+    shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_RDWR, SOCK_STREAM,
+    SOL_SOCKET, SO_REUSEADDR, TCP_NODELAY,
 };
 
 use crate::net::{name_of, open_socket, RawAddr, ZephyrNetError};
@@ -155,9 +158,24 @@ impl ZephyrTcpSocket {
 
 /// Whether `fd` has anything for a read or an accept to report within `timeout_ms`.
 fn poll_in(fd: c_int, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
+    poll_for(fd, POLLIN, timeout_ms)
+}
+
+/// Whether `fd` takes bytes, or has failed, which the write that follows reports, within
+/// `timeout_ms`: the room of a stream, and of the waits made on it from another thread.
+pub(crate) fn poll_out(fd: c_int, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
+    poll_for(fd, POLLOUT, timeout_ms)
+}
+
+/// Whether `fd` has an event of `events` within `timeout_ms`.
+fn poll_for(
+    fd: c_int,
+    events: core::ffi::c_short,
+    timeout_ms: c_int,
+) -> Result<bool, ZephyrNetError> {
     let mut pfd = PollFd {
         fd,
-        events: POLLIN,
+        events,
         revents: 0,
     };
     // SAFETY: one live `pollfd`; the timeout bounds the wait.
@@ -165,7 +183,8 @@ fn poll_in(fd: c_int, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
     if ready < 0 {
         return Err(ZephyrNetError::Poll(ready));
     }
-    // Any event on the descriptor (data, the end, an error) is something the read reports.
+    // Any event on the descriptor (the one asked, the end, an error) is something the call that
+    // follows reports.
     Ok(ready > 0 && pfd.revents != 0)
 }
 
@@ -180,18 +199,38 @@ impl StreamSocket for ZephyrTcpSocket {
         }
     }
 
-    // The socket blocks, so the write returns once the stack has taken every byte.
+    const WRITES_NOW: bool = true;
+
+    // What the stack has room for now, and `0` when it has none: the link owes the rest and waits
+    // for room outside the write. Room is asked of `poll` first, as a read's bytes are, so a send
+    // that fails is a failure and never a stack with no room.
     fn write(&self, bytes: &[u8]) -> Result<usize, ZephyrNetError> {
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            // SAFETY: `rest` is live and readable for its length.
-            let sent = unsafe { send(self.fd, rest.as_ptr() as *const c_void, rest.len(), 0) };
-            if sent <= 0 {
-                return Err(ZephyrNetError::Send(sent));
-            }
-            rest = &rest[sent as usize..];
+        if bytes.is_empty() || !poll_out(self.fd, 0)? {
+            return Ok(0);
         }
-        Ok(bytes.len())
+        // SAFETY: `bytes` is live and readable for its length; the send does not wait.
+        let sent = unsafe {
+            send(
+                self.fd,
+                bytes.as_ptr() as *const c_void,
+                bytes.len(),
+                MSG_DONTWAIT,
+            )
+        };
+        if sent < 0 {
+            return Err(ZephyrNetError::Send(sent));
+        }
+        Ok(sent.unsigned_abs())
+    }
+
+    // Timed by no clock of the socket's: room found counts as found at once, and none as the
+    // whole wait. A poll that failed answers room, and the write that follows reports it.
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        let timeout_ms = c_int::try_from(timeout_us.div_ceil(1_000)).unwrap_or(c_int::MAX);
+        match poll_out(self.fd, timeout_ms) {
+            Ok(false) => (false, timeout_us),
+            Ok(true) | Err(_) => (true, 0),
+        }
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -362,5 +401,80 @@ impl StreamListen for ZephyrTcpListener {
             self._close.wait_on()
         }
 
+    }
+}
+
+// On a host the socket calls bind to the C library's of the same names, and its numbers for a
+// poll's events and a send that does not wait are Zephyr's, so a stream is tested over a host
+// connection's descriptor.
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    use std::io::Read;
+    use std::os::fd::IntoRawFd;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// A connection over the host's loopback: this crate's socket over the dialling end's
+    /// descriptor, which it closes, and the accepted end.
+    fn pair() -> (ZephyrTcpSocket, std::net::TcpStream) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let at = listener.local_addr().expect("bound");
+        let dialled = std::net::TcpStream::connect(at).expect("a connection");
+        let (accepted, _) = listener.accept().expect("accepted");
+        let local = dialled.local_addr().expect("named");
+        let fd = dialled.into_raw_fd();
+        let socket = ZephyrTcpSocket {
+            fd,
+            local,
+            peer: at,
+            readable: AtomicBool::new(false),
+            _close: crate::fd::FdClose::new(fd),
+        };
+        (socket, accepted)
+    }
+
+    /// A write takes what the stack has room for and returns: against a peer that reads nothing
+    /// the stack fills, a write then takes nothing and says so, and a wait for room runs its time.
+    /// Once the peer reads, the wait finds room and a write takes bytes again. Turned red by a
+    /// write that waits until the stack took every byte (`ZephyrTcpSocket::write`), which never
+    /// returns here, and by a wait for room that answers room at once (`wait_writable`).
+    #[test]
+    fn a_write_takes_what_the_stack_has_room_for_and_waits_for_none() {
+        let (socket, mut peer) = pair();
+        let (done, filled) = mpsc::channel();
+        std::thread::spawn(move || {
+            let chunk = [0x5a_u8; 64 * 1024];
+            let mut taken = 0usize;
+            for _ in 0..4_096 {
+                match socket.write(&chunk) {
+                    Ok(0) => break,
+                    Ok(n) => taken += n,
+                    Err(e) => panic!("the write failed: {e:?}"),
+                }
+            }
+            let full = socket.write(&chunk).expect("a full stack is no failure");
+            let waited = socket.wait_writable(20_000);
+            done.send((socket, taken, full, waited))
+                .expect("the test waits");
+        });
+        let (socket, taken, full, waited) = filled
+            .recv_timeout(Duration::from_secs(10))
+            .expect("every write returned without waiting");
+        assert!(taken > 0, "the stack took bytes before it filled");
+        assert_eq!(full, 0, "a full stack takes nothing");
+        assert_eq!(waited, (false, 20_000), "no room within the wait");
+
+        let mut sink = std::vec![0u8; 256 * 1024];
+        let mut read = 0usize;
+        while read < taken {
+            read += peer.read(&mut sink).expect("the peer reads");
+        }
+        assert!(socket.wait_writable(5_000_000).0, "room once the peer read");
+        assert!(
+            socket.write(b"after").expect("a write") > 0,
+            "and a write takes bytes"
+        );
     }
 }

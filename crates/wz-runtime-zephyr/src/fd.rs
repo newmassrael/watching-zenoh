@@ -51,8 +51,8 @@ impl FdClose {
 const WAIT_SET_SOCKETS: usize = 16;
 
 /// The waits of Zephyr's sockets ([`LinkWaits`](wz_runtime_coop::session_drive::LinkWaits)): one
-/// `poll` over the descriptors the links name, for their input. Zephyr's sockets name no wait for
-/// room, so a wait for room is never asked of these, and one asked answers that there is.
+/// `poll` over the descriptors the links name, for their input, and for room where an entry asks
+/// for it; a wait for one link's room polls its descriptor for it alone.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ZephyrWaits;
 
@@ -74,7 +74,7 @@ fn poll_on(
     timeout_ms: u32,
     fds: &mut [zephyr_sys::socket::PollFd; WAIT_SET_SOCKETS],
 ) -> (usize, bool) {
-    use zephyr_sys::socket::{poll, PollFd, POLLIN};
+    use zephyr_sys::socket::{poll, PollFd, POLLIN, POLLOUT};
     let mut count = 0;
     let mut look = false;
     for wait in on {
@@ -82,7 +82,7 @@ fn poll_on(
             (Some(fd), Some(entry)) => {
                 *entry = PollFd {
                     fd,
-                    events: POLLIN,
+                    events: if wait.room { POLLIN | POLLOUT } else { POLLIN },
                     revents: 0,
                 };
                 count += 1;
@@ -153,8 +153,14 @@ impl wz_runtime_coop::session_drive::LinkWaits for ZephyrWaits {
         front
     }
 
-    fn wait_room(&self, _on: wz_runtime_coop::session_drive::WaitOn, _timeout_us: u64) -> bool {
-        true
+    // A handle that names no descriptor is not a socket that takes bytes: the send that follows
+    // answers. A poll that failed answers room too, and the write that follows reports it.
+    fn wait_room(&self, on: wz_runtime_coop::session_drive::WaitOn, timeout_us: u64) -> bool {
+        let Some(fd) = descriptor(on) else {
+            return true;
+        };
+        let timeout_ms = c_int::try_from(timeout_us.div_ceil(1_000)).unwrap_or(c_int::MAX);
+        crate::stream::poll_out(fd, timeout_ms).unwrap_or(true)
     }
 }
 }
@@ -239,6 +245,58 @@ mod tests {
         let found = ZephyrWaits.wait_ready(&mut set, 5_000);
         assert_eq!(found, 3, "the socket with a datagram and the handles it cannot name");
         assert_eq!(set.get(..found), Some(&[on(&ready), elsewhere, wake][..]));
+    }
+
+    /// A wait for room polls the link's descriptor for it: a stream whose peer reads nothing and
+    /// whose stack is full has none within the wait, and has some once the peer read. An entry
+    /// that asks for input or room ends a wait over a stream with room at once, where one that
+    /// asks for input alone sleeps the wait's time (the CONTROL). A handle that names no descriptor
+    /// answers room. Turned red by a wait for room that answers room unasked
+    /// (`ZephyrWaits::wait_room`), or a wait that polls a room entry for input alone (`poll_on`).
+    #[test]
+    fn a_wait_for_room_polls_the_descriptor_for_it() {
+        use std::io::{ErrorKind, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let mut writer =
+            std::net::TcpStream::connect(listener.local_addr().expect("bound")).expect("dialled");
+        let (mut reader, _) = listener.accept().expect("accepted");
+        let on = WaitOn::Socket(usize::try_from(writer.as_raw_fd()).expect("a descriptor"));
+
+        let started = Instant::now();
+        ZephyrWaits.wait(&[LinkWait::input(on)], 100);
+        assert!(
+            started.elapsed() >= Duration::from_millis(80),
+            "CONTROL: a wait for input alone sleeps over a stream with room"
+        );
+        let started = Instant::now();
+        ZephyrWaits.wait(&[LinkWait::input_or_room(on)], 5_000);
+        assert!(
+            started.elapsed() < Duration::from_millis(2_500),
+            "a wait that asks for room ends at once over a stream with room"
+        );
+
+        writer.set_nonblocking(true).expect("non-blocking");
+        let chunk = [0xa5_u8; 64 * 1024];
+        let mut taken = 0usize;
+        loop {
+            match writer.write(&chunk) {
+                Ok(n) => taken += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                Err(e) => panic!("the write failed: {e}"),
+            }
+        }
+        assert!(!ZephyrWaits.wait_room(on, 20_000), "a full stack has no room");
+        let mut sink = std::vec![0u8; 256 * 1024];
+        let mut read = 0usize;
+        while read < taken {
+            read += reader.read(&mut sink).expect("the peer reads");
+        }
+        assert!(ZephyrWaits.wait_room(on, 5_000_000), "room once the peer read");
+        assert!(
+            ZephyrWaits.wait_room(WaitOn::AppLink(7), 5_000_000),
+            "a handle that names no descriptor answers room"
+        );
     }
 }
 }
