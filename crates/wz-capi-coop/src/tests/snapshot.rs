@@ -168,8 +168,6 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
 #[cfg(feature = "liveliness-to-self")]
 #[test]
 fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
-    use wz_capi_port::SessionEngine;
-
     for to_self in [true, false] {
         let router = Router::start(CatchAll::None);
         let engine = super::open_with(CoopConfig {

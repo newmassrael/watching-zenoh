@@ -119,16 +119,13 @@ const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 /// The places of a get's column: each place of the face table and, where the session answers its
 /// own gets, the session itself ([`LOCAL_PLACE`]).
 #[cfg(feature = "query")]
-pub(super) const LEG_FACES: usize = LEG_PLACES
-    + cfg!(any(
-        feature = "local-queryable",
-        feature = "liveliness-to-self"
-    )) as usize;
+pub(super) const LEG_FACES: usize =
+    LEG_PLACES + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
 /// queryables and a snapshot's on its own tokens: one past every place of the face table, which no
 /// face takes, so the leg outlives every link.
-#[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
+#[cfg(any(feature = "local-queryable", wz_own_snapshot))]
 pub(super) const LOCAL_PLACE: usize = LEG_PLACES;
 
 /// The column of a pending get's row naming the faces its legs are owed a Final by
@@ -154,7 +151,7 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 /// (`Ledger::owe_leg_due`).
 #[cfg(feature = "query")]
 pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
-    #[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
+    #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
     if face == LOCAL_FACE {
         return Some(LOCAL_PLACE);
     }
@@ -2290,7 +2287,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     /// the session itself ([`LOCAL_PLACE`]), as [`Self::admit_token`] admits a peer's: the call
     /// begun for it, to make once the session is let go of. A snapshot no longer standing, or that
     /// the session itself owes nothing more, begins none.
-    #[cfg(feature = "liveliness-to-self")]
+    #[cfg(wz_own_snapshot)]
     pub(super) fn admit_own_token(
         &mut self,
         get: PendingGetHandle,
@@ -2307,7 +2304,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
 
     /// The session itself owes the snapshot `get` names no more of its tokens: its leg there ends,
     /// and with it the snapshot, where that leg was its last.
-    #[cfg(feature = "liveliness-to-self")]
+    #[cfg(wz_own_snapshot)]
     pub(super) fn end_own_tokens(&mut self, get: PendingGetHandle) {
         // A snapshot already ended or retired has no leg left to end there: nothing to say.
         let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
@@ -2390,6 +2387,41 @@ pub(super) fn next_own_token<'a, Abi: EngineCallbacks>(
         .map(|(_, row)| (u64::from(row.id()), row.key().as_str()))
         .filter(|&(id, _)| after.is_none_or(|after| id > after))
         .min_by_key(|&(id, _)| id)
+}
+
+/// The token liveliness subscriber `id` is owed next by its history, the peers' first
+/// ([`next_history_token`]) and, `with_own`, the session's own after them ([`next_own_token`]),
+/// those its pattern meets, read at [`LOCAL_FACE`] as no face's: what a history of a session
+/// whose own tokens are told to it is handed, as zenoh's history hands every token its session
+/// knows, its own among them (`zenoh/src/api/session.rs` @ `.remote_tokens`).
+#[cfg(feature = "liveliness-to-self")]
+pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
+    app: &'a App<Abi>,
+    faces: &'a dyn FaceSets,
+    id: u64,
+    cursor: HistoryCursor,
+    with_own: bool,
+) -> Option<(HistoryCursor, u64, &'a str)> {
+    if cursor.face != Some(LOCAL_FACE) {
+        if let Some(next) = next_history_token(app, faces, id, cursor) {
+            return Some(next);
+        }
+        if !with_own {
+            return None;
+        }
+    }
+    let after = cursor.after.filter(|_| cursor.face == Some(LOCAL_FACE));
+    let (_, pattern) = app
+        .tables
+        .liveliness_subscribers()
+        .iter()
+        .find(|(_, row)| u64::from(row.id()) == id)?;
+    let (token, key) = next_own_token(&app.tables, pattern.key().as_str(), after)?;
+    let next = HistoryCursor {
+        face: Some(LOCAL_FACE),
+        after: Some(token),
+    };
+    Some((next, token, key))
 }
 
 /// The lowest id of a face `faces` holds above `above`, or of all of them for none.
@@ -2881,7 +2913,7 @@ mod leg_tests {
     use wz_session_core::get_legs::{LegColumn, LegOwes};
 
     /// The column has a bit for every place of the face table and, with `local-queryable` or
-    /// `liveliness-to-self`, the session's own one past them, and none past those. Turned red by a
+    /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and none past those. Turned red by a
     /// column width read off the face table alone (`GetColumn`), which would refuse the leg on the
     /// session's own queryables or tokens.
     #[test]
@@ -2890,17 +2922,14 @@ mod leg_tests {
         for at in 0..LEG_PLACES {
             assert_eq!(owed.owe(at, LegOwes::Final), Some(1), "face place {at}");
         }
-        #[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
+        #[cfg(any(feature = "local-queryable", wz_own_snapshot))]
         assert_eq!(
             owed.owe(LOCAL_PLACE, LegOwes::Final),
             Some(1),
             "the session itself"
         );
-        let past = LEG_PLACES
-            + usize::from(cfg!(any(
-                feature = "local-queryable",
-                feature = "liveliness-to-self"
-            )));
+        let past =
+            LEG_PLACES + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
         assert!(
             past >= LEG_FACES && !owed.owes(past),
             "CONTROL: nothing is owed past the column's places"

@@ -69,7 +69,7 @@ the hold-back stay two spans over one record form (10.2, B8).
 | a source's sequence and its held samples | the source's row, heading the chain of its held records | the per-source sorted map in `advanced_subscriber.h`, `include/zenoh-pico/collections/seqnumber.h` | (above) + 229 |
 | the `@adv` key read back | one reader, called by the liveliness, heartbeat and detection arms | `_ze_advanced_subscriber_parse_liveliness_keyexpr` | 638 |
 | a recovery, history or periodic get | an ordinary get row issued by the door's one issue (U6-1), its reply callback over the subscriber's place | `_ze_advanced_subscriber_run_query`, `_ze_advanced_subscriber_populate_query_params`, then `z_get` | 737 + 1,201 |
-| a periodic job | the engine's job table (`crates/wz-capi-coop/src/engine/ticker.rs` @ `pub(super) struct Tickers {`, `Tick::Raw`) | `src/runtime/executor.c` (its periodic tasks) | (LINKS) |
+| a periodic job | the session's job relation (`crates/wz-session-core/src/periodic_jobs.rs` @ `pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves> {`, `Tick::Raw`) | `src/runtime/executor.c` (its periodic tasks) | (LINKS) |
 | the time range | `crates/wz-ext-pubsub/src/pico_time_range.rs` | `src/utils/time_range.c` | 2,369 |
 | serialization | `crates/wz-capi-pico/src/serde.rs` | `src/api/serialization.c`, `serialization.h`, `endianness.h` | 4,886 + 457 + 200 |
 
