@@ -447,6 +447,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
             self.socket.room_wait()
         }
 
+        // The records the stream below delivers are waited for there; what the channel holds of
+        // them already is told apart (`Self::holds_unread`), as the stream's own wait reads it.
+        fn input_wait(&self) -> Option<crate::session_drive::WaitOn> {
+            self.socket.input_wait()
+        }
+
+        fn holds_unread(&self) -> bool {
+            self.channel.holds_unread()
+        }
+
     }
 
     /// A stream begun without waiting connects the stream under it, then runs one turn of its

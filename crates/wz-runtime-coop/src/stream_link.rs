@@ -271,12 +271,22 @@ pub trait StreamSocket: Sized {
     }
 
     /// What a thread other than the link's waits on for this stream's input
-    /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none (a secure
-    /// channel holds bytes of its own the socket's wait would not see), and then a link over the
-    /// stream waits in its own loop whatever it was asked.
+    /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none, and then a
+    /// link over the stream waits in its own loop whatever it was asked. A stream that holds
+    /// input of its own the wait does not see (a secure channel's records) tells of it in
+    /// [`Self::holds_unread`].
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn input_wait(&self) -> Option<WaitOn> {
         None
+    }
+
+    /// Whether the stream holds input it took off what it reads and no read has taken yet, where
+    /// no wait on [`Self::input_wait`] finds it: a secure channel's records the stream below
+    /// delivered and its session did not open, or bytes it opened. A link whose owner waits on
+    /// the stream reads it without a wait then. The provided form holds none.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn holds_unread(&self) -> bool {
+        false
     }
 
     /// What a thread other than the link's waits on for room on this stream
@@ -1770,6 +1780,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         if self.socket.completes_into_buffer() && self.socket.posted_read() == PostedRead::Done {
             return true;
         }
+        // Input the stream holds unread, which its owner's wait on the socket would not find. A
+        // link that waits in its own loop leaves it to the stream's own wait.
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        if self.owner_waits && self.socket.holds_unread() {
+            return true;
+        }
         match self.rx.behind.get() {
             Behind::WHOLE => true,
             Behind::UNREAD => false,
@@ -2969,6 +2985,9 @@ mod tests {
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
+        /// The stream holds input unread where no wait finds it, as a secure channel may.
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        unread: Cell<bool>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3138,6 +3157,73 @@ mod tests {
             looped.input_wait(),
             None,
             "CONTROL: and names its owner no wait"
+        );
+    }
+
+    /// A link its owner waits for, over a stream that holds input of its own unread (a secure
+    /// channel's records), holds input, so its owner reads it without a wait on the socket, which
+    /// would not find it; once the stream holds none, it holds none either. CONTROL: the same link
+    /// left to its own loop does not ask the stream, whose own wait reads it. Turned red by a link
+    /// that does not ask the stream (`StreamSocket::holds_unread` unread in
+    /// `StreamFlow::input_held`), or an erased socket that does not pass the question on.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_its_owner_waits_for_holds_what_its_stream_holds_unread() {
+        /// The test's pipe, naming its wait and holding unread what its state says.
+        struct Sealed(Pipe);
+
+        impl StreamSocket for Sealed {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0.ends()
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0.shutdown();
+            }
+
+            fn input_wait(&self) -> Option<WaitOn> {
+                Some(WaitOn::Socket(PIPE_HANDLE))
+            }
+
+            fn holds_unread(&self) -> bool {
+                self.0.unread.get()
+            }
+        }
+
+        /// The link a stack makes over a fresh stream holding `unread`.
+        fn made(unread: bool) -> StreamFlow {
+            let pipe = Pipe::default();
+            pipe.unread.set(unread);
+            link_over(Sealed(pipe), buffer(), slots())
+        }
+
+        let mut waited = made(true);
+        waited.wait_by_owner();
+        assert!(
+            waited.holds_input(),
+            "what the stream holds unread is input"
+        );
+        waited.held::<Sealed>().0.unread.set(false);
+        assert!(!waited.holds_input(), "and none once it holds none");
+
+        let looped = made(true);
+        assert!(
+            !looped.holds_input(),
+            "CONTROL: a link in its own loop leaves it to the stream's wait"
         );
     }
 
