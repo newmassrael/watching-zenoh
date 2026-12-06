@@ -203,6 +203,51 @@ the sinks of `faces.rs`, what the tokio router node is the last user of goes wit
 again then against its other users (at this tip `engine_port.rs` and `wz-zenoh`'s session reach some
 of them).
 
+### R8d: the tokio node's port tests on the coop node
+
+Each test of `wz-capi-core`'s `router_node/engine/port_tests.rs`, and where the coop node's
+routing session is held to the same: **ported** (the test of `wz-capi-coop`'s
+`tests/router_role.rs` that takes it), **covered by R8a-c** or **by a shared test** (the coop
+session's own test, where the router role changes nothing of the path), **not upstream's** (a limit
+or a policy of the tokio node alone), or **open** (the routing session does not do it yet). The
+tokio tests and their leg retire once every row is one of the first four.
+
+| port test | here | where |
+|---|---|---|
+| `a_node_holds_the_snapshot_its_open_hands_it` | not upstream's | The tokio node's open plan and its `routing-face-drive` policy; the coop node has no face-drive policy to hold. |
+| `a_queryable_declared_through_the_port_answers_a_get_through_the_port` | ported | `routed_queries::the_routing_sessions_get_finds_its_own_queryable_and_another_nodes`; a face's query is R8b's `a_query_a_face_asks_reaches_the_routing_sessions_own_queryables`. |
+| `a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token` | ported | `routed_entities::a_routing_session_with_no_entity_id_left_hosts_nothing_in_its_router`; the refusal itself is `entity_tables::a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go`. |
+| `a_nodes_one_undeclaration_takes_the_entity_of_any_kind` | ported | `routed_entities::the_routing_sessions_one_undeclaration_takes_each_kind_from_the_router`; the tables' half is `entity_tables::one_undeclaration_takes_the_entity_of_any_kind_its_row_names`. |
+| `a_group_whose_queryable_is_refused_retracts_its_event_subscriber` | ported | `routed_entities::a_group_whose_queryable_is_refused_on_the_routing_session_retracts_its_event_subscriber` (`HostedGroup` over the coop port). |
+| `a_token_and_a_liveliness_subscription_through_the_port_tell_each_other` | covered by R8c | `routed_tokens::the_routing_sessions_liveliness_is_the_routers`; the session's own token is `liveliness::a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens`. |
+| `a_liveliness_get_through_the_port_finds_the_tokens_alive` | ported | Into `routed_tokens::the_routing_sessions_liveliness_get_is_answered_by_the_router` (a token gone is found no more); the session's own is `snapshot::a_session_that_answers_itself_hands_a_snapshot_its_own_tokens`. |
+| `a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node` | covered by R8c | `the_routing_sessions_matching_listener_follows_what_the_router_holds`. |
+| `a_node_counts_its_own_subscriber_only_under_its_local_subscriber_policy` | covered by a shared test | `local::with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own`: the router is asked of the other nodes alone (`MatchPlane`, `Locality::Remote`). |
+| `a_write_filters_record_keeps_its_schema_and_words` | covered by a shared test | `entity_tables::a_filters_row_keeps_its_entitys_schema_and_words`. |
+| `a_write_filters_undeclaration_through_the_port_retires_its_listeners` | covered by a shared test | `entity_tables::a_write_filters_undeclaration_retires_its_listeners`. |
+| `a_listeners_undeclaration_through_the_port_waits_for_its_running_call` | covered by a shared test | `closure_drops::a_listeners_undeclaration_on_another_thread_waits_for_its_running_call`. |
+| `a_face_watch_through_the_port_is_told_of_a_link_coming_and_going` | ported | `routed_faces::a_face_watch_of_the_routing_session_is_told_of_a_face_coming_and_going`. |
+| `a_node_that_dials_a_node_holds_it_as_a_face` | ported | `routed_faces::a_routing_session_that_dials_a_routing_session_holds_it_as_a_face`. |
+| `a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none` | not upstream's | The tokio node's refusal of wz's own statements; the coop session takes them (`get_target`, `link_sets`), and its routed get addressed to one node is R8c's. |
+| `a_get_of_the_node_under_a_token_is_ended_by_its_cancel` | ported | `routed_queries::the_routing_sessions_get_under_a_token_is_ended_by_its_cancel`. |
+| `a_get_of_the_registry_under_a_token_is_ended_by_its_cancel` | covered by a shared test | The client's get: `get::a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row`; the hub's kept query: R8b's `a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release`. |
+| `a_query_the_node_keeps_is_answered_and_ended_through_its_port` | covered by R8b | `routed_queries::a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release`. |
+| `a_latest_query_the_node_keeps_is_answered_at_its_end` | covered by a shared test | The client's consolidation: `get::a_latest_get_hands_each_key_it_held_after_its_final`; the keep: R8b's, above. |
+| `a_query_the_registry_keeps_is_answered_and_ended_through_its_port` | ported | `routed_queries::a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it`. |
+| `a_latest_query_of_the_node_the_registry_keeps_is_answered_at_its_end` | ported | `routed_queries::the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end`. |
+| `a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed` | covered by a shared test | `queryable::a_keep_outside_its_callback_is_refused`, `queryable::a_query_kept_past_its_session_holds_none_of_it`. |
+| `a_chunk_published_through_the_port_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | open | The routing session's writes go to its router as bytes: a chunk is not carried to the router as a chunk. |
+| `a_get_of_the_node_sends_its_chunk_as_a_descriptor_to_a_shm_peer_and_as_bytes_to_another` | open | As above, for a get's value. |
+| `a_get_with_a_chunk_is_ended_by_its_owner` | open | As above. |
+| `a_queryable_and_a_subscriber_of_the_node_read_the_chunks_a_shm_peer_sends` | open | What the router hands the session of a chunk a face sent. |
+| `a_get_of_the_node_reads_the_chunk_a_shm_peer_replies_with` | open | As above, for a reply. |
+| `a_reply_of_the_nodes_queryable_in_a_chunk_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | open | As the first row, for a reply. |
+| `a_nodes_undeclare_returns_with_the_callback_let_go_of` | covered by a shared test | `local::an_undeclare_returns_after_its_call_on_another_thread_and_the_drop`. |
+| `an_undeclare_inside_a_delivery_of_the_node_returns_at_once` | ported | `routed_entities::an_undeclare_inside_a_routed_delivery_returns_at_once`; a delivery of the session's own is `closure_drops::an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_go`. |
+| `an_undeclare_inside_another_sessions_callback_waits_for_the_call` | covered by a shared test | `local::an_undeclare_inside_another_sessions_callback_waits_for_the_call`. |
+| `the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
+| `the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted` | covered by a shared test | `entity_tables::a_key_handed_as_a_borrow_is_kept_in_the_sessions_own_row`, `held_keys::a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by`. |
+
 ## 4. Open questions
 
 - **Where the inbound trait lives.** The router core is the natural home (the router is its only
