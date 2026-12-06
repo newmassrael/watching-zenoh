@@ -6509,6 +6509,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         !self.actions.link_accepted()
     }
 
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        self.actions.multilink_negotiated()
+    }
+
     fn end(&self) {
         self.actions.send_close_with_reason(CloseReason::Generic);
     }
@@ -8030,7 +8035,7 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
 /// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::ActionsRoom`).
+/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
@@ -9200,6 +9205,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.retract_keyexpr(undeclared.keyexpr, legs);
         self.retract_keyexpr(undeclared.named, legs);
         Some(undeclared.taken)
+    }
+
+    /// Undeclare the entity `row` names, under either hold of the session ([`CoopEngine::undeclare_row`]):
+    /// its row taken out and its retraction told ([`Self::remove_row`]), and a listener declared on
+    /// a key taking the filter it owns with it, its Interest ended. With `joins`, the row's calls
+    /// in flight are joined, said before the row is retired so the call that ends last reads it.
+    /// What the tables handed back, and the join; nothing for a row that stands in no slot.
+    // Out of line: the live session's undeclaration and that of a session a step ended are this one
+    // body.
+    #[inline(never)]
+    fn take_entity(
+        &mut self,
+        row: DeclaredRow,
+        joins: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Option<(
+        Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
+        Option<Joined>,
+    )> {
+        let joined = joins
+            .then(|| join_latch(tables(&self.session.app).join_entity(row)))
+            .flatten();
+        #[cfg(feature = "key-matching-listener")]
+        let owned = owned_filter(tables(&self.session.app), row);
+        let removed = self.remove_row(row, true, legs);
+        #[cfg(feature = "key-matching-listener")]
+        if let Some(filter) = owned {
+            self.unwatch_filter(filter, legs);
+        }
+        removed.map(|taken| (taken, joined))
     }
 
     /// Undeclare the write filter `filter` once no matching listener is declared on it: its row
@@ -15323,21 +15358,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn unwatch(&self, filter: WriteFilterHandle) -> Option<Option<MatchingListenerHandle>> {
         match self.planned(|core, legs| core.unwatch_filter(filter, legs)) {
             Some(gone) => gone,
-            // On a session a step ended the filter goes all the same, with nothing told, and the
-            // declaration it held is given back in the tables alone ([`Self::unreleased`]), as
-            // zenoh-pico's filter drops its listeners' callbacks with it whatever its session
+            // On a session a step ended the filter goes all the same ([`Self::unreleased`]),
+            // through the same body by legs that tell no one (`Legs::untold`), the declaration
+            // it held given back with it, as zenoh-pico's filter drops its listeners' callbacks
+            // with it whatever its session
             // (`vendor/zenoh-pico/src/net/filtering.c` @
             // `_z_write_filter_ctx_remove_callbacks(_Z_RC_IN_VAL(&filter->ctx));`).
             None => self.unreleased().and_then(|mut core| {
-                let tables = tables_mut(&mut core.0.session.app);
-                if let Some(listener) = tables.listener_on(filter) {
-                    return Some(Some(listener));
-                }
-                let gone = tables.unwatch(filter)?;
-                if let Some(held) = gone.held {
-                    let _ = tables.undeclare_keyexpr(held);
-                }
-                Some(None)
+                core.0
+                    .unwatch_filter(filter, &mut Legs::untold(self.unheld_tx()))
             }),
         }
     }
@@ -15669,10 +15698,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What the tables found of the row, `None` for no row: on an open session, or on one a
         // step ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = match self.planned(|core, legs| {
-            // Said before the row is retired, so the call that ends last reads it.
-            let joined = joins
-                .then(|| join_latch(tables(&core.session.app).join_entity(row)))
-                .flatten();
             #[cfg(feature = "liveliness-to-self")]
             if core.engine.config.liveliness_to_self.is_some() {
                 let token = row
@@ -15685,38 +15710,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     own_token = Some(u64::from(token.id()));
                 }
             }
-            #[cfg(feature = "key-matching-listener")]
-            let owned = owned_filter(tables(&core.session.app), row);
-            let removed = core.remove_row(row, true, legs);
-            // A listener declared on a key takes the filter it owns with it, its Interest ended.
-            #[cfg(feature = "key-matching-listener")]
-            if let Some(filter) = owned {
-                core.unwatch_filter(filter, legs);
+            let removed = core.take_entity(row, joins, legs);
+            // A row that stood in no slot changed nothing more; a listener that counted one that
+            // did may now match no more.
+            if removed.is_some() && self.counted_locally(row.table) {
+                matched = self.read_matching(core);
             }
-            // A row that stood in no slot changed nothing more.
-            if removed.is_some() {
-                // A listener that counted it may now match no more.
-                if self.counted_locally(row.table) {
-                    matched = self.read_matching(core);
-                }
-            }
-            removed.map(|taken| (taken, joined))
+            removed
         }) {
             Some(undeclared) => Some(undeclared),
-            // On a session a step ended the row goes all the same, with nothing told.
+            // On a session a step ended the row goes all the same, through the same body, through
+            // legs that tell no one.
             None => self.unreleased().map(|mut core| {
-                let tables = tables_mut(&mut core.0.session.app);
-                let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                #[cfg(feature = "key-matching-listener")]
-                let owned = owned_filter(tables, row);
-                let undeclared = tables.undeclare_row(row);
-                #[cfg(feature = "key-matching-listener")]
-                if let Some(gone) = owned.and_then(|filter| tables.unwatch(filter)) {
-                    if let Some(held) = gone.held {
-                        let _ = tables.undeclare_keyexpr(held);
-                    }
-                }
-                undeclared.map(|undeclared| (undeclared.taken, joined))
+                core.0
+                    .take_entity(row, joins, &mut Legs::untold(self.unheld_tx()))
             }),
         };
         let retraction = match found {
@@ -15768,6 +15775,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn hold_lends_no_link(&self) -> Option<bool> {
         self.as_an_operation(|_, tx| lends_no_link(tx))
+    }
+
+    /// Whether the legs an undeclaration on a session a step ended tells through
+    /// (`Legs::untold`) say, before any send, that no send through them reaches a link.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn untold_lends_no_link(&self) -> bool {
+        Legs::<C, L, Abi>::untold(self.unheld_tx()).lends_no_link()
     }
 
     /// The row of the liveliness subscriber the wire numbers `id`, for a test whose callback

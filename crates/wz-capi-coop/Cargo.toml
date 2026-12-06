@@ -847,6 +847,15 @@ retry-schedule = ["wz-session-core/retry-schedule"]
 # priority's (the runtime's and the session core's `transport-qos`). Off, a session that asks for
 # it is refused at its open.
 transport-qos = ["wz-runtime-coop/transport-qos", "wz-session-core/transport-qos"]
+# The QoS band and class an endpoint states (zenoh's `prio=` and `rel=` metadata): a link dialled
+# to or taken on it offers them in its handshake, and a session that holds more than one link to a
+# peer sends each priority on the link whose settled band holds it. Off, an endpoint that states
+# them is refused at the open.
+session-extqos = [
+    "transport-qos",
+    "wz-runtime-coop/session-extqos",
+    "wz-session-core/session-extqos",
+]
 # The lean transport (zenoh's `transport/unicast/lowlatency`, `CoopConfig::transport_mode`): each
 # link the session dials or takes offers it, and one whose peer offered it too carries each
 # network message bare, with no frame, no sequence number and no fragment, behind a length of four

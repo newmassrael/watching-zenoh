@@ -134,6 +134,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("crates/wz-runtime-coop/src/faces.rs", "OWING_WAITS", "a constant that sizes the table of waits for an outbound slot, the fewer of the build's outbound slots and its faces"),
     ("crates/wz-runtime-coop/src/session_drive.rs", "SERIAL_PATH_LEN", "a constant that sizes a serial device path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme"),
     ("crates/wz-runtime-coop/src/session_drive.rs", "UNIXPIPE_PATH_LEN", "a constant that sizes a unixpipe base path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme and longest suffix"),
+    ("crates/wz-runtime-coop/src/session_drive.rs", "UNIXSOCK_PATH_LEN", "a constant that sizes a Unix-domain socket path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme"),
     ("crates/wz-runtime-coop/src/stream_link.rs", "fit", "a link's ends are named in rows of the build's MAX_LOCATOR_LEN, so a FIFO whose locator is longer than that row is refused where it is admitted"),
     ("crates/wz-runtime-posix/src/unixpipe.rs", "PATH_BUF", "a constant that sizes the buffer a FIFO's path is handed to the host in, a locator row of the build's MAX_LOCATOR_LEN and its NUL"),
     ("crates/wz-session-core/src/face_plane.rs", "MAX_WATCHERS", "a constant that sizes a face plane's list of watchers from the build's listeners of transports and of links; a session's limits hold each kind to fewer"),
