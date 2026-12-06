@@ -1274,8 +1274,10 @@ mod over_memory {
     /// A handshake under way whose flight the stream below had no room for waits for room on its
     /// stream as well as for input, and only while that flight waits. CONTROL: waiting for the
     /// client's hello, it waits for input alone. Turned red by a listener that answers it waits
-    /// for input alone (`TlsListener::waits_for_room` reading no `Pending::want`), or one that
-    /// keeps no want from the handshake's turn (`Pending::want` left as `Want::Read`).
+    /// for input alone (`TlsListener::waits_for_room` reading no `Pending::want`), one that
+    /// keeps no want from the handshake's turn (`Pending::want` left as `Want::Read`), or a turn
+    /// that waits for the peer with its flight left unsent (`TlsStream::open_turn` returning
+    /// `Want::Read` before it flushes).
     #[test]
     fn a_handshake_whose_flight_finds_no_room_waits_for_room() {
         let _library = crate::tests::library();

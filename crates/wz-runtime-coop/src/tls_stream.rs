@@ -362,9 +362,16 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
                 }
                 // The outbound ciphertext is full: the next pass moves it on.
                 Step::Wait(Want::Write) => {}
+                // A turn that waits for the peer has sent what it owes first: a channel that
+                // queued its flight and asks for the peer's (Mbed TLS's) left it in the outbound
+                // ciphertext, which the peer waits for.
                 Step::Wait(Want::Read) => {
                     if !self.fill()? {
-                        return Ok(Step::Wait(Want::Read));
+                        return Ok(Step::Wait(if self.flush()? {
+                            Want::Read
+                        } else {
+                            Want::Write
+                        }));
                     }
                 }
             }
