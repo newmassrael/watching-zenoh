@@ -32,6 +32,10 @@ and `manifest.json`, the size and SHA-256 of every other file. For each width it
 target in the manifest's `target`. The symbols of each build's DLL (its PDB) are not in the package:
 they are kept apart, in `OUT/symbols/<name>.symbols.zip` with its `.sha256` line and a manifest of
 their own naming the package and its commit, which a crash dump is read against (owner, 2026-12-01).
+The builds write in cargo's target directory of the building workspace (`CARGO_TARGET_DIR` when it
+is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake check under the OUT_DIR
+of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
+it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -327,6 +331,31 @@ NOSTD_CONFIG = ".cargo/capi-nostd.toml"
 NOSTD_BUILDS = (("release", ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
                 ("debug", ["--config", NOSTD_CONFIG]))
 NOSTD_DEBUG_ENV = {"CARGO_PROFILE_DEV_PANIC": "abort"}
+# Windows' limit on a path, MAX_PATH less its terminating NUL: MSBuild's FileTracker cannot create
+# a log past it (FTK1011), and a CMake build under the Visual Studio generator tracks every compile
+# and link of its checks with such logs. Paths are counted in characters, as Windows counts them.
+PATH_LIMIT = 259
+# What the target directory of a hosted job keeps unused below the limit (`selftest`): room for a
+# CMake or MSBuild release that nests its checks one directory deeper or names a longer log.
+PATH_MARGIN = 32
+# The deepest file a crate whose build script drives CMake writes under its OUT_DIR: the cmake
+# crate's build tree (`out\build`), the scratch project of a compiler check CMake makes at its
+# configure step, and that project's MSBuild state beside the FileTracker logs. The random parts
+# are the lengths CMake gives them (`TryCompile-` and six characters, `cmTC_` and five).
+CMAKE_DEEPEST = ("build", "CMakeFiles", "CMakeScratch", "TryCompile-xxxxxx", "cmTC_xxxxx.dir", "Debug",
+                 "cmTC_xxxxx.tlog", "cmTC_xxxxx.lastbuildstate")
+# The metadata hash cargo appends to a build script's directory (`build\<package>-<hash>`).
+BUILD_SCRIPT_HASH = "0" * 16
+# Where a hosted Windows runner keeps a job's temporary files (`RUNNER_TEMP`), and its checkout of
+# this repository: the two roots the selftest holds the package action's target directory against.
+HOSTED_RUNNER_TEMP = r"D:\a\_temp"
+HOSTED_CHECKOUT = r"D:\a\watching-zenoh\watching-zenoh"
+# The target directories of the package's builds under cargo's: the one library's, built with
+# other profiles than the workspace's own builds, and the split form's, whose core is the same crate
+# built with another cfg.
+NOSTD_DIR = "pico-nostd"
+SPLIT_DIR = "pico-split"
+PACKAGE_ACTION = ROOT / ".github" / "actions" / "pico-windows-package" / "action.yml"
 # The size gate's client on Windows (`--measure`): (case, the ABI crate's features, cargo's profile
 # arguments), the features and profile of `capability_cost_gate.py`'s `pico-client-coop-nostd`.
 SIZE_CASES = (
@@ -2516,6 +2545,49 @@ def named_link(first: str, link_again, built: str, library: str, major: int | No
     return linked
 
 
+def profile_dir(profile_args: list[str]) -> str:
+    """The directory cargo writes a build of `profile_args` in under its target's: the profile's
+    name, `debug` for the dev profile, which a build naming no profile is."""
+    profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else "dev"
+    return "debug" if profile == "dev" else profile
+
+
+def cmake_builders(ids: set[tuple[str, str]], metadata: dict) -> list[str]:
+    """The packages of `ids` (name and version, `parse_tree`) whose build script drives CMake, by
+    a build dependency on the `cmake` crate, each name once and sorted: each builds a CMake tree
+    under its OUT_DIR, the deepest directories a build of the library writes."""
+    return sorted({pkg["name"] for pkg in metadata["packages"] if (pkg["name"], pkg["version"]) in ids
+                   and any(dep["name"] == "cmake" and dep.get("kind") == "build"
+                           for dep in pkg.get("dependencies", ()))})
+
+
+def deepest_build_path(directory: str, target: str, profile_dirs: list[str],
+                       builders: list[str]) -> pathlib.PureWindowsPath | None:
+    """The deepest path a build for `target` in the target directory `directory` writes, in the
+    longest of its profiles' directories `profile_dirs`, for the longest-named of the crates
+    `builders` whose build scripts drive CMake (`CMAKE_DEEPEST`); None when no crate does."""
+    if not builders:
+        return None
+    return pathlib.PureWindowsPath(directory, target, max(profile_dirs, key=len), "build",
+                                   f"{max(builders, key=len)}-{BUILD_SCRIPT_HASH}", "out", *CMAKE_DEEPEST)
+
+
+def path_budget_refusal(directories: list[pathlib.Path] | list[str], target: str, profile_dirs: list[str],
+                        builders: list[str]) -> str | None:
+    """Why a build for `target` in one of the target directories `directories` would write a
+    path past Windows' limit (`PATH_LIMIT`, `deepest_build_path`), or None. The target directory
+    is cargo's (`CARGO_TARGET_DIR`), so the refusal names it, and not a setting of the host that
+    lifts the limit: a package is built on any Windows host as it is on a hosted runner."""
+    for directory in directories:
+        deepest = deepest_build_path(str(directory), target, profile_dirs, builders)
+        if deepest is not None and len(str(deepest)) > PATH_LIMIT:
+            return (f"a build in {directory} ({len(str(directory))} characters) writes {deepest}, "
+                    f"{len(str(deepest))} characters, past Windows' limit of {PATH_LIMIT} (a CMake check "
+                    f"of {max(builders, key=len)}'s build script): set CARGO_TARGET_DIR to a directory at "
+                    f"least {len(str(deepest)) - PATH_LIMIT} characters shorter")
+    return None
+
+
 def ship_rule(crates: tuple[tuple[str, dict], ...], target: str, directory: pathlib.Path,
               libraries: tuple[str, ...]) -> tuple[pathlib.Path, shipped_names.Rule]:
     """The ship rule's configuration for the libraries of `crates` built for `target`, written
@@ -2634,7 +2706,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # package ships is held to its check.
     ship_config, ship_check = ship_rule(
         tuple((crate_name, crate_metadata) for crate_name, crate_metadata, _ in built), target,
-        pathlib.Path(metadata["target_directory"]) / "pico-nostd", libraries)
+        pathlib.Path(metadata["target_directory"]) / NOSTD_DIR, libraries)
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
     # of the build's switches, rendered above for the width's platform, is written below), so they
@@ -2670,12 +2742,12 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # The split form's core is the same crate built with another cfg, so it is built in a target
     # directory of its own and the one library's build is not overwritten by it; the additional
     # library shares it when both are built in one workspace, so the crates both link compile once.
-    split_dir = pathlib.Path(metadata["target_directory"]) / "pico-split"
-    ext_dir = pathlib.Path(ext_metadata["target_directory"]) / "pico-split"
+    split_dir = pathlib.Path(metadata["target_directory"]) / SPLIT_DIR
+    ext_dir = pathlib.Path(ext_metadata["target_directory"]) / SPLIT_DIR
     # The library is built with other profiles over every crate it links (abort, and in the debug
     # build a dev profile told so), so it has a target directory of its own, and the workspace's
     # own builds keep theirs.
-    nostd_dir = pathlib.Path(metadata["target_directory"]) / "pico-nostd"
+    nostd_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
 
     def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
         """The library of the link `linked` into the package, and the sizes of the release build's
@@ -2698,6 +2770,25 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             raise Refusal(f"the {where} build's {library} holds what a shipped file must not: " + "; ".join(found))
         if where == "release":
             say(f"pico-package-size on Windows {arch}: {name}: {file} {size_line(dll.read_bytes())}")
+
+    # Every library of the form links its own graph; the notices cover what any of them links, and
+    # the path budget reads the crates of it whose build scripts drive CMake.
+    graphs = [(naming.crate, lib_args, workspace)] + ([(EXT_CRATE, ext_args, CRATES)] if form == "split" else [])
+    linked_ids: set[tuple[str, str]] = set()
+    all_ids: set[tuple[str, str]] = set()
+    for crate_name, args, directory in graphs:
+        tree_args = ["cargo", "tree", "-p", crate_name, *args, "--target", target, "--prefix", "none",
+                     "--format", "{p}"]
+        linked_ids |= parse_tree(run(tree_args + ["-e", "normal,no-proc-macro"], directory, env))
+        all_ids |= parse_tree(run(tree_args + ["-e", "normal"], directory, env))
+    graph_metadata = merged_metadata(*(crate_metadata for _, crate_metadata, _ in built))
+    # Held before any build starts: a target directory too deep fails in a CMake check minutes in,
+    # with an error that names a log file and not the directory.
+    budget = path_budget_refusal([nostd_dir] if form == "single" else [split_dir, ext_dir], target,
+                                 [profile_dir(args) for _, args in NOSTD_BUILDS],
+                                 cmake_builders(all_ids, graph_metadata))
+    if budget:
+        raise Refusal(budget)
 
     for where, profile_args in NOSTD_BUILDS:
         build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else env
@@ -2750,16 +2841,6 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
 
-    # Every library of the form links its own graph; the notices cover what any of them links.
-    graphs = [(naming.crate, lib_args, workspace)] + ([(EXT_CRATE, ext_args, CRATES)] if form == "split" else [])
-    linked_ids: set[tuple[str, str]] = set()
-    all_ids: set[tuple[str, str]] = set()
-    for crate_name, args, directory in graphs:
-        tree_args = ["cargo", "tree", "-p", crate_name, *args, "--target", target, "--prefix", "none",
-                     "--format", "{p}"]
-        linked_ids |= parse_tree(run(tree_args + ["-e", "normal,no-proc-macro"], directory, env))
-        all_ids |= parse_tree(run(tree_args + ["-e", "normal"], directory, env))
-    graph_metadata = merged_metadata(*(crate_metadata for _, crate_metadata, _ in built))
     # A path package is named by its path in the tree it is part of: this checkout, or the pinning
     # repository's workspace when that lies outside it (`source_of`).
     notice_roots = (ROOT,) if workspace.is_relative_to(ROOT) else (ROOT, workspace)
@@ -3059,8 +3140,11 @@ def size_features(reading_dir: pathlib.Path) -> int:
     say(f"{where}: zenoh-pico {pin} as the release DLL's same build {size_line(pico_image)}")
     # Built as the package's release DLL is, in its target directory, so what the package's build
     # compiled of the crates beneath is not compiled again.
-    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps"], CRATES))
-    target_dir = pathlib.Path(metadata["target_directory"]) / "pico-nostd"
+    target = ARCHES[arch][0]
+    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform",
+                               target], CRATES))
+    target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
+    release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
     env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV}
     # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
     # the twin's, each base a feature is read over and each base with its feature.
@@ -3079,7 +3163,12 @@ def size_features(reading_dir: pathlib.Path) -> int:
             failed = True
             continue
         try:
-            report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", ARCHES[arch][0],
+            ids = parse_tree(run(["cargo", "tree", "-p", LIB_CRATE, *library_args(features), "--target", target,
+                                  "-e", "normal", "--prefix", "none", "--format", "{p}"], CRATES, env))
+            budget = path_budget_refusal([target_dir], target, release_dirs, cmake_builders(ids, metadata))
+            if budget:
+                raise Refusal(budget)
+            report = run(["cargo", "rustc", "-p", LIB_CRATE, "--lib", "--target", target,
                           *library_args(features), *dict(NOSTD_BUILDS)["release"], "--target-dir", str(target_dir),
                           "--message-format=json-render-diagnostics", "--", *LINK_ARGS], CRATES, env)
         except Refusal as err:
@@ -5509,6 +5598,69 @@ def selftest() -> int:
                  and any(k.arg in ("text", "universal_newlines") for k in node.keywords)
                  and not any(k.arg == "encoding" for k in node.keywords)]
     expect(f"every pipe this script reads as text states its encoding (lines {undecoded})", not undecoded)
+
+    # The path budget: the model is no shorter than the log the hosted runner could not create, it
+    # refuses the target directory that log was under, it holds the package action's target directory
+    # to a margin below the limit, and it refuses one character past the limit and no sooner.
+    import tomllib
+    nostd_dirs = [profile_dir(args) for _, args in NOSTD_BUILDS]
+    expect(f"a build names the profile directories cargo writes it in ({nostd_dirs})",
+           nostd_dirs == [NOSTD_PROFILE, "debug"] and profile_dir(["--profile", "dev"]) == "debug"
+           and profile_dir(["--profile", "release"]) == "release")
+    x64 = ARCHES["x64"][0]
+    pinned_default = HOSTED_CHECKOUT + r"\examples\pinned-library\target" + "\\" + NOSTD_DIR
+    observed = (pinned_default + r"\x86_64-pc-windows-msvc\capi-nostd\build\wz-tls-mbedtls-753c2fd7fdc4e7cb\out"
+                r"\build\CMakeFiles\CMakeScratch\TryCompile-sbgkco\cmTC_02df7.dir\Debug\cmTC_02df7.tlog"
+                r"\link-cvtres.write.1.tlog")
+    modelled = deepest_build_path(pinned_default, x64, nostd_dirs, ["wz-tls-mbedtls"])
+    expect(f"the modelled deepest path is no shorter than the log MSBuild could not create under the same "
+           f"target directory ({len(str(modelled))} against {len(observed)})",
+           modelled is not None and str(modelled).startswith(pinned_default + "\\")
+           and len(str(modelled)) >= len(observed) > PATH_LIMIT)
+    refused = path_budget_refusal([pinned_default], x64, nostd_dirs, ["wz-tls-mbedtls"])
+    expect(f"a pinning repository's own target directory in the hosted checkout is refused, naming the "
+           f"directory and CARGO_TARGET_DIR ({refused})",
+           refused is not None and pinned_default in refused and "CARGO_TARGET_DIR" in refused)
+    expect("a build with no crate that drives CMake has no modelled deepest path and is not refused",
+           deepest_build_path(pinned_default, x64, nostd_dirs, []) is None
+           and path_budget_refusal([pinned_default], x64, nostd_dirs, []) is None)
+    tail = len(str(deepest_build_path("D:\\d", x64, nostd_dirs, ["wz-tls-mbedtls"]))) - len("D:\\d")
+    at_limit = "D:\\" + "d" * (PATH_LIMIT - tail - len("D:\\"))
+    expect("a target directory whose deepest path is the limit is built, and one a character longer is refused",
+           len(str(deepest_build_path(at_limit, x64, nostd_dirs, ["wz-tls-mbedtls"]))) == PATH_LIMIT
+           and path_budget_refusal([at_limit], x64, nostd_dirs, ["wz-tls-mbedtls"]) is None
+           and path_budget_refusal(["D:\\d" + at_limit[len("D:\\"):]], x64, nostd_dirs,
+                                   ["wz-tls-mbedtls"]) is not None)
+    expect("the longest of several crates that drive CMake is the one the budget reads",
+           path_budget_refusal([at_limit], x64, nostd_dirs, ["wz-tls-mbedtls", "a-longer-cmake-sys"]) is not None)
+    cmake_metadata = {"packages": [
+        {"name": "a-sys", "version": "1.0.0", "dependencies": [{"name": "cmake", "kind": "build"}]},
+        {"name": "b", "version": "1.0.0", "dependencies": [{"name": "cmake", "kind": None}]},
+        {"name": "c-sys", "version": "2.0.0", "dependencies": [{"name": "cmake", "kind": "build"}]},
+        {"name": "c-sys", "version": "1.0.0", "dependencies": [{"name": "cc", "kind": "build"}]}]}
+    expect("a crate of the graph drives CMake by a build dependency on cmake alone, at the version the graph has",
+           cmake_builders({("a-sys", "1.0.0"), ("b", "1.0.0"), ("c-sys", "1.0.0")}, cmake_metadata) == ["a-sys"])
+    action = PACKAGE_ACTION.read_text(encoding="utf-8")
+    exported = re.search(r'^\s*run: echo "CARGO_TARGET_DIR=\$\(cygpath -w "\$RUNNER_TEMP/([^"]+)"\)" '
+                         r'>> "\$GITHUB_ENV"$', action, re.M)
+    builds_at = action.find("python scripts/lib/pico_windows_package.py --build")
+    expect("the package action names the job's cargo target directory among its temporary files before it builds",
+           exported is not None and 0 <= builds_at and exported.start() < builds_at)
+    builders = []
+    for manifest in sorted(CRATES.glob("*/Cargo.toml")):
+        crate_toml = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        tables = [crate_toml.get("build-dependencies", {})] + [
+            spec.get("build-dependencies", {}) for spec in crate_toml.get("target", {}).values()]
+        if any("cmake" in table for table in tables) and "package" in crate_toml:
+            builders.append(crate_toml["package"]["name"])
+    expect(f"the crates of the workspace whose build scripts drive CMake are found ({builders})",
+           "wz-tls-mbedtls" in builders)
+    if exported is not None:
+        hosted = str(pathlib.PureWindowsPath(HOSTED_RUNNER_TEMP, *exported.group(1).split("/")))
+        worst = max((str(deepest_build_path(str(pathlib.PureWindowsPath(hosted, leg)), triple, nostd_dirs, builders))
+                     for leg in (NOSTD_DIR, SPLIT_DIR) for triple, _ in ARCHES.values()), key=len)
+        expect(f"the deepest path a hosted package build writes, {worst} ({len(worst)} characters), keeps "
+               f"{PATH_MARGIN} below Windows' limit of {PATH_LIMIT}", len(worst) <= PATH_LIMIT - PATH_MARGIN)
 
     for failure in failures:
         print(f"  pico_windows_package selftest FAIL: {failure}", file=sys.stderr)
