@@ -92,6 +92,73 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
     (heard, row)
 }
 
+/// The key the routing session's matching listener watches.
+#[cfg(feature = "key-matching-listener")]
+const MATCHED: &str = "demo/matched/**";
+
+/// The hub's matching listener on a key is told as C, a face's peer, declares a subscriber on it
+/// and as that one goes, as the router holds them, and the hub's matching status of the other
+/// nodes reads the same; a status of the session's own entities alone reads none of C's, nor does
+/// a listener of them. Turned red by filters read off the faces' peers once the router speaks for
+/// the session (`Peers::routed` in `Core::peers`: no peer of a face declares anything to the
+/// session), answers the router is not asked again for when its tables are written
+/// (`CoopEngine::match_in_router`), or a status read off the faces
+/// (`CoopEngine::routed_matching` in `CoopEngine::matching_status`).
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
+    use wz_capi_port::MatchingSink;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+        assert_eq!(hub.route_faces(), 1, "the router holds the face");
+        let listening = |locality: Locality| {
+            let told = Arc::new(Mutex::new(Vec::<bool>::new()));
+            let into = told.clone();
+            hub.declare_matching_listener_in(
+                FilterPlane::Subscribers,
+                MATCHED,
+                MatchingSink::shared(move |matching: bool| into.lock().unwrap().push(matching)),
+                locality,
+            )
+            .expect("the session declares the listener");
+            told
+        };
+        let remote = listening(Locality::Remote);
+        let own = listening(Locality::SessionLocal);
+        let status =
+            |locality: Locality| hub.matching_status(FilterPlane::Subscribers, MATCHED, locality);
+        sim.turns_to_rest();
+        assert!(remote.lock().unwrap().is_empty(), "nothing matches yet");
+        assert_eq!(status(Locality::Remote), Some(false));
+        let (_, row) = hearing_from(&c, "demo/matched/x", Locality::Any);
+        sim.turns_until("the listener to be told C's subscriber", || {
+            !remote.lock().unwrap().is_empty()
+        });
+        assert_eq!(*remote.lock().unwrap(), [true]);
+        assert_eq!(status(Locality::Remote), Some(true));
+        assert_eq!(status(Locality::Any), Some(true));
+        assert_eq!(
+            status(Locality::SessionLocal),
+            Some(false),
+            "the session's own entities alone match none of C's"
+        );
+        assert_eq!(c.undeclare_entity(row), wz_capi_port::Retraction::Retracted);
+        sim.turns_until("the listener to be told it went", || {
+            remote.lock().unwrap().len() == 2
+        });
+        assert_eq!(*remote.lock().unwrap(), [true, false]);
+        assert_eq!(status(Locality::Remote), Some(false));
+        sim.turns_to_rest();
+        assert!(
+            own.lock().unwrap().is_empty(),
+            "a listener of the session's own entities is told none of C's"
+        );
+    });
+}
+
 /// What `heard` holds now.
 fn heard(heard: &Heard) -> Vec<Vec<u8>> {
     heard.lock().unwrap().clone()

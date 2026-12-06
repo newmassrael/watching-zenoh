@@ -1262,6 +1262,10 @@ pub(super) struct Peers<'a> {
     /// answers no face as any node's.
     #[cfg(feature = "publish-target")]
     nodes: Option<&'a dyn FaceNodes>,
+    /// What the router answered in the faces' stead, once it speaks for the session
+    /// ([`Self::routed`]).
+    #[cfg(feature = "router")]
+    routed: Option<&'a super::router_role::RoutedMatches>,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1278,8 +1282,21 @@ impl<'a> Peers<'a> {
             faces: &state.faces,
             #[cfg(feature = "publish-target")]
             nodes: None,
+            #[cfg(feature = "router")]
+            routed: None,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
+        }
+    }
+
+    /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
+    /// declare to the router once it speaks for the session. No face is then any node's, as the
+    /// router answers for the other nodes together.
+    #[cfg(feature = "router")]
+    pub(super) fn routed(self, routed: &'a super::router_role::RoutedMatches) -> Self {
+        Self {
+            routed: Some(routed),
+            ..self
         }
     }
 
@@ -1298,12 +1315,20 @@ impl PeerDeclarations for Peers<'_> {
     fn declares(&self, plane: Plane, key: &str) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            return routed.declares(plane, key);
+        }
         faces_declare(self.faces, plane, key)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
         #[cfg(feature = "publish-target")]
         if let Some(nodes) = self.nodes {
             let mut declared = false;

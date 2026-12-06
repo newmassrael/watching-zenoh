@@ -59,8 +59,7 @@ use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::pinned::Walk;
-#[cfg(feature = "query")]
-use wz_router_core::router_forward::LocalFaceEvent;
+use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
 use wz_session_core::query_sink::ReplyOut;
 
@@ -158,6 +157,9 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// The session as the router's local face: the subscribers it hosts for the session and what
     /// it handed them.
     local: Arc<LocalFace>,
+    /// What the router answered for the keys the session's write filters count, which the
+    /// filters and their matching listeners read in its stead (`registry::Peers::declares`).
+    matches: Arc<RoutedMatches>,
 }
 
 /// The session as the router's local face (`CoopEngine::host_in_router`): what the router's
@@ -332,6 +334,60 @@ struct RouterOwed {
     reader: std::sync::Mutex<Option<core::task::Waker>>,
 }
 
+/// What the router declares of the other nodes for each key a write filter of the session counts,
+/// as the router last answered (`FaceRouter::matching`): what the filters and their matching
+/// listeners read once the router speaks for the session, since the faces' peers declare to the
+/// router and not to the session. Read under the session's lock, it is answered outside it, where
+/// the session's own entry is served (`CoopEngine::match_in_router`), as the router's tables are
+/// never taken under the session's lock; a key it holds no answer for reads as declared by none
+/// until that answer is in.
+pub(super) struct RoutedMatches {
+    answers: Mutex<Vec<(Plane, String, bool)>>,
+    /// Whether the answers are owed again: the router wrote its tables since they were taken
+    /// (`LocalFaceEvent::Changed`), or a filter asked a key they hold no answer for.
+    owed: AtomicBool,
+    rouse: Arc<RouterOwed>,
+}
+
+impl RoutedMatches {
+    /// Whether the router answered that a node other than this one declared what `plane` counts
+    /// on `key`: `false`, and the answer owed, for a key the router was not asked yet.
+    pub(super) fn declares(&self, plane: Plane, key: &str) -> bool {
+        let answered = self
+            .answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(of, at, _)| *of == plane && at == key)
+            .map(|(_, _, declared)| *declared);
+        answered.unwrap_or_else(|| {
+            self.owe();
+            false
+        })
+    }
+
+    fn owe(&self) {
+        self.owed.store(true, Ordering::Release);
+        self.rouse.rouse();
+    }
+
+    /// Keep `answers` in place of the last: whether any answer moved.
+    fn answer(&self, answers: Vec<(Plane, String, bool)>) -> bool {
+        let mut held = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let moved = *held != answers;
+        *held = answers;
+        moved
+    }
+}
+
+/// What the router counts for a write filter of `plane`.
+fn match_plane(plane: Plane) -> MatchPlane {
+    match plane {
+        Plane::Subscribers => MatchPlane::Subscribers,
+        Plane::Queryables { complete_required } => MatchPlane::Queryables { complete_required },
+    }
+}
+
 impl RouterOwed {
     fn rouse(&self) {
         self.woken.store(true, Ordering::Release);
@@ -363,24 +419,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
         let period_us =
             u64::try_from(RouterInbound::tick_period(&*router).as_micros()).unwrap_or(u64::MAX);
         let local = Arc::new(LocalFace::default());
+        let matches = Arc::new(RoutedMatches {
+            answers: Mutex::new(Vec::new()),
+            owed: AtomicBool::new(false),
+            rouse: Arc::clone(&owed),
+        });
+        // Watched before the first answer is taken, so no write of the tables is missed between.
+        router.watch_matching();
         // What the router tells the session of its gets is kept for the session's own entry, as
-        // what it hands a hosted subscriber is; the rest it tells its local face is not this
-        // role's to read.
-        #[cfg(feature = "query")]
-        {
-            let (told, rouse) = (Arc::clone(&local), Arc::clone(&owed));
-            router.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
-                if matches!(
-                    event,
-                    LocalFaceEvent::Reply(_)
-                        | LocalFaceEvent::ReplyRead { .. }
-                        | LocalFaceEvent::ReplyFinal { .. }
-                ) {
-                    told.told().push_back(event);
-                    rouse.rouse();
-                }
-            }));
-        }
+        // what it hands a hosted subscriber is, and a write of its tables owes the filters'
+        // answers again; the rest it tells its local face is not this role's to read.
+        let (told, changed) = (Arc::clone(&local), Arc::clone(&matches));
+        router.attach_local_face(Arc::new(move |event: LocalFaceEvent| match event {
+            LocalFaceEvent::Changed => changed.owe(),
+            #[cfg(feature = "query")]
+            LocalFaceEvent::Reply(_)
+            | LocalFaceEvent::ReplyRead { .. }
+            | LocalFaceEvent::ReplyFinal { .. } => {
+                told.told().push_back(event);
+                changed.rouse.rouse();
+            }
+            _ => {}
+        }));
+        #[cfg(not(feature = "query"))]
+        let _ = told;
         Self {
             router,
             loop_wake,
@@ -388,6 +450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             period_us,
             gated: std::sync::atomic::AtomicUsize::new(0),
             local,
+            matches,
         }
     }
 }
@@ -744,6 +807,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // told by the session.
             if let Some(mut held) = self.live() {
                 held.0.engine.router_tick_us = 0;
+                held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
                 held.0.quiet_replays();
             }
             role
@@ -940,6 +1004,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => {}
             }
         }
+        self.match_in_router(role);
+    }
+
+    /// Ask the router again, where its answers are owed (`RoutedMatches`), what the other nodes
+    /// declare for each key a write filter of the session counts, the keys read under one hold of
+    /// the session's lock and the router asked after it; where an answer moved, the filters'
+    /// verdicts are read again and each matching listener owed a change is told it with nothing
+    /// held, as a write of a face's tables does.
+    fn match_in_router(&self, role: &RouterRole<L, C, Abi>) {
+        if !role.matches.owed.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        // Before the tables are read, so a write after the read is told again.
+        role.router.tables_looked_at();
+        let Some(keys) = self.live().map(|held| {
+            tables(&held.0.session.app)
+                .kept_write_filter_rows()
+                .map(|(_, row)| (row.plane(), row.key().to_owned()))
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        let answers = keys
+            .into_iter()
+            .map(|(plane, key)| {
+                let declared = role
+                    .router
+                    .matching(match_plane(plane), &key, Locality::Remote);
+                (plane, key, declared)
+            })
+            .collect();
+        if !role.matches.answer(answers) {
+            return;
+        }
+        let Some(held) = self.live() else {
+            return;
+        };
+        held.0.session.matching.wrote();
+        let changed = self.read_matching(&held.0);
+        drop(held);
+        self.tell_matching(changed);
+    }
+
+    /// Whether the router answers that a node other than this one declared what `plane` counts on
+    /// `keyexpr` (`FaceRouter::matching`): what the session's matching status reads of the other
+    /// nodes once the router speaks for it; `None` while no router is made. Asked with nothing of
+    /// the session held.
+    #[cfg(feature = "key-matching-listener")]
+    pub(super) fn routed_matching(&self, plane: Plane, keyexpr: &str) -> Option<bool> {
+        let router = self.router()?;
+        Some(router.matching(match_plane(plane), keyexpr, Locality::Remote))
     }
 
     /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of

@@ -6047,6 +6047,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// (`CoopEngine::router_turn`).
     #[cfg(feature = "router")]
     router_tick_us: u64,
+    /// What the router answered for the keys of the session's write filters, which they read in
+    /// place of the faces' peers once the router speaks for the session (`Core::peers`): `None`
+    /// until a router is made.
+    #[cfg(feature = "router")]
+    routed_matches: Option<alloc::sync::Arc<router_role::RoutedMatches>>,
     /// The sockets the session answers Scouts by (`scout_answer`), read by the session's read
     /// beside its links: `None` for a session that answers none.
     #[cfg(feature = "scout-answer")]
@@ -8559,6 +8564,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
+        // The faces' peers declare to the router once it speaks for the session, and the router
+        // answers for them.
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.engine.routed_matches.as_deref() {
+            return Peers::of(&self.session).routed(routed);
+        }
         #[cfg(feature = "publish-target")]
         {
             Peers::of(&self.session).naming(&self.session.faces)
@@ -11698,6 +11709,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.gossip).write(session_gossip);
             #[cfg(feature = "router")]
             addr_of_mut!((*at).engine.router_tick_us).write(u64::MAX);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
             addr_of_mut!((*at).engine.config).write(config);
@@ -11866,6 +11879,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             gossip: _,
                         #[cfg(feature = "router")]
                             router_tick_us: _,
+                        #[cfg(feature = "router")]
+                            routed_matches: _,
                         #[cfg(feature = "scout-answer")]
                             scout_answer: _,
                     },
@@ -18629,10 +18644,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !counts(plane) {
             return None;
         }
+        // The other nodes declare to the router once it speaks for the session: asked of it
+        // before the session is held, as its tables are never taken under the session's lock.
+        #[cfg(feature = "router")]
+        let routed = locality
+            .allows_remote()
+            .then(|| self.routed_matching(plane_of(plane), keyexpr))
+            .flatten();
         let guard = self.live()?;
         let core = &guard.0;
         let own = counts_own(plane, locality.allows_local(), &core.engine.policy)
             && tables(&core.session.app).local_matches(plane_of(plane), keyexpr);
+        #[cfg(feature = "router")]
+        if let Some(remote) = routed {
+            return Some(own || remote);
+        }
         Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
     }
 
