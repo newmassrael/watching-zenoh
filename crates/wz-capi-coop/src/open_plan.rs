@@ -102,6 +102,10 @@ pub struct PlannedOpen {
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).
     pub session: SessionDefaults,
+    /// The admin space the plan enables (`OpenPlan::admin_space`), which the ABI declares once
+    /// the session is open (`crate::admin_space`); `None` in a build without `admin-space`,
+    /// which refuses a plan that enables one.
+    pub admin_space: Option<wz_open_plan::open_plan::AdminSpaceStatement>,
 }
 
 /// Why a plan was not made into an open of this engine.
@@ -116,7 +120,8 @@ pub enum PlanNotOpened {
     /// carry, named with the feature that would: the compression
     /// `transport/unicast/compression/enabled` asks for, without `transport-compression`, or
     /// the links to one peer `transport/unicast/max_links` asks for above one, without
-    /// `transport-multilink`. A
+    /// `transport-multilink`, or the admin space `adminspace/enabled` turns on, without
+    /// `admin-space`. A
     /// link that offered no compression its peer was told to expect would run uncompressed, and
     /// nothing would say so. Kept in every build, so a match on the refusals is one in each.
     NotInBuild(UnsupportedCapability),
@@ -159,6 +164,15 @@ impl PlannedOpen {
             return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
                 capability: "multilink",
                 feature: "transport-multilink",
+            }));
+        }
+        // A session asked for an admin space it cannot answer would open without one, and the
+        // queries of it would meet nothing that says why.
+        #[cfg(not(feature = "admin-space"))]
+        if plan.admin_space.is_some() {
+            return Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "admin space",
+                feature: "admin-space",
             }));
         }
         #[cfg(feature = "interceptors")]
@@ -288,6 +302,7 @@ impl PlannedOpen {
             config,
             policy: plan.session_policy,
             session: plan.session,
+            admin_space: plan.admin_space,
         })
     }
 }
@@ -724,6 +739,50 @@ mod tests {
                 feature: "transport-compression",
             }))
         );
+    }
+
+    /// A build without `admin-space` refuses a document that enables the admin space, naming the
+    /// feature, and opens one that leaves it off. Turned red by a factory that drops the statement.
+    #[cfg(not(feature = "admin-space"))]
+    #[test]
+    fn a_build_without_the_admin_space_refuses_a_document_that_enables_it() {
+        let made = |document| {
+            PlannedOpen::of(
+                plan(document, Some("client"), ROUTER).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert!(
+            made(r#"{ mode: "client", adminspace: { enabled: false } }"#)
+                .is_ok_and(|open| open.admin_space.is_none())
+        );
+        assert_eq!(
+            made(r#"{ mode: "client", adminspace: { enabled: true } }"#).err(),
+            Some(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                capability: "admin space",
+                feature: "admin-space",
+            }))
+        );
+    }
+
+    /// A build with `admin-space` carries the admin space a document enables into the open, with
+    /// its permissions, and none for a document that leaves it off. Turned red by a factory that
+    /// drops the statement.
+    #[cfg(feature = "admin-space")]
+    #[test]
+    fn the_admin_space_a_document_enables_reaches_the_open() {
+        let space = opened(
+            r#"{ mode: "client", adminspace: { enabled: true, permissions: { read: false } } }"#,
+            Some("client"),
+            ROUTER,
+        )
+        .admin_space
+        .expect("the document enables it");
+        assert!(!space.read);
+        assert!(!space.write);
+        assert!(opened(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+            .admin_space
+            .is_none());
     }
 
     /// A document that states more than one link to a peer has the session run the multilink

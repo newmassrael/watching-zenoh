@@ -390,10 +390,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Vec<FaceSnapshot> {
+        self.standing_faces_with(direct, |_| ())
+            .map(|(face, _)| face)
+            .collect()
+    }
+
+    /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
+    /// link came up with, and each member of a group beside `None`, which came up by no link.
+    pub(super) fn standing_faces_with<'a, X>(
+        &'a self,
+        direct: &'a direct::DirectRows<L, C, Abi>,
+        read: impl Fn(&UpFacts) -> X + 'a,
+    ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         let rows = &self.session.faces;
-        let faces = rows.placed().filter_map(|(index, place)| {
+        let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
@@ -409,15 +421,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 groups,
             };
-            let snapshot = face.facts(place.row)?.snapshot(&link, &texts)?;
+            let facts = face.facts(place.row)?;
+            let snapshot = facts.snapshot(&link, &texts)?;
             #[cfg(wz_face_joins)]
             let snapshot = with_joined_links(direct, index, snapshot);
             #[cfg(not(wz_face_joins))]
             let _ = (index, direct);
-            Some(snapshot)
+            Some((snapshot, Some(read(facts))))
         });
         #[cfg(feature = "group")]
-        let faces = faces.chain(self.engine.groups.placed().flat_map(|(place, group)| {
+        let faces = faces.chain(self.engine.groups.placed().flat_map(move |(place, group)| {
             let texts = FaceTexts {
                 names: None,
                 #[cfg(feature = "group")]
@@ -427,10 +440,90 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let row = self.member_row(group.row(), facts);
                 let mut face = FaceSnapshot::of_face_row(&row);
                 face.links.extend(LinkSnapshot::of_row(&row, &texts));
-                face
+                (face, None)
             })
         }));
-        faces.collect()
+        faces
+    }
+
+    /// The entities the admin space lists, as `admin_space::entities` merges them: what the
+    /// application declared beyond its own session, its filters' Interests as its publishers and
+    /// queriers, and what each face's peer declared and asked, the face placed by the role and the
+    /// bound its link came up with. A face in its handshake names no peer yet and is left out, and
+    /// so is a member of a group.
+    #[cfg(feature = "admin-space")]
+    pub(super) fn admin_declarations(
+        &self,
+        own_zid_hex: &str,
+    ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+        use crate::admin_space::entities::{sourced, Declared, FaceDeclared};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::row_callback::ListenerKind;
+
+        let app = tables(&self.session.app);
+        let mut own = Declared::default();
+        for (_, row) in app.entity_rows() {
+            if row.origin() == Locality::SessionLocal {
+                continue;
+            }
+            let key = row.key().as_str();
+            match row.callback().kind() {
+                ListenerKind::Samples => own.subscribers.push(key),
+                ListenerKind::Queries => own.queryables.push(key),
+                ListenerKind::Token => own.tokens.push(key),
+                ListenerKind::Tokens | ListenerKind::Matching => {}
+            }
+        }
+        for (_, filter) in app.kept_write_filters().into_iter().flat_map(|f| f.iter()) {
+            let Some(interest) = filter.interest().filter(|_| filter.is_entitys()) else {
+                continue;
+            };
+            match interest.kind {
+                wz_session_core::session_tables::InterestKind::Subscribers => {
+                    own.publishers.push(interest.key)
+                }
+                wz_session_core::session_tables::InterestKind::Queryables => {
+                    own.queriers.push(interest.key)
+                }
+            }
+        }
+        let faces: Vec<FaceDeclared<'_>> = self
+            .session
+            .faces
+            .placed()
+            .filter_map(|(_, place)| {
+                let facts = place.face.facts(place.row)?;
+                let zid = facts.peer.as_ref()?.to_padded();
+                let whatami = facts
+                    .whatami
+                    .and_then(wz_session_core::WhatAmI::from_wire)?;
+                let remote_bound = facts.remote_bound;
+                let peer = &(**place.row).peer;
+                let mut declared = Declared::default();
+                declared.subscribers.extend(
+                    peer.remote_subscribers()
+                        .iter_declared()
+                        .map(|(_, key)| key),
+                );
+                declared
+                    .queryables
+                    .extend(peer.remote_queryables().iter_declared().map(|(_, key)| key));
+                declared
+                    .tokens
+                    .extend(peer.tokens().iter().map(|(_, key)| key));
+                #[cfg(all(wz_interest_answer, wz_interest_future))]
+                declared
+                    .publishers
+                    .extend(peer.subscribers().interest_keys());
+                Some(FaceDeclared {
+                    zid,
+                    whatami,
+                    remote_bound,
+                    declared,
+                })
+            })
+            .collect();
+        sourced(self.engine.config.whatami, own_zid_hex, &own, &faces)
     }
 
     /// Whether the table is full for `max_faces` only by the places taken faces keep for their
