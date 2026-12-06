@@ -557,9 +557,9 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **e2b and e2c land together.** Between them, a face whose first link is lost would close its
   joined links rather than go on over them. They are two commits on one branch: e2b the decision
   and the join, e2c the carriage over the joined links and the departure with the last.
-- **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
-  an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
-  refuses today; the test of it waits on that reading.
+- **A send pinned to a priority** goes on the link whose band holds it where an endpoint states a
+  band (`?prio=`): `a_send_at_a_priority_rides_the_link_whose_band_holds_it`
+  (`crates/wz-capi-coop/src/tests/multilink_join.rs:336`).
 - **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
   build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
   `router` off), and its open refuses a `max_links` above one by name
@@ -572,17 +572,31 @@ cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3
 `CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
 who owns the face's row and the session's core. On main `7f4d7144cd` its trait steps are in, and
 the core e2a moves is the link kernel, not the engine's `Core` (above), so e2a is written on that
-tree and is the move of the kernel into the row alone. Until e2b lands e1's
-extension stands on its own: a second link a peer opens to a cooperative session is taken as it was
-before e1, as its own face, or refused with `MaxLinks` under `link-admission`.
+tree and is the move of the kernel into the row alone.
+
+**State: e2a, e2b and e2c are in.** The decision is `DirectIo::join_held_face`
+(`crates/wz-capi-coop/src/engine/direct.rs:5046`), the carriage over the joined links
+`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build refuses a
+count above one (`OpenError::RouterMultiLink`, `crates/wz-capi-coop/src/engine.rs:11427`). The
+tests of e2b and e2c are `crates/wz-capi-coop/src/tests/multilink_join.rs:91-557`, the band test
+of the bullet above among them (`:336`, under `session-extqos`). `transport_multilink` is in the
+ratchet's `forward` for `wz-capi-c` (`deploy/tokio_exit_ratchet.json`).
 
 ### 3.4 T4g, interceptors on the cooperative engine
 
-A design note: the code waits on D3-8g (below). The traffic policy of a document (`access_control`,
-`downsampling`, `low_pass_filter`, `qos/network`) is refused by the cooperative engine today
-(`wz-capi-coop/src/open_plan.rs` @ `interceptors: false,`; `wz-open-plan/src/open_plan.rs` @
-`return Err(OpenRefusal::Security);`), and its receive walk judges nothing (`DirectSink` keeps
-`EventSink::judges`' provided `false`).
+**State: g1, g2 and g3 are in.** The cooperative engine carries the traffic policy of a
+document (`access_control`, `downsampling`, `low_pass_filter`, `qos/network`):
+`CoopBuild::CARRIES.interceptors` is the feature's (`crates/wz-capi-coop/src/open_plan.rs:63`), `DirectSink` judges and admits
+(`crates/wz-capi-coop/src/engine/direct.rs:1226`, `:1237`), and the kinds past the ACL are
+`access-downsampling`, `access-quota` (the low-pass filter) and `access-qos-overwrite`
+(`crates/wz-capi-coop/Cargo.toml:1056`, `:1064`, `:1073`), each refused by `Security` in a build
+without it (`crates/wz-open-plan/src/open_plan.rs:871`). Tests:
+`a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths` and
+`a_downsampling_rule_thins_a_burst_on_both_paths`
+(`crates/wz-capi-c/tests/it/files/interceptors.rs:359`, `:425`),
+`a_put_the_overwrite_rules_govern_is_heard_on_the_band_they_give_both_ways`
+(`crates/wz-capi-coop/src/tests/traffic_rules.rs:416`). What follows is the design they were
+written to.
 
 **What upstream does (1.10.2).**
 
@@ -902,10 +916,13 @@ Tests of q2, through `z_open`:
 ### 3.6 T6, what runs on which engine while the tokio-only capabilities wait
 
 The tokio engine's own capabilities, read off the manifest (`wz_config.py`'s
-`tokio_only_features`, the features whose closure turns `engine-tokio` on): `gossip`,
-`multicast-transport`, `router-node`, `transport_quic`, `transport_quic_datagram`. Everything
-else of `wz-capi-c`'s default runs on the cooperative engine
-(`wz_config.py --default-on-engine c coop`). What waits on the five, one line each:
+`tokio_only_features`, the features whose closure turns `engine-tokio` on): `router-node` alone
+(`crates/wz-capi-c/Cargo.toml:404`; the ratchet's `activate` for `wz-capi-c` is `default`,
+`engine-tokio` and `router-node`, `deploy/tokio_exit_ratchet.json`). `gossip`,
+`multicast-transport`, `transport_quic` and `transport_quic_datagram` select neither engine
+(`crates/wz-capi-c/Cargo.toml:386`, `:392`, `:486`, `:498`). Everything else of `wz-capi-c`'s
+default runs on the cooperative engine (`wz_config.py --default-on-engine c coop`). What waits,
+one line each:
 
 - C1cc builds the drop-in on the cooperative engine for its C consumers and every interop leg
   (`scripts/run-ci.sh`, `_runci_build_capi_c_for_oracle C1cc coop`), but these, which run at
@@ -917,9 +934,11 @@ else of `wz-capi-c`'s default runs on the cooperative engine
 - `capic-router-node`, `capic-default` and `statement-capic-shm-arm` hold `router-node`: they
   move at the router's swap.
 - `capic-default-lean` holds `gossip`, `multicast-transport`, `transport_quic` and
-  `transport_quic_datagram`: it moves when the last of the four runs on the cooperative engine.
-- `crates/wz-capi-c/src/zenoh_ext.rs` and `fetching.rs` build only with `engine-tokio`
-  (`crates/wz-capi-c/src/lib.rs:248-254`, `:307-313`): a cooperative build exports neither.
+  `transport_quic_datagram`, which select neither engine now: it moves with the other cases of the
+  swap `zenoh-c-client-peer`, on its cells (the line below).
+- `crates/wz-capi-c/src/zenoh_ext.rs` and `fetching.rs` are built on either engine, under
+  `query`, `queryable` and the unstable API alone (`crates/wz-capi-c/src/lib.rs:268-274`,
+  `:325-331`).
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
   `peer` and `interest-answer`), before the case move of T6.
