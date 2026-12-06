@@ -968,7 +968,7 @@ impl<Key, Len: crate::bounded::KeyLength> KeyexprRow<Key, Len> {
 
     /// The links the declaration is told to: every link for one declared on none.
     pub fn links(&self) -> RowLinks {
-        self.head.facts.links
+        self.head.links()
     }
 }
 
@@ -1002,9 +1002,13 @@ impl<Key: KeyBacking, Len> KeyexprRow<Key, Len> {
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprHead<Len = caps::KeyLen> {
-    /// What a holder reads at the row's address, first in the head so that the address of the
-    /// count is the address of the facts whatever `Len` is ([`KeyexprCount::facts`]).
-    facts: KeyexprFacts,
+    // The head's first fields are the facts' ([`KeyexprFacts`]), in their order, so a holder reads
+    // them at the count's address whatever `Len` is (the offsets are asserted below). They are
+    // fields of the head and not one field of its own: a struct of them is padded to its alignment,
+    // which would push the length past the word it shares with them when no links are kept.
+    count: KeyexprCount,
+    id: ExprId,
+    links: RowLinks,
     /// The length of the declared key, in bytes, in the integer of the table's policy
     /// ([`Storage::KeyLen`]).
     key_len: Len,
@@ -1016,6 +1020,8 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
 /// count of holders, first, which the holder takes and gives back its hold at, then the id the wire
 /// names it by and the links it was told to. None of them changes while the row holds the
 /// declaration, so a holder keeps the address alone and reads the rest here.
+///
+/// It is never made apart: it is read over the first fields of a row's head ([`KeyexprHead`]).
 #[derive(Debug)]
 #[repr(C)]
 pub struct KeyexprFacts {
@@ -1046,6 +1052,21 @@ impl KeyexprFacts {
     }
 }
 
+// Every field of the facts lies at the same offset in the head as in the facts, for each integer a
+// policy keeps a key's length in, which is what makes the facts' read over the head sound.
+const _: () = {
+    use core::mem::offset_of;
+    macro_rules! leads {
+        ($len:ty) => {
+            assert!(offset_of!(KeyexprHead<$len>, count) == offset_of!(KeyexprFacts, count));
+            assert!(offset_of!(KeyexprHead<$len>, id) == offset_of!(KeyexprFacts, id));
+            assert!(offset_of!(KeyexprHead<$len>, links) == offset_of!(KeyexprFacts, links));
+        };
+    }
+    leads!(u16);
+    leads!(u32);
+};
+
 impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
     /// The head of a declaration of `id` on a key of `key_len` bytes told to `links` in the tables
     /// at `table`. It is held by none until the table takes its first hold at the generation of the
@@ -1053,11 +1074,9 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
     /// takes and gives back nothing in between.
     fn new(id: ExprId, key_len: Len, links: RowLinks, table: usize) -> Self {
         Self {
-            facts: KeyexprFacts {
-                count: KeyexprCount(AtomicU32::new(0)),
-                id,
-                links,
-            },
+            count: KeyexprCount(AtomicU32::new(0)),
+            id,
+            links,
             key_len,
             table,
         }
@@ -1065,12 +1084,12 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The id the wire names the declaration by.
     pub fn id(&self) -> ExprId {
-        self.facts.id
+        self.id
     }
 
     /// Its holders now.
     pub fn holds(&self) -> KeyexprHolds {
-        self.facts.count.holds()
+        self.count.holds()
     }
 
     /// How many bytes of a key the declaration covers: the length of its own key, which every key
@@ -1081,12 +1100,18 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The count of the declaration's holders, where a holder takes and gives back its hold.
     pub fn count(&self) -> &KeyexprCount {
-        &self.facts.count
+        &self.count
     }
 
     /// What a holder reads at the row's address ([`KeyexprFacts`]).
     pub fn facts(&self) -> &KeyexprFacts {
-        &self.facts
+        // SAFETY: the count is this head's, its first field.
+        unsafe { self.count.facts() }
+    }
+
+    /// The links the declaration is told to: every link for one declared on none.
+    fn links(&self) -> RowLinks {
+        self.links
     }
 }
 
@@ -1111,9 +1136,12 @@ impl KeyexprCount {
     ///
     /// # Safety
     /// `self` is a count of a row's head, which every count is: a count is made only as the first
-    /// field of a head's facts ([`KeyexprHead`]), and each lies first in its `#[repr(C)]` struct.
+    /// field of a `#[repr(C)]` head ([`KeyexprHead`]), whose first fields are the facts'.
     pub unsafe fn facts(&self) -> &KeyexprFacts {
-        // SAFETY: the caller's: the count is the first field of its facts, at their address.
+        // The facts' bytes past their last field may be the head's key length, which no one
+        // writes while the row stands, so the shared read over them aliases no write.
+        // SAFETY: the caller's: the count leads its head, whose first fields lie where the facts'
+        // do (asserted beside `KeyexprHead::new`).
         unsafe { &*core::ptr::from_ref(self).cast::<KeyexprFacts>() }
     }
 
