@@ -692,30 +692,39 @@ fn a_links_departure_is_told_with_its_texts_as_it_went() {
 
 /// A face whose own link is ended at its end (a refused declaration excludes it) while a link
 /// joined it tells the joined link went before the face, as upstream's transport tells each link
-/// it removes before it tells the transport closed: the listener's writes over the first link
-/// are lost, its second declaration is refused there, and the listener's watcher is told the
-/// joined link's departure and then the face's, with its own link. Turned red by the face told
-/// first and the joined link after.
+/// it removes before it tells the transport closed: a peer that dialled the listener twice finds
+/// no room toward it (`Sim::withhold_room`), a declaration it makes is refused on the face's own
+/// link, which the refusal ends, and its watcher is told the joined link's departure and then the
+/// face's, with its own link. Turned red by the face told first and the joined link after it.
 #[cfg(feature = "declaration-refusal-excludes")]
 #[test]
 fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let peer = CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..holding(2)
+        };
+        let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
         let first = newest_link(&sim, &endpoint);
         sim.turns_to_rest();
-        let told = watch_links(&listener, first);
-        client
+        let told = watch_links(&dialler, first);
+        dialler
             .attach_face(&endpoint)
             .expect("the second dial reaches the port");
         sim.turns_until("the second link to join at both ends", || {
-            listener.joined_links() == 1 && client.joined_links() == 1
+            listener.joined_links() == 1 && dialler.joined_links() == 1
         });
         sim.turns_to_rest();
-        sim.lose_writes_to(first);
-        let _first_heard = hear(&listener, "lab/a/**");
-        let _second_heard = hear(&listener, "lab/b/**");
-        sim.turns_until("the listener to be told its face went", || {
+        sim.withhold_room(
+            endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a stream endpoint"),
+        );
+        let _first_heard = hear(&dialler, "lab/a/**");
+        let _second_heard = hear(&dialler, "lab/b/**");
+        sim.turns_until("the dialler to be told its face went", || {
             told.lock()
                 .unwrap()
                 .iter()
