@@ -10,13 +10,9 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::JoinHandle;
-use std::time::Duration;
-
 use wz_capi_coop::arena::ArenaRefused;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError};
+use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
@@ -214,69 +210,6 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 /// woken by its links and timers); this is the cooperative engine's own, the one its tests and
 /// zenoh-pico's socket timeout run with.
 const READ_WAIT_MS: u32 = 100;
-
-/// The thread that sends a session's keep-alives beside its read (`CoopEngine::lease_turn`), as
-/// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
-/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message:
-/// TransportMessage = KeepAlive.into();`): a callback that blocks past the lease leaves the peers
-/// hearing the session. It ends when it is stopped, or when the session it turns is closed.
-struct LeaseTask {
-    /// Whether the task is to end, and the condition its wait between turns is woken on.
-    stop: Arc<(Mutex<bool>, Condvar)>,
-    thread: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl LeaseTask {
-    /// Start the turns of the keep-alives of `engine`'s session, or `None` where the host gives
-    /// no thread.
-    fn start(engine: EngineHold) -> Option<Self> {
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let told = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
-            .name("wz-lease".to_owned())
-            .spawn(move || {
-                let (stopped, woken) = &*told;
-                // A refused turn is a closed session, which owes no keep-alive any more.
-                while let Ok(turn) = engine.lease_turn() {
-                    let wait = Duration::from_millis(turn.next_in_ms.max(1));
-                    let held = stopped.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (held, _) = woken
-                        .wait_timeout_while(held, wait, |stopped| !*stopped)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if *held {
-                        break;
-                    }
-                }
-            })
-            .ok()?;
-        Some(Self {
-            stop,
-            thread: Mutex::new(Some(thread)),
-        })
-    }
-
-    /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
-    /// returns. Stopping a stopped task is nothing.
-    fn stop(&self) {
-        let (stopped, woken) = &*self.stop;
-        *stopped.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        woken.notify_all();
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(thread) = thread {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl Drop for LeaseTask {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
 
 /// What the slot of a session holds: the engine's drive of the session, which closes it when it
 /// is dropped.
@@ -829,7 +762,7 @@ fn open_planned(
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
-        .map(|_| LeaseTask::start(drive.engine_hold().clone()).ok_or(NotOpened::LeaseTask))
+        .map(|_| drive.start_lease_task().ok_or(NotOpened::LeaseTask))
         .transpose()?;
     Ok(SessionHandle {
         lease,
