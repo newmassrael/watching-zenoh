@@ -1124,16 +1124,13 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # port's `ext-listeners`): a table that grows by blocks past the rows of its own, since the
     # engine's bound of advanced subscribers is open (`faces::ext_listener_tests::`).
     "wz-capi-core|hook|advanced|faces::ext_listener_tests::"
-    # A router node taken through the port's engine (`drive::router_node::engine::port_tests`):
-    # a node and a registry client in one process over one link, which a build without
-    # `transport-qos` does not have, so the module is compiled only with both features. The row
-    # above leaves `transport-qos` off, so the census of the hosted run of c91572906a named its
-    # five tests unclaimed. The filter is the module path, so a test added there is covered.
-    "wz-capi-core|hook|router-node,transport-qos|drive::router_node::engine::port_tests::"
-    # The port's shared-memory publication (`port_tests::shared_memory`): a node and two registry
-    # clients, one of which offers shared memory, so the module is compiled only with
-    # `session-extshm` beside the two features above, which the row above leaves off.
-    "wz-capi-core|hook|router-node,transport-qos,session-extshm|drive::router_node::engine::port_tests::shared_memory::"
+    # A router node's shared memory taken through the port's engine
+    # (`drive::router_node::engine::port_tests`): a node and two registry clients, one of which
+    # offers shared memory, over links a build without `transport-qos` does not have, so the
+    # module is compiled only with `session-extshm` and `transport-qos` beside `router-node`.
+    # The rest of the port's tests are the cooperative routing session's (`wz-capi-coop`'s
+    # `tests::router_role::`). The filter is the module path, so a test added there is covered.
+    "wz-capi-core|hook|router-node,transport-qos,session-extshm|drive::router_node::engine::port_tests::"
     # Whether a peer that scouts is a forwarding node (`open_plan::peer_fits_node`): it is one only
     # when it holds a gateway. The test is compiled only with `router-node` and `scout` together,
     # which no leg named, so the census reported it as claimed by nothing. The filter is the module

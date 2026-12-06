@@ -210,7 +210,12 @@ routing session is held to the same: **ported** (the test of `wz-capi-coop`'s
 `tests/router_role.rs` that takes it), **covered by R8a-c** or **by a shared test** (the coop
 session's own test, where the router role changes nothing of the path), **not upstream's** (a limit
 or a policy of the tokio node alone), or **open** (the routing session does not do it yet). The
-tokio tests and their leg retire once every row is one of the first four.
+tokio tests of every row but the open ones are retired; the open rows (the six of shared memory)
+stay in `port_tests.rs`, built under `session-extshm` alone, until the routing session carries
+a chunk to its router as a chunk. The ported tests run in the router-role row of
+`scripts/lib/nondefault-tests-gate.sh`, built with the planes each module needs
+(`local-queryable` for a get of the routing session's own queryables, which answers them under
+the session's `local-queryable` policy as without the router).
 
 | port test | here | where |
 |---|---|---|
