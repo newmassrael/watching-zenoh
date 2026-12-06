@@ -1406,12 +1406,12 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // task); a group is joined under the session's lock with no step of it under way, so no
         // reference made through a handle of the join before is live.
         // The members the join's table may hold, which its cells keep as many of.
-        let room =
+        let members =
             MulticastConfig::of_group(&params, true).member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
                 transport,
-                room,
+                members,
                 // A kept datagram is the session's to have only by its policy: off, as zenoh-pico's
                 // group send, a send waits on the socket.
                 |link| {
@@ -5610,7 +5610,7 @@ mod place_tests {
         use wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging};
         use wz_session_core::face_rejoin::{FaceFragment, MemberRejoin, Rejoin};
 
-        type Rows = MemberRejoin<GROUP_MEMBERS, 4, 64, HeapStaging<4, 64>>;
+        type Rows = MemberRejoin<GROUP_MEMBERS, 4, 64, HeapStaging<4, 64>, crate::PeerGrowth>;
 
         /// The first fragment of a message of the member at row 0, which claims its buffer.
         fn open(rows: &mut Rows) {
