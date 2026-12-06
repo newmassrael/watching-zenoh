@@ -2633,6 +2633,10 @@ pub struct CoopEngine<
     /// as one on a closed session, while the close may still wait for the read task to stop
     /// before it marks the session closed (`closed`), which ends what the session reads.
     closing: AtomicBool,
+    /// Whether the dial role's face came to what the open waits for: its link brought up past its
+    /// replay's first turn, or its life at rest with no link (`direct::LinkTurn::opens`). Written
+    /// by the look that came to it, and read by the open after each of its reads.
+    dial_opened: AtomicBool,
     /// The ids of what the session holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     #[cfg(feature = "ticker")]
@@ -5882,6 +5886,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     session_time: CoopTime<C>,
     /// When the step's bookkeeping is owed next ([`Self::owes_bookkeeping`]).
     ledger: Ledger,
+    /// Why a look at a face's life ended the session, where one did: the reason the last endpoint
+    /// came to no link, which the open answers (`CoopEngine::open_links`).
+    ended_by: Option<OpenError>,
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
     config: CoopConfig<Counted>,
@@ -11691,6 +11698,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "group")]
             addr_of_mut!((*at).engine.group_pace).write(group_pace);
             addr_of_mut!((*at).engine.ledger).write(ledger);
+            addr_of_mut!((*at).engine.ended_by).write(None);
             addr_of_mut!((*at).engine.verdicts_at).write(core::cell::Cell::new(None));
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).engine.due_left).write(core::cell::Cell::new(None));
@@ -11788,6 +11796,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
+                        ended_by: _,
                         #[cfg(all(
                             feature = "threads",
                             any(feature = "listen", feature = "group")
@@ -12107,6 +12116,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
+            addr_of_mut!((*at).dial_opened).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -12215,6 +12225,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 longest_key: _,
                 closed: _,
                 closing: _,
+                dial_opened: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
