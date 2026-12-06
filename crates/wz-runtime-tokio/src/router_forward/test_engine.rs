@@ -35,7 +35,8 @@ use super::{FaceId, FaceRouter, Tables};
 /// The reader-writer lock is not the standard library's: a reader of that one may wait behind a
 /// writer that waits, which [`RouterLocks::read_guard`] rules out (a thread that holds a read
 /// takes it again, and a step that keeps the writers out lets the readers in). A read here is
-/// recursive, so it never queues behind a waiting writer.
+/// recursive, so it never queues behind a waiting writer; only
+/// [`RouterLocks::read_behind_a_writer_waiting`] does.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TestLocks {}
 
@@ -113,12 +114,14 @@ impl RouterLocks for TestLocks {
         lock.write()
     }
 
-    // No writer's wait is timed here, so none has waited too long: the read is the plain one.
+    // No writer's wait is timed here, so this reader queues behind any writer that waits: a
+    // thread that reads over and over must not keep a writer out for ever, and it holds no guard
+    // that the writer could be waiting for.
     fn read_behind_a_writer_waiting<'a, T: 'a>(
         lock: &'a RwLock<T>,
         _longer_than: Duration,
     ) -> RwLockReadGuard<'a, T> {
-        lock.read_recursive()
+        lock.read()
     }
 
     fn contention<T>(_lock: &RwLock<T>) -> &'static str {
