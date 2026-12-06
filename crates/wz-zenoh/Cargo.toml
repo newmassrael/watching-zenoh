@@ -110,8 +110,10 @@ admission-retry = ["wz-capi-coop?/admission-retry"]
 # A wz-only door, not upstream's: `all_links_or_none` on the builders of a publisher and of a put
 # or a delete. It states that the publish reaches every link it may use or none, and a build whose
 # `multi-route-atomic-tx` policy is off refuses it when the publish is made or the publisher
-# declared. It is off by default for the reason `link-restriction` is.
-atomic-publish = ["engine-tokio"]
+# declared. It is off by default for the reason `link-restriction` is. The cooperative engine
+# carries the form out through its own `atomic-tx`, and a build with no engine refuses it
+# (`build.rs`).
+atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off

@@ -107,7 +107,6 @@
     },
     "zenoh": {
       "activate": [
-        "atomic-publish",
         "default",
         "engine-tokio",
         "open-policies"

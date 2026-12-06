@@ -832,7 +832,8 @@ mod tests {
     #[cfg(any(
         feature = "link-restriction",
         feature = "admission-retry",
-        feature = "targeted-query"
+        feature = "targeted-query",
+        feature = "atomic-publish"
     ))]
     fn assert_policy_decides<T>(
         on: bool,
@@ -926,6 +927,32 @@ mod tests {
         decides(
             "delete",
             session.delete("lab/retry").admission_retry(retry).wait(),
+        );
+    }
+
+    /// The all-or-none form stated on a put and on a delete is taken where the build's
+    /// `multi-route-atomic-tx` is on and refused in the policy's words where it is off, as on the
+    /// tokio engine. Turned red, where the policy is on, by an engine built without its
+    /// `atomic-tx`, which refuses the form; and where it is off, by a form that reaches the engine
+    /// unjudged, which the engine refuses in its own words.
+    #[cfg(feature = "atomic-publish")]
+    #[test]
+    fn the_all_or_none_form_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().multi_route_atomic_tx();
+        let decides = |what: &str, result: zenoh_result::ZResult<()>| {
+            assert_policy_decides(on, "multi-route-atomic-tx", what, result)
+        };
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        decides(
+            "put",
+            session.put("lab/atomic", "v").all_links_or_none().wait(),
+        );
+        decides(
+            "delete",
+            session.delete("lab/atomic").all_links_or_none().wait(),
         );
     }
 

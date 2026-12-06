@@ -4036,7 +4036,19 @@ wz-session-core/query-reply-err|"
         link-restriction,\
         admission-retry,\
         targeted-query,\
+        atomic-publish,\
         shared-key-ids|api::session::coop_engine::"
+    # The same module where the build's defaults turn on the four policies those doors state, so a
+    # statement each refuses above is taken, and carried to the engine, here.
+    "zenoh|hook|-default,engine-coop,transport_tcp,transport_udp,\
+        link-restriction,\
+        admission-retry,\
+        targeted-query,\
+        atomic-publish,\
+        @env:WZ_POLICY_ENTITY_LINK_RESTRICTION=on,\
+        @env:WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on,\
+        @env:WZ_POLICY_TARGETED_QUERY=on,\
+        @env:WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on|api::session::coop_engine::"
     # ── a router's relayed Push, written once from the bytes it came as ──
     #
     # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the
