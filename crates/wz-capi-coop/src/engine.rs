@@ -2895,6 +2895,9 @@ pub(crate) struct Takes {
     pub(crate) handed: core::sync::atomic::AtomicUsize,
     /// The turns a droppable publish spun on a held session before it tried the session again.
     pub(crate) spins: core::sync::atomic::AtomicUsize,
+    /// The faces a send that may not be dropped passed over in a pass for another send's wait for
+    /// their room, which stands ahead of it.
+    pub(crate) passed_behind: core::sync::atomic::AtomicUsize,
     /// The next reads that count a reach of the faces as they gather their wait, which changes
     /// nothing: a test stands it for a change of the links a read's own hold makes between the
     /// look the read is bounded by and its wait (`direct`).

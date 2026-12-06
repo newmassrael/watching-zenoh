@@ -296,6 +296,8 @@ struct NetState {
     addressed: BTreeMap<SocketAddr, usize>,
     writes_lost: BTreeSet<SocketAddr>,
     withheld: BTreeSet<SocketAddr>,
+    /// The peers whose withheld room takes one write more (`room_for_one_write`).
+    one_write: BTreeSet<SocketAddr>,
     next_id: usize,
     next_port: u16,
     /// The draws of a network that disorders ([`Sim::disorder`]); `None`: every datagram arrives,
@@ -372,7 +374,13 @@ impl NetState {
     /// test withholds the room of, as a stream to a peer that reads nothing stops taking them.
     fn has_room(&self, on: WaitOn) -> bool {
         !matches!(on, WaitOn::Socket(id)
-            if self.streams.get(&id).is_some_and(|end| self.withheld.contains(&end.peer)))
+            if self.streams.get(&id).is_some_and(|end| self.withheld(end.peer)))
+    }
+
+    /// Whether the streams to `peer` take no bytes now: its room is withheld and not given for a
+    /// write.
+    fn withheld(&self, peer: SocketAddr) -> bool {
+        self.withheld.contains(&peer) && !self.one_write.contains(&peer)
     }
 
     /// Whether something waits for what is bound at `at`: a datagram at its end, bytes or an end
@@ -516,6 +524,9 @@ impl NetState {
         }
         if !self.has_room(WaitOn::Socket(id)) {
             return Ok(0);
+        }
+        if let Some(peer) = self.streams.get(&id).map(|end| end.peer) {
+            self.one_write.remove(&peer);
         }
         let other = self.streams.get_mut(&other).ok_or(StreamReset)?;
         other.inbox.extend(bytes);
@@ -985,6 +996,15 @@ impl Default for SimWaits {
 pub(super) fn turn_beside() {
     turn_world();
     WORLD.with(World::moved);
+}
+
+/// Give the streams to `peer`, whose room is withheld (`Sim::withhold_room`), room for one write
+/// on this thread's world, where no borrow of the simulation reaches: inside what a test set beside
+/// a wait (`Sim::beside_withheld_room`). The write takes all its bytes and the room is withheld
+/// again after it, as a peer that reads one message and stops: the room one waiting sender's
+/// message is owed, which a test asks who takes.
+pub(super) fn room_for_one_write(peer: SocketAddr) {
+    WORLD.with(World::net).state().one_write.insert(peer);
 }
 
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
@@ -3717,6 +3737,36 @@ fn a_stream_to_a_peer_whose_room_is_withheld_takes_nothing_and_waits_its_bound()
     assert!(waits.wait_room(on, 1_000), "CONTROL: room given back");
     assert_eq!(dialled.write(b"b"), Ok(1));
     assert_eq!(sim.clock().now_us(), given, "CONTROL: room found at once");
+}
+
+/// A stream to a peer whose room is withheld and given for one write takes that one write whole,
+/// and nothing after it: a wait for its room finds room until the write, and none after. The
+/// CONTROL is the withheld stream before the room is given: no room. Turned red by a room given
+/// for good, or one that a write does not use up.
+#[test]
+fn a_stream_given_room_for_one_write_takes_that_write_and_no_more() {
+    let sim = Sim::new(0x5eed_57e7);
+    let tcp = SimTcpDial::on(SESSION_HOST);
+    let at = SocketAddr::new(SESSION_HOST, 7447);
+    let listener = tcp.listen(at).expect("the port is free");
+    let dialled = tcp.dial(at).expect("something listens there");
+    let _accepted = listener
+        .accept()
+        .expect("a listener of the world takes what waits")
+        .expect("the dial waits at the listener");
+    let waits = SimWaits {
+        net: sim.net.clone(),
+    };
+    let on = dialled
+        .room_wait()
+        .expect("a stream names the wait for its room");
+    sim.withhold_room(at);
+    assert_eq!(dialled.write(b"a"), Ok(0), "CONTROL: no room");
+    room_for_one_write(at);
+    assert!(waits.wait_room(on, 0), "room for the one write");
+    assert_eq!(dialled.write(b"bcd"), Ok(3), "the one write is taken whole");
+    assert!(!waits.wait_room(on, 0), "no room after it");
+    assert_eq!(dialled.write(b"e"), Ok(0), "nothing taken after it");
 }
 
 /// An engine handed to the world is stepped by its turns while the hold lasts: the subscriber it

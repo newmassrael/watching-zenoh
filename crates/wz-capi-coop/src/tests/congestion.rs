@@ -1345,6 +1345,147 @@ mod stalled_link {
         }
     }
 
+    /// What became of the blocking publishes a session made on a full link, the last of them held
+    /// waiting for room, and of a later blocking publish made on another thread inside that wait.
+    struct Overtaken {
+        /// The blocking publishes the session made before the later one.
+        made: usize,
+        /// How many of them the peer heard once the link had room again.
+        heard_first: usize,
+        /// How many times the peer heard the later publish.
+        heard_later: usize,
+        /// Whether the session was open once both returned.
+        open: bool,
+    }
+
+    /// [`stalling`] with a blocking publish whose wait is spent dropped and the session kept, so
+    /// what each publish came to is read from what the peer hears.
+    fn keeping(tx_queue: TxQueueConf) -> TxQueueConf {
+        TxQueueConf {
+            expiry_keeps_session: true,
+            ..stalling(tx_queue)
+        }
+    }
+
+    /// A client publisher dials a stand-in on TCP whose link then takes nothing more, and makes
+    /// blocking publishes until one waits for room. Inside that wait the link is given room for one
+    /// write, the room the waiting publish is owed, and, where `later`, a blocking publish is made
+    /// on another thread: the wait goes on once that publish has returned or has been passed over
+    /// for the wait, so which of the two takes the room is the engine's rule, not the threads'
+    /// schedule. Once both returned the link has room and the peer reads what it was sent.
+    fn beside_a_later_blocking_publish(seed: u64, later: bool) -> Overtaken {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let publisher = sim.open_ip(CoopConfig {
+            zid: config_zid(0xbc),
+            tx_queue: keeping(zenohs()),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        let ran = Rc::new(std::cell::Cell::new(false));
+        let kept = Rc::new(RefCell::new(None));
+        {
+            let ran = Rc::clone(&ran);
+            let kept = Rc::clone(&kept);
+            let publisher = EngineHold::clone(&publisher);
+            sim.beside_withheld_room(move || {
+                ran.set(true);
+                super::super::sim::room_for_one_write(STAND_IN_AT);
+                if !later {
+                    return;
+                }
+                let behind = EngineHold::clone(&publisher);
+                let send = std::thread::spawn(move || {
+                    behind.publish_on_wire_all(
+                        "demo/later",
+                        &WireKey::literal(),
+                        b"later",
+                        &publish(CongestionControl::Block),
+                    )
+                });
+                let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while !send.is_finished()
+                    && publisher
+                        .takes
+                        .passed_behind
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        == 0
+                    && std::time::Instant::now() < bound
+                {
+                    std::thread::yield_now();
+                }
+                *kept.borrow_mut() = Some(send);
+            });
+        }
+        let mut made = 0;
+        for _ in 0..FILL_AT_MOST {
+            let _ = publisher.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &publish(CongestionControl::Block),
+            );
+            made += 1;
+            if ran.get() {
+                break;
+            }
+        }
+        assert!(
+            ran.get(),
+            "CONTROL: a blocking publish waited for room within {FILL_AT_MOST}"
+        );
+        let send = kept.borrow_mut().take();
+        if let Some(send) = send {
+            let _ = send.join().expect("the later publish's thread ends");
+        }
+        let open = !SessionDrive::is_closed(&*publisher);
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&publisher);
+        let heard = |payload: &[u8]| {
+            peer.seen(|seen| {
+                seen.samples
+                    .iter()
+                    .filter(|(_, heard)| heard.as_slice() == payload)
+                    .count()
+            })
+        };
+        Overtaken {
+            made,
+            heard_first: heard(b"blocking"),
+            heard_later: heard(b"later"),
+            open,
+        }
+    }
+
+    /// A blocking publish waiting for room on a full link is not overtaken by a blocking publish
+    /// made later on another thread: the room for one write that comes during the wait is the
+    /// waiting publish's, and the peer hears every publish made before the later one. CONTROL: with
+    /// no later publish the room is the waiting one's, and the session stays open. Turned red by a
+    /// later blocking publish that takes the room a send waits for (the waiting one spends its wait
+    /// and is dropped, and the peer hears the later one in its place).
+    #[test]
+    fn a_blocking_publish_is_not_overtaken_by_a_later_blocking_one() {
+        each_seed(|seed| {
+            let control = beside_a_later_blocking_publish(seed, false);
+            assert_eq!(
+                (control.heard_first, control.heard_later),
+                (control.made, 0),
+                "CONTROL: the room for one write is the waiting publish's"
+            );
+            assert!(control.open, "CONTROL: the session is kept");
+            let seen = beside_a_later_blocking_publish(seed, true);
+            assert_eq!(
+                seen.heard_first, seen.made,
+                "the publishes made before the later one, the waiting one among them, are each \
+                 heard: {} of {} heard, the later one heard {} times",
+                seen.heard_first, seen.made, seen.heard_later
+            );
+            assert!(seen.open, "the session is kept");
+        });
+    }
+
     /// The droppable publish, which ran inside the blocking one's wait (CONTROL).
     fn ran_beside(dropped: Option<Dropped>) -> Dropped {
         dropped.expect("CONTROL: the droppable publish ran while the blocking one waited for room")
