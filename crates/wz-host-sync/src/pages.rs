@@ -199,4 +199,77 @@ mod tests {
         unsafe { release(base, BYTES) };
         assert_eq!(flags, Some(true), "the block's mapping says nh");
     }
+
+    /// Where the system maps transparent huge pages `always`, a block several huge pages long
+    /// written at one byte is resident by that one page, as the advice keeps it (`map_pages`). The
+    /// CONTROL is the same mapping made without the advice, as `map_pages` made it before, written
+    /// at the same byte: resident by the whole huge page around it. On a host whose setting is not
+    /// `always`, or that gives the control no huge page, nothing is shown, and the test says so
+    /// in the run's log by its name rather than passing as if it had. Turned red by a reservation
+    /// left to the system's setting.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_advice_keeps_a_block_to_its_page_where_huge_pages_are_always_mapped() {
+        use std::io::Write as _;
+        const BYTES: usize = 8 << 20;
+        // Written past the harness's capture, which shows a passing test's own lines only when
+        // asked: a run that showed nothing must say so in every log.
+        let not_shown = |why: &str| {
+            let _ = writeln!(
+                std::io::stderr(),
+                "pages::tests::the_advice_keeps_a_block_to_its_page_where_huge_pages_are_always_mapped: \
+                 NOT SHOWN on this host: {why}"
+            );
+        };
+        let setting = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
+        let chosen = setting.as_deref().ok().and_then(|line| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix('[')?.strip_suffix(']'))
+        });
+        if chosen != Some("always") {
+            not_shown(&std::format!(
+                "the transparent huge page setting is {}, not `always`",
+                chosen.unwrap_or("not stated")
+            ));
+            return;
+        }
+        let page = page_bytes();
+        // SAFETY: an anonymous mapping names no file and no address, so it overlays nothing.
+        let bare = unsafe {
+            libc::mmap(
+                core::ptr::null_mut(),
+                BYTES,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(bare, libc::MAP_FAILED, "the system has the pages");
+        let bare = NonNull::new(bare.cast::<u8>()).expect("a mapping is not at zero");
+        // SAFETY: a byte inside the control's mapping, which is this test's alone.
+        unsafe { bare.as_ptr().add(BYTES / 2).write_volatile(1) };
+        let unadvised = resident_bytes(bare, BYTES);
+        // SAFETY: the whole mapping made above, unmapped once and not read after.
+        unsafe { libc::munmap(bare.as_ptr().cast(), BYTES) };
+        match unadvised {
+            Some(bytes) if bytes > page => {}
+            Some(bytes) if bytes == page => {
+                not_shown("the system gave the unadvised control no huge page (none was free)");
+                return;
+            }
+            other => panic!("CONTROL: the written page is resident, read {other:?}"),
+        }
+        let base = reserve(BYTES).expect("the system has the pages");
+        // SAFETY: a byte inside the block, which is this test's alone.
+        unsafe { base.as_ptr().add(BYTES / 2).write_volatile(1) };
+        let advised = resident_bytes(base, BYTES);
+        // SAFETY: given back once, and nothing reads it after.
+        unsafe { release(base, BYTES) };
+        assert_eq!(
+            advised,
+            Some(page),
+            "the advised block is resident by its written page, the control by {unadvised:?}"
+        );
+    }
 }
