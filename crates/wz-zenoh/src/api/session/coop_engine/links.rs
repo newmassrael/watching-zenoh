@@ -50,12 +50,12 @@ pub(super) type Links = wz_capi_coop::quic::WithQuic<Placed, Udp>;
 #[cfg(not(feature = "transport_quic"))]
 pub(super) type Links = Secured;
 
-/// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
-/// secure channel and beside the QUIC connections the build carries, made of the plan's
-/// certificate material. An inbound `tls/` handshake is given the time the plan gives an accepted
+/// The links a session of `plan` opens over, whose timers read `clock`: the host's, joining
+/// groups under the plan's policies, over the secure channel and beside the QUIC connections the
+/// build carries, made of the plan's certificate material. An inbound `tls/` handshake is given the time the plan gives an accepted
 /// link's (`transport/unicast/accept_timeout`), as the session's own handshake is.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links();
+    let links = host::links(&plan.session_policy);
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         wz_capi_coop::tls::HostTls::from_config(TcpDial, &plan.tls, plan.accept.timeout_ms, clock)
@@ -72,8 +72,6 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     };
     #[cfg(not(feature = "transport_tls"))]
     let _ = clock;
-    #[cfg(not(any(feature = "transport_tls", feature = "transport_quic")))]
-    let _ = plan;
     Ok(links)
 }
 
