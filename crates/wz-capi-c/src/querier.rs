@@ -1093,8 +1093,8 @@ mod tests {
 }
 
 /// A querier of the registry asks through the session's engine.
-// The tests below open their sessions on the tokio engine's quiet peer.
-#[cfg(all(test, feature = "engine-tokio"))]
+// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
+#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
 mod engine_tests {
     use std::ffi::CString;
 
@@ -1149,7 +1149,7 @@ mod engine_tests {
             match querier_handle(z_querier_loan(&querier)).expect("a declared querier") {
                 QuerierHandle::Registry(state) => {
                     assert!(
-                        std::ptr::addr_eq(Arc::as_ptr(&state.engine), Arc::as_ptr(&held.engine())),
+                        std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
                         "the querier holds the session's engine"
                     );
                     assert_eq!(
@@ -1195,15 +1195,12 @@ mod engine_tests {
                     };
                 assert_eq!(interest.is_some(), asks, "destination {destination}");
                 if let Some(id) = interest {
-                    assert!(
-                        engine.write_filter_links(id).is_some(),
-                        "held while it stands"
-                    );
+                    assert!(engine.filter_key_loan(id).is_some(), "held while it stands");
                 }
                 undeclare(&mut querier);
                 if let Some(id) = interest {
                     assert!(
-                        engine.write_filter_links(id).is_none(),
+                        engine.filter_key_loan(id).is_none(),
                         "the question went with the querier"
                     );
                 }

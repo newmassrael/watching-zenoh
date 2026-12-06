@@ -653,12 +653,9 @@ pub unsafe extern "C" fn z_internal_subscriber_null(this_: *mut z_owned_subscrib
     }
 }
 
-// The tests open a peer that listens or read the tokio engine's registry, which only that
-// engine's build holds.
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use wz_capi_core::faces::SharedSession;
     use wz_session_core::locality::Locality;
 
     /// R311y554 — `z_subscriber_options_t`'s ONE field is read.
@@ -777,71 +774,70 @@ mod tests {
     }
 
     /// How many times [`count_drop`] ran.
+    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
     static DROPS: AtomicUsize = AtomicUsize::new(0);
 
     /// A C closure's drop that counts its runs.
+    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
     unsafe extern "C" fn count_drop(_context: *mut c_void) {
         DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A subscriber the door holds as a row of its session's engine is retracted through the port
-    /// when its handle is undeclared, and the C closure's drop has run by the time the undeclare
-    /// returns, as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run
-    /// while the subscriber stands. Red on a holder that retracts by anything but the engine's
-    /// row, or an undeclare that returns before the closure is let go of.
+    /// A subscriber the door declares on its session's engine is retracted through it when its
+    /// handle is undeclared, and the C closure's drop has run by the time the undeclare returns,
+    /// as zenoh-c's undeclare waits for its callbacks. CONTROL: the drop has not run while the
+    /// subscriber stands. Red on a holder that retracts by anything but the engine's row, or an
+    /// undeclare that returns before the closure is let go of.
+    // The test opens a peer that listens, which the cooperative engine's build does with `peer`.
+    #[cfg(any(feature = "engine-tokio", feature = "peer"))]
     #[test]
-    fn an_undeclared_subscriber_has_let_its_closure_go_through_the_port() {
-        let shared = Arc::new(
-            SharedSession::new(
-                wz_runtime_tokio::runtime_impl::TokioTime::new(),
-                [0x5a; 16].into(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
-        let engine = shared.as_engine();
-        let closure = Arc::new(CClosure::new(
-            std::ptr::null_mut(),
-            None,
-            Some(count_drop as unsafe extern "C" fn(*mut c_void)),
-        ));
+    fn an_undeclared_subscriber_has_let_its_closure_go_through_the_engine() {
+        use std::ffi::CString;
+
+        use crate::abi::z_view_keyexpr_t;
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::session::quiet_peer::{close, open};
+        use crate::session::z_session_loan;
+
         DROPS.store(0, Ordering::SeqCst);
-        let row = engine
-            .declare_entity_on_link_set(
-                "wz/sub/port",
-                WireKey::literal(),
-                LinkRestriction::Any,
-                None,
-                EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(make_subscriber_callback(closure)),
-                },
-            )
-            .expect("an open session with ids left declares")
-            .id;
-        let handle = state_handle(
-            SubscriberHolder {
-                engine,
-                row,
-                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-                zid: [0x5a; 16],
-            },
-            "wz/sub/port".to_owned(),
-        );
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            0,
-            "CONTROL: the closure stands with the subscriber"
-        );
-        let mut owned = z_owned_subscriber_t::from_handle(handle);
-        // SAFETY: a live owned subscriber on this frame, moved once.
-        let undeclared =
-            unsafe { z_undeclare_subscriber((&mut owned as *mut z_owned_subscriber_t).cast()) };
-        assert_eq!(undeclared, Z_OK);
-        assert_eq!(
-            DROPS.load(Ordering::SeqCst),
-            1,
-            "the closure was let go of by the time the undeclare returned"
-        );
+        // SAFETY: a session, a key view, a closure and a subscriber this test makes, each a local
+        // moved once.
+        unsafe {
+            let session = open();
+            let key = CString::new("wz/sub/port").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            z_closure_sample(&mut closure, None, Some(count_drop), std::ptr::null_mut());
+            let mut owned: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&session),
+                    &mut owned,
+                    z_view_keyexpr_loan(&view),
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                0,
+                "CONTROL: the closure stands with the subscriber"
+            );
+            assert_eq!(
+                z_undeclare_subscriber(
+                    (&mut owned as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                DROPS.load(Ordering::SeqCst),
+                1,
+                "the closure was let go of by the time the undeclare returned"
+            );
+            close(session);
+        }
     }
 }

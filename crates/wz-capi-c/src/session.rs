@@ -56,11 +56,17 @@ mod udp_mtu {
     pub(crate) const ZENOH_UDP_MTU: u16 = 8_192;
 }
 
+// A session's open for the doors' tests, which listens: the cooperative engine's with `peer`.
+#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
+pub(crate) mod quiet_peer;
+
 // The engine's half of the session: one per build (`lib.rs` refuses a build with none or two).
 #[cfg(feature = "os-host")]
 mod coop_engine;
 #[cfg(feature = "os-host")]
 use coop_engine as engine;
+#[cfg(feature = "os-host")]
+pub use coop_engine::info_locators;
 #[cfg(all(feature = "os-host", feature = "scout"))]
 pub(crate) use coop_engine::survey;
 #[cfg(feature = "os-host")]
@@ -74,8 +80,6 @@ mod tokio_engine;
 use tokio_engine as engine;
 #[cfg(feature = "engine-tokio")]
 pub use tokio_engine::info_locators;
-#[cfg(all(test, feature = "engine-tokio"))]
-pub(crate) use tokio_engine::quiet_peer;
 #[cfg(feature = "engine-tokio")]
 pub(crate) use tokio_engine::{Engine, EngineHold, SessionHandle, SESSION_REACH};
 // Gated as its callers are, which `tokio_engine` states.

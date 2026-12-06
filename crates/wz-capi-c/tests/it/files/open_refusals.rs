@@ -4,15 +4,13 @@
 //! What `z_open` REFUSES, and with which code, held as a table.
 //!
 //! The decision from a config to an open (the role, the endpoints, the phases, the security) is
-//! one value, `wz_capi_core::open_plan::OpenPlan`, and this ABI only maps its refusals onto
-//! zenoh-c's two codes. This file pins that mapping row by row, through the exported `z_*`
+//! one value, `wz_open_plan::open_plan::OpenPlan`, read for the engine the build runs its sessions
+//! on, and this ABI only maps its refusals onto zenoh-c's two codes. This file pins that mapping row by row, through the exported `z_*`
 //! symbols as a C program calls them, so a refusal that moves to the other code, or stops being a
 //! refusal, fails here and not in a user's program.
 //!
 //! Every row is a refusal: the open returns before a socket is bound or a link dialled, so the
 //! table needs no network and no port.
-
-#![cfg(feature = "engine-tokio")]
 
 use crate::opened::Opened;
 use std::ffi::CString;

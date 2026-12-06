@@ -577,9 +577,12 @@ impl SessionHandle {
 
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
+    #[cfg(any(
+        all(test, feature = "peer"),
+        all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        )
     ))]
     pub(crate) fn session_defaults(&self) -> &SessionDefaults {
         &self.defaults
@@ -639,6 +642,23 @@ impl SessionHandle {
     ) -> PublishOptions<'a> {
         self.defaults.publication_qos.apply(keyexpr, options)
     }
+}
+
+/// Where the listeners of `session` can be dialled, as upstream's `SessionInfo::locators` lists
+/// them: the locator each listener got when it bound, a port named 0 by the one the stack chose
+/// and an unspecified address by the host's addresses other than the loopback ones. Empty for a
+/// session that listens on nothing, as a build without `peer` listens on nothing; `None` where
+/// there is no session.
+///
+/// A Rust function of this library and not a C door: zenoh-c has no door for it, and its callers
+/// are the tests that link this library as a Rust crate.
+///
+/// # Safety
+/// `session` must be null or a valid loaned session.
+pub unsafe fn info_locators(session: *const crate::abi::z_loaned_session_t) -> Option<Vec<String>> {
+    // SAFETY: the caller's contract, delegated.
+    unsafe { super::session_handle(session) }
+        .map(|held| wz_capi_port::SessionApi::listen_locators(held.engine_ref()))
 }
 
 /// `options` of a publication the session makes on `engine`, stamped off the session's node clock

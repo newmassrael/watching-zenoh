@@ -1532,56 +1532,22 @@ mod congestion_tests {
 /// delete is published with what they give its key, and a publisher is declared with it. Each
 /// case is one the Rust API preset is held to as well
 /// (`wz_open_plan::session_defaults::PUBLICATION_QOS_CASES`), on the registry and on a node.
-// The tests open a peer that listens or read the tokio engine's registry, which only that
-// engine's build holds.
-#[cfg(all(test, feature = "engine-tokio"))]
+// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
+#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
 mod publication_qos_tests {
     use std::ffi::CString;
 
     use super::*;
-    use crate::abi::{
-        z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
-    };
-    use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
+    use crate::abi::{z_moved_session_t, z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+    use crate::session::quiet_peer::open_stating;
+    use crate::session::{z_close, z_session_drop, z_session_loan, z_session_loan_mut};
     use wz_open_plan::session_defaults::{PublicationQosCase, PUBLICATION_QOS_CASES};
-    use wz_runtime_tokio_test_support::free_port;
 
     /// A session of `mode` that listens on the loopback and scouts for nobody, configured with
     /// `rules` as its `qos/publication`.
     unsafe fn open(mode: &str, rules: &str) -> z_owned_session_t {
-        let entries = [
-            ("scouting/multicast/enabled", String::from("false")),
-            ("mode", format!("\"{mode}\"")),
-            (
-                "listen/endpoints",
-                format!("[\"tcp/127.0.0.1:{}\"]", free_port()),
-            ),
-            ("qos/publication", rules.to_owned()),
-        ];
-        let mut cfg: z_owned_config_t = std::mem::zeroed();
-        assert_eq!(z_config_default(&mut cfg), Z_OK);
-        for (key, value) in entries {
-            let key = CString::new(key).unwrap();
-            let value = CString::new(value).unwrap();
-            assert_eq!(
-                zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-                Z_OK,
-                "{rules}"
-            );
-        }
-        let mut session: z_owned_session_t = std::mem::zeroed();
-        assert_eq!(
-            z_open(
-                &mut session,
-                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-                std::ptr::null()
-            ),
-            Z_OK,
-            "{mode} with {rules}"
-        );
-        session
+        open_stating(mode, &[("qos/publication", rules)])
     }
 
     /// `given` is `stated` with what `case` gives its key written over it, and nothing else.
@@ -1695,19 +1661,21 @@ mod publication_qos_tests {
 
 /// A publisher of the registry is declared through the session's engine, and what it took there
 /// is let go of there.
-// The tests open a peer that listens or read the tokio engine's registry, which only that
-// engine's build holds.
-#[cfg(all(test, feature = "engine-tokio"))]
+// The tests open a peer that listens, which the cooperative engine's build does with `peer`.
+#[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
 mod engine_tests {
     use std::ffi::CString;
-    use std::sync::Arc;
 
     use super::*;
     use crate::abi::{z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::session::quiet_peer::{close, open, open_as};
+    use crate::session::quiet_peer::{close, engine_of, open, open_as};
     use crate::session::{z_close, z_session_loan, z_session_loan_mut};
     use wz_capi_port::HoldRefused;
+    // The cooperative engine answers a hold of a key by the trait; the tokio engine is reached as
+    // the trait's object, whose calls need no import.
+    #[cfg(feature = "os-host")]
+    use wz_capi_port::KeyHolds;
 
     const KEY: &str = "wz/publisher/engine";
 
@@ -1746,7 +1714,7 @@ mod engine_tests {
             {
                 PublisherHandle::Registry(state) => {
                     assert!(
-                        std::ptr::addr_eq(Arc::as_ptr(&state.engine), Arc::as_ptr(&held.engine())),
+                        std::ptr::eq::<crate::session::Engine>(&*state.engine, &*held.engine()),
                         "the publisher holds the session's engine"
                     );
                     assert!(state.interest.is_some(), "a publisher to peers asks them");
@@ -1756,7 +1724,7 @@ mod engine_tests {
                         .expect("an undeclared key is declared by its publisher");
                     assert_eq!(state.wire_mapping(), Some(hold.mapping_id()));
                     (
-                        Arc::clone(&state.engine),
+                        state.engine.clone(),
                         hold.row().expect("a hold of an open session names its row"),
                     )
                 }
@@ -1840,9 +1808,7 @@ mod engine_tests {
         // call.
         unsafe {
             let session = open_as(mode);
-            let engine = session_handle(z_session_loan(&session))
-                .expect("an open session")
-                .engine();
+            let engine = engine_of(&session);
             let row = engine
                 .declare_entity_on_link_set(
                     KEY,
@@ -1924,9 +1890,7 @@ mod engine_tests {
         // loaned for each call; each listener goes with its publisher, before its log does.
         unsafe {
             let session = open_as(mode);
-            let engine = session_handle(z_session_loan(&session))
-                .expect("an open session")
-                .engine();
+            let engine = engine_of(&session);
             for (destination, heard) in [
                 (ZC_LOCALITY_ANY, true),
                 (ZC_LOCALITY_SESSION_LOCAL, true),

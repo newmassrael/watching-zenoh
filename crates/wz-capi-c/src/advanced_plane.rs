@@ -437,7 +437,11 @@ impl SessionPublisher {
     }
 
     /// The cache's samples, if the publisher keeps a cache.
-    #[cfg(all(test, feature = "engine-tokio"))]
+    #[cfg(all(
+        test,
+        feature = "timestamping",
+        any(feature = "engine-tokio", feature = "peer")
+    ))]
     fn cache(&self) -> Option<&CacheStore> {
         self.block.cache()
     }
@@ -671,12 +675,18 @@ impl Drop for NodePublisher {
 }
 
 /// What a C advanced publisher's declaration answers, and whether a subscriber of the SAME session
-/// hears it, with no peer and no drive thread: every delivery here is one `drain_local_plane` made.
+/// hears it, with no peer: every delivery here is the session's own.
 /// The differential (`zenoh_c_advanced_publisher_declare_twice_and_diff`) is the proof against the
 /// real library; these are the cases that need no oracle. They stood on the registry's own advanced
 /// publisher and subscriber until those were retired, and are the same cases on the hosts that
 /// replaced them.
-#[cfg(all(test, feature = "engine-tokio"))]
+// The tests open a peer that listens and states its clock, which the cooperative engine's build
+// does with `peer` and `timestamping`.
+#[cfg(all(
+    test,
+    feature = "timestamping",
+    any(feature = "engine-tokio", feature = "peer")
+))]
 mod tests {
     use super::*;
 
@@ -688,40 +698,60 @@ mod tests {
     use wz_ext_pubsub::advanced_subscriber::{
         AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
     };
-    use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
-    use wz_runtime_tokio::runtime_impl::TokioTime;
-    use wz_runtime_tokio::session_glue::WhatAmI;
 
-    fn test_zid() -> wz_runtime_tokio::session_glue::SessionZid {
-        [0x22; 16].into()
+    use crate::abi::z_owned_session_t;
+    use crate::session::quiet_peer::{close, engine_of, open_stating};
+    use crate::session::{session_handle, z_session_loan};
+
+    /// A session that holds a node clock (`timestamping/enabled`), or one that holds none.
+    ///
+    /// # Safety
+    /// None of the caller's: the session is the caller's to close.
+    unsafe fn session(clocked: bool) -> z_owned_session_t {
+        let enabled = if clocked { "true" } else { "false" };
+        // SAFETY: as above.
+        unsafe { open_stating("peer", &[("timestamping/enabled", enabled)]) }
     }
 
-    /// A session of a node that holds a clock.
-    fn clocked() -> Arc<SharedSession> {
-        let clock = NodeHlc::for_node_by(
-            &test_zid(),
-            WhatAmI::Peer,
-            TimestampingEnabled::all(true),
-            &wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            &wz_session_core::limits::RuntimeLimits::BUILD,
-        );
-        Arc::new(
-            SharedSession::new_with_node_clock(
-                TokioTime::new(),
-                test_zid(),
-                clock,
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        )
+    /// The host of the registry `session` holds.
+    ///
+    /// # Safety
+    /// `session` is open and not let go of yet.
+    #[cfg(feature = "engine-tokio")]
+    unsafe fn plane_of(session: &z_owned_session_t) -> CPlane {
+        // SAFETY: the caller's.
+        match unsafe { session_handle(z_session_loan(session)) }.expect("an open session") {
+            crate::session::SessionHandle::Registry(state) => CPlane::new(&state.shared),
+            #[cfg(wz_tokio_node)]
+            crate::session::SessionHandle::Node(_) => unreachable!("a peer is the registry"),
+        }
     }
 
-    fn declare(
-        shared: &Arc<SharedSession>,
+    /// The host of the engine `session` holds.
+    ///
+    /// # Safety
+    /// `session` is open and not let go of yet.
+    #[cfg(feature = "os-host")]
+    unsafe fn plane_of(session: &z_owned_session_t) -> CPlane {
+        // SAFETY: the caller's.
+        CPlane::new(unsafe { engine_of(session) })
+    }
+
+    /// Declare an advanced publisher on `keyexpr` of `session`, its source identity the session's.
+    ///
+    /// # Safety
+    /// `session` is open and not let go of yet.
+    unsafe fn declare(
+        session: &z_owned_session_t,
         keyexpr: &str,
         options: AdvancedPublisherOptions,
     ) -> Result<SessionPublisher, AdvancedPublisherError> {
-        SessionPublisher::declare(CPlane::new(shared), keyexpr.to_owned(), options, test_zid())
+        // SAFETY: the caller's.
+        let (plane, zid) = unsafe {
+            let held = session_handle(z_session_loan(session)).expect("an open session");
+            (plane_of(session), SessionZid::from(held.zid()))
+        };
+        SessionPublisher::declare(plane, keyexpr.to_owned(), options, zid)
     }
 
     /// A cache with no miss detection: it sequences by timestamp, so it needs a node clock.
@@ -734,89 +764,97 @@ mod tests {
         options
     }
 
-    /// THE REFUSAL IS THE DECLARATION'S. A node that holds no clock refuses a publisher that
-    /// sequences by timestamp, as upstream's does, and leaves nothing declared; a node that holds
-    /// one accepts it, and the plane holds the publisher so a put has somewhere to go.
+    /// THE REFUSAL IS THE DECLARATION'S. A session that holds no clock refuses a publisher that
+    /// sequences by timestamp, as upstream's does, and leaves nothing declared; a session that
+    /// holds one accepts it, and the plane holds the publisher so a put has somewhere to go.
     #[test]
     fn a_cache_without_miss_detection_is_refused_on_a_node_with_no_clock_and_accepted_on_one_with()
     {
-        let bare = Arc::new(
-            SharedSession::new(
-                TokioTime::new(),
-                test_zid(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
-        assert!(
-            matches!(
-                declare(&bare, "wz/adv", cache_only()),
-                Err(AdvancedPublisherError::TimestampingDisabled)
-            ),
-            "a node with no clock must refuse a publisher that sequences by timestamp"
-        );
+        // SAFETY: two sessions this test opens and closes, each publisher dropped first.
+        unsafe {
+            let bare = session(false);
+            assert!(
+                matches!(
+                    declare(&bare, "wz/adv", cache_only()),
+                    Err(AdvancedPublisherError::TimestampingDisabled)
+                ),
+                "a session with no clock must refuse a publisher that sequences by timestamp"
+            );
+            close(bare);
 
-        let clocked = clocked();
-        let publisher = declare(&clocked, "wz/adv", cache_only())
-            .unwrap_or_else(|_| panic!("a node that holds a clock accepts it"));
-        publisher.put(b"x").expect("the put is accepted");
-        assert_eq!(
-            publisher.cache().map(CacheStore::len),
-            Some(1),
-            "the publisher holds the sample it put, so it was declared and is live"
-        );
-    }
-
-    /// Drain `shared`'s local plane until two passes in a row find nothing, with a bound so a plane
-    /// that never quiesces fails the count and not the run.
-    fn drain_to_quiescence(shared: &SharedSession) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut quiet = 0;
-        while quiet < 2 && Instant::now() < deadline {
-            if shared.drain_local_plane() == 0 {
-                quiet += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            } else {
-                quiet = 0;
-            }
+            let clocked = session(true);
+            let publisher = declare(&clocked, "wz/adv", cache_only())
+                .unwrap_or_else(|_| panic!("a session that holds a clock accepts it"));
+            publisher.put(b"x").expect("the put is accepted");
+            assert_eq!(
+                publisher.cache().map(CacheStore::len),
+                Some(1),
+                "the publisher holds the sample it put, so it was declared and is live"
+            );
+            drop(publisher);
+            close(clocked);
         }
     }
 
-    /// A publisher with a cache and miss detection on a node that holds a clock, and a subscriber
-    /// of the SAME session built with `subscriber`, and three puts. Returns how many the
-    /// subscriber's callback ran for once the plane has been drained to quiescence.
+    /// `seen` once it has stood unchanged for two looks in a row, with a bound so a plane that
+    /// never settles fails the count and not the run: the session's own deliveries and the jobs of
+    /// its engine (a beacon, a periodic query) run beside the calling thread.
+    fn settled(seen: &AtomicUsize) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut last = seen.load(Ordering::SeqCst);
+        let mut steady = 0;
+        while steady < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = seen.load(Ordering::SeqCst);
+            if now == last {
+                steady += 1;
+            } else {
+                (last, steady) = (now, 0);
+            }
+        }
+        last
+    }
+
+    /// A publisher with a cache and miss detection on a session that holds a clock, and a
+    /// subscriber of the SAME session built with `subscriber`, and three puts. Returns how many
+    /// the subscriber's callback ran for once the session has settled.
     ///
-    /// The plane is drained once the subscriber is declared, so its startup get, which nothing
+    /// The session settles once the subscriber is declared, so its startup get, which nothing
     /// answers yet, is over before the publisher puts, as it is on the library this was measured
     /// against. A get still out would hold the puts, and the subscriber asks the publisher's cache
     /// of one sample for them, as both upstreams' subscribers ask: the newest is then delivered
     /// first and the two before it are late.
     fn same_session_received(subscriber: AdvancedSubscriberOptions) -> usize {
-        let shared = clocked();
         let seen = Arc::new(AtomicUsize::new(0));
         let counter = seen.clone();
-        let _subscriber = EngineSubscriber::declare(
-            &shared.as_engine(),
-            "wz/adv/same",
-            subscriber,
-            move |_sample| {
-                counter.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .expect("the subscriber declares on the session's engine");
-        drain_to_quiescence(&shared);
-        let mut options = AdvancedPublisherOptions::default();
-        options.sequencing = Sequencing::SequenceNumber;
-        options.cache = Some(CacheConfig::default());
-        options.sample_miss_detection =
-            MissDetectionConfig::default().heartbeat(Duration::from_millis(50));
-        let publisher = declare(&shared, "wz/adv/same", options)
-            .unwrap_or_else(|_| panic!("a clocked node accepts it"));
-        for _ in 0..3 {
-            let _ = publisher.put(b"x");
+        // SAFETY: a session this test opens and closes, the subscriber and the publisher dropped
+        // first.
+        unsafe {
+            let session = session(true);
+            let engine = engine_of(&session);
+            let subscriber =
+                EngineSubscriber::declare(&engine, "wz/adv/same", subscriber, move |_sample| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                })
+                .expect("the subscriber declares on the session's engine");
+            settled(&seen);
+            let mut options = AdvancedPublisherOptions::default();
+            options.sequencing = Sequencing::SequenceNumber;
+            options.cache = Some(CacheConfig::default());
+            options.sample_miss_detection =
+                MissDetectionConfig::default().heartbeat(Duration::from_millis(50));
+            let publisher = declare(&session, "wz/adv/same", options)
+                .unwrap_or_else(|_| panic!("a clocked session accepts it"));
+            for _ in 0..3 {
+                let _ = publisher.put(b"x");
+            }
+            let received = settled(&seen);
+            drop(publisher);
+            drop(subscriber);
+            drop(engine);
+            close(session);
+            received
         }
-        drain_to_quiescence(&shared);
-        seen.load(Ordering::SeqCst)
     }
 
     /// THE SUBSCRIBER'S OPTIONS DO NOT DECIDE WHETHER A SAME-SESSION PUBLISHER IS HEARD. MEASURED
@@ -849,27 +887,25 @@ mod tests {
     }
 
     /// THE PLANE ACCEPTS A HEARTBEAT FROM THE CALLING THREAD. This `#[test]` runs on a thread that is
-    /// inside no tokio runtime, as a C application thread is; the beacon is the engine's job and
-    /// asks the thread for none. The count is what separates a plane that holds the publisher from
-    /// one that does not.
+    /// inside no runtime, as a C application thread is; the beacon is the engine's job and asks the
+    /// thread for none. The count is what separates a plane that holds the publisher from one that
+    /// does not.
     #[test]
     fn a_heartbeat_declares_on_the_plane_from_a_thread_that_is_inside_no_runtime() {
-        let shared = Arc::new(
-            SharedSession::new(
-                TokioTime::new(),
-                test_zid(),
-                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
-            )
-            .expect("test host entropy"),
-        );
-        let mut options = AdvancedPublisherOptions::default();
-        options.sequencing = Sequencing::SequenceNumber;
-        options.sample_miss_detection =
-            MissDetectionConfig::default().heartbeat(Duration::from_millis(50));
-        let publisher = declare(&shared, "wz/adv", options)
-            .unwrap_or_else(|_| panic!("a heartbeat asks the calling thread for no runtime"));
-        publisher
-            .put(b"x")
-            .expect("the plane holds the publisher that was declared on it");
+        // SAFETY: a session this test opens and closes, the publisher dropped first.
+        unsafe {
+            let session = session(false);
+            let mut options = AdvancedPublisherOptions::default();
+            options.sequencing = Sequencing::SequenceNumber;
+            options.sample_miss_detection =
+                MissDetectionConfig::default().heartbeat(Duration::from_millis(50));
+            let publisher = declare(&session, "wz/adv", options)
+                .unwrap_or_else(|_| panic!("a heartbeat asks the calling thread for no runtime"));
+            publisher
+                .put(b"x")
+                .expect("the plane holds the publisher that was declared on it");
+            drop(publisher);
+            close(session);
+        }
     }
 }
