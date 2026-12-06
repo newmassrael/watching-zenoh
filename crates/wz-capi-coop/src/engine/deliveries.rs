@@ -194,7 +194,8 @@ pub(super) struct Deliveries {
     /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
     deferred: Lock<Deferred>,
     /// The let-goes owed and not yet run, which a join of them waits for ([`Self::owes`]): each
-    /// one deferred, counted in as it is linked, and each one owed ([`Self::owe`]).
+    /// one deferred, counted in as its deferral begins, and each one owed ([`Self::owe`]). The
+    /// end of a delivery that reads none owed takes no lock ([`Active`]).
     owed: AtomicUsize,
     /// Told each time something a wait of the session's calls waits on has been let go of outside
     /// the session's lock ([`Self::wait_let_go`]): a periodic job its runner let go of, or a row
@@ -203,6 +204,9 @@ pub(super) struct Deliveries {
     /// How often `others` was taken, which the tests of the cost of one sample count.
     #[cfg(all(test, feature = "std"))]
     others_taken: core::sync::atomic::AtomicUsize,
+    /// How often `deferred` was taken, as `others_taken` counts `others`.
+    #[cfg(all(test, feature = "std"))]
+    deferred_taken: core::sync::atomic::AtomicUsize,
 }
 
 /// A thread delivering beside the owner: its link in [`Deliveries::others`], which lies in the
@@ -275,6 +279,8 @@ impl Deliveries {
             )));
             #[cfg(all(test, feature = "std"))]
             addr_of_mut!((*at).others_taken).write(core::sync::atomic::AtomicUsize::new(0));
+            #[cfg(all(test, feature = "std"))]
+            addr_of_mut!((*at).deferred_taken).write(core::sync::atomic::AtomicUsize::new(0));
         }
     }
 
@@ -362,13 +368,14 @@ impl Deliveries {
     /// # Safety
     /// As that method's.
     pub(super) unsafe fn defer(&self, node: core::ptr::NonNull<DeferredLetGo>) {
-        let now = self.deferred.with(|deferred| {
+        // Owed from here until it ran, counted before the count of deliveries is read: the last
+        // delivery out reads what is owed after its count went to none, so either it reads this
+        // one and takes the list, or this reads no delivery in flight and runs it at once.
+        self.owed.fetch_add(1, Ordering::SeqCst);
+        let now = self.with_deferred(|deferred| {
             if self.active.load(Ordering::SeqCst) == 0 {
                 return true;
             }
-            // Owed from here until it ran: counted under the list's lock, as the last delivery
-            // takes the list under it.
-            self.owed.fetch_add(1, Ordering::SeqCst);
             // SAFETY: the caller's: the node stands until it runs.
             unsafe { node.as_ref() }.link(deferred.0);
             deferred.0 = node.as_ptr();
@@ -377,6 +384,7 @@ impl Deliveries {
         if now {
             // SAFETY: the caller's; no delivery is in flight to reach it.
             unsafe { DeferredLetGo::run(node) };
+            self.paid(1);
         }
     }
 
@@ -431,6 +439,19 @@ impl Deliveries {
     pub(super) fn tell_let_go(&self) {
         let _gate = self.let_go.gate.lock();
         self.let_go.told.notify_all();
+    }
+
+    /// The let-goes deferred, held for `f`.
+    fn with_deferred<R>(&self, f: impl FnOnce(&mut Deferred) -> R) -> R {
+        #[cfg(all(test, feature = "std"))]
+        self.deferred_taken.fetch_add(1, Ordering::Relaxed);
+        self.deferred.with(f)
+    }
+
+    /// How often the list of the let-goes deferred was taken since the engine was made.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn deferred_taken(&self) -> usize {
+        self.deferred_taken.load(Ordering::Relaxed)
     }
 
     /// The threads beside the owner, held for `f`.
@@ -489,7 +510,12 @@ impl Drop for Active<'_> {
         if self.0.active.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;
         }
-        let head = self.0.deferred.with(|deferred| {
+        // Read after the count went to none: a deferral counts itself owed before it reads that
+        // count (`Deliveries::defer`), so one this reads as none owed runs its let-go itself.
+        if !self.0.owes() {
+            return;
+        }
+        let head = self.0.with_deferred(|deferred| {
             if self.0.active.load(Ordering::SeqCst) == 0 {
                 core::mem::replace(&mut deferred.0, core::ptr::null_mut())
             } else {
@@ -776,6 +802,55 @@ mod tests {
             1,
             "run as the last one returned"
         );
+    }
+
+    /// A delivery that ends with nothing owed takes no lock, on one thread or on two delivering at
+    /// once, each of whose deliveries may be the last out; a let-go deferred inside a delivery
+    /// takes the list once to be linked and once more where the last delivery out runs it, and
+    /// leaves nothing owed. Red on an end of a delivery that takes the list whatever it finds
+    /// owed, one take a delivery.
+    #[test]
+    fn a_delivery_that_ends_with_nothing_owed_takes_no_lock() {
+        unsafe fn count(at: *mut core::ffi::c_void) {
+            // SAFETY: the test's counter, which outlives the node.
+            unsafe { &*at.cast::<std::sync::atomic::AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        let set = Deliveries::boxed();
+        for _ in 0..100 {
+            set.within(|_| {});
+        }
+        assert_eq!(set.deferred_taken(), 0, "one thread's deliveries");
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for _ in 0..1_000 {
+                        set.within(|_| {});
+                    }
+                });
+            }
+        });
+        assert_eq!(set.deferred_taken(), 0, "two threads' deliveries at once");
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let at = core::ptr::from_ref(&runs)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `count` only counts, and `runs` outlives the node.
+        let node = unsafe { DeferredLetGo::new(count, at) };
+        set.within(|_| {
+            // SAFETY: the node stands, unmoved, until the delivery's end runs it.
+            unsafe { set.defer(core::ptr::NonNull::from(&node)) };
+        });
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "CONTROL: run as the delivery returned"
+        );
+        assert_eq!(
+            set.deferred_taken(),
+            2,
+            "linked under the list, and taken out of it by the delivery's end"
+        );
+        assert!(!set.owes(), "nothing owed once it ran");
     }
 
     /// A let-go deferred while another thread's delivery is in flight is owed until it ran, and a
