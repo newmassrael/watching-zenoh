@@ -18,34 +18,28 @@
 //!   interface: "eth0", ttl: 1, timeout_ms: 3000 }
 //! ```
 //!
+//! Written over the session port, so both engines play it: the tokio engine asks by its own
+//! scouting window and the cooperative one by the zenoh API's `scout`
+//! (`crate::sessions_driver::survey`). It needs `scouting-active` on either.
+//!
 //! Lines: `started what=<list> group=<ip>:<port>` (`[<ipv6>]:<port>` for an IPv6
 //! group), then one `hello zid=<hex> whatami=<role> locators=<a;b>` per Hello
 //! (`none` when the node advertised no locator) and `done hellos=<n>` once the
 //! window ends.
 
 #[cfg(feature = "scouting-active")]
-use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(feature = "scouting-active")]
+use std::sync::Arc;
 
 use wz::runtime_tokio::config::scout_multicast_socket;
 
 #[cfg(feature = "scouting-active")]
-use wz::runtime_tokio::runtime_impl::TokioTime;
-#[cfg(feature = "scouting-active")]
-use wz::runtime_tokio::scouting_fanout::{
-    asks_on_the_wildcard, bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
-};
-#[cfg(feature = "scouting-active")]
-use wz::runtime_tokio::scouting_glue::{
-    drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
-};
-#[cfg(feature = "scouting-active")]
-use wz::runtime_tokio::UdpDriver;
-
-#[cfg(feature = "scouting-active")]
 use crate::args::ScoutSocketArgs;
+use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "scouting-active")]
-use crate::sessions_driver::Say;
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::survey::{SurveyAsk, Surveyed};
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How long the window collects Hellos when the document names no `timeout_ms`.
 pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 3_000;
@@ -55,18 +49,13 @@ pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 #[cfg(feature = "scouting-active")]
 const DEFAULT_WHAT: &str = "router,peer";
 
-/// How often the window's new Hellos are looked for while it runs. It also paces
-/// the window's own deadline check, so it bounds how late `done` can be.
-#[cfg(feature = "scouting-active")]
-const TICK_MS: u64 = 50;
-
 /// The roles a Scout can ask for and the bit each takes in its `what` mask
 /// (`WhatAmIMatcher`: router 0b001, peer 0b010, client 0b100).
 const ROLE_BITS: [(&str, u8); 3] = [("router", 0b001), ("peer", 0b010), ("client", 0b100)];
 
 const WHAT_EXPECTED: &str = "expected a comma-separated list of router, peer or client";
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated(
+pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
     "scout",
     &[
         KeyDef::optional("what", KeyKind::Text),
@@ -77,7 +66,7 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
     ],
     "scouting-active",
     cfg!(feature = "scouting-active"),
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -139,97 +128,12 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     out
 }
 
-#[cfg(feature = "scouting-active")]
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
-}
-
+/// A build without the feature refuses the role by key path before anything plays it.
 #[cfg(not(feature = "scouting-active"))]
-fn play(_ctx: Ctx) -> Play {
-    Box::pin(async {})
-}
-
-/// The sockets of one window: the Scout leaves by every multicast-capable
-/// interface and each Hello comes back to the socket its Scout left from, as in
-/// zenoh (one unicast socket per interface) and in the survey of the C ABI.
-///
-/// A build that cannot enumerate interfaces, and a document that names one
-/// `interface`, ask on one socket pinned as the document says. That socket is
-/// never the group socket: a Hello is unicast to the asker's source port, and a
-/// source port shared with another scouting node on the host (the responder
-/// binds the group port too) would hand the Hello to whichever socket the kernel
-/// picks. The group socket only listens.
-#[cfg(feature = "scouting-active")]
-async fn bind_window(group: SocketAddr, socket: &ScoutSocketArgs) -> Result<ScoutFanOut, String> {
-    let (group_ip, port) = (group.ip(), group.port());
-    let walked = if socket.interface.is_some() {
-        None
-    } else {
-        scout_interface_addresses()
-    };
-    // The snapshot of a sessions document's node, which has no `zext` member: every socket of the
-    // window is opened under it.
-    let policy = crate::args::resolve_policy();
-    let wildcard = asks_on_the_wildcard(walked.as_deref(), policy.scout_wildcard_ask());
-    let locals = walked.unwrap_or_default();
-    let (mut ask, refused) =
-        bind_scout_sockets(group_ip, port, &locals, socket.ttl, &policy, wildcard).await;
-    if ask.is_empty() {
-        let one = UdpDriver::bind_multicast_tx(group_ip, port, socket.as_socket_config(&policy))
-            .await
-            .map_err(|e| format!("could not open a scouting socket: {e}"))?;
-        ask.push(one);
-    }
-    let listening =
-        UdpDriver::bind_scouting_group(group_ip, port, socket.as_socket_config(&policy))
-            .await
-            .ok();
-    ScoutFanOut::over_optional(listening, ask, refused)
-        .map(|(driver, _shape)| driver)
-        .ok_or_else(|| "no socket to scout with".to_string())
-}
-
-/// One Hello as a line.
-#[cfg(feature = "scouting-active")]
-fn hello_line(hello: &ScoutedHello) -> String {
-    let locators = if hello.locators.is_empty() {
-        "none".to_string()
-    } else {
-        hello.locators.join(";")
-    };
-    format!(
-        "hello zid={} whatami={} locators={locators}",
-        wz::runtime_tokio::zid_hex::zid_to_zenoh_hex(&hello.zid),
-        hello.whatami.map_or("unknown", |w| w.to_str()),
-    )
-}
-
-/// The record of the role's window: every Hello it takes, each said as the window takes it, so
-/// a harness waiting on a line sees each Hello when it came and not at the window's end.
-#[cfg(feature = "scouting-active")]
-struct Reporting<'s> {
-    hellos: HelloList,
-    say: &'s Say,
-    said: usize,
-}
+async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 
 #[cfg(feature = "scouting-active")]
-impl HelloRecord for Reporting<'_> {
-    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
-        self.hellos.stage(bytes, exit_on_first)
-    }
-
-    fn commit(&mut self) {
-        self.hellos.commit();
-        for hello in self.hellos.hellos().iter().skip(self.said) {
-            self.say.line(&hello_line(hello));
-            self.said += 1;
-        }
-    }
-}
-
-#[cfg(feature = "scouting-active")]
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let what = ctx.args().text("what").unwrap_or(DEFAULT_WHAT);
     let mask = match what_mask(what) {
         Ok(mask) => mask,
@@ -260,33 +164,37 @@ async fn run(ctx: Ctx) {
         ttl: ctx.int("ttl").and_then(|n| u32::try_from(n).ok()),
     };
     let group = socket.socket();
-    let mut driver = match bind_window(group, &socket).await {
-        Ok(driver) => driver,
+    let ask = SurveyAsk {
+        what: mask,
+        socket,
+        timeout_ms: ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
+    };
+    let heard = Arc::new(AtomicUsize::new(0));
+    let (says, counted) = (ctx.say.clone(), Arc::clone(&heard));
+    let surveyed = ctx
+        .session
+        .survey(
+            &ask,
+            || {
+                ctx.say
+                    .line(&format!("started what={} group={group}", what_list(mask)));
+            },
+            move |hello| {
+                says.line(&hello.line());
+                counted.fetch_add(1, Ordering::Relaxed);
+            },
+        )
+        .await;
+    match surveyed {
         Err(why) => {
             ctx.say.line(&format!("refused group={group}: {why}"));
             return;
         }
-    };
-    let mut window = ScoutWindow::new(ScoutParams {
-        what: mask,
-        zid: Some(ctx.session.zid()),
-        timeout_ms: ctx.int("timeout_ms").unwrap_or(DEFAULT_TIMEOUT_MS),
-        // The survey arm: every node of the window is reported, not the first.
-        exit_on_first: false,
-    });
-    let clock = TokioTime::new();
-    ctx.say
-        .line(&format!("started what={} group={group}", what_list(mask)));
-    let mut record = Reporting {
-        hellos: HelloList::new(),
-        say: &ctx.say,
-        said: 0,
-    };
-    let outcome = drive_window(&mut driver, &mut window, &mut record, &clock, None, TICK_MS).await;
-    if let Some(ScoutOutcome::LinkLost(cause)) = outcome {
-        ctx.say.line(&format!("lost the scouting link: {cause:?}"));
+        Ok(Surveyed::Lost(cause)) => ctx.say.line(&format!("lost the scouting link: {cause}")),
+        Ok(Surveyed::Closed) => {}
     }
-    ctx.say.line(&format!("done hellos={}", record.said));
+    ctx.say
+        .line(&format!("done hellos={}", heard.load(Ordering::Relaxed)));
 }
 
 #[cfg(test)]
@@ -468,31 +376,6 @@ mod tests {
         );
     }
 
-    /// A Hello says its zid in zenoh's printed form and its locators joined by
-    /// `;`, `none` when it advertised none, and `unknown` for a role no bit names.
-    #[cfg(feature = "scouting-active")]
-    #[test]
-    fn a_hello_is_one_line() {
-        let hello = ScoutedHello {
-            version: 9,
-            whatami: None,
-            zid: [0x01, 0xdd].into(),
-            locators: vec!["tcp/192.0.2.1:7447".into(), "udp/192.0.2.1:7447".into()],
-        };
-        assert_eq!(
-            hello_line(&hello),
-            "hello zid=dd01 whatami=unknown locators=tcp/192.0.2.1:7447;udp/192.0.2.1:7447"
-        );
-        let bare = ScoutedHello {
-            locators: Vec::new(),
-            ..hello
-        };
-        assert_eq!(
-            hello_line(&bare),
-            "hello zid=dd01 whatami=unknown locators=none"
-        );
-    }
-
     /// The echoed list is in a fixed order whatever order the document wrote.
     #[cfg(feature = "scouting-active")]
     #[test]
@@ -504,29 +387,5 @@ mod tests {
             what_mask("client,router").map(what_list),
             Ok("router,client".to_string())
         );
-    }
-
-    /// Each Hello is said once, when the window takes it, and not when it is only staged.
-    /// Turned red by a record that says a Hello twice, or before the window took it.
-    #[cfg(feature = "scouting-active")]
-    #[test]
-    fn each_hello_is_said_once_as_the_window_takes_it() {
-        let say = Say {
-            name: "a".to_string(),
-            word: "scout",
-        };
-        let mut record = Reporting {
-            hellos: HelloList::new(),
-            say: &say,
-            said: 0,
-        };
-        // [S_MID_HELLO][version][cbyte: peer, a zid of one byte][zid]
-        assert!(record.stage(&[0x02, 0x09, 0x01, 0x11], false));
-        record.commit();
-        assert_eq!(record.said, 1, "said when it was taken");
-        assert!(record.stage(&[0x02, 0x09, 0x01, 0x22], false));
-        assert_eq!(record.said, 1, "a staged Hello is not said");
-        record.commit();
-        assert_eq!(record.said, 2);
     }
 }

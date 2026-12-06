@@ -7,10 +7,12 @@
 //! cooperative engine (`engine-coop`, `--coop-engine` beside a document flag) plays the roles
 //! written over [`DriverSession`] alone: one body for both engines, instantiated once for each
 //! (`super::Plays`). A role that reaches past the trait into the tokio session's own surface
-//! (a group, the advanced entities, scouting) is played by the tokio engine only, and a document that asks it of the cooperative one is refused by key path
-//! (`crate::sessions::BuildCapabilities`).
+//! (a group, the advanced entities) is played by the tokio engine only, and a document that asks
+//! it of the cooperative one is refused by key path (`crate::sessions::BuildCapabilities`).
 
 use std::any::Any;
+#[cfg(feature = "scouting-active")]
+use std::future::Future;
 
 use wz::runtime_tokio::declare::LivelinessSampleKind;
 use wz::runtime_tokio::query_sink::AnswerParts;
@@ -24,6 +26,8 @@ use wz::runtime_tokio::session::{
 use wz::runtime_tokio::sink::SampleRef;
 use wz::runtime_tokio::Reliability;
 
+#[cfg(feature = "scouting-active")]
+use super::survey::{Heard, SurveyAsk, Surveyed};
 use super::{Ctx, Play, RoleDef};
 
 /// The functions of a role written over [`DriverSession`] alone, `Plays` that play it on
@@ -142,6 +146,17 @@ pub(crate) trait DriverSession: Clone + 'static {
     /// A subscriber on `key` whose samples wait in a queue of `capacity` until the role drains
     /// it. A full queue holds the session back until the role takes some out: it drops nothing.
     fn subscribe_queued(&self, key: &str, capacity: usize) -> Result<Self::Queue, String>;
+
+    /// A survey of the scouting group `ask` names (`scout`): `on_started` once a Hello can be
+    /// heard, each Hello to `on_hello` as it comes, until the window's time passes. `Err` when
+    /// the engine has no socket to ask by.
+    #[cfg(feature = "scouting-active")]
+    fn survey(
+        &self,
+        ask: &SurveyAsk,
+        on_started: impl FnOnce(),
+        on_hello: impl Fn(Heard) + Send + Sync + 'static,
+    ) -> impl Future<Output = Result<Surveyed, String>>;
 
     /// The function that plays `def` on this engine, or `None` for a role it does not carry.
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play>;
@@ -345,6 +360,16 @@ impl DriverSession for TokioSession {
             _subscriber: Box::new(subscriber),
         })
         .map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "scouting-active")]
+    async fn survey(
+        &self,
+        ask: &SurveyAsk,
+        on_started: impl FnOnce(),
+        on_hello: impl Fn(Heard) + Send + Sync + 'static,
+    ) -> Result<Surveyed, String> {
+        super::survey::on_tokio(self.zid(), ask, on_started, on_hello).await
     }
 
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
@@ -569,6 +594,16 @@ impl DriverSession for CoopSession {
             .wait()
             .map(CoopQueue)
             .map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "scouting-active")]
+    async fn survey(
+        &self,
+        ask: &SurveyAsk,
+        on_started: impl FnOnce(),
+        on_hello: impl Fn(Heard) + Send + Sync + 'static,
+    ) -> Result<Surveyed, String> {
+        super::survey::on_coop(ask, on_started, on_hello).await
     }
 
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {

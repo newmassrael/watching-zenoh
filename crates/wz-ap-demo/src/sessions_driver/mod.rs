@@ -74,6 +74,8 @@
 pub(crate) mod port;
 pub(crate) mod roles;
 pub(crate) mod stream;
+#[cfg(feature = "scouting-active")]
+pub(crate) mod survey;
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -416,6 +418,25 @@ impl RoleDef {
             available,
             check: no_check,
             plays: Plays::tokio_only(play),
+        }
+    }
+
+    /// A role that needs `feature`, as [`Self::gated`], played on each engine `plays` names
+    /// (`both_engines!`).
+    pub(crate) const fn gated_played_by(
+        word: &'static str,
+        keys: &'static [KeyDef],
+        feature: &'static str,
+        available: bool,
+        plays: Plays,
+    ) -> Self {
+        RoleDef {
+            word,
+            keys,
+            feature: Some(feature),
+            available,
+            check: no_check,
+            plays,
         }
     }
 
@@ -1121,29 +1142,30 @@ mod tests {
         }
     }
 
-    /// The cooperative engine plays exactly the roles written over the session port, in the
-    /// table's order. Turned red by a role given a cooperative play that reaches past the port,
-    /// or one written over the port and left to the tokio engine alone.
+    /// The cooperative engine plays exactly the roles written over the session port that the
+    /// build has, in the table's order. Turned red by a role given a cooperative play that reaches
+    /// past the port, or one written over the port and left to the tokio engine alone.
     #[cfg(feature = "engine-coop")]
     #[test]
     fn the_cooperative_engine_plays_the_roles_written_over_the_port() {
-        assert_eq!(
-            coop_words(),
-            vec![
-                "publish",
-                "put",
-                "delete",
-                "subscribe",
-                "get",
-                "answer",
-                "query",
-                "liveliness_token",
-                "liveliness_subscribe",
-                "liveliness_get",
-                "pull",
-                "forward",
-                "replay"
-            ]
-        );
+        let mut expected = vec![
+            "publish",
+            "put",
+            "delete",
+            "subscribe",
+            "get",
+            "answer",
+            "query",
+            "liveliness_token",
+            "liveliness_subscribe",
+            "liveliness_get",
+            "pull",
+            "forward",
+            "replay",
+        ];
+        if cfg!(feature = "scouting-active") {
+            expected.insert(7, "scout");
+        }
+        assert_eq!(coop_words(), expected);
     }
 }
