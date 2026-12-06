@@ -100,6 +100,10 @@ impl LentSet {
     }
 }
 
+/// No row lent, in the type of the leader's waits: a wait that lends none, the open's, takes it
+/// so that the build holds one body of the wait for both (`CoopEngine::link_wait`).
+pub(crate) const NONE_LENT: LentRows<'static> = LentRows::of(&[]);
+
 /// The rows the reads gave back to the read in the seat since it last folded them in
 /// (`LentSet::fold`): a bit a row, set by whichever read stepped it; and when the wait of the read
 /// leading now ends, which a read that gives a row back reads to know whether to wake it.
@@ -170,7 +174,7 @@ mod tests {
     use std::sync::{Condvar, Mutex, MutexGuard};
     use std::vec::Vec;
 
-    use super::{LentSet, ReturnedRows};
+    use super::{LentSet, ReturnedRows, RowsLent, NONE_LENT};
     use crate::arena::MAX_FACE_SETS;
     use crate::engine::seat::{ReaderSeat, SeatMark, SeatMonitor};
 
@@ -286,6 +290,19 @@ mod tests {
         lent.lend(past);
         assert!(lent.none());
         assert!(!lent.holds(past));
+    }
+
+    /// The rows none lent read as a set with nothing lent does: no row of the table, the first or
+    /// the last, is passed over. Turned red by a word in `NONE_LENT`.
+    #[test]
+    fn the_rows_none_lent_pass_no_row_over() {
+        let empty = LentSet::new();
+        assert!(empty.none(), "CONTROL: a new set lends nothing");
+        assert!(NONE_LENT.none());
+        for at in [0, 63, 64, MAX_FACE_SETS - 1] {
+            assert_eq!(NONE_LENT.holds(at), empty.holds(at), "row {at}");
+            assert!(!NONE_LENT.holds(at), "row {at}");
+        }
     }
 
     /// The rows of the test's table: each a slot, tried as a face's read slot is, and what its

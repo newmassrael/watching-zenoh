@@ -26,7 +26,7 @@ use alloc::vec::Vec;
 #[cfg(feature = "session-unicast-accept")]
 use wz_session_core::byte_cells::CountedByteCells;
 use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, LentByteCells};
-use wz_session_core::link::{TxSlot, TxSlotGrant, SESSION_TX_SLOTS};
+use wz_session_core::link::{TxLent, TxSlot, TxSlotGrant, SESSION_TX_SLOTS};
 use wz_session_core::qos::Priority;
 
 /// Where a link whose slots its session counts or pools keeps its reserved slot
@@ -498,6 +498,16 @@ impl<F: CellFlag> TxRegion<F> {
             return None;
         }
         Some(self.book.lend(reserved, headroom))
+    }
+
+    /// [`Self::acquire_for`] with the slot's memory: what a link lends its session
+    /// ([`wz_session_core::link::BoxedLinkDriver::tx_lend`]). A slot is granted only where it
+    /// holds a byte of frame past `headroom` and, of a pool, once its memory is claimed, so the
+    /// memory is there and the headroom lies in it.
+    pub fn lend_for(&self, headroom: usize, priority: Priority) -> Option<TxLent> {
+        let grant = self.acquire_for(headroom, priority)?;
+        let (base, len) = self.storage(grant.slot);
+        Some(TxLent { grant, base, len })
     }
 
     /// The first byte of `slot` and its whole length (the headroom is the first part of it).
@@ -1011,6 +1021,38 @@ mod tests {
         assert_eq!((whole.slots(), whole.slot_len()), (1, 20));
         let none = TxRegion::slotted(table(8, 1).claim().expect("a buffer"), 0);
         assert_eq!(none.slots(), 0, "a slot of no bytes lends nothing");
+    }
+
+    /// A slot is lent with its memory, the slot's first byte and length as the region names them,
+    /// and nothing is lent where no slot is free or none holds a byte past the headroom. Turned red
+    /// by a lend that answers another slot's memory, or lends a slot its headroom fills.
+    #[test]
+    fn a_slot_is_lent_with_its_memory() {
+        let buffers = table(16, 1);
+        let region = TxRegion::slotted(buffers.claim().expect("a buffer"), 8);
+        assert!(
+            region.lend_for(8, Priority::DEFAULT).is_none(),
+            "the headroom fills the slot"
+        );
+        let first = region.lend_for(2, Priority::DEFAULT).expect("a slot");
+        let second = region
+            .lend_for(2, Priority::DEFAULT)
+            .expect("a second slot");
+        assert!(
+            region.lend_for(2, Priority::DEFAULT).is_none(),
+            "every slot is out"
+        );
+        for lent in [first, second] {
+            assert_eq!((lent.base, lent.len), region.storage(lent.grant.slot));
+            assert_eq!(lent.grant.headroom, 2);
+        }
+        assert_ne!(first.base, second.base);
+        region.release(first.grant.slot);
+        assert_eq!(
+            region.lend_for(0, Priority::DEFAULT).map(|lent| lent.base),
+            Some(first.base),
+            "the slot given back is lent again"
+        );
     }
 
     /// The heap's slots are the region's own, written and read back through their bases, and

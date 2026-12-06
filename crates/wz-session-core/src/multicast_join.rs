@@ -103,14 +103,9 @@ pub fn encode_join(params: &MulticastParams, tx_sn: &MulticastTxConduits) -> Vec
     // The encoder refuses only what its sink refuses, and a `VecSink` grows.
     let Ok(()) = encode_join_into(params, tx_sn, &mut VecSink::new(&mut dgram));
     // A group that compresses (`transport/multicast/compression/enabled`) carries its beacon as
-    // every other datagram, a batch with the `BatchHeader` in front: upstream's link writes the
-    // JOIN through the same batch as any transport message. The sink forms below write the bare
-    // JOIN; a build with no allocator does not compress.
-    #[cfg(feature = "transport-compression")]
-    if params.compression {
-        return crate::compression::compress_batch(&dgram);
-    }
-    dgram
+    // every other datagram, a batch with the `BatchHeader` in front. The sink forms below write
+    // the bare JOIN; a build with no allocator does not compress.
+    params.unframed_datagram(dgram)
 }
 
 /// `encode_join` into a sink the caller holds: the same datagram, byte for

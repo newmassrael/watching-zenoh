@@ -55,8 +55,8 @@ use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
+    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -1333,8 +1333,6 @@ use tx_half::{TxHalf, TxHold};
 mod tx_half {
     use core::cell::RefCell;
 
-    use wz_session_core::link::TxSlot;
-
     use super::OwedQueue;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
@@ -1405,14 +1403,9 @@ mod tx_half {
             self.region.shared_slots()
         }
 
-        // The three below read what a slot of a pool the link holds, which a service of the link
+        // The two below read what a slot of a pool the link holds, which a service of the link
         // on another thread changes under its hold as it writes what the link owes and gives the
         // slot back: each is read under a hold of its own, never inside another on this thread.
-
-        /// The first byte of `slot` and its whole length, for the holder of its grant to write.
-        pub(super) fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-            self.hold().region().storage(slot)
-        }
 
         /// Whether a slot the link holds may stay held past the call that holds it.
         #[cfg(feature = "session-unicast-accept")]
@@ -2182,7 +2175,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
         lend: bool,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
@@ -2215,8 +2208,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 congested
             };
         }
-        match tx.region().acquire_for(self.headroom(), priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+        match tx.region().lend_for(self.headroom(), priority) {
+            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
             None => congested,
         }
     }
@@ -2256,7 +2249,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         class: Reliability,
         priority: Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
             return self.room_apart(priority, wait, true);
@@ -2290,23 +2283,35 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // slot, as zenoh-pico keeps one write buffer, finds it held by the batch it has just sent
     // whenever a message follows it (a Close after the drain of the open batch); so a link with no
     // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
-    // the slot that frees. One the stream frees none for is refused, as before.
+    // the slot that frees. One the stream frees none for is refused, as before. The slot and its
+    // memory are one answer of the link's region, under the hold that lends it.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
+    pub(crate) fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
         let tx = self.tx.hold();
         let headroom = self.headroom();
-        if let Some(grant) = tx.region().acquire_for(headroom, priority) {
-            return Some(grant);
+        if let Some(lent) = tx.region().lend_for(headroom, priority) {
+            return Some(lent);
         }
         if self.owes_held(&tx) && self.write_owed(&tx) {
-            return tx.region().acquire_for(headroom, priority);
+            return tx.region().lend_for(headroom, priority);
         }
         None
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    /// The slot [`Self::tx_lend`] lends, without its memory, as the tests ask for one.
+    #[cfg(test)]
+    pub(crate) fn tx_slot_acquire(
+        &self,
+        want: usize,
+        priority: Priority,
+    ) -> Option<wz_session_core::link::TxSlotGrant> {
+        self.tx_lend(want, priority).map(|lent| lent.grant)
+    }
+
+    /// The memory of a slot the link lent, as the tests write it.
+    #[cfg(test)]
     pub(crate) fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+        self.tx.hold().region().storage(slot)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -2465,7 +2470,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
         lend: bool,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
@@ -2485,8 +2490,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 congested
             };
         }
-        match tx.region().acquire_for(self.framing.headroom(), priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+        match tx.region().lend_for(self.framing.headroom(), priority) {
+            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
             None => congested,
         }
     }
@@ -2515,12 +2520,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
 impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        self.tx_slot_acquire(want, priority)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx_slot_storage(slot)
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -5202,7 +5203,7 @@ mod tests {
         };
         let (answer, grant) = lent(&links[0]);
         assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
-        let grant = grant.expect("the room comes with its slot");
+        let grant = grant.expect("the room comes with its slot").grant;
         assert_eq!(tables.tx_in_use(), 1, "the slot is held from the answer on");
         assert_eq!(
             lent(&links[1]),
