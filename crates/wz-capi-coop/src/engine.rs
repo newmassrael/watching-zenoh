@@ -7548,6 +7548,10 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
     /// The token was cancelling as the row was begun: the get was cancelled in that hold and is
     /// refused (`Declined::Cancelled`), nothing asked.
     cancelled: bool,
+    /// What completes the stack of each reply as the get's row admits it, which the row keeps from
+    /// its begin; a query's options state it, a snapshot has none.
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
     /// The get's row, begun at its first leg with one leg of its own, the asker's: the get's last
     /// leg takes it where the hold that holds it knows it is the last (`CoopEngine::hold_leg`), or
     /// it ends in the hold that finds no leg left to issue, or in the hold a way out of the walk
@@ -16859,6 +16863,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             callback: Some(callback),
             token,
             cancelled: false,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: asked_for
+                .opts
+                .and_then(|opts| opts.reply_arrival().cloned()),
             get,
             deadline_ms: None,
             told: asked_for.told,
@@ -17497,6 +17505,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
+                #[cfg(feature = "pubsub-ts-stack")]
+                let shown = shown.arriving(ask.arrival.take());
                 let token = ask.token.take();
                 let row = ReplyRow::<Abi>::for_get(callback, shown.linked(token.is_some()));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
@@ -17669,6 +17679,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
             let reply = reply.record();
+            // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
+            #[cfg(feature = "pubsub-ts-stack")]
+            let arrived = core.0.hand().arrived_stack(&reply);
+            #[cfg(feature = "pubsub-ts-stack")]
+            let reply = ReplyRef {
+                ts_stack: arrived.as_ref().or(reply.ts_stack),
+                ..reply
+            };
             let call = core.0.hand().admit_local_reply(&reply);
             drop(core);
             if let Some(call) = call {

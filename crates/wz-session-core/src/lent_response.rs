@@ -264,7 +264,13 @@ enum ArmParts<'r> {
 }
 
 /// The entries the envelope's extension chain holds at most: the QoS and the responder.
+#[cfg(not(feature = "pubsub-ts-stack"))]
 const ENVELOPE_ENTRIES: usize = 2;
+
+/// The entries the envelope's extension chain holds at most: the QoS, the responder and the
+/// timestamp stack.
+#[cfg(feature = "pubsub-ts-stack")]
+const ENVELOPE_ENTRIES: usize = 3;
 
 /// The entries a Put's or a Del's extension chain holds at most: the source info and the
 /// attachment.
@@ -333,7 +339,8 @@ impl<'a> ResponseWriter<'a> {
     }
 
     /// The `Response` envelope of `arm`, handed to `write` with it: the key as the reply names
-    /// it, and the envelope's extensions, the QoS unless it is the default, then the responder.
+    /// it, and the envelope's extensions, the QoS unless it is the default, then the responder,
+    /// then the timestamp stack of an instrumented reply.
     fn with_envelope<R>(
         &self,
         arm: ArmParts<'_>,
@@ -344,19 +351,36 @@ impl<'a> ResponseWriter<'a> {
             value: u64::from(parts.qos.raw),
         };
         let responder: Bytes<'_, 4294967295> = crate::codec_owned::sent(self.responder.value())?;
-        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
-        let chain = filled(
-            &mut chain,
-            [
-                (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, qos)),
-                parts.responder.is_some().then_some(ExtEntryParts {
-                    header: RESPONDER_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                        value: Bounded::lent(&responder),
-                    }),
+        let wanted = [
+            (parts.qos != QosLevel::DEFAULT).then_some(zint_entry(QOS_EXT_HEADER, qos)),
+            parts.responder.is_some().then_some(ExtEntryParts {
+                header: RESPONDER_EXT_HEADER,
+                body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                    value: Bounded::lent(&responder),
                 }),
-            ],
-        );
+            }),
+        ];
+        // The timestamp stack is the last envelope extension, as the owned builder places it.
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stack_bytes = parts.ts_stack.map(crate::ts_stack::TsStack::encode);
+        #[cfg(feature = "pubsub-ts-stack")]
+        let stack: Option<Bytes<'_, 4294967295>> = stack_bytes
+            .as_deref()
+            .map(crate::codec_owned::sent)
+            .transpose()?;
+        #[cfg(feature = "pubsub-ts-stack")]
+        let wanted = {
+            let [qos, responder] = wanted;
+            let stack = stack.as_ref().map(|value| ExtEntryParts {
+                header: crate::ts_stack::TS_STACK_EXT_HEADER,
+                body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                    value: Bounded::lent(value),
+                }),
+            });
+            [qos, responder, stack]
+        };
+        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
+        let chain = filled(&mut chain, wanted);
         link_chain(chain);
         let name = self.key_name();
         let suffix = name
@@ -700,6 +724,63 @@ mod tests {
             }
         }
         assert_eq!(compared, 3 * 2 * 3 * 3 * 2 * 2 * 2, "the matrix ran whole");
+    }
+
+    /// An instrumented reply leaves with its timestamp stack, the last extension of its envelope,
+    /// as the owned path writes it: beside the QoS and the responder, and on an Err as on a reply.
+    #[cfg(feature = "pubsub-ts-stack")]
+    #[test]
+    fn an_instrumented_reply_is_written_with_its_stack_as_the_owned_path_writes_it() {
+        use crate::ts_stack::{point, TsStack};
+        let mut stack = TsStack::new(point::SEND | point::RECEIVE);
+        assert!(stack.record(point::SEND, alloc::vec![1, 2, 3], false));
+        assert!(stack.record(point::RECEIVE, alloc::vec![4, 5], false));
+        let reply = PartsKind::Reply {
+            body: PartsBody::Put(b"v"),
+            encoding: None,
+            timestamp: None,
+            attachment: None,
+            source_info: None,
+        };
+        #[cfg(feature = "query-reply-err")]
+        let kinds = [
+            reply,
+            PartsKind::Err {
+                encoding: None,
+                payload: b"e",
+            },
+        ];
+        #[cfg(not(feature = "query-reply-err"))]
+        let kinds = [reply];
+        let responders: [Option<(&[u8], u32)>; 2] = [None, Some((&[1, 2, 3, 4], 5))];
+        let mut compared = 0usize;
+        for kind in kinds {
+            for qos in [QosLevel::DEFAULT, QOS_DECLARE] {
+                for responder in responders {
+                    let parts = ReplyParts {
+                        rid: 7,
+                        keyexpr: "demo/a",
+                        responder,
+                        qos,
+                        ts_stack: Some(&stack),
+                        kind,
+                    };
+                    let lent = lent_bytes(parts);
+                    assert_eq!(
+                        lent,
+                        owned_bytes(&parts),
+                        "qos {qos:?}, responder {responder:?}"
+                    );
+                    let bare = ReplyParts {
+                        ts_stack: None,
+                        ..parts
+                    };
+                    assert_ne!(lent, lent_bytes(bare), "CONTROL: the stack is written");
+                    compared += 1;
+                }
+            }
+        }
+        assert_eq!(compared, kinds.len() * 2 * 2, "the matrix ran whole");
     }
 
     /// The direct path writes the bytes the codec's own encoder writes, for payloads either side of
