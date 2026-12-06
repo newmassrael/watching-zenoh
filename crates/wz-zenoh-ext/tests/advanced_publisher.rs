@@ -171,8 +171,9 @@ fn a_detectable_publisher_holds_its_token_until_it_goes() {
 
 /// A timestamp set on a put's builder is the one the sample arrives with and the cache keeps, as
 /// upstream's builder replaces the publisher's stamp with it; the put that sets none arrives with
-/// the publisher's stamp, and one set to none arrives unstamped while the cache, whose every sample
-/// is stamped, keeps the publisher's stamp.
+/// the publisher's stamp. One set to none leaves the publisher unstamped and the cache, whose every
+/// sample is stamped, keeps the publisher's stamp; what it arrives with is the node's, which
+/// stamps unstamped data where its role stamps (upstream's `treat_timestamp!`), so it is not read.
 #[test]
 fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
     let (writer, reader) = pair();
@@ -216,7 +217,6 @@ fn a_timestamp_set_on_a_put_is_the_one_it_arrives_and_is_kept_with() {
     assert_eq!(arrived[0].timestamp(), Some(&given));
     let stamped = arrived[1].timestamp().expect("the publisher's stamp");
     assert_eq!(stamped.get_id().to_le_bytes(), writer.zid().to_le_bytes());
-    assert!(arrived[2].timestamp().is_none());
     let kept = until("the cache's three samples", || {
         let samples = cached(&reader, key);
         (samples.len() == 3).then_some(samples)
