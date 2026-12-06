@@ -130,7 +130,7 @@ pub use wz_codecs::wire_const;
 pub use wz_codecs::whatami::WhatAmI;
 
 // The session core's diagnostics, compiled in with the `log` feature and out without it
-// (`diag_warn!`, `diag_debug!`).
+// (`diag_error!`, `diag_warn!`, `diag_info!`, `diag_debug!`).
 pub mod diag;
 
 // R221 — zenoh keyexpr structural canonicalization mirror.

@@ -912,7 +912,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 .is_ok();
             let took = began.elapsed();
             if took >= super::SLOW_TABLES_WAIT || !sent {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={own_zid} a {kind} chain waited {took:?} for room on its \
                      destination's link, off the router's threads, and was {}",
                     if sent { "sent" } else { "refused" }
@@ -920,7 +920,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             }
         };
         if let Err(e) = L::offload(send) {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={own_zid} could not start the send of a {kind} chain off the \
                  router's threads ({e}); it is dropped"
             );
@@ -958,7 +958,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 cost,
             });
             if first {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={} destination={} peer={} holds its first {lane:?} message \
                      ({cost} bytes): its link has no room",
                     self.own_zid,
@@ -1009,7 +1009,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 .insert(GateOn::Destination(dest))
         {
             asserted = true;
-            log::debug!(
+            wz_session_core::diag_debug!(
                 "router: node={} face={} is not read until destination={} drains: it holds \
                  {destination_bytes} of {} bytes",
                 self.own_zid,
@@ -1021,7 +1021,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         if pool_bytes >= budget.pool_bytes && gated.entry(source).or_default().insert(GateOn::Pool)
         {
             asserted = true;
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} face={} is not read: the messages held for all destinations \
                  reached {pool_bytes} of {} bytes",
                 self.own_zid,
@@ -1064,7 +1064,7 @@ impl<
             took |= self.drain_queue(state, Lane::Data, &mut data);
             took |= self.drain_queue(state, Lane::Control, &mut control);
             if data.is_empty() && control.is_empty() {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "router: node={} destination={} peer={} drained: its link has room again",
                     self.own_zid,
                     id.0,
@@ -1140,7 +1140,7 @@ impl<
                     break;
                 }
                 Err(Unsent::Failed(e)) => {
-                    log::debug!(
+                    wz_session_core::diag_debug!(
                         "router: node={} destination peer={} dropped a held message its \
                          session could not send: {e:?}",
                         self.own_zid,
@@ -1184,7 +1184,7 @@ impl<
             let ((data_dropped, data_bytes), (control_dropped, control_bytes)) =
                 (data.clear(), control.clear());
             let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} closing destination={} peer={}: its link took none of {dropped} \
                  held message(s) ({bytes} bytes, {control_dropped} of them control) in {:?}, the \
                  limit being {:?}",
@@ -1331,7 +1331,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let (control_dropped, control_bytes) = state.runtime.held.control.guard().clear();
         let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
         if dropped > 0 {
-            log::warn!(
+            wz_session_core::diag_warn!(
                 "router: node={} destination={} peer={} left holding {dropped} message(s) \
                  ({bytes} bytes, {control_dropped} of them control): they are dropped with it",
                 self.own_zid,
@@ -1352,7 +1352,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         // Before the router serves and so before any view of the credit was handed out.
         match Arc::get_mut(&mut self.credit) {
             Some(credit) => credit.budget = budget,
-            None => log::warn!(
+            None => wz_session_core::diag_warn!(
                 "wz-runtime-tokio: the egress budget was set after a view of it was taken; \
                  it is kept as it was"
             ),

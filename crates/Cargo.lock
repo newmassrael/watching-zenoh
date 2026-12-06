@@ -4551,7 +4551,6 @@ dependencies = [
  "foldhash 0.1.5",
  "getrandom 0.2.17",
  "hashbrown 0.15.5",
- "log",
  "parking_lot",
  "sce-forge-runtime",
  "siphasher",
@@ -4571,11 +4570,11 @@ name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.15.5",
- "log",
  "petgraph",
  "sce-forge-runtime",
  "siphasher",
  "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]
