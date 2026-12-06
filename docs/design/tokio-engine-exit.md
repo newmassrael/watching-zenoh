@@ -97,7 +97,7 @@ yet are built by step T0, before any engine code moves.
   - `wz-capi-pico` takes the core optionally (`crates/wz-capi-pico/Cargo.toml:1667`), through
     `engine-tokio` (`:179`), which its default no longer names.
   - `wz-runtime-tokio` is also a dependency of `wz` (`crates/wz/Cargo.toml:100`), `wz-rest` (`:51`),
-    `wz-mesh-client` (`:29`), `wz-ap-demo-app` (`:67`, the switchboard), `wz-integration-tests`
+    `wz-mesh-client` (`:29`), `wz-integration-tests`
     (`:327`), `wz-runtime-tokio-multicast-tests` (`:46`) and `wz-runtime-tokio-test-support` (`:59`).
     Its test support is a dev-dependency of eleven crates.
 - **How much of the ABIs' source reaches it** (`grep -o` over `src`):
@@ -148,7 +148,7 @@ yet are built by step T0, before any engine code moves.
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows and the write half |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/u1-one-session-core.md:538`) |
 | 7 | the WebSocket, serial, unixpipe and raw Ethernet links | the runtime's pipelines | drivers of the cooperative runtime (`wz-runtime-coop/Cargo.toml:271`, `:263`, `:277`, `:285`) that pico already selects (`wz-capi-pico/Cargo.toml:1421`, `:1428`, `:1379`) | `wz-capi-c` forwards `transport_ws`, `transport_serial`, `transport_unixpipe` to the tokio engine only (`Cargo.toml:291`, `:305`, `:306`) |
-| 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo-app` runs on the tokio one (`Cargo.toml:67`) |
+| 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo`'s switchboard runs on the tokio one (`src/runner.rs`); its app machine `wz-ap-demo-app` names the session core alone |
 
 ### 1.4 What retires with the engine (5)
 
@@ -333,6 +333,8 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
+
+**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to `SwitchboardRegistry::dispatch` (`wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read; `wz-ap-demo-app` names the session core alone.
 
 ### 3.1 The basis of the size ranges
 
@@ -721,17 +723,21 @@ the open plan read, and a cooperative session asks and presents the config's RSA
 ### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
 
 `wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
-`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+`transport_multilink`. None selects the tokio engine any more: each is in the ratchet's `forward`,
+carried by whichever engine the build selects. They left in three steps, in this order:
 
 1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
-2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
-3. `transport_multilink` moves to `forward`.
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2), after which
+   `transport_multilink` moved to `forward`;
+3. the wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below), on
+   the cooperative `tls/` link's plan, which reads the certificate material
+   (`CoopBuild::CARRIES.tls`, the plan's `tls`).
 
-The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
-cooperative `tls/` link of another lane, whose plan reads the certificate material
-(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
-of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
-would be a face of its own, where the tokio engine joins it to the transport.
+A cooperative session's `quic/` links share one UDP socket between a listener and the
+connections it took. A call over one of them drives the whole endpoint, so it can take another
+connection's input off the socket into that connection's stack. A read therefore steps a link
+whose stack is due now with no wait on its socket (`LinkSupervisor::idle_wait`), as quinn wakes
+a reader whichever task drove the connection.
 
 **What upstream does (1.10.2).**
 
@@ -836,7 +842,7 @@ best-effort.
   exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
   the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
 
-**q2, `wz-capi-c`, after the `tls/` lane lands.**
+**q2, `wz-capi-c`, on the `tls/` lane.**
 
 - `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
 - `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.
@@ -878,6 +884,31 @@ else of `wz-capi-c`'s default runs on the cooperative engine
 - The engine pair's cells (`deploy/engine_swap_perf.json`, swap `zenoh-c-client-peer`) are read by
   `scripts/pico-compare.sh parity c-engines` (arm P `engine-tokio`, arm W `os-host`, each with
   `peer` and `interest-answer`), before the case move of T6.
+
+### 3.7 T9, the REST bridge, the storage host and configuration hot reload
+
+Upstream writes the REST plugin and the storage manager over the zenoh API's `Session`
+(`plugins/zenoh-plugin-rest/src/lib.rs` @ `fn app(session: Session) -> Router {`), so these move onto
+`wz-zenoh`'s session on the cooperative engine (T7), not onto the engine's port directly.
+
+What the cooperative engine lacks for them, one item each:
+
+1. the router role (T5): `wz-zenoh`'s cooperative open refuses `mode` = `"router"`;
+2. the admin space, its reading half (`@/<zid>/**` answered by the engine) and its writing half
+   (a put under `@/<zid>/config/**`), which `wz-capi-coop` has neither of;
+3. a binding of `StorageService` that names no engine (the open question of T1), since
+   `RuntimeStorageManager`, `StorageService` and the storage's garbage collector are bound to the
+   tokio `Session` and to `tokio::spawn`;
+4. a change at run time: the policy, the connect list and the router's link weights are the
+   engine's at its open, and nothing replaces them on a session that stands.
+
+The order:
+
+- (a) once `wz-zenoh`'s cooperative session carries a get, `wz-rest` moves onto it (its query,
+  put and delete, and the event stream over a subscriber's callback);
+- (b) once the admin space is the engine's, the bridge's `rest` plugin record moves onto it;
+- (c) once T5 and the storage binding stand, the storage host and the hot reload
+  (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

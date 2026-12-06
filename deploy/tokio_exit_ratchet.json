@@ -14,9 +14,6 @@
       "wz": [
         "normal"
       ],
-      "wz-ap-demo-app": [
-        "dev"
-      ],
       "wz-capi-c": [
         "normal",
         "dev"
@@ -54,9 +51,7 @@
         "default",
         "engine-tokio",
         "multicast-transport",
-        "router-node",
-        "transport_quic",
-        "transport_quic_datagram"
+        "router-node"
       ],
       "forward": [
         "accept-pending-close",
@@ -98,6 +93,8 @@
         "timestamping",
         "transport_compression",
         "transport_multilink",
+        "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",

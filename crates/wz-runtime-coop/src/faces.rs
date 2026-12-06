@@ -4235,9 +4235,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                     look => match wire.input_wait() {
                         Some(on) => {
                             // A link whose stack has a timer of its own is stepped when it falls
-                            // due, whatever its input.
+                            // due, whatever its input. One due now is read as a link that holds
+                            // input: a call over another user of the same socket (its listener, a
+                            // keep-alive's write) may have taken its input off the port into the
+                            // stack, where no wait on the port finds it, so a look of no time on
+                            // the port would leave it unread. quinn, at the version upstream's
+                            // lock pins (0.11.12), wakes a blocked reader so, on the stream's
+                            // `Readable` event whichever task drove the connection
+                            // (`src/connection.rs`, `wake_stream(id, &mut self.blocked_readers)`).
                             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
                             if let Some(left_ms) = wire.step_due_ms() {
+                                holds |= left_ms == 0;
                                 dial_left_ms =
                                     Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
                             }
@@ -5848,16 +5856,25 @@ mod tests {
     }
 
     /// A read's wait on a link whose stack has a timer of its own ends when the timer falls due,
-    /// sooner than the read's own bound, and at once for one due now; a link with no timer leaves
-    /// the bound as it is. Turned red by a wait that reads no link's timer
-    /// (`FaceWire::step_due_ms` unread in `LinkSupervisor::idle_wait`), or one that lets a
-    /// later timer stretch the bound.
+    /// sooner than the read's own bound; a link with no timer leaves the bound as it is. A stack
+    /// due now makes no wait at all (`IdleWait::None`), so the read steps every face, as for a
+    /// link that holds input: what another user of the socket took off the port waits in the
+    /// stack, where a look at the port finds nothing. Turned red by a wait that reads no link's
+    /// timer (`FaceWire::step_due_ms` unread in `LinkSupervisor::idle_wait`), one that lets a
+    /// later timer stretch the bound, or one that makes a stack due now a look of no time on its
+    /// port (`holds |= left_ms == 0` dropped: a QUIC link's input a listener's drive took is not
+    /// read until the next datagram).
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     #[test]
     fn a_link_s_own_timer_bounds_the_read_s_wait() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        for (due_ms, bound) in [(None, 10), (Some(4), 4), (Some(25), 10), (Some(0), 0)] {
+        for (due_ms, bound) in [
+            (None, Some(10)),
+            (Some(4), Some(4)),
+            (Some(25), Some(10)),
+            (Some(0), None),
+        ] {
             let task = local.spawn_local(async { DriverOutcome::Terminated });
             let link = Timed {
                 on: WaitOn::Socket(3),
@@ -5875,11 +5892,17 @@ mod tests {
                 core::iter::empty(),
                 None,
             );
-            assert!(
-                matches!(wait, IdleWait::Input { ms, ref on, .. }
-                    if ms == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
-                "a timer due in {due_ms:?}"
-            );
+            match bound {
+                Some(bound) => assert!(
+                    matches!(wait, IdleWait::Input { ms, ref on, .. }
+                        if ms == bound && *on == [LinkWait::input(WaitOn::Socket(3))]),
+                    "a timer due in {due_ms:?}"
+                ),
+                None => assert!(
+                    matches!(wait, IdleWait::None),
+                    "a stack due now makes no wait"
+                ),
+            }
             faces.waited(wait);
         }
     }

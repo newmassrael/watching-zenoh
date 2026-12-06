@@ -61,10 +61,19 @@ wz-switchboard-schema = { path = "../wz-switchboard-schema" }
 # The value-path observer fan-out integration test (tests/fan_out_value_path.rs)
 # drives an inbound wire Push through the PRODUCTION ApplicationLayerObserver
 # switchboard fan-out into the app engine via the generated SensorMonitorInjector
-# — the exact path the wz-ap-demo binary wires. `switchboard` brings the
-# observer.switchboard field + dispatch_switchboard (and implies codec-push for
-# the Push type); wz-codecs supplies the wire Push / Wireexpr builders.
-wz-runtime-tokio = { path = "../wz-runtime-tokio", features = ["switchboard"] }
+# — the exact path the wz-ap-demo binary wires. The observer, the frame walk and
+# the message are the session core's, whichever engine drives them: `switchboard`
+# brings the observer.switchboard field + dispatch_switchboard (and codec-push for
+# the Push type), `alloc` the observer, `storage-profile` the owned wire forms and
+# `session-unicast` the walk that lends a frame's records, `rx-push` its reading of a
+# Push; wz-codecs supplies the wire Push / Wireexpr builders.
+wz-session-core = { path = "../wz-session-core", features = [
+    "switchboard",
+    "alloc",
+    "storage-profile",
+    "session-unicast",
+    "rx-push",
+] }
 wz-codecs = { path = "../wz-codecs" }
 
 [lints]
