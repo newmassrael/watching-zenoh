@@ -727,7 +727,9 @@ impl CoopSession {
         self.keep_row(declared.id, "queryable")
     }
 
-    /// Stop the queries to the queryable `id` and let go of what it keeps; returns at once.
+    /// Stop the queries to the queryable `id` and let go of what it keeps; returns at once, beside
+    /// a callback of it that runs on another thread, as upstream's undeclare waits only where it is
+    /// asked to (`zenoh/src/api/queryable.rs` @ `if self.wait_callbacks {`).
     pub(super) fn undeclare_queryable(&self, id: Id) {
         if let Some(row) = self.take_row(id) {
             SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
@@ -897,7 +899,9 @@ impl CoopSession {
     }
 
     /// Stop the delivery to the subscription `id` and let go of what it keeps; returns at once,
-    /// as upstream's undeclare does.
+    /// beside a callback of it that runs on another thread, as upstream's undeclare waits for its
+    /// callbacks only where it is asked to (`zenoh/src/api/subscriber.rs` @
+    /// `if self.wait_callbacks {`), which the API's undeclaration does after this returns.
     pub(super) fn undeclare_subscriber(&self, id: Id) {
         if let Some(row) = self.take_row(id) {
             SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
@@ -2296,8 +2300,8 @@ mod tests {
             let asked = Instant::now();
             let reply = match replies.recv_timeout(Duration::from_secs(5)) {
                 Ok(Some(reply)) => reply,
-                Ok(None) => panic!("{what}: the get ended with no reply"),
-                Err(_) => panic!("{what}: the get ended with no timeout reply"),
+                Ok(None) => panic!("{what}: no reply within 5 s"),
+                Err(_) => panic!("{what}: the get ended with no reply"),
             };
             let took = asked.elapsed();
             match reply.result() {
@@ -2358,6 +2362,95 @@ mod tests {
         ends_timed_out("the read waiting in a callback");
         release.send(()).expect("the callback waits");
         held.lock().unwrap().clear();
+    }
+
+    /// An undeclaration from another thread returns while its subscriber's callback is blocked on
+    /// the read, and waits for that callback only where it is asked to, as upstream's does
+    /// (`zenoh/src/api/subscriber.rs` @ `if self.wait_callbacks {`, which is `false` unless
+    /// `wait_callbacks` is called). The CONTROL undeclares a subscriber whose callback is blocked
+    /// the same way with `wait_callbacks`, which returns only once the callback is released: the
+    /// callback was blocked. Turned red by an undeclaration that joins the row's call
+    /// (`SessionApi::undeclare_entity` in place of `undeclare_entity_detached`).
+    #[test]
+    fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let putter = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        // A subscriber on `key` whose first callback blocks the read until `release` is sent or
+        // 20 s pass, entered once the put reached it.
+        let blocked = |key: &'static str| {
+            let (entered_tx, entered) = mpsc::channel();
+            let entered_tx = Mutex::new(entered_tx);
+            let (release, released) = mpsc::channel::<()>();
+            let released = Mutex::new(released);
+            let first = AtomicBool::new(true);
+            let subscriber = listener
+                .declare_subscriber(key)
+                .callback(move |_| {
+                    if first.swap(false, Ordering::AcqRel) {
+                        let _ = entered_tx.lock().unwrap().send(());
+                        let _ = released
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(20));
+                    }
+                })
+                .wait()
+                .expect("declares");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                putter.put(key, "go").wait().expect("puts");
+                if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the read never entered the callback of {key}"
+                );
+            }
+            (subscriber, release)
+        };
+
+        #[cfg(any(feature = "internal", feature = "unstable"))]
+        {
+            let (subscriber, release) = blocked("lab/undeclare/waits");
+            let (done_tx, done) = mpsc::channel();
+            let undeclaring = std::thread::spawn(move || {
+                let undeclared = subscriber.undeclare().wait_callbacks().wait();
+                let _ = done_tx.send(());
+                undeclared
+            });
+            assert!(
+                done.recv_timeout(Duration::from_millis(500)).is_err(),
+                "CONTROL: an undeclaration that waits for callbacks returned beside a blocked one"
+            );
+            release.send(()).expect("the callback waits");
+            assert!(
+                done.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "CONTROL: the undeclaration did not return once the callback was released"
+            );
+            undeclaring
+                .join()
+                .expect("the undeclaring thread ends")
+                .expect("CONTROL: undeclares");
+        }
+
+        let (subscriber, release) = blocked("lab/undeclare/returns");
+        let asked = Instant::now();
+        subscriber.undeclare().wait().expect("undeclares");
+        let took = asked.elapsed();
+        release.send(()).expect("the callback waits");
+        assert!(
+            took < Duration::from_secs(2),
+            "an undeclaration beside a blocked callback took {took:?}"
+        );
     }
 
     /// The answer to a call that stated what the policy `policy` governs: taken when the build's
