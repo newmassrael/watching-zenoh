@@ -383,15 +383,6 @@ pub(crate) struct RoleDef {
 }
 
 impl RoleDef {
-    /// A role every build plays, on the tokio engine only.
-    pub(crate) const fn played(
-        word: &'static str,
-        keys: &'static [KeyDef],
-        play: fn(Ctx) -> Play,
-    ) -> Self {
-        Self::played_by(word, keys, Plays::tokio_only(play))
-    }
-
     /// A role every build plays, on each engine `plays` names (`both_engines!`).
     pub(crate) const fn played_by(
         word: &'static str,
@@ -1149,6 +1140,7 @@ mod tests {
                 "liveliness_token",
                 "liveliness_subscribe",
                 "liveliness_get",
+                "pull",
                 "forward",
                 "replay"
             ]

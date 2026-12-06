@@ -277,8 +277,10 @@ fn the_liveliness_and_querier_roles_of_two_cooperative_sessions_meet() {
 }
 
 /// `--check-sessions` with the engine word judges the document for the cooperative engine: a
-/// role only the tokio engine plays is refused by key path, exit 2, a listen on port 0 is not,
-/// and the same document without the word is accepted.
+/// link its host links do not carry is refused by key path, exit 2, while a pull and a listen
+/// on port 0 are not, and the same document without the word is accepted. The zenoh crate of
+/// this build carries no `udp` on the cooperative engine (`transport_udp` is off), and the
+/// tokio engine's `transport-link-udp` is on.
 #[test]
 fn the_cooperative_judgement_refuses_by_key_path() {
     let dir = Dir::new("judge");
@@ -287,20 +289,63 @@ fn the_cooperative_judgement_refuses_by_key_path() {
         r#"{ sessions: [
             { name: "inbound", mode: "peer", transport: "unicast",
               listen: { endpoints: ["tcp/127.0.0.1:0"] },
-              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] } ] }"#,
+              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] },
+            { name: "datagrams", mode: "peer", transport: "unicast",
+              listen: { endpoints: ["udp/127.0.0.1:0"] } } ] }"#,
     );
     let mut coop = Node::spawn(&["--check-sessions", &doc, "--coop-engine"]);
     let (code, transcript) = coop.finish();
     assert_eq!(code, Some(2), "{transcript}");
     assert!(
-        transcript.contains("sessions[0].driver[0].role: the `pull` role is not carried"),
+        transcript
+            .contains("sessions[1].listen.endpoints[0]: `udp` is not a link this build carries"),
         "{transcript}"
     );
-    assert!(
-        !transcript.contains("sessions[0].listen.endpoints[0]"),
-        "{transcript}"
-    );
+    assert!(!transcript.contains("sessions[0]"), "{transcript}");
     let mut tokio = Node::spawn(&["--check-sessions", &doc]);
     let (code, transcript) = tokio.finish();
     assert_eq!(code, Some(0), "{transcript}");
+}
+
+/// A listening peer that pulls and a dialling peer that publishes, both on the cooperative
+/// engine: the pull says each sample it drained in the tokio run's words, and every sample sent
+/// is drained.
+#[test]
+fn a_pull_on_the_cooperative_engine_drains_what_was_published() {
+    let dir = Dir::new("pull");
+    let listener_doc = dir.write(
+        "listener.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd61",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [ { role: "pull", key: "demo/p/**", period_ms: 200, capacity: 4 } ] } ] }"#,
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    let client_doc = dir.write(
+        "client.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "out", mode: "peer", transport: "unicast", zid: "dd62",
+                  connect: {{ endpoints: ["{endpoint}"] }},
+                  driver: [
+                    {{ role: "publish", key: "demo/p/a", payload: "hi", period_ms: 20, count: 3, after_ms: 1000 }},
+                  ] }} ] }}"#
+        ),
+    );
+    let mut client = Node::spawn(&["--coop-engine", "--sessions", &client_doc]);
+    client.expect_line("DRIVER publish done key=demo/p/a count=3");
+    listener.expect_line("DRIVER pull declared key=demo/p/** capacity=4");
+    listener.expect_line("DRIVER pull pulled n=");
+    let sample = "DRIVER pull sample key=demo/p/a kind=Put bytes=2";
+    let until = Instant::now() + DEADLINE;
+    while listener.count(sample) < 3 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+        while let Ok(line) = listener.lines.try_recv() {
+            listener.seen.push(line);
+        }
+    }
+    assert_eq!(listener.count(sample), 3, "{}", listener.seen.join("\n"));
 }

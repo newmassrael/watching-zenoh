@@ -7,8 +7,7 @@
 //! cooperative engine (`engine-coop`, `--coop-engine` beside a document flag) plays the roles
 //! written over [`DriverSession`] alone: one body for both engines, instantiated once for each
 //! (`super::Plays`). A role that reaches past the trait into the tokio session's own surface
-//! (a buffered subscriber, a group, the advanced entities, scouting) is played by the tokio engine
-//! only, and a document that asks it of the cooperative one is refused by key path
+//! (a group, the advanced entities, scouting) is played by the tokio engine only, and a document that asks it of the cooperative one is refused by key path
 //! (`crate::sessions::BuildCapabilities`).
 
 use std::any::Any;
@@ -19,9 +18,10 @@ use wz::runtime_tokio::reply_sink::ReplyKind;
 use wz::runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
 use wz::runtime_tokio::sample::SampleKind;
 use wz::runtime_tokio::session::{
-    LivelinessGetOptions, LivelinessOptions, LivelinessSubscriberOptions, PublishOptions, Querier,
-    QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
+    BufferedDrainStage, LivelinessGetOptions, LivelinessOptions, LivelinessSubscriberOptions,
+    PublishOptions, Querier, QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
 };
+use wz::runtime_tokio::sink::SampleRef;
 use wz::runtime_tokio::Reliability;
 
 use super::{Ctx, Play, RoleDef};
@@ -136,6 +136,13 @@ pub(crate) trait DriverSession: Clone + 'static {
     /// A querier on `key` whose gets each wait at most `timeout_ms`.
     fn querier(&self, key: &str, timeout_ms: u64) -> Result<Self::Querier, String>;
 
+    /// A subscriber that queues the samples on `key`.
+    type Queue: DriverQueue;
+
+    /// A subscriber on `key` whose samples wait in a queue of `capacity` until the role drains
+    /// it. A full queue holds the session back until the role takes some out: it drops nothing.
+    fn subscribe_queued(&self, key: &str, capacity: usize) -> Result<Self::Queue, String>;
+
     /// The function that plays `def` on this engine, or `None` for a role it does not carry.
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play>;
 }
@@ -150,6 +157,20 @@ pub(crate) trait DriverQuerier: 'static {
         on_reply: impl Fn(Seen<'_>) + Send + Sync + 'static,
         on_final: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<(), String>;
+}
+
+/// A sample a queue held, as a line prints it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Queued {
+    pub(crate) key: String,
+    pub(crate) kind: SeenKind,
+    pub(crate) bytes: usize,
+}
+
+/// The queue of a subscriber a role drains at its own pace; the subscriber stands as long as it.
+pub(crate) trait DriverQueue: 'static {
+    /// The samples queued since the last drain, oldest first.
+    fn drain(&mut self) -> Vec<Queued>;
 }
 
 fn seen_kind(kind: SampleKind) -> SeenKind {
@@ -304,8 +325,48 @@ impl DriverSession for TokioSession {
         ))
     }
 
+    type Queue = TokioQueue;
+
+    fn subscribe_queued(&self, key: &str, capacity: usize) -> Result<Self::Queue, String> {
+        self.declare_subscriber_buffered(
+            key,
+            SubscribeOptions::default(),
+            capacity,
+            // Runs on the drive loop, so it keeps only what a line prints.
+            |sample: &SampleRef<'_>| Queued {
+                key: sample.keyexpr.to_string(),
+                kind: seen_kind(sample.kind),
+                bytes: sample.payload.len(),
+            },
+        )
+        .map(|(subscriber, queue, stage)| TokioQueue {
+            queue,
+            _stage: stage,
+            _subscriber: Box::new(subscriber),
+        })
+        .map_err(|e| e.to_string())
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         Some(def.plays.tokio)
+    }
+}
+
+/// The tokio engine's buffered subscriber: its queue, and the stage and the subscriber that fill
+/// it, held for as long as the queue.
+pub(crate) struct TokioQueue {
+    queue: tokio::sync::mpsc::Receiver<Queued>,
+    _stage: BufferedDrainStage,
+    _subscriber: Held,
+}
+
+impl DriverQueue for TokioQueue {
+    fn drain(&mut self) -> Vec<Queued> {
+        let mut drained = Vec::new();
+        while let Ok(item) = self.queue.try_recv() {
+            drained.push(item);
+        }
+        drained
     }
 }
 
@@ -497,8 +558,46 @@ impl DriverSession for CoopSession {
             .map_err(|e| e.to_string())
     }
 
+    type Queue = CoopQueue;
+
+    fn subscribe_queued(&self, key: &str, capacity: usize) -> Result<Self::Queue, String> {
+        use wz::zenoh_family::zenoh::{handlers::FifoChannel, Wait};
+        // The zenoh API's FIFO holds its sender at a full queue, as the tokio engine's drain
+        // does, where its ring would drop the oldest sample.
+        self.declare_subscriber(key.to_owned())
+            .with(FifoChannel::new(capacity))
+            .wait()
+            .map(CoopQueue)
+            .map_err(|e| e.to_string())
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         def.plays.coop
+    }
+}
+
+/// The zenoh API's subscriber whose samples wait in a FIFO of the role's capacity.
+#[cfg(feature = "engine-coop")]
+pub(crate) struct CoopQueue(
+    wz::zenoh_family::zenoh::pubsub::Subscriber<
+        wz::zenoh_family::zenoh::handlers::FifoChannelHandler<
+            wz::zenoh_family::zenoh::sample::Sample,
+        >,
+    >,
+);
+
+#[cfg(feature = "engine-coop")]
+impl DriverQueue for CoopQueue {
+    fn drain(&mut self) -> Vec<Queued> {
+        let mut drained = Vec::new();
+        while let Ok(Some(sample)) = self.0.try_recv() {
+            drained.push(Queued {
+                key: sample.key_expr().as_str().to_owned(),
+                kind: coop_seen_kind(sample.kind()),
+                bytes: sample.payload().len(),
+            });
+        }
+        drained
     }
 }
 
