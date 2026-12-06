@@ -2537,7 +2537,11 @@ mod tests {
 
     /// Whether `check` holds within a bound that only names a stall: a declaration reaches the
     /// other session after the declaring call returns.
-    #[cfg(any(feature = "liveliness", not(feature = "zenoh-c-no-unstable-api")))]
+    #[cfg(any(
+        feature = "liveliness",
+        feature = "interceptors",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
     fn within_stall(check: impl Fn() -> bool) -> bool {
         let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while std::time::Instant::now() < stall {
@@ -3267,6 +3271,174 @@ mod tests {
             NO_SHM_CLIENTS,
         )
         .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::Security))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
+    /// The access control of a config that denies the puts on `wz/coop/denied/**` in the
+    /// direction `flow` and allows everything else.
+    fn denying_puts(flow: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("access_control/enabled", "true".to_owned()),
+            ("access_control/default_permission", "\"allow\"".to_owned()),
+            (
+                "access_control/rules",
+                format!(
+                    r#"[{{ id: "denied", key_exprs: ["wz/coop/denied/**"], messages: ["put"],
+                          flows: ["{flow}"], permission: "deny" }}]"#
+                ),
+            ),
+            (
+                "access_control/subjects",
+                r#"[{ id: "everyone" }]"#.to_owned(),
+            ),
+            (
+                "access_control/policies",
+                r#"[{ rules: ["denied"], subjects: ["everyone"] }]"#.to_owned(),
+            ),
+        ]
+    }
+
+    /// The access control a config states is the session's, opened through `z_open` on this
+    /// engine: a peer whose ingress rules deny the puts on a key hands its subscriber of that key
+    /// none of them, and a client whose egress rules deny them sends none, while the puts on a
+    /// free key, sent after them on the same link, arrive. The CONTROL is the same traffic with
+    /// no policy, under which the denied key's subscriber hears them. Turned red by an open that
+    /// leaves the document's policy out of the engine's config.
+    #[cfg(feature = "interceptors")]
+    #[test]
+    fn a_put_the_configs_access_control_denies_is_handed_to_no_subscriber() {
+        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use std::sync::atomic::Ordering::SeqCst;
+
+        /// The rounds sent once the free key is heard: the puts a subscriber of the denied key
+        /// hears where nothing denies them, its declaration known to the client by then.
+        const ROUNDS: usize = 3;
+        /// The length of the last put, which no round's put has.
+        const MARK: usize = 8;
+        for (at_peer, at_client, denied_heard, what) in [
+            (Vec::new(), Vec::new(), true, "CONTROL: no policy"),
+            (
+                denying_puts("ingress"),
+                Vec::new(),
+                false,
+                "the peer's ingress rules",
+            ),
+            (
+                Vec::new(),
+                denying_puts("egress"),
+                false,
+                "the client's egress rules",
+            ),
+        ] {
+            let endpoint = format!(
+                "[\"tcp/127.0.0.1:{}\"]",
+                wz_runtime_tokio_test_support::free_port()
+            );
+            let denied: &'static Heard = Box::leak(Box::default());
+            let free: &'static Heard = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by
+            // move.
+            unsafe {
+                let mut entries = vec![
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ];
+                entries.extend(at_peer);
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{what}: the peer listens");
+                let mut entries = vec![
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ];
+                entries.extend(at_client);
+                let (code, mut client) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{what}: the client reaches the peer");
+
+                let denied_key = CString::new("wz/coop/denied/a").unwrap();
+                let free_key = CString::new("wz/coop/free/a").unwrap();
+                let mut denied_view: z_view_keyexpr_t = std::mem::zeroed();
+                let mut free_view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(
+                    z_view_keyexpr_from_str(&mut denied_view, denied_key.as_ptr()),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_view_keyexpr_from_str(&mut free_view, free_key.as_ptr()),
+                    Z_OK
+                );
+                let denied_ke = z_view_keyexpr_loan(&denied_view);
+                let free_ke = z_view_keyexpr_loan(&free_view);
+                // Declared in this order on one link, so the client knows the denied key's
+                // subscriber once it knows the free key's.
+                let mut at_denied = subscribe(&peer, denied_ke, denied);
+                let mut at_free = subscribe(&peer, free_ke, free);
+                let put = |ke, len| {
+                    let mut payload = payload_of(len);
+                    crate::put::z_put(
+                        z_session_loan(&client),
+                        ke,
+                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                            .cast::<z_moved_bytes_t>(),
+                        std::ptr::null_mut(),
+                    )
+                };
+                let round = || {
+                    assert_eq!(put(denied_ke, 4), Z_OK);
+                    put(free_ke, 4)
+                };
+                assert!(send_until_heard(free, &round), "{what}: the free key's put");
+                for _ in 0..ROUNDS {
+                    assert_eq!(round(), Z_OK);
+                }
+                // The last put, of its own length, follows every round on the link: once it is
+                // heard, every put of the rounds that was going to arrive has.
+                assert_eq!(put(free_ke, MARK), Z_OK);
+                assert!(
+                    within_stall(|| free.bytes.load(SeqCst) == MARK),
+                    "{what}: the free key's last put"
+                );
+                assert_eq!(
+                    denied.samples.load(SeqCst) >= ROUNDS,
+                    denied_heard,
+                    "{what}: the denied key's puts"
+                );
+
+                for subscriber in [&mut at_denied, &mut at_free] {
+                    assert_eq!(
+                        crate::sub::z_undeclare_subscriber(
+                            (subscriber as *mut crate::abi::z_owned_subscriber_t)
+                                .cast::<crate::abi::z_moved_subscriber_t>()
+                        ),
+                        Z_OK
+                    );
+                }
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A build without `interceptors` refuses a config that states an access control, by the
+    /// key, `Z_EINVAL`, rather than open a session its operator believes governed. Turned red
+    /// by a build whose engine says it carries the policy without carrying it.
+    #[cfg(not(feature = "interceptors"))]
+    #[test]
+    fn a_build_without_interceptors_refuses_a_config_that_states_an_access_control() {
+        let mut entries = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]".to_owned()),
+        ];
+        entries.extend(denying_puts("ingress"));
+        let entries: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|(key, value)| (*key, value.as_str()))
+            .collect();
+        let refused = open_config(stating(&entries), NO_SHM_CLIENTS).err();
         assert!(
             matches!(refused, Some(NotOpened::Read(OpenRefusal::Security))),
             "{refused:?}"
