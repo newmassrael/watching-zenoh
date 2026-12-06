@@ -358,7 +358,10 @@ def read_decl_toml(text: str) -> dict:
     `[profile.<name>.package.<crate>]`); a header's key bare, or quoted with no
     escape in it (`[target.'cfg(unix)']`), the quotes not part of it; `key = value` on ONE
     line, the value a string, an integer, a boolean, an array of strings or a non-empty array of
-    integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); a `'''`
+    integers (a limit's `range`), or an inline table of bare keys to integers (a policy's `wire_codes`); an
+    array of strings whose `[` ends its line, one string a line after it, each but the last followed by a
+    comma and the last by one or none, closed by a `]` on a line of its own (a Cargo.lock's
+    `dependencies`, which `derived_merge.py` reads with this, or a list too long for a line); a `'''`
     literal string whose lines run to the closing `'''` (the newline right after the opening
     delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
     with no `'''` inside); `#` comments on lines of their own. Anything else is refused by line
@@ -427,6 +430,9 @@ def read_decl_toml(text: str) -> dict:
                 raise ValueError(f"line {start}: a ''' string is never closed")
             number += 1
             value: object = "\n".join(body) + "\n"
+        elif rest == "[":
+            value = _string_array_lines(lines, number)
+            number += len(value) + 1
         elif re.fullmatch(r"'''(?:(?!''').)*'''", rest):
             value = rest[3:-3]
         elif rest.startswith("'''"):
@@ -467,6 +473,28 @@ def read_decl_toml(text: str) -> dict:
             raise ValueError(f"line {number}: key `{key}` is set twice")
         table[key] = value
     return root
+
+
+def _string_array_lines(lines: list[str], opened: int) -> list[str]:
+    """The strings of the array whose `[` ends line `opened` (1-based), one a line up to the `]`."""
+    items: list[str] = []
+    parted = True
+    for number in range(opened + 1, len(lines) + 1):
+        element = lines[number - 1].strip()
+        if element == "]":
+            return items
+        m = re.fullmatch(r'("(?:[^"\\]|\\.)*")\s*(,?)', element)
+        if m is None:
+            raise ValueError(f"line {number}: an element of a multi-line array is one string on a line "
+                             f"of its own: {element!r}")
+        if not parted:
+            raise ValueError(f"line {number}: no comma parts this element from the one before it")
+        item = json.loads(m.group(1))
+        if not isinstance(item, str):
+            raise ValueError(f"line {number}: an element of a multi-line array is a string")
+        items.append(item)
+        parted = m.group(2) == ","
+    raise ValueError(f"line {opened}: a multi-line array is never closed")
 
 
 def load_decl(path: pathlib.Path = DECL) -> dict:
@@ -10428,7 +10456,17 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
             return False
         return True
 
-    expect("a multi-line array is refused, not skipped", not refuses('a = [\n  "x",\n]\n'))
+    multi = 'a = [\n  "x",\n "y \\" z"\n]\nb = [\n "w",\n]\nc = [\n]\nd = 1\n'
+    expect("a multi-line string array is read, its last comma there or not",
+           read_decl_toml(multi) == {"a": ["x", 'y " z'], "b": ["w"], "c": [], "d": 1})
+    expect("a multi-line array never closed is refused", not refuses('a = [\n  "x",\n'))
+    expect("multi-line elements no comma parts are refused", not refuses('a = [\n "x"\n "y"\n]\n'))
+    expect("two elements on one line of a multi-line array are refused",
+           not refuses('a = [\n "x", "y",\n]\n'))
+    expect("an integer in a multi-line array is refused", not refuses('a = [\n 1,\n]\n'))
+    expect("a comment in a multi-line array is refused", not refuses('a = [\n # c\n "x",\n]\n'))
+    expect("a multi-line array opened after its first element is refused",
+           not refuses('a = ["x",\n "y",\n]\n'))
     expect("an inline table is refused", not refuses('a = { b = "c" }\n'))
     expect("a float is refused", not refuses("a = 1.5\n"))
     expect("an integer array is read (a limit's range)",
@@ -10458,6 +10496,8 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(text) == stdlib_toml.loads(text))
         expect("a one-line ''' string reads the same as tomllib reads it",
                read_decl_toml(one_line) == stdlib_toml.loads(one_line))
+        expect("a multi-line string array reads the same as tomllib reads it",
+               read_decl_toml(multi) == stdlib_toml.loads(multi))
     expect("two interpreters agreeing give no difference",
            configuration_diff({"A": "y", "B": "3"}, {"A": "y", "B": "3"}) == [])
     expect("a value the two interpreters give differently is a difference",

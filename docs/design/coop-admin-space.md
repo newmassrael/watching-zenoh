@@ -52,9 +52,26 @@ zenoh-pico preset must answer it too. A peer of upstream's zenoh never sends one
 
 These are open parity debts of the zenoh preset, in the order they will be paid:
 
-- the `@/<zid>/session/**` leg: its transports and links;
 - the declarations of a group's members;
 - a peer's querier Interests, which the engine keeps no row of;
 - the aggregated keys that `aggregation/subscribers` and `aggregation/publishers` name.
 
 Upstream's router hat is not modelled, because the engine runs no router.
+
+## The session leg
+
+Every open of a build whose own gets reach its queryables (`local-queryable`) declares the two
+queryables upstream's session declares (`zenoh/src/api/admin.rs:164-191`), complete and
+session-local, whatever the document says of `adminspace`. Each answers the session's transports
+and links in upstream's JSON; a link's key is the hash std's `DefaultHasher` gives upstream's
+`Link` (`zenoh/src/api/admin.rs:155-162`, `zenoh/src/api/info.rs:321-333`). A group member's
+link is told by its ends as the session reports them, this node's end being the group's locator,
+as the zenoh-c ABI's link doors report it; upstream's names its own send socket, so a member's
+link key differs from upstream's.
+
+Where the session's own subscribers are delivered its puts (`local-subscriber`), each transport
+that comes is put under its key and then each of its links, and each that goes is deleted, its
+links first, on the session alone, as upstream's session publishes its transport and link events
+(`zenoh/src/api/admin.rs:193-301`). Upstream tells a lost last link and then its transport
+(`io/zenoh-transport/src/unicast/universal/transport.rs:185-219`), but a transport it closes
+alone (`:154-176`). A face's going here does not say which, so both are told.

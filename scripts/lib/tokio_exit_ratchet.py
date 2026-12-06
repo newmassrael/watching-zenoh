@@ -266,10 +266,18 @@ def cargo_closure(build: Build) -> Mapping[str, frozenset[str]]:
     one fails the reading rather than being rewritten by it."""
     import feature_closure  # the one asker of cargo for a build's features
 
+    return read_closure(build, feature_closure.closure_by_package)
+
+
+def read_closure(build: Build, ask: Callable[..., Mapping[str, frozenset[str]]]
+                 ) -> Mapping[str, frozenset[str]]:
+    """`build`'s closure as `ask` (`feature_closure.closure_by_package`) answers it, its failures
+    said as this gate says them."""
+    import feature_closure  # its failures' types
+
     try:
-        return feature_closure.closure_by_package(build.package, build.features,
-                                                  no_default=build.no_default,
-                                                  workspace=build.workspace, locked=True)
+        return ask(build.package, build.features, no_default=build.no_default,
+                   workspace=build.workspace, locked=True)
     except feature_closure.StaleLock as err:
         where = (build.workspace.relative_to(ROOT).as_posix()
                  if build.workspace.is_relative_to(ROOT) else build.workspace)
@@ -607,21 +615,28 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
     return text
 
 
-def merge_files(base: Path, ours: Path, theirs: Path) -> tuple[int, str | None]:
-    """A git merge driver's work: the merge written into `ours` and 0, or git's text merge of the
-    three copies written there and 1 with the reason the rows did not merge."""
+def git_text_merge(label: str, base: Path, ours: Path, theirs: Path) -> None:
+    """git's text merge of the three copies, written into `ours` with its conflict markers."""
+    try:
+        subprocess.run(["git", "merge-file", "-q",
+                        "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
+                        "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
+                       check=False, capture_output=True)
+    except OSError:
+        pass
+
+
+def merge_files(base: Path, ours: Path, theirs: Path,
+                text_merge: Callable[[str, Path, Path, Path], None]) -> tuple[int, str | None]:
+    """A git merge driver's work: the merge written into `ours` and 0, or the text merge of the
+    three copies (`text_merge`, git's as `git_text_merge` makes it) written there and 1 with the
+    reason the rows did not merge."""
     try:
         texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
         merged = merge_tables(*texts)
     except (Refused, OSError, UnicodeDecodeError) as err:
         label = str(TABLE)
-        try:
-            subprocess.run(["git", "merge-file", "-q",
-                            "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
-                            "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
-                           check=False, capture_output=True)
-        except OSError:
-            pass
+        text_merge(label, base, ours, theirs)
         return 1, (f"the rows of {label} do not merge, so it is left as git's text merge "
                    f"of the three copies: {err}")
     # Bytes, so no platform turns the table's line ends into its own.
@@ -855,17 +870,13 @@ def selftest() -> int:
     import feature_closure
 
     def failed_reading(raised: Exception) -> str:
-        def closure_by_package(*_args, **_kwargs):
+        def ask(*_args, **_kwargs):
             raise raised
-        asked = feature_closure.closure_by_package
-        feature_closure.closure_by_package = closure_by_package
         try:
-            cargo_closure(builds["deploy/mcu-z"])
+            read_closure(builds["deploy/mcu-z"], ask)
             return ""
         except Malformed as err:
             return str(err)
-        finally:
-            feature_closure.closure_by_package = asked
 
     stale = failed_reading(feature_closure.StaleLock("cannot update the lock file"))
     expect("a stale lockfile fails the reading and names the command that writes the lockfiles",
@@ -1036,22 +1047,31 @@ def selftest() -> int:
     expect("a key this program does not know is still held to sorted names with no repeat",
            merges(clean, side(later("b", "a")), clean) is None)
 
+    # git's text merge is the host's; the driver is handed one that notes what it was asked.
+    asked: list[tuple] = []
+
+    def text_merge(label: str, base: Path, ours: Path, theirs: Path) -> None:
+        asked.append((label, base, ours, theirs))
+        ours.write_text("<<<<<<< the text merge\n", encoding="utf-8")
+
     with tempfile.TemporaryDirectory() as tmp:
         base_p, ours_p, theirs_p = (Path(tmp) / n for n in ("O", "A", "B"))
         base_p.write_text(clean, encoding="utf-8")
         ours_p.write_text(side(add_member), encoding="utf-8")
         theirs_p.write_text(side(add_feature), encoding="utf-8")
-        status, why = merge_files(base_p, ours_p, theirs_p)
+        status, why = merge_files(base_p, ours_p, theirs_p, text_merge)
         expect("the driver writes the merge into its second copy and exits 0",
-               status == 0 and why is None
+               status == 0 and why is None and asked == []
                and ours_p.read_bytes() == side(both_added).encode("utf-8"))
         ours_p.write_text(side(about("ours")), encoding="utf-8")
         theirs_p.write_text(side(about("theirs")), encoding="utf-8")
-        status, why = merge_files(base_p, ours_p, theirs_p)
-        left = ours_p.read_text(encoding="utf-8")
-        expect("a refused merge exits 1 and leaves the text conflict git would",
+        status, why = merge_files(base_p, ours_p, theirs_p, text_merge)
+        # Red if a refused merge writes rows, or leaves the copy as it was rather than the text
+        # merge of the three, ancestor second as git merge-file takes them.
+        expect("a refused merge exits 1 and leaves the text merge of the three copies",
                status == 1 and why is not None and "`about`" in why
-               and "<<<<<<<" in left and ">>>>>>>" in left)
+               and asked == [(str(TABLE), base_p, ours_p, theirs_p)]
+               and ours_p.read_text(encoding="utf-8") == "<<<<<<< the text merge\n")
 
     if failures:
         for label in failures:
@@ -1074,7 +1094,7 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     if args.merge:
-        status, why = merge_files(*args.merge)
+        status, why = merge_files(*args.merge, git_text_merge)
         if why:
             print(f"tokio_exit_ratchet: FAIL {why}", file=sys.stderr)
         return status

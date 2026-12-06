@@ -274,6 +274,11 @@ impl<J: GroupJoiner, O: RawEthOpen> GroupJoiner for RawethJoiner<J, O> {
             .map(EitherGroup::Right)
             .ok_or(LinkOpenError::Exhausted)
     }
+
+    // A raw Ethernet group has no port another shares; the UDP groups are the wrapped joiner's.
+    fn tells_groups_apart(&self) -> bool {
+        self.inner.tells_groups_apart()
+    }
 }
 
 #[cfg(test)]

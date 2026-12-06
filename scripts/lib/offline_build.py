@@ -111,7 +111,9 @@ the sandbox.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -1376,23 +1378,29 @@ def selftest() -> int:
     expect("--print-cargo-argv of an unknown bundle (or one the lane computes) is refused",
            _refused(lambda: cargo_commands(decl, "build", ["@UNKNOWN@"])))
 
+    # A printer's command line is read by `parse` and answered by `printed`, the two halves `main`
+    # runs them with, in this process: what is judged is how the words are read.
     def mode(*words: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, str(Path(__file__).resolve()), *words], capture_output=True,
-                              text=True, check=False)
-        return done.returncode, done.stdout
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                args = parse(list(words))
+        except SystemExit as stop:
+            return (stop.code if isinstance(stop.code, int) else 2), ""
+        lines = printed(decl, args)
+        return 0, "" if lines is None else "".join(line + "\n" for line in lines)
 
-    def printed(lines: list[str]) -> tuple[int, str]:
+    def lines_of(lines: list[str]) -> tuple[int, str]:
         return 0, "".join(line + "\n" for line in lines)
 
     first = decl["firmware"][0]
     # Red if a printer reads another word than its ID (and FIELD), prints another build's lines, or
     # takes a word count its mode does not.
     expect("each firmware printer reads its ID, and --firmware-field its FIELD, after the option",
-           mode("--firmware-ids") == printed([f["id"] for f in decl["firmware"]])
-           and mode("--firmware-cargo", first["id"]) == printed(firmware_argv(first))
-           and mode("--firmware-env", first["id"]) == printed(firmware_env(first))
-           and mode("--firmware-commands", first["id"]) == printed(firmware_commands(decl, first))
-           and mode("--firmware-field", first["id"], "target") == printed(firmware_field(first, "target")))
+           mode("--firmware-ids") == lines_of([f["id"] for f in decl["firmware"]])
+           and mode("--firmware-cargo", first["id"]) == lines_of(firmware_argv(first))
+           and mode("--firmware-env", first["id"]) == lines_of(firmware_env(first))
+           and mode("--firmware-commands", first["id"]) == lines_of(firmware_commands(decl, first))
+           and mode("--firmware-field", first["id"], "target") == lines_of(firmware_field(first, "target")))
     expect("a printer given another number of words than its mode reads is refused",
            [mode(*words)[0] for words in (("--firmware-cargo",), ("--firmware-field", first["id"]),
                                           ("--firmware-ids", first["id"]), ("--check", first["id"]),
@@ -1589,7 +1597,8 @@ def selftest_firmware(decl: dict, expect) -> None:
            any("is not lowercase" in p for p in shape_findings(upper)))
 
 
-def main() -> int:
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    """The command line read, each mode's word count held; a wrong one exits 2 as argparse does."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
@@ -1608,10 +1617,33 @@ def main() -> int:
     ap.add_argument("--bundle", action="append", default=[], help="with --build: one bundle id (repeatable)")
     ap.add_argument(PRINT_CARGO_ARGV, action="store_true",
                     help="print the cargo commands the run would make, one JSON object a line, and run none")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     reads = 2 if args.firmware_field else int(args.firmware_cargo or args.firmware_env or args.firmware_commands)
     if len(args.words) != reads:
         ap.error(f"this mode reads {reads} word(s) after its option, not {len(args.words)}")
+    return args
+
+
+def printed(decl: dict, args: argparse.Namespace) -> list[str] | None:
+    """The lines a printer mode prints, `None` for a mode that is no printer. The printers read the
+    file alone: a caller with no `.git` and no cargo reads them too."""
+    if args.product_dir:
+        return [decl["cargo"]["product_dir"]]
+    if args.firmware_ids:
+        return [f["id"] for f in decl["firmware"]]
+    if args.firmware_cargo:
+        return firmware_argv(firmware_build(decl, args.words[0]))
+    if args.firmware_env:
+        return firmware_env(firmware_build(decl, args.words[0]))
+    if args.firmware_commands:
+        return firmware_commands(decl, firmware_build(decl, args.words[0]))
+    if args.firmware_field:
+        return firmware_field(firmware_build(decl, args.words[0]), args.words[1])
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse(argv)
     try:
         if args.print_cargo_argv:
             decl = load()
@@ -1622,20 +1654,7 @@ def main() -> int:
         if args.selftest:
             return selftest()
         decl = load()
-        # The printers read the file alone: a caller with no `.git` and no cargo reads them too.
-        lines: list[str] | None = None
-        if args.product_dir:
-            lines = [decl["cargo"]["product_dir"]]
-        elif args.firmware_ids:
-            lines = [f["id"] for f in decl["firmware"]]
-        elif args.firmware_cargo:
-            lines = firmware_argv(firmware_build(decl, args.words[0]))
-        elif args.firmware_env:
-            lines = firmware_env(firmware_build(decl, args.words[0]))
-        elif args.firmware_commands:
-            lines = firmware_commands(decl, firmware_build(decl, args.words[0]))
-        elif args.firmware_field:
-            lines = firmware_field(firmware_build(decl, args.words[0]), args.words[1])
+        lines = printed(decl, args)
         if lines is not None:
             sys.stdout.write("".join(line + "\n" for line in lines))
             return 0
@@ -1655,7 +1674,6 @@ def main() -> int:
     except Unusable as e:
         print(f"offline_build: cannot run: {e}", file=sys.stderr)
         return 2
-
 
 if __name__ == "__main__":
     sys.exit(main())

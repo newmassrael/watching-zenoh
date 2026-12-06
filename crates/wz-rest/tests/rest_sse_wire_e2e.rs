@@ -4,7 +4,8 @@
 
 //! End-to-end WIRE proof of the SSE half: an HTTP client opens a
 //! `GET … Accept: text/event-stream` against a `wz_rest::serve_on` bridge on
-//! one session; a SEPARATE session over a real loopback TCP link publishes; the
+//! one session of wz's Rust API; a SEPARATE session over a real loopback TCP link
+//! publishes; the
 //! bridge's SSE subscriber receives the push over the wire and streams it to the
 //! client as `event: PUT\ndata: {…}\n\n`.
 //!
@@ -16,144 +17,63 @@
 //! ## Non-flakiness ([[feedback-no-flaky-ever]])
 //!
 //! The publisher routes to the bridge's subscriber only once the bridge's
-//! `Declare(DeclSubscriber)` (emitted when the SSE GET is accepted) has
-//! propagated to the publishing session. The publish is RE-ISSUED on a poll
+//! subscriber declaration (made when the SSE GET is accepted) has propagated
+//! to the publishing session. The publish is RE-ISSUED on a poll
 //! cadence until the client reads the event; over loopback that is the first or
 //! second attempt, and the retry only absorbs propagation latency (the assertion
 //! still requires the real streamed event within the budget).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, TokioSession};
-use wz_runtime_tokio::session_glue::{
-    drive_session_until_terminal, drive_session_until_terminal_with_extra_deadline, ExtraDeadline,
-    LoopStages,
-};
-use wz_runtime_tokio::session_open::{
-    accept_and_open_session, connect_and_open_session, DialConfig, DialedLink, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::fixture_session_init_params;
-use wz_session_core::locator::parse_any_locator;
-use wz_session_core::sample::EncodingHint;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::bytes::Encoding;
+use zenoh::{Config, Session};
 
-const ITER_CAP: usize = 64;
 const SSE_KEY: &str = "demo/rest/sse";
 const PAYLOAD: &[u8] = b"sse-hello";
 
+/// A port of the loopback no socket holds now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("the host lends a port")
+        .port()
+}
+
+/// A peer of this process that scouts nothing, listening on `listen` or
+/// dialling `connect`.
+async fn open_peer(listen: Option<u16>, connect: Option<u16>) -> Session {
+    let mut config = Config::default();
+    let mut keys = vec![
+        ("mode", "\"peer\"".to_string()),
+        ("scouting/multicast/enabled", "false".to_string()),
+    ];
+    if let Some(port) = listen {
+        keys.push(("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")));
+    }
+    if let Some(port) = connect {
+        keys.push(("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")));
+    }
+    for (key, value) in keys {
+        config.insert_json5(key, &value).expect("a peer's key");
+    }
+    zenoh::open(config).await.expect("the peer opens")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rest_sse_streams_a_remote_publish_as_an_event() {
-    let link = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz link");
-    let link_addr = link.local_addr().expect("wz link addr");
     let http_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http");
     let http_addr = http_listener.local_addr().expect("http addr");
 
-    // ── The PUBLISHER session (acceptor).
-    let acc_open = async {
-        let (stream, _peer) = link.accept().await.expect("accept");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x02; 4].into();
-        accept_and_open_session(
-            DialedLink::Tcp(stream),
-            params,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("publisher Established")
-    };
-    // ── The BRIDGE session (initiator) — declares the SSE subscriber on GET.
-    let bridge_open = async {
-        let locator = parse_any_locator(&format!("tcp/{link_addr}")).expect("parse locator");
-        let mut params = fixture_session_init_params();
-        params.zid = [0x01; 4].into();
-        let cfg = DialConfig::default();
-        connect_and_open_session(
-            locator,
-            params,
-            &cfg,
-            TokioTime::new(),
-            Some(ITER_CAP),
-            DEFAULT_OPEN_TICK_MS,
-        )
-        .await
-        .expect("bridge Established")
-    };
-    let (mut opened_acc, mut opened_bridge) = tokio::join!(acc_open, bridge_open);
+    // ── The PUBLISHER session listens; the BRIDGE session dials it and declares
+    //    the SSE subscriber on GET.
+    let port = free_port();
+    let publisher = open_peer(Some(port), None).await;
+    let session_bridge = open_peer(None, Some(port)).await;
+    let serve = tokio::spawn(wz_rest::serve_on(http_listener, session_bridge.clone()));
 
-    let timeouts = SessionTimeouts::spec_defaults();
-
-    let observer_acc = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session_acc = TokioSession::new(
-        opened_acc.actions.clone(),
-        observer_acc,
-        Arc::new(opened_acc.clock),
-    );
-    let session_acc_drive = session_acc.clone();
-    let drive_acc = drive_session_until_terminal(
-        &mut opened_acc.inbound,
-        &opened_acc.actions,
-        &mut opened_acc.engine,
-        None,
-        &opened_acc.clock,
-        &timeouts,
-        move |event| session_acc_drive.dispatch_iteration_event(event),
-    );
-
-    let observer_bridge = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-        ApplicationLayerObserver::new(),
-    ));
-    let session_bridge = TokioSession::new(
-        opened_bridge.actions.clone(),
-        observer_bridge,
-        Arc::new(opened_bridge.clock),
-    );
-    let serve = tokio::spawn(wz_rest::serve_on(
-        http_listener,
-        session_bridge.clone(),
-        vec![0x01; 4],
-    ));
-    let session_bridge_drive = session_bridge.clone();
-    // R2703 — the SSE bridge's subscription is BUFFERED, so this loop must await
-    // its drain: that await is where a slow client stalls the session instead of
-    // losing samples. A host that wires `on_event` and forgets this gets a
-    // subscription that answers healthily and delivers nothing — the exact
-    // symptom R2423 spent a round diagnosing — which is why `BufferedStage`
-    // logs when its backlog says nobody is draining.
-    let session_bridge_drain = session_bridge.clone();
-    let drive_bridge = drive_session_until_terminal_with_extra_deadline(
-        &mut opened_bridge.inbound,
-        &opened_bridge.actions,
-        &mut opened_bridge.engine,
-        None,
-        &opened_bridge.clock,
-        &timeouts,
-        move |event| session_bridge_drive.dispatch_iteration_event(event),
-        ExtraDeadline {
-            next_ms: || None,
-            revised: None,
-        },
-        LoopStages {
-            intake: (),
-            after_dispatch: move || {
-                let session = session_bridge_drain.clone();
-                async move { session.drain_buffered().await }
-            },
-        },
-    );
-
-    let publisher = session_acc.clone();
     let scenario = async move {
         // Open the SSE stream.
         let mut stream = TcpStream::connect(http_addr).await.expect("connect http");
@@ -170,16 +90,13 @@ async fn rest_sse_streams_a_remote_publish_as_an_event() {
         let payload_str = std::str::from_utf8(PAYLOAD).unwrap();
         'outer: for _ in 0..200 {
             // R311y501 — publish WITH an encoding. The rendered `value` is
-            // encoding-driven now (zenoh's rule), so an unencoded publish is
+            // encoding-driven (zenoh's rule), so an unencoded publish is
             // `zenoh/bytes` and renders base64; `text/plain` is what makes the
-            // bare-string assertion below the right expectation rather than a
-            // stale one. The unencoded/base64 branch is covered by
-            // `sse_event_for_an_unencoded_publish_is_base64` below.
-            let _ = publisher.publish(
-                SSE_KEY,
-                PAYLOAD,
-                PublishOptions::put().with_encoding(EncodingHint::TEXT_PLAIN),
-            );
+            // bare-string assertion below the right expectation.
+            let _ = publisher
+                .put(SSE_KEY, PAYLOAD)
+                .encoding(Encoding::TEXT_PLAIN)
+                .await;
             for _ in 0..4 {
                 match tokio::time::timeout(Duration::from_millis(50), stream.read(&mut tmp)).await {
                     Ok(Ok(0)) => break 'outer, // server closed
@@ -224,11 +141,9 @@ async fn rest_sse_streams_a_remote_publish_as_an_event() {
         );
     };
 
-    tokio::select! {
-        _ = drive_acc => panic!("publisher drive loop ended unexpectedly"),
-        _ = drive_bridge => panic!("bridge drive loop ended unexpectedly"),
-        _ = scenario => {}
-    }
+    tokio::time::timeout(Duration::from_secs(120), scenario)
+        .await
+        .expect("the scenario ended within its bound");
 
     serve.abort();
 }
