@@ -309,6 +309,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// bound and serves nobody, as zenoh's client routes over the one face it dialled
     /// (`zenoh/src/net/routing/hat/client/mod.rs` @
     /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
+    ///
+    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
+    /// of the faces.
+    #[inline(never)]
     pub(super) fn hold_ports_while_handshaking(&mut self) -> bool {
         let held = self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
