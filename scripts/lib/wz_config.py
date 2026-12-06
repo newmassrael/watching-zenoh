@@ -5582,16 +5582,56 @@ def policy_field_rust(pol: dict) -> list[str]:
             f"        policy.{field}.get()", "    }", "}"]
 
 
+def carried_cfg(pol: dict) -> list[str]:
+    """The `#[cfg]` line that leaves out a row or a statement of `pol` where the build does not carry
+    the capability the policy turns on (`carrier_feature`); none for a policy no capability carries."""
+    feature = carrier_feature(pol)
+    return [f'#[cfg(feature = "{feature}")]'] if feature is not None else []
+
+
 def policy_table_rust(pols: list[dict]) -> list[str]:
     """`POLICY_COUNT` and `POLICIES`, the row of every policy a reader that names it by its id
-    dispatches on, in the order of the fields of `SessionPolicy`."""
-    out = ["/// How many policies the declaration states: the length of [`POLICIES`] and of every table kept",
-           "/// per policy.",
-           f"pub const POLICY_COUNT: usize = {len(pols)};", "",
-           "/// Every policy as a reader that names it by its id sees it, in the order of the fields of",
-           "/// [`SessionPolicy`]."]
-    rows = [f"PolicyEntry::of::<{camel(pol['id'])}>()" for pol in pols]
-    return out + rust_static_array("pub static POLICIES: [PolicyEntry; POLICY_COUNT] =", rows)
+    dispatches on, in the order of the fields of `SessionPolicy`. A policy whose capability the
+    build does not carry has no row (`carried_cfg`): no reader of the build names it, as its
+    domain is upstream's value alone, so the build links neither its row nor the accessors the row
+    points at. `CARRIED` holds, for each such policy, whether the build carries it, which the
+    count reads."""
+    carried = [pol for pol in pols if carrier_feature(pol) is not None]
+    out = []
+    if carried:
+        out += ["/// Whether the build carries the capability of each policy one turns on, in the order of",
+                "/// [`POLICIES`]: a policy it does not carry has no row there."]
+        out += rust_static_array(f"const CARRIED: [bool; {len(carried)}] =",
+                                 [f'cfg!(feature = "{carrier_feature(pol)}")' for pol in carried])
+        out += ["",
+                "/// How many of `flags` are set.",
+                "const fn count_set(flags: &[bool]) -> usize {",
+                "    let mut count = 0;",
+                "    let mut rest = flags;",
+                "    while let [flag, tail @ ..] = rest {",
+                "        if *flag {",
+                "            count += 1;",
+                "        }",
+                "        rest = tail;",
+                "    }",
+                "    count",
+                "}",
+                ""]
+    count = (f"{len(pols) - len(carried)} + count_set(&CARRIED)" if carried else f"{len(pols)}")
+    out += ["/// How many policies the build has: those the declaration states, but one whose capability the",
+            "/// build does not carry. The length of [`POLICIES`] and of every table kept per policy.",
+            f"pub const POLICY_COUNT: usize = {count};", "",
+            "/// Every policy of the build as a reader that names it by its id sees it, in the order of the",
+            "/// fields of [`SessionPolicy`]."]
+    head = "pub static POLICIES: [PolicyEntry; POLICY_COUNT] ="
+    if not carried:
+        rows = [f"PolicyEntry::of::<{camel(pol['id'])}>()" for pol in pols]
+        return out + rust_static_array(head, rows)
+    out.append(f"{head} [")
+    for pol in pols:
+        out += [f"    {line}" for line in carried_cfg(pol)]
+        out.append(f"    PolicyEntry::of::<{camel(pol['id'])}>(),")
+    return out + ["];"]
 
 
 def rust_statement(pid: str, value: str) -> list[str]:
@@ -5616,11 +5656,28 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
     statements so a policy or value the build does not have refuses it; and `PROFILES`, every one
     of them; each preceded by a blank line."""
     out: list[str] = []
+    carried = [pol["id"] for pol in pols if carrier_feature(pol) is not None]
     for prof in profiles:
         stated = prof["policies"]
-        count = sum(1 for pol in pols if pol["id"] in stated)
+        stated_carried = [pol for pol in pols if pol["id"] in stated and pol["id"] in carried]
+        count = str(sum(1 for pol in pols if pol["id"] in stated) - len(stated_carried))
+        flags: list[str] = []
+        if stated_carried:
+            # A statement of a policy the build does not carry has no row to be held by, and is
+            # left out with the row (`policy_table_rust`), so the count reads the same flags.
+            if [pol["id"] for pol in stated_carried] == carried:
+                count += " + count_set(&CARRIED)"
+            else:
+                name = f"{profile_const(prof)}_CARRIED"
+                flags = [""] + rust_doc(f"Whether the build carries each policy of a capability the profile "
+                                        f"`{prof['id']}` states.", "") + rust_static_array(
+                    f"const {name}: [bool; {len(stated_carried)}] =",
+                    [f'cfg!(feature = "{carrier_feature(pol)}")' for pol in stated_carried])
+                count += f" + count_set(&{name})"
         lines = [line for pol in pols if pol["id"] in stated
-                 for line in rust_statement(pol["id"], stated[pol["id"]])]
+                 for line in ([f"        {cfg}" for cfg in carried_cfg(pol)]
+                              + rust_statement(pol["id"], stated[pol["id"]]))]
+        out += flags
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
         out += [f"const {profile_const(prof)}: Profile = Profile {{",
                 f"    id: {rust_word(prof['id'])},"]
@@ -7368,6 +7425,18 @@ wire-mode = "off"
 """
 
 
+def _profile_counts(stated: dict) -> tuple[str, int, str | None]:
+    """For a profile stating `stated` of the policies `x` (capability `a`), `y` (`b`) and `z`
+    (none): the count its assert reads, how many statements carry a `#[cfg]`, and the flag of a
+    table of its own, if it has one."""
+    pols = [{"id": "x", "capability": "a"}, {"id": "y", "capability": "b"}, {"id": "z"}]
+    text = profiles_rust(pols, [{"id": "p", "help": "h", "policies": stated}])
+    asserted = next(line for line in text if "statements.len() ==" in line)
+    flag = next((line for line in text if "_CARRIED: [bool" in line), None)
+    gated = sum(1 for line in text if line.startswith('        #[cfg(feature = "carries-'))
+    return asserted.split(" == ")[1].removesuffix(");"), gated, flag
+
+
 def cmd_selftest() -> int:
     ok = bad = 0
 
@@ -8489,6 +8558,17 @@ Close early.
            and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    );\n' in crust
            and "from_stated_carried" not in emit_rust_policies(pdecl)
            and carrier_feature({"capability": "a"}) == "carries-a" and carrier_feature({}) is None)
+    cpols = cpdecl["policies"]
+    uncarried = sum(1 for p in cpols if carrier_feature(p) is None)
+    expect("a carried policy's row and statements are the build's only where it carries the policy",
+           '    #[cfg(feature = "carries-a")]\n    PolicyEntry::of::<EagerFlush>(),\n' in crust
+           and f"pub const POLICY_COUNT: usize = {uncarried} + count_set(&CARRIED);\n" in crust
+           and "count_set" not in emit_rust_policies(pdecl)
+           and _profile_counts({"x": "on", "y": "off", "z": "off"}) == (
+               "1 + count_set(&CARRIED)", 2, None)
+           and _profile_counts({"x": "on", "z": "off"}) == (
+               "1 + count_set(&PROFILE_P_CARRIED)", 1,
+               'const PROFILE_P_CARRIED: [bool; 1] = [cfg!(feature = "carries-a")];'))
     expect("a statement of a build without a policy's capability refuses its other value",
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})

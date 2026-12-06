@@ -8148,12 +8148,55 @@ impl PolicyField for OutboundKeyCanon {
     }
 }
 
-/// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
-/// per policy.
-pub const POLICY_COUNT: usize = 60;
+/// Whether the build carries the capability of each policy one turns on, in the order of
+/// [`POLICIES`]: a policy it does not carry has no row there.
+const CARRIED: [bool; 25] = [
+    cfg!(feature = "carries-multicast-declarations"),
+    cfg!(feature = "carries-local-subscriber"),
+    cfg!(feature = "carries-local-queryable"),
+    cfg!(feature = "carries-advanced-source-retention"),
+    cfg!(feature = "carries-advanced-node-clock"),
+    cfg!(feature = "carries-advanced-time-grammar"),
+    cfg!(feature = "carries-advanced-miss-self-retract"),
+    cfg!(feature = "carries-scout-group-socket"),
+    cfg!(feature = "carries-scout-wildcard-ask"),
+    cfg!(feature = "carries-scout-rx-verdicts"),
+    cfg!(feature = "carries-scouting-ext-read-past"),
+    cfg!(feature = "carries-tx-fragment-credit"),
+    cfg!(feature = "carries-tx-held-wait"),
+    cfg!(feature = "carries-dial-in-flight"),
+    cfg!(feature = "carries-dial-address-reader"),
+    cfg!(feature = "carries-interest-future"),
+    cfg!(feature = "carries-interest-answer"),
+    cfg!(feature = "carries-listen-in-background"),
+    cfg!(feature = "carries-accept-pending-close"),
+    cfg!(feature = "carries-query-replies-with-final"),
+    cfg!(feature = "carries-multicast-send-hold"),
+    cfg!(feature = "carries-link-admission"),
+    cfg!(feature = "carries-handshake-regions"),
+    cfg!(feature = "carries-ext-body-rules"),
+    cfg!(feature = "carries-outbound-key-canon"),
+];
 
-/// Every policy as a reader that names it by its id sees it, in the order of the fields of
-/// [`SessionPolicy`].
+/// How many of `flags` are set.
+const fn count_set(flags: &[bool]) -> usize {
+    let mut count = 0;
+    let mut rest = flags;
+    while let [flag, tail @ ..] = rest {
+        if *flag {
+            count += 1;
+        }
+        rest = tail;
+    }
+    count
+}
+
+/// How many policies the build has: those the declaration states, but one whose capability the
+/// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
+pub const POLICY_COUNT: usize = 35 + count_set(&CARRIED);
+
+/// Every policy of the build as a reader that names it by its id sees it, in the order of the
+/// fields of [`SessionPolicy`].
 pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<MulticastLoopback>(),
     PolicyEntry::of::<TxNoProgressDeadline>(),
@@ -8190,30 +8233,55 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<KeyWireForm>(),
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
+    #[cfg(feature = "carries-multicast-declarations")]
     PolicyEntry::of::<MulticastDeclarations>(),
+    #[cfg(feature = "carries-local-subscriber")]
     PolicyEntry::of::<LocalSubscriber>(),
+    #[cfg(feature = "carries-local-queryable")]
     PolicyEntry::of::<LocalQueryable>(),
+    #[cfg(feature = "carries-advanced-source-retention")]
     PolicyEntry::of::<AdvancedSourceRetention>(),
+    #[cfg(feature = "carries-advanced-node-clock")]
     PolicyEntry::of::<AdvancedNodeClock>(),
+    #[cfg(feature = "carries-advanced-time-grammar")]
     PolicyEntry::of::<AdvancedTimeGrammar>(),
+    #[cfg(feature = "carries-advanced-miss-self-retract")]
     PolicyEntry::of::<AdvancedMissSelfRetract>(),
+    #[cfg(feature = "carries-scout-group-socket")]
     PolicyEntry::of::<ScoutGroupSocket>(),
+    #[cfg(feature = "carries-scout-wildcard-ask")]
     PolicyEntry::of::<ScoutWildcardAsk>(),
+    #[cfg(feature = "carries-scout-rx-verdicts")]
     PolicyEntry::of::<ScoutRxVerdicts>(),
+    #[cfg(feature = "carries-scouting-ext-read-past")]
     PolicyEntry::of::<ScoutingExtReadPast>(),
+    #[cfg(feature = "carries-tx-fragment-credit")]
     PolicyEntry::of::<TxFragmentCredit>(),
+    #[cfg(feature = "carries-tx-held-wait")]
     PolicyEntry::of::<TxHeldWait>(),
+    #[cfg(feature = "carries-dial-in-flight")]
     PolicyEntry::of::<DialInFlight>(),
+    #[cfg(feature = "carries-dial-address-reader")]
     PolicyEntry::of::<DialAddressReader>(),
+    #[cfg(feature = "carries-interest-future")]
     PolicyEntry::of::<InterestFuture>(),
+    #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
+    #[cfg(feature = "carries-listen-in-background")]
     PolicyEntry::of::<ListenInBackground>(),
+    #[cfg(feature = "carries-accept-pending-close")]
     PolicyEntry::of::<AcceptPendingClose>(),
+    #[cfg(feature = "carries-query-replies-with-final")]
     PolicyEntry::of::<QueryRepliesWithFinal>(),
+    #[cfg(feature = "carries-multicast-send-hold")]
     PolicyEntry::of::<MulticastSendHold>(),
+    #[cfg(feature = "carries-link-admission")]
     PolicyEntry::of::<LinkAdmission>(),
+    #[cfg(feature = "carries-handshake-regions")]
     PolicyEntry::of::<HandshakeRegions>(),
+    #[cfg(feature = "carries-ext-body-rules")]
     PolicyEntry::of::<ExtBodyRules>(),
+    #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
 ];
 
@@ -8259,36 +8327,61 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
+        #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
+        #[cfg(feature = "carries-local-subscriber")]
         Statement::new("local-subscriber", "off"),
+        #[cfg(feature = "carries-local-queryable")]
         Statement::new("local-queryable", "off"),
+        #[cfg(feature = "carries-advanced-source-retention")]
         Statement::new("advanced-source-retention", "off"),
+        #[cfg(feature = "carries-advanced-node-clock")]
         Statement::new("advanced-node-clock", "off"),
+        #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "off"),
+        #[cfg(feature = "carries-advanced-miss-self-retract")]
         Statement::new("advanced-miss-self-retract", "off"),
+        #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "off"),
+        #[cfg(feature = "carries-scout-wildcard-ask")]
         Statement::new("scout-wildcard-ask", "off"),
+        #[cfg(feature = "carries-scout-rx-verdicts")]
         Statement::new("scout-rx-verdicts", "off"),
+        #[cfg(feature = "carries-scouting-ext-read-past")]
         Statement::new("scouting-ext-read-past", "off"),
+        #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
+        #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "off"),
+        #[cfg(feature = "carries-dial-in-flight")]
         Statement::new("dial-in-flight", "off"),
+        #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
+        #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "off"),
+        #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
+        #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
+        #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
+        #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
+        #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 60);
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 35 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8335,36 +8428,61 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("key-wire-form", "shared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "off"),
+        #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
+        #[cfg(feature = "carries-local-subscriber")]
         Statement::new("local-subscriber", "off"),
+        #[cfg(feature = "carries-local-queryable")]
         Statement::new("local-queryable", "off"),
+        #[cfg(feature = "carries-advanced-source-retention")]
         Statement::new("advanced-source-retention", "off"),
+        #[cfg(feature = "carries-advanced-node-clock")]
         Statement::new("advanced-node-clock", "off"),
+        #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "off"),
+        #[cfg(feature = "carries-advanced-miss-self-retract")]
         Statement::new("advanced-miss-self-retract", "off"),
+        #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "off"),
+        #[cfg(feature = "carries-scout-wildcard-ask")]
         Statement::new("scout-wildcard-ask", "off"),
+        #[cfg(feature = "carries-scout-rx-verdicts")]
         Statement::new("scout-rx-verdicts", "off"),
+        #[cfg(feature = "carries-scouting-ext-read-past")]
         Statement::new("scouting-ext-read-past", "off"),
+        #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "off"),
+        #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "off"),
+        #[cfg(feature = "carries-dial-in-flight")]
         Statement::new("dial-in-flight", "off"),
+        #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "off"),
+        #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "off"),
+        #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
+        #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
+        #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
+        #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "off"),
+        #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "off"),
+        #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 60);
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 35 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8407,36 +8525,61 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("key-wire-form", "declared"),
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
+        #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "on"),
+        #[cfg(feature = "carries-local-subscriber")]
         Statement::new("local-subscriber", "on"),
+        #[cfg(feature = "carries-local-queryable")]
         Statement::new("local-queryable", "on"),
+        #[cfg(feature = "carries-advanced-source-retention")]
         Statement::new("advanced-source-retention", "on"),
+        #[cfg(feature = "carries-advanced-node-clock")]
         Statement::new("advanced-node-clock", "on"),
+        #[cfg(feature = "carries-advanced-time-grammar")]
         Statement::new("advanced-time-grammar", "on"),
+        #[cfg(feature = "carries-advanced-miss-self-retract")]
         Statement::new("advanced-miss-self-retract", "on"),
+        #[cfg(feature = "carries-scout-group-socket")]
         Statement::new("scout-group-socket", "on"),
+        #[cfg(feature = "carries-scout-wildcard-ask")]
         Statement::new("scout-wildcard-ask", "on"),
+        #[cfg(feature = "carries-scout-rx-verdicts")]
         Statement::new("scout-rx-verdicts", "on"),
+        #[cfg(feature = "carries-scouting-ext-read-past")]
         Statement::new("scouting-ext-read-past", "on"),
+        #[cfg(feature = "carries-tx-fragment-credit")]
         Statement::new("tx-fragment-credit", "on"),
+        #[cfg(feature = "carries-tx-held-wait")]
         Statement::new("tx-held-wait", "on"),
+        #[cfg(feature = "carries-dial-in-flight")]
         Statement::new("dial-in-flight", "on"),
+        #[cfg(feature = "carries-dial-address-reader")]
         Statement::new("dial-address-reader", "on"),
+        #[cfg(feature = "carries-interest-future")]
         Statement::new("interest-future", "on"),
+        #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
+        #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "on"),
+        #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "on"),
+        #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "on"),
+        #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "on"),
+        #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
+        #[cfg(feature = "carries-handshake-regions")]
         Statement::new("handshake-regions", "on"),
+        #[cfg(feature = "carries-ext-body-rules")]
         Statement::new("ext-body-rules", "on"),
+        #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60);
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 35 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
