@@ -14047,12 +14047,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+    fn undeclare_decl_watch(&self, id: DeclWatchId, joins: bool) -> bool {
         // A session a step ended keeps its watches until the program's close lets them go: the
-        // watch leaves its table all the same. A session the close released holds no watch. A
-        // call of its sink on another thread is waited for and the sink let go of here, after it
-        // (`Self::join`); from inside a delivery the call lets it go as it returns.
-        let joins = self.joins();
+        // watch leaves its table all the same. A session the close released holds no watch. With
+        // `joins`, a call of its sink on another thread is waited for and the sink let go of here,
+        // after it (`Self::join`); otherwise the call lets it go as it returns.
         let gone = match self.unreleased() {
             Some(mut core) => self
                 .decl_watches
@@ -16376,13 +16375,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A row the close let go of, or is letting go of, is waited for as one undeclared here: the
     /// call returns once the row's last call has returned and its callback was let go of, and
     /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
+    #[inline(always)]
+    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        self.undeclare_row_joining(row, self.joins())
+    }
+
+    /// [`Self::undeclare_row`], which waits for the row's calls in flight on other threads only
+    /// with `joins`: without it the call that ends last lets the row go, as one inside a callback
+    /// does ([`Self::undeclare_entity_detached`]).
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
-    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+    fn undeclare_row_joining(&self, row: DeclaredRow, joins: bool) -> wz_capi_port::Retraction {
         // The router hands the row nothing more once it no longer hosts it.
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
-        let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
@@ -16438,13 +16444,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reached it, and let go of once its last call ended. Out of its table, the row is
             // dropped by whoever took it, after the lock: settled, no drop is under way.
             None => {
-                self.join(&mut || {
-                    let still_held = {
-                        let guard = self.core.lock_called();
-                        tables(&guard.0.session.app).holds_row(row)
-                    };
-                    still_held || !self.releases().settled()
-                });
+                if joins {
+                    self.join(&mut || {
+                        let still_held = {
+                            let guard = self.core.lock_called();
+                            tables(&guard.0.session.app).holds_row(row)
+                        };
+                        still_held || !self.releases().settled()
+                    });
+                }
                 wz_capi_port::Retraction::Closed
             }
         };
@@ -19278,17 +19286,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::undeclare_entity`].
+    #[inline(always)]
+    pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        self.undeclare_entity_joining(row, self.joins())
+    }
+
+    /// The session's [`SessionApi::undeclare_entity_detached`]: the row leaves its table as
+    /// [`Self::undeclare_entity`]'s does, and a call of it in flight on another thread is not
+    /// waited for; the call that ends last lets the callback go.
+    #[inline(always)]
+    pub fn undeclare_entity_detached(&self, row: EntityRow) {
+        let _ = self.undeclare_entity_joining(row, false);
+    }
+
+    /// [`Self::undeclare_entity`], which waits for the calls in flight only with `joins`.
     // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
     // is this one body, which reads the row's word once.
     #[inline(never)]
-    pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+    fn undeclare_entity_joining(&self, row: EntityRow, joins: bool) -> wz_capi_port::Retraction {
         // A declaration watch is a row of the watches' own table, named by its id.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
         if let Some(id) = row.as_decl_watch() {
-            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
+            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id, joins), || {
                 wz_capi_port::SessionApi::is_closed(self)
             });
         }
@@ -19299,14 +19321,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return match NonZeroU32::new(word as u32)
                 .and_then(Handle::<kind::MatchingListener>::from_bits)
             {
-                Some(handle) => self.undeclare_row(DeclaredRow::of(handle)),
+                Some(handle) => self.undeclare_row_joining(DeclaredRow::of(handle), joins),
                 None => wz_capi_port::Retraction::Unknown,
             };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.
         match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => self.undeclare_row(row),
+            Some(row) => self.undeclare_row_joining(row, joins),
             None => wz_capi_port::Retraction::Unknown,
         }
     }
@@ -20140,6 +20162,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         CoopEngine::undeclare_entity(self, row)
+    }
+
+    #[inline(always)]
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        CoopEngine::undeclare_entity_detached(self, row)
     }
 
     #[inline(always)]
