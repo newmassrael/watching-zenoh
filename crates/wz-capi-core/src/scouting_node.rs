@@ -52,8 +52,8 @@ use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
 use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
-use crate::caller_span::CallerSpan;
 use crate::scouting::SCOUT_TICK_MS;
+use wz_platform::caller_span::CallerSpan;
 
 // The plan is the document's, read by the configuration's reader (`wz-open-plan`); the sockets
 // and the windows that carry it out are this module's.

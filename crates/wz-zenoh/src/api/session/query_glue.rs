@@ -41,7 +41,7 @@ use super::port_glue::{
 };
 #[cfg(feature = "unstable")]
 use super::port_glue::{engine_stack_of, protocol_stack_of, source_info_from, source_info_hint_of};
-use super::{GetsOwner, QueryRequest};
+use super::{GetsOwner, LivelinessRequest, QueryRequest};
 use crate::api::{
     bytes::ZBytes,
     cancellation::SyncGroupNotifier,
@@ -495,6 +495,51 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
     issued
         .map(|_| ())
         .map_err(|refused| zerror!("the engine refused the query: {refused}").into())
+}
+
+/// What issues the legs of a liveliness query: the key, the key as the wire names it, the
+/// timeout in milliseconds, the token that cancels the legs, and the query's one callback.
+/// The number of legs issued, or `None` from an engine that asks no liveliness queries.
+pub(super) type IssueLiveliness<'a> = dyn FnOnce(
+        &str,
+        &WireKey,
+        u32,
+        Option<wz_capi_port::cancellation::TokenRef>,
+        ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal>
+    + 'a;
+
+/// Ask the liveliness query `request` says through `issue`, handing each token that is alive
+/// to its callback as a reply, as [`ask`] does for a query. `issue` is the engine's own door:
+/// the router node's, which reads no set of links, or the one of an engine that does.
+pub(super) fn ask_liveliness(
+    request: LivelinessRequest<'_>,
+    issue: Box<IssueLiveliness<'_>>,
+) -> ZResult<()> {
+    let LivelinessRequest {
+        key,
+        scope,
+        suffix,
+        timeout,
+        links: _,
+        callback,
+        #[cfg(feature = "unstable")]
+        cancellation_token,
+        notifier,
+    } = request;
+    let mut callback = callback;
+    #[cfg(feature = "unstable")]
+    let query_token = tie_to_end(cancellation_token, notifier, &mut callback)?;
+    #[cfg(not(feature = "unstable"))]
+    let query_token = tie_to_end(notifier, &mut callback);
+    let wire = wire_key_of(scope, suffix);
+    // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
+    // instant one.
+    let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
+    let reply = reply_callback(callback, ConsolidationMode::None);
+    issue(key, &wire, timeout_ms, query_token, reply)
+        .map(|_| ())
+        .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
 }
 
 /// What a query asks of an engine, in the engine's own types: the key, how the wire names
