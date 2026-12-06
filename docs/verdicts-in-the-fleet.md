@@ -188,6 +188,31 @@ How it is read and held.
   landing, not the hosted group's: how many hosted runners this tree gets is
   decided outside it.
 
+## One push in six slots (measured 2026-12-07)
+
+The owner decided on 2026-12-06 that there is no paid plan and no runner of this tree's own. So a
+push to `main` has to fit in what the account's twenty concurrent jobs leave beside the other
+repository, which holds about fourteen on average: about six. The target is at most six jobs of
+a push at once and at most 60 minutes from the run's start to its last job.
+
+Measured with the Actions API over 1,000 runs (2026-12-05 03:45 to 2026-12-06 15:05 UTC):
+
+| what | measured |
+|---|---|
+| a CI run a push started, that ran jobs (3) | 82 jobs, 1,042 to 1,362 job-minutes, 7.2 to 11.3 h, at most 8 to 10 of its jobs at once |
+| a Platform run a push started, that ran jobs (14) | 23 jobs, 110 to 321 job-minutes, 1.2 to 4.3 h; all 14 ended failure |
+| runs a newer push replaced while they waited | CI 268, Platform 206, Cache prune 410; no job ran in any of them |
+| this tree's job-minutes a day | 4,225 (CI 2,526, Platform 1,387, Fuzz 245, the rest 67); six slots are 8,640 |
+
+Six jobs for 60 minutes are 360 job-minutes; with each job's own setup and the wait for a free
+slot between jobs, a push is held to about 300.
+
+How each lever was decided:
+
+| lever | decision | why |
+|---|---|---|
+| cancel a run in flight when a newer push arrives | not used | the owner's decision of 2026-10-01 keeps the run in flight; a replaced run already costs nothing (no job ran in any of the 474 replaced CI and Platform runs above), and cutting the run in flight would throw away the only verdict on the way |
+
 ## What this does not decide
 
 - How the account's hosted slots are shared between repositories. Once stage 5
