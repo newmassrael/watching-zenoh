@@ -177,6 +177,11 @@ impl PushDeadline {
         }
     }
 
+    /// Whether the message it is the deadline of may be dropped when its link has no room.
+    pub fn droppable(&self) -> bool {
+        self.droppable
+    }
+
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
     /// without its heap does not have: there every sender waits).
     pub fn is_probe(&self) -> bool {

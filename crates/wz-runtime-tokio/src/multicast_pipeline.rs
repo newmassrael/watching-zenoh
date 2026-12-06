@@ -655,13 +655,13 @@ impl Link {
         #[cfg(feature = "transport-stats")]
         let (tx, counts) = match counts {
             Some((counts, partition, slot)) => (
-                GroupTx::with_partition(sink, 0, limits, partition, slot),
+                GroupTx::with_partition(sink, 0, limits, params.tx_queue, partition, slot),
                 Some(counts),
             ),
-            None => (GroupTx::new(sink, 0, limits), None),
+            None => (GroupTx::new(sink, 0, limits, params.tx_queue), None),
         };
         #[cfg(not(feature = "transport-stats"))]
-        let tx = GroupTx::new(sink, 0, limits);
+        let tx = GroupTx::new(sink, 0, limits, params.tx_queue);
         Self {
             #[cfg(any(
                 feature = "codec-push",
