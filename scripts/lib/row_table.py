@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R<landing> (no register item) -- a row table: a registry kept as data, one row a line, read by every program
+"""R4972 (no register item) -- a row table: a registry kept as data, one row a line, read by every program
 that reads it through this module.
 
 ## Why a table is data
