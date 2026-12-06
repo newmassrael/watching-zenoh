@@ -59,6 +59,14 @@ fn config(roots: Option<&Pem>, listen: Option<&Pem>) -> CapiTlsConfig {
     }
 }
 
+/// `pem` cut before its last end marker, as a PEM reader finds a section that does not end.
+fn cut(pem: &[u8]) -> Vec<u8> {
+    let text = core::str::from_utf8(pem).expect("PEM text");
+    text[..text.rfind("-----END").expect("an end marker")]
+        .as_bytes()
+        .to_vec()
+}
+
 fn host(config: &CapiTlsConfig) -> QuicHost<PosixUdpSocket> {
     QuicHost::new((), quic_tls(config).expect("the config's TLS"))
 }
@@ -147,12 +155,6 @@ fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
         quic_tls(&config(Some(&ours), Some(&ours))).is_ok(),
         "CONTROL"
     );
-    let cut = |pem: &[u8]| {
-        let text = core::str::from_utf8(pem).expect("PEM text");
-        text[..text.rfind("-----END").expect("an end marker")]
-            .as_bytes()
-            .to_vec()
-    };
     let refused = |config: &CapiTlsConfig| match quic_tls(config) {
         Err(HostTlsError::Material(error)) => Some((error.part, error.cause)),
         _ => None,
@@ -180,5 +182,68 @@ fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
     assert!(matches!(
         refused(&roots),
         Some((MaterialPart::Roots, MaterialCause::Pem(_)))
+    ));
+}
+
+/// Made for links that read their material where each is made, a dial whose half the material
+/// cannot make, or one told its files were not read, leaves the value with its listener and no
+/// dial; a listener's half that cannot be made still refuses the value; the whole material makes
+/// both (the control). Turned red by `HostTls::from_config_at_link` or `quic_tls_at_link`
+/// refusing the value for its dial, or keeping a dial of the public roots in place of the unread
+/// ones.
+#[test]
+fn material_read_at_the_link_drops_a_dial_it_cannot_make_and_keeps_the_listener() {
+    use crate::tls::HostTls;
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::PosixClock;
+
+    let at_link = |config: &CapiTlsConfig, dials: bool| {
+        HostTls::<PosixTcpDial, PosixClock, RustlsTls>::from_config_at_link(
+            PosixTcpDial,
+            config,
+            1_000,
+            &PosixClock,
+            dials,
+        )
+    };
+    let ours = pem();
+    let whole = config(Some(&ours), Some(&ours));
+    let made = at_link(&whole, true).expect("CONTROL");
+    assert!(made.dial_roots().is_some(), "CONTROL");
+    let made = quic_tls_at_link(&whole, true).expect("CONTROL");
+    assert!(
+        made.client().is_some() && made.server().is_some(),
+        "CONTROL"
+    );
+
+    let unread = at_link(&whole, false).expect("the listener is made");
+    assert!(unread.dial_roots().is_none() && unread.carries_any());
+    let unread = quic_tls_at_link(&whole, false).expect("the listener is made");
+    assert!(unread.client().is_none() && unread.server().is_some());
+
+    let broken_roots = CapiTlsConfig {
+        root_ca_pem: Some(cut(&ours.root)),
+        ..whole.clone()
+    };
+    let made = at_link(&broken_roots, true).expect("the listener is made");
+    assert!(made.dial_roots().is_none() && made.carries_any());
+    let made = quic_tls_at_link(&broken_roots, true).expect("the listener is made");
+    assert!(made.client().is_none() && made.server().is_some());
+    assert!(matches!(
+        quic_tls(&broken_roots),
+        Err(HostTlsError::Material(_))
+    ));
+
+    let broken_chain = CapiTlsConfig {
+        listen_cert_pem: Some(cut(&ours.chain)),
+        ..whole.clone()
+    };
+    assert!(matches!(
+        at_link(&broken_chain, true),
+        Err(HostTlsError::Material(_))
+    ));
+    assert!(matches!(
+        quic_tls_at_link(&broken_chain, true),
+        Err(HostTlsError::Material(_))
     ));
 }

@@ -458,7 +458,7 @@ fn a_policy_opens_only_the_ends_its_material_makes() {
         Roots::of(Some(b"no PEM here")),
         Err(MaterialError {
             part: MaterialPart::Roots,
-            cause: MaterialCause::NoCertificate
+            cause: MaterialCause::Verifier(rustls::server::VerifierBuilderError::NoRootAnchors)
         })
     ));
     assert!(Roots::of(None).is_ok());
@@ -569,6 +569,42 @@ fn a_quic_stacks_tls_takes_each_half_from_its_roles_trust() {
     )
     .expect("made");
     assert!(swapped.client().is_none() && swapped.server().is_none());
+}
+
+/// A stack's listener is refused as its trust is, and its dial is held only where its trust makes
+/// one: a dial with no trust, or with a clock that gives no time, holds none and the listener is
+/// still made; the dial and the listener of whole trusts are the control. Turned red by
+/// `QuicTls::of_listener_and_dial` refusing the stack for its dial, or keeping a dial of no trust.
+#[test]
+fn a_quic_stacks_dial_that_makes_no_config_leaves_the_listener() {
+    let ca = Authority::new();
+    let end = ca.server();
+    let trust = |identity, roots, clock| RustlsTrust {
+        identity,
+        roots,
+        mutual: false,
+        verify_name: true,
+        clock,
+    };
+    let listen = || trust(Some(end.identity()), None, WALL_CLOCK);
+    let both =
+        QuicTls::of_listener_and_dial(Some(trust(None, Some(ca.roots()), WALL_CLOCK)), listen())
+            .expect("CONTROL");
+    assert!(
+        both.client().is_some() && both.server().is_some(),
+        "CONTROL"
+    );
+    let listener_alone = QuicTls::of_listener_and_dial(None, listen()).expect("made");
+    assert!(listener_alone.client().is_none() && listener_alone.server().is_some());
+    let stopped = Clock(|| None);
+    let no_clock =
+        QuicTls::of_listener_and_dial(Some(trust(None, Some(ca.roots()), stopped)), listen())
+            .expect("made");
+    assert!(no_clock.client().is_none() && no_clock.server().is_some());
+    assert!(matches!(
+        QuicTls::of_listener_and_dial(None, trust(Some(end.identity()), None, stopped)),
+        Err(RustlsError::NoClock)
+    ));
 }
 
 /// The notice one end seals ends the other's reads; the stream below ending mid-handshake ends the

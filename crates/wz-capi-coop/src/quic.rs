@@ -11,7 +11,7 @@
 //! The connections are `std`'s: a build with this links it, and an image has none of it.
 
 use wz_platform::tls_material::CapiTlsConfig;
-use wz_tls_rustls::{MaterialError, RustlsError, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{Identity, MaterialError, Roots, RustlsError, RustlsTrust, WALL_CLOCK};
 
 use crate::tls::{HostChannel, HostTlsError, RustlsTls};
 
@@ -45,16 +45,52 @@ pub fn with_quic<S, U: DatagramSocket + 'static>(
 pub fn quic_tls(
     config: &CapiTlsConfig,
 ) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
+    let dial = dial_trust(config)?;
+    let listen = listen_trust(config)?;
+    Ok(QuicTls::of_roles(dial, listen)?)
+}
+
+/// [`quic_tls`] for links that read their material where each is made, as
+/// `crate::tls::HostTls::from_config_at_link` is: a dial whose half the material cannot make, or
+/// one told `dials` is false because its files could not be read, leaves the TLS without a dial,
+/// so each `quic/` dial is refused when it is made; a listener's half that cannot be made refuses
+/// the value.
+pub fn quic_tls_at_link(
+    config: &CapiTlsConfig,
+    dials: bool,
+) -> Result<QuicTls, HostTlsError<RustlsError, MaterialError>> {
+    let listen = listen_trust(config)?;
+    let dial = if dials { dial_trust(config).ok() } else { None };
+    Ok(QuicTls::of_listener_and_dial(dial, listen)?)
+}
+
+/// The trust of the dial's half of `config` ([`quic_tls`]).
+fn dial_trust(
+    config: &CapiTlsConfig,
+) -> Result<RustlsTrust, HostTlsError<RustlsError, MaterialError>> {
     let mutual = config.require_client_auth;
-    let dial_roots = match config.root_ca_pem.as_deref() {
+    let roots = match config.root_ca_pem.as_deref() {
         Some(bundle) => Some(RustlsTls::roots(bundle)?),
         None => RustlsTls::public_roots()?,
     };
-    let dial_identity = match config.client_auth_pair() {
+    let identity = match config.client_auth_pair() {
         Some((chain, key)) if mutual => Some(RustlsTls::identity(chain, key)?),
         _ => None,
     };
-    let listen_identity = match (&config.listen_cert_pem, &config.listen_key_pem) {
+    Ok(trust(
+        identity,
+        roots,
+        mutual,
+        config.verify_name_on_connect,
+    ))
+}
+
+/// The trust of the listener's half of `config` ([`quic_tls`]).
+fn listen_trust(
+    config: &CapiTlsConfig,
+) -> Result<RustlsTrust, HostTlsError<RustlsError, MaterialError>> {
+    let mutual = config.require_client_auth;
+    let identity = match (&config.listen_cert_pem, &config.listen_key_pem) {
         (None, None) => None,
         (Some(chain), Some(key)) => Some(RustlsTls::identity(chain, key)?),
         _ => {
@@ -63,26 +99,33 @@ pub fn quic_tls(
             ))
         }
     };
-    let listen_roots = match (mutual, config.root_ca_pem.as_deref()) {
+    let roots = match (mutual, config.root_ca_pem.as_deref()) {
         (true, Some(bundle)) => Some(RustlsTls::roots(bundle)?),
-        (true, None) if listen_identity.is_some() => {
+        (true, None) if identity.is_some() => {
             return Err(HostTlsError::Config(
                 "mutual TLS on a listener needs the roots that vouch for a client",
             ))
         }
         _ => None,
     };
-    let trust = |identity, roots, verify_name| RustlsTrust {
+    Ok(trust(identity, roots, mutual, false))
+}
+
+/// The trust of a role that presents `identity` and verifies its peer against `roots`, on the
+/// host's wall clock.
+fn trust(
+    identity: Option<&'static Identity>,
+    roots: Option<&'static Roots>,
+    mutual: bool,
+    verify_name: bool,
+) -> RustlsTrust {
+    RustlsTrust {
         identity,
         roots,
         mutual,
         verify_name,
         clock: WALL_CLOCK,
-    };
-    Ok(QuicTls::of_roles(
-        trust(dial_identity, dial_roots, config.verify_name_on_connect),
-        trust(listen_identity, listen_roots, false),
-    )?)
+    }
 }
 
 #[cfg(test)]

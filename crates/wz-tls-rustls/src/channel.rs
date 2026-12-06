@@ -564,6 +564,21 @@ impl QuicTls {
         Ok(Self { client, server })
     }
 
+    /// The TLS of a stack whose listener is given `listen`, refused as [`Self::chain`] refuses it,
+    /// and whose dial is given `dial` where it can make the dial's config: a dial with no trust,
+    /// or one whose trust makes no config, holds none, so each of its dials is refused when it is
+    /// made, as a link that reads its material where it is made refuses it.
+    pub fn of_listener_and_dial(
+        dial: Option<RustlsTrust>,
+        listen: RustlsTrust,
+    ) -> Result<Self, RustlsError> {
+        let (_, server) = configs(listen, &[&rustls::version::TLS13])?;
+        let client = dial
+            .and_then(|dial| configs(dial, &[&rustls::version::TLS13]).ok())
+            .and_then(|(client, _)| client);
+        Ok(Self { client, server })
+    }
+
     /// The config a dial's handshake is made from; `None` when the trust named no roots.
     pub fn client(&self) -> Option<&ClientConfig> {
         self.client.as_ref()

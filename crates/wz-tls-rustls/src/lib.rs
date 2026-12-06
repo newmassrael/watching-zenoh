@@ -24,6 +24,8 @@ mod trust;
 mod verify;
 
 pub use channel::{QuicTls, RustlsChannel, RustlsPolicy};
+/// The error of the PEM reader a [`MaterialCause::Pem`] holds.
+pub use rustls::pki_types::pem::Error as PemError;
 #[cfg(any(unix, windows))]
 pub use trust::WALL_CLOCK;
 pub use trust::{Clock, Identity, MaterialCause, MaterialError, MaterialPart, Roots, RustlsTrust};

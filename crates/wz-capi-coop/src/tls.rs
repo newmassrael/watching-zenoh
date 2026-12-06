@@ -41,6 +41,10 @@ pub use mbedtls::{place_arena, release_arena, ArenaRefused, MbedTls, HOST_ARENA}
 mod rustls;
 #[cfg(feature = "tls-rustls")]
 pub use rustls::RustlsTls;
+/// What a rustls channel's material error ([`HostTlsError::Material`]) says, for a caller that
+/// words it as its original does.
+#[cfg(feature = "tls-rustls")]
+pub use wz_tls_rustls::{MaterialCause, MaterialError, MaterialPart, PemError};
 
 /// The channel a [`HostTls`] names when it is not told one: Mbed TLS where the build has it,
 /// else rustls.
@@ -267,6 +271,40 @@ where
             ensure_started::<H>()?;
         }
         let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
+            .map_or((None, None), |(l, r)| (Some(l), r));
+        Ok(Self {
+            dialer,
+            dial_roots,
+            listener,
+            listen_roots,
+            own_dials: Vec::new(),
+            own_listens: Vec::new(),
+        })
+    }
+
+    /// [`Self::from_config`] for links that read their material where each is made, as zenoh's
+    /// TLS link reads it: a dial whose half the material cannot make, or one told `dials` is
+    /// false because its files could not be read, leaves the value without a dial, so each
+    /// `tls/` dial is refused as [`LinkOpenError::Unsupported`] when it is made and the value
+    /// still is; a listener's half that cannot be made refuses the value, as it refuses
+    /// upstream's listener where it is added. A dial is never made of other material in place of
+    /// what could not be read.
+    pub fn from_config_at_link(
+        inner: D,
+        config: &CapiTlsConfig,
+        accept_timeout_ms: u64,
+        clock: &C,
+        dials: bool,
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+        if has_material(config) {
+            ensure_started::<H>()?;
+        }
+        let (dialer, dial_roots) = if dials {
+            Self::dial_of(inner, config).unwrap_or_default()
+        } else {
+            (None, None)
+        };
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(Self {

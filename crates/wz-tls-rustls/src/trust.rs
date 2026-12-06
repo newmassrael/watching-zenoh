@@ -39,8 +39,6 @@ pub enum MaterialPart {
 pub enum MaterialCause {
     /// The PEM did not parse, or held no section of the kind read, as the PEM reader states it.
     Pem(rustls::pki_types::pem::Error),
-    /// The roots' PEM parsed and held no certificate.
-    NoCertificate,
     /// What the PEM held is not usable as asked, as rustls refused it: a key that is not the end
     /// certificate's or of no kind it signs with, or a certificate that is no authority.
     Unusable(rustls::Error),
@@ -68,7 +66,6 @@ impl fmt::Display for MaterialError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.cause {
             MaterialCause::Pem(error) => write!(f, "{:?}: {error}", self.part),
-            MaterialCause::NoCertificate => write!(f, "{:?}: no certificate", self.part),
             MaterialCause::Unusable(error) => write!(f, "{:?}: {error}", self.part),
             MaterialCause::Verifier(error) => write!(f, "{:?}: {error}", self.part),
         }
@@ -193,9 +190,9 @@ pub struct Roots {
 
 impl Roots {
     /// The roots the PEM certificates `pem` name, or the public authorities alone without it.
-    /// PEM that does not parse, holds no certificate, or holds one that is no authority, is
-    /// refused with the cause ([`MaterialError`] of [`MaterialPart::Roots`]): a config that names
-    /// roots and gets none is a mistake, not the public posture.
+    /// PEM that does not parse, holds one that is no authority, or holds none, which rustls makes
+    /// no verifier of, is refused with the cause ([`MaterialError`] of [`MaterialPart::Roots`]): a
+    /// config that names roots and gets none is a mistake, not the public posture.
     pub fn of(pem: Option<&[u8]>) -> Result<Self, MaterialError> {
         let refused = |cause| MaterialError::of(MaterialPart::Roots, cause);
         let mut servers = RootCertStore {
@@ -212,9 +209,6 @@ impl Roots {
                     servers
                         .add(cert)
                         .map_err(|error| refused(MaterialCause::Unusable(error)))?;
-                }
-                if own.is_empty() {
-                    return Err(refused(MaterialCause::NoCertificate));
                 }
                 let verifier =
                     WebPkiClientVerifier::builder_with_provider(Arc::new(own), provider())
