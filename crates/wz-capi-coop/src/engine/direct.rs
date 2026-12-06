@@ -1757,15 +1757,16 @@ struct Noted<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
 #[cfg(wz_plans)]
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Noted<'_, C, D> {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        // A look that owes no write stays marked until the place is let go of
+        // (`CoopEngine::write_leg`): the holder sends nothing on it from here on.
         #[cfg(feature = "lease-beside-read")]
         {
             self.looked_at.store(true, Ordering::Release);
-            let owed = self.own.owed_on(actions);
-            self.looked_at.store(false, Ordering::Release);
-            if !owed {
+            if !self.own.owed_on(actions) {
                 self.took.set(true);
                 return true;
             }
+            self.looked_at.store(false, Ordering::Release);
         }
         let took = self.own.send_to(actions);
         self.took.set(took);
@@ -3821,8 +3822,9 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// finds the place held reads, and tries the place again (`CoopEngine::behind_held_place`), as
     /// zenoh-pico's put finds no transmit lock taken while its keep-alive task looks at whether the
     /// transport transmitted (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-    /// `if (!ztu->_common._transmitted) {`). Written by the place's holder alone, cleared before it
-    /// writes or lets go. Beside `places_first`, in room the row's alignment leaves.
+    /// `if (!ztu->_common._transmitted) {`). Raised by the place's holder alone, lowered before it
+    /// writes, or once it let go of the place where it looked and wrote nothing. Beside
+    /// `places_first`, in room the row's alignment leaves.
     #[cfg(all(feature = "lease-beside-read", wz_plans))]
     looked_at: AtomicBool,
     /// Whether the engine's router holds the row's link (`CoopEngine::hold_in_router`): read and
@@ -10306,6 +10308,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let tx = send.as_mut().and_then(|send| send.tx());
         let stopped = self.write_leg_on(face, at, slot, tx.as_deref(), own, spent);
         drop(send);
+        // Lowered once the place is let go of: a put that finds it held by the next holder
+        // meanwhile tries again, and finds that holder's own.
+        #[cfg(feature = "lease-beside-read")]
+        face.looked_at.store(false, Ordering::Release);
         // A leg written, or one that stepped aside for want of room, passed the face's turn on.
         self.plans.ring();
         LegWrite::of(stopped)
