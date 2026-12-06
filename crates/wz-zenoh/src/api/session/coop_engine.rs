@@ -821,7 +821,11 @@ mod tests {
 
     /// The answer to a call that stated what the policy `policy` governs: taken when the build's
     /// policy is on, and refused in the policy's own words when it is off.
-    #[cfg(any(feature = "link-restriction", feature = "admission-retry"))]
+    #[cfg(any(
+        feature = "link-restriction",
+        feature = "admission-retry",
+        feature = "targeted-query"
+    ))]
     fn assert_policy_decides<T>(
         on: bool,
         policy: &str,
@@ -914,6 +918,32 @@ mod tests {
         decides(
             "delete",
             session.delete("lab/retry").admission_retry(retry).wait(),
+        );
+    }
+
+    /// A get addressed to one node is taken where the build's `targeted-query` is on and refused
+    /// in the policy's words where it is off, as on the tokio engine. Turned red, where the policy
+    /// is on, by an engine built without its gets to a peer, which refuses every one; and where it
+    /// is off, by a node that reaches the engine unjudged, which the engine refuses in its own
+    /// words.
+    #[cfg(feature = "targeted-query")]
+    #[test]
+    fn a_named_node_is_decided_by_the_policy_on_the_engine() {
+        let on = wz_session_core::policy::SessionPolicy::from_build().targeted_query();
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let session = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("a peer opens alone");
+        let zid: zenoh_config::wrappers::ZenohId = "c7d1a1".parse().expect("an id");
+        assert_policy_decides(
+            on,
+            "targeted-query",
+            "get",
+            session
+                .get("lab/target")
+                .target_peer(zid)
+                .callback(|_| {})
+                .wait(),
         );
     }
 

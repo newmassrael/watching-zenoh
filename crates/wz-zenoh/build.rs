@@ -72,7 +72,7 @@ fn describe(dir: &Path) -> Option<String> {
 
 /// The features that open a door of an engine, which either engine carries and which select
 /// neither: a build that names one and no engine has nowhere to open it.
-const ENGINE_DOORS: &[&str] = &["admission-retry", "link-restriction"];
+const ENGINE_DOORS: &[&str] = &["admission-retry", "link-restriction", "targeted-query"];
 
 /// Refuse a build of no engine that names a door of one, by the door, rather than compile the
 /// door against an engine that is not there.

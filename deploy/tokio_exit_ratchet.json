@@ -111,8 +111,7 @@
         "default",
         "engine-tokio",
         "open-policies",
-        "shared-key-ids",
-        "targeted-query"
+        "shared-key-ids"
       ],
       "forward": [
         "shared-memory",
