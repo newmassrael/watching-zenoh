@@ -334,7 +334,26 @@ T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` depe
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
-**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to `SwitchboardRegistry::dispatch` (`wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read; `wz-ap-demo-app` names the session core alone.
+**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to the switchboard (`SwitchboardRegistry::dispatch_pattern`, `wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read. `wz-ap-demo-app`'s `session::attach` declares one subscriber for each pattern of the sidecar's rows, so a row fires once for a sample two patterns meet; the demo calls it once it opens its session on the cooperative engine.
+
+**The demo's single-session run at T9** stands twice for a bounded time. In a build with `engine-coop`, `--coop-engine` runs the `--listen` / `--connect` session on the zenoh API over the cooperative engine (`wz-ap-demo/src/coop_demo.rs`, through the facade's `zenoh-engine-coop`), beside the tokio run (`runner::run_demo`). The run reads `zenoh::FEATURES` before it opens and refuses a build whose zenoh crate turns the tokio engine on, so it cannot run on the tokio engine while it says it runs here; it refuses the flag beside another run-mode (`--peer`, `--client-node`, `--router`, `--router-hat`, `--storage-host`), which runs on the tokio engine. `--reconnect` keeps the session open across the loss of its node, and the engine dials its endpoints again, as upstream's client does when its session closes (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+
+The tokio run, and what only it reads in `runner.rs`, `tasks.rs` and `teardown.rs`, is deleted when both hold: the demo's E-layer legs that run the single-session run against zenoh-pico and zenohd give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
+
+What the cooperative run refuses by its flag, each a debt of T9 until the run carries it:
+
+| Refused | Why |
+|---|---|
+| `--namespace` | the zenoh crate refuses a namespace on the cooperative engine by name |
+| `--declare-id`, `--batch`, `--matching-log`, `--matching-poll` | options of a declared publisher, which the zenoh crate refuses on the cooperative engine by name |
+| `--querier-matching-log` | the querier, refused there by name too |
+| `--tls-cert`/`--tls-key`, `--tls-ca`, `--tls-connect-cert`/`--tls-connect-key`, `--quic-cert`/`--quic-key`, `--quic-ca`, `--shm`, `--qos`, `--lowlatency`, `--compression` | link and transport options the run does not write into the configuration yet |
+| transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
+| `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
+| `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
+| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
+| `--config-queryable` | the admin space the tokio run hosts |
 
 ### 3.1 The basis of the size ranges
 
@@ -527,6 +546,12 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
   an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
   refuses today; the test of it waits on that reading.
+- **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
+  build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
+  `router` off), and its open refuses a `max_links` above one by name
+  (`OpenError::RouterMultiLink`): a join's sends are made under the session's one lock, while the
+  router writes a face's legs through the other faces' own send places with nothing of the session
+  held (`docs/design/t5-router-on-coop.md` section 2), which the one-lock form has none of.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
@@ -723,17 +748,21 @@ the open plan read, and a cooperative session asks and presents the config's RSA
 ### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
 
 `wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
-`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+`transport_multilink`. None selects the tokio engine any more: each is in the ratchet's `forward`,
+carried by whichever engine the build selects. They left in three steps, in this order:
 
 1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
-2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
-3. `transport_multilink` moves to `forward`.
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2), after which
+   `transport_multilink` moved to `forward`;
+3. the wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below), on
+   the cooperative `tls/` link's plan, which reads the certificate material
+   (`CoopBuild::CARRIES.tls`, the plan's `tls`).
 
-The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
-cooperative `tls/` link of another lane, whose plan reads the certificate material
-(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
-of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
-would be a face of its own, where the tokio engine joins it to the transport.
+A cooperative session's `quic/` links share one UDP socket between a listener and the
+connections it took. A call over one of them drives the whole endpoint, so it can take another
+connection's input off the socket into that connection's stack. A read therefore steps a link
+whose stack is due now with no wait on its socket (`LinkSupervisor::idle_wait`), as quinn wakes
+a reader whichever task drove the connection.
 
 **What upstream does (1.10.2).**
 
@@ -838,7 +867,7 @@ best-effort.
   exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
   the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
 
-**q2, `wz-capi-c`, after the `tls/` lane lands.**
+**q2, `wz-capi-c`, on the `tls/` lane.**
 
 - `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
 - `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.

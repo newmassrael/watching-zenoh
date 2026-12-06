@@ -1,0 +1,985 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The router role on the cooperative engine (`router`): `wz-router-core`'s router over the
+//! session's faces, on the host's engine family (`host_router`), owned by the engine.
+//!
+//! A face is handed to the router as a handle on its row ([`CoopFace`]), and every call the router
+//! makes of it lends the link's actions through the face's own send place, as a publish's leg is
+//! written: a send waits for the place, a try that finds it held reads as no room, and a face whose
+//! place holds no link reads as one whose transport is gone. What the router is handed of a face's
+//! records is the read's to give it: a look of a face hands the router the face's link once it
+//! is up and takes it back once it is not, and the walk of a face whose link the router holds
+//! reads it through the router's read of the face, which routes each record it reads.
+//!
+//! The session is the router's local face: once the router is made it speaks for the session on
+//! every face it holds, and the session tells its faces' peers nothing of its own (its
+//! declarations, its replays, its puts, its gets and its gossip). Each subscriber of the session
+//! that hears what other nodes publish is a subscriber the router hosts, and what the router hands
+//! it is kept until the session's own entry hands it to that subscriber's row with neither the
+//! router's tables nor the session's lock held, as a session collects the callbacks a sample
+//! reaches under its lock and calls them after it. The session's own put reaches its subscribers
+//! as it does without the router, and the router sends it to the faces.
+
+use super::*;
+use alloc::sync::Arc;
+use core::convert::Infallible;
+use core::ptr::NonNull;
+use core::time::Duration;
+
+use wz_router_core::face::FaceId as RouterFaceId;
+use wz_router_core::face_io::FaceIo;
+use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
+use wz_router_core::router_forward::FaceRouter;
+use wz_router_core::router_inbound::RouterInbound;
+use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::encoded_push::SplicedPush;
+use wz_session_core::extbound::Bound;
+use wz_session_core::extregion::RegionName;
+use wz_session_core::face::{EndNames, FaceLinkRow, FaceSnapshot};
+use wz_session_core::link::LinkSubject;
+use wz_session_core::network_message::NetworkMessage;
+use wz_session_core::qos::Priority;
+use wz_session_core::send_wire_error::SendWireError;
+use wz_session_core::session_actions::{Unsent, UnsentShared};
+use wz_session_core::tx_deadline::TxExpiry;
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
+use wz_session_core::bounded::PinRoom;
+use wz_session_core::row_callback::ListenerKind;
+use wz_session_core::sample::Sample;
+use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
+
+use super::pinned::Walk;
+
+/// What this engine names to run the router over the host's family: its sessions' runtime, a send
+/// run where it is asked (no thread of the engine's waits for a link's room on the router's
+/// behalf), and the build's bound of a rejoined message.
+pub(super) struct CoopHost<L, C>(Infallible, core::marker::PhantomData<fn() -> (L, C)>);
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, C> {
+    type Runtime = LinkRuntime<C, SinkOf<L>>;
+    type OffloadRefused = std::io::Error;
+
+    // The build's ceiling of the message a session rejoins from fragments; a session's own
+    // configuration may state less.
+    const REASSEMBLY_CHAIN_CAP: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES;
+
+    // A chain of fragments waits for room between its fragments: sent on a thread of its own,
+    // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
+    // a blocking thread. The router keeps one chain at a time for each destination and lane.
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
+        std::thread::Builder::new()
+            .name("wz-router-chain".into())
+            .spawn(send)
+            .map(drop)
+    }
+
+    // No group of the engine is a face of its router yet (the group faces are T4's, section 2 of
+    // docs/design/t5-router-on-coop.md): the handle has no value, so the router holds no group.
+    #[cfg(wz_router_multicast_faces)]
+    type GroupTx = Infallible;
+
+    #[cfg(wz_router_multicast_faces)]
+    fn group_push(tx: &Infallible, _: wz_session_core::owned_send::OwnedSend) -> bool {
+        match *tx {}
+    }
+
+    // The process's reader, the one a session's shared memory reads through unless the program
+    // hands it a storage of its own (`SessionShm::of_process`).
+    #[cfg(all(wz_router_transport_shm, feature = "transport-shm"))]
+    fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
+    }
+
+    #[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+    fn shm_resolver() -> Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        Arc::new(NoSharedMemory)
+    }
+}
+
+/// The reader of a build whose sessions offer no shared memory (this crate's `transport-shm`
+/// off): no face of it negotiates any, so a descriptor its router is handed names no segment this
+/// node reads, and holds none.
+#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+struct NoSharedMemory;
+
+#[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
+    fn resolve(&self, _: &wz_session_core::extshm::ShmDescriptor) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The router's clock over the session's `clock`: the instant it is read, as far past the instant the
+/// router was made as the session's clock moved on since.
+fn router_clock<C: ClockSource + Clone>(
+    clock: C,
+) -> Box<dyn Fn() -> std::time::Instant + Send + Sync> {
+    let made = std::time::Instant::now();
+    let made_us = clock.now_us();
+    Box::new(move || made + Duration::from_micros(clock.now_us().saturating_sub(made_us)))
+}
+
+/// The router of a session over `L`, its faces handles on the session's rows.
+pub(super) type CoopRouter<L, C, Abi> = FaceRouter<CoopFace<L, C, Abi>, HostRouter<CoopHost<L, C>>>;
+
+/// The router the engine owns, with what drives it beside the faces' reads: the router's own
+/// wake, the turn it is owed, and when its next tick is due. Its tick and its offer of what it
+/// holds for links with no room run where the read serves the session's own entry, as the tokio
+/// engine's face loop runs them on its timer and its wake.
+pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    router: CoopRouter<L, C, Abi>,
+    /// The router's wake (`RouterInbound::wake_signal`), which it rings when it holds a message
+    /// for a link with no room, when a link it watches has room and when a chain it sent off the
+    /// read is gone; each ring also owes the router a turn (`RouterOwed`).
+    loop_wake: Arc<HostWake>,
+    owed: Arc<RouterOwed>,
+    /// The router's tick period (`RouterInbound::tick_period`), in microseconds; when the next
+    /// tick is due is the session's (`EngineHalf::router_tick_us`), a due of its own entry.
+    period_us: u64,
+    /// How many of the session's faces the router does not read now (`DirectFace::gated`).
+    gated: std::sync::atomic::AtomicUsize,
+    /// The session as the router's local face: the subscribers it hosts for the session and what
+    /// it handed them.
+    local: Arc<LocalFace>,
+}
+
+/// The session as the router's local face (`CoopEngine::host_in_router`): what the router's
+/// hosted subscribers were handed, kept for the session's own entry to hand out with nothing held
+/// (`CoopEngine::hand_routed`), since the router calls them under its tables' guard.
+#[derive(Default)]
+struct LocalFace {
+    /// Each sample the router handed a subscriber it hosts for the session, with that
+    /// subscriber's row, oldest first.
+    owed: Mutex<VecDeque<(DeclaredRow, Sample)>>,
+    /// The subscribers the router hosts for the session: each row's word
+    /// (`DeclaredRow::to_bits`), with the id the router hosts it by.
+    hosted: Mutex<Vec<(u64, u64)>>,
+}
+
+impl LocalFace {
+    fn owed(&self) -> std::sync::MutexGuard<'_, VecDeque<(DeclaredRow, Sample)>> {
+        self.owed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hosted(&self) -> std::sync::MutexGuard<'_, Vec<(u64, u64)>> {
+        self.hosted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
+/// owed, and the session's reader woken to take it. The reader's waker names the session's wait
+/// by its handles, which the session closes as it drops, so the role lets go of it before.
+struct RouterOwed {
+    woken: AtomicBool,
+    reader: std::sync::Mutex<Option<core::task::Waker>>,
+}
+
+impl RouterOwed {
+    fn rouse(&self) {
+        self.woken.store(true, Ordering::Release);
+        let reader = self
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(reader) = reader.as_ref() {
+            reader.wake_by_ref();
+        }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RouterRole<L, C, Abi> {
+    /// The role of `router`, whose wake owes it a turn and wakes the session's reader through
+    /// `reader` (`CoopEngine::reader_wake`), `None` where the session's stack gives no wake: its
+    /// reads then find the turn at their next pass.
+    fn new(router: CoopRouter<L, C, Abi>, reader: Option<core::task::Waker>) -> Self {
+        let loop_wake = RouterInbound::wake_signal(&router);
+        let owed = Arc::new(RouterOwed {
+            woken: AtomicBool::new(false),
+            reader: std::sync::Mutex::new(reader),
+        });
+        let rouse = Arc::clone(&owed);
+        // The wake is the router's, made with it, and told by nothing else.
+        let told = loop_wake.tell_also(move || rouse.rouse());
+        debug_assert!(told, "a router's wake is told by its role alone");
+        let period_us =
+            u64::try_from(RouterInbound::tick_period(&router).as_micros()).unwrap_or(u64::MAX);
+        Self {
+            router,
+            loop_wake,
+            owed,
+            period_us,
+            gated: std::sync::atomic::AtomicUsize::new(0),
+            local: Arc::new(LocalFace::default()),
+        }
+    }
+}
+
+// A ring after the role is gone (a chain's send that outlived the engine) owes a turn no read
+// takes and wakes no reader: the session's wait, whose handles the waker names, closes after the
+// role, which is declared before it.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+    for RouterRole<L, C, Abi>
+{
+    fn drop(&mut self) {
+        *self
+            .owed
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// What the router is owed at a turn of the session's own entry (`CoopEngine::router_turn`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct RouterTurn {
+    /// Its wake rang: what it holds for links with no room is offered again.
+    woken: bool,
+    /// Its tick is due.
+    ticks: bool,
+}
+
+/// A face of the session as the router holds it: a handle on the face's row, which reaches the
+/// face's link through the row's send place.
+pub(super) struct CoopFace<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    NonNull<direct::DirectFace<L, C, Abi>>,
+);
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> CoopFace<L, C, Abi> {
+    /// The handle on `face`. Only the engine's router holds one (`CoopEngine::route_faces`): the
+    /// engine declares the router before its rows, so every handle is dropped before the row it
+    /// points to, and a row stays where it lies for the engine's life.
+    fn of(face: &direct::DirectFace<L, C, Abi>) -> Self {
+        shared_among_threads(face);
+        Self(NonNull::from(face))
+    }
+
+    fn face(&self) -> &direct::DirectFace<L, C, Abi> {
+        // SAFETY: the row outlives the handle where it lay when the handle was made (`Self::of`).
+        unsafe { self.0.as_ref() }
+    }
+
+    /// `f` on the actions of the face's link, the place waited for; `None` while it holds none.
+    fn read<U: Send>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U + Send) -> Option<U> {
+        self.face().lend_actions(f)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Clone
+    for CoopFace<L, C, Abi>
+{
+    fn clone(&self) -> Self {
+        Self(self.0)
+    }
+}
+
+/// What a handle is made of: a row that threads share (`CoopFace::of`), which the handle's `Send`
+/// and `Sync` stand on.
+fn shared_among_threads<T: Sync>(_: &T) {}
+
+// SAFETY: a handle is a shared reference to its row in all but its lifetime, which the engine's
+// field order bounds (`CoopFace::of`), and the row is `Sync` (`shared_among_threads`).
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Send
+    for CoopFace<L, C, Abi>
+{
+}
+
+// SAFETY: as for `Send`.
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sync
+    for CoopFace<L, C, Abi>
+{
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceIo
+    for CoopFace<L, C, Abi>
+{
+    fn peer_zid(&self) -> Option<Vec<u8>> {
+        self.read(|actions| actions.peer_zid()).flatten()
+    }
+
+    fn peer_whatami_wire(&self) -> Option<u8> {
+        self.read(|actions| actions.peer_whatami_wire()).flatten()
+    }
+
+    fn verified_peer_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        self.read(|actions| actions.verified_peer_zid()).flatten()
+    }
+
+    fn peer_remote_bound(&self) -> Option<Bound> {
+        self.read(|actions| actions.peer_remote_bound()).flatten()
+    }
+
+    fn peer_region(&self) -> Option<RegionName> {
+        self.read(|actions| actions.peer_region()).flatten()
+    }
+
+    // The subject is copied out of the lend, which hands out nothing it does not own.
+    fn with_link_subject<X>(&self, read: impl FnOnce(Option<&LinkSubject>) -> X) -> X {
+        let subject = self
+            .read(|actions| actions.with_link_subject(|subject| subject.cloned()))
+            .flatten();
+        read(subject.as_ref())
+    }
+
+    fn acl_username(&self) -> Option<String> {
+        self.read(|actions| actions.peer_acl_username()).flatten()
+    }
+
+    fn face_snapshot(&self) -> Option<FaceSnapshot> {
+        self.read(|actions| FaceSnapshot::of_actions(&**actions))
+            .flatten()
+    }
+
+    fn face_link_row_at(
+        &self,
+        at: usize,
+        names: &mut EndNames,
+    ) -> Option<Result<FaceLinkRow, usize>> {
+        self.read(|actions| FaceLinkRow::at_of_actions(&**actions, at, names))
+            .flatten()
+    }
+
+    fn send_network_message_qos(
+        &self,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), SendWireError> {
+        self.read(|actions| actions.send_network_message_qos(msg, reliable, express, priority))
+            .unwrap_or(Err(SendWireError::TransportUnavailable))
+    }
+
+    fn try_send_network_message_qos(
+        &self,
+        msg: &NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), Unsent> {
+        match self.face().try_lend_actions(|actions| {
+            actions.try_send_network_message_qos(msg, reliable, express, priority)
+        }) {
+            Lend::Lent(sent) => sent,
+            Lend::Held => Err(Unsent::NoRoom),
+            Lend::Empty => Err(Unsent::Failed(SendWireError::TransportUnavailable)),
+        }
+    }
+
+    fn try_send_encoded_push_qos(
+        &self,
+        push: SplicedPush<'_>,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+    ) -> Result<(), UnsentShared> {
+        match self.face().try_lend_actions(|actions| {
+            actions.try_send_encoded_push_qos(push, reliable, express, priority)
+        }) {
+            Lend::Lent(sent) => sent,
+            Lend::Held => Err(UnsentShared::NoRoom),
+            Lend::Empty => Err(UnsentShared::Failed(SendWireError::TransportUnavailable)),
+        }
+    }
+
+    fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
+        let _ = self.read(|actions| actions.watch_link_room(waker));
+    }
+
+    fn wait_before_close(&self) -> Duration {
+        self.read(|actions| actions.wait_before_close())
+            .unwrap_or(Duration::ZERO)
+    }
+
+    // A face whose link is gone has no session left to close.
+    fn settle_blocking_expiry(&self) -> TxExpiry {
+        self.read(|actions| actions.settle_blocking_expiry())
+            .unwrap_or(TxExpiry::Kept)
+    }
+
+    fn link_writer_only(&self) {
+        let _ = self.read(|actions| actions.link_writer_only());
+    }
+
+    fn stop_keepalives(&self) {
+        let _ = self.read(|actions| actions.stop_keepalives());
+    }
+
+    fn close_for_capacity(&self) {
+        let _ = self.read(|actions| actions.close_for_capacity());
+    }
+
+    fn close_for_replacement(&self) {
+        let _ = self.read(|actions| actions.close_for_replacement());
+    }
+
+    fn release_link_admission(&self) {
+        let _ = self.read(|actions| actions.release_link_admission());
+    }
+
+    #[cfg(wz_router_transport_stats)]
+    fn with_transport_stats(
+        &self,
+        charge: impl FnOnce(&wz_session_core::stats::TransportStats) + Send,
+    ) {
+        let _ = self.read(|actions| charge(&actions.tx.stats));
+    }
+
+    // A face whose link went is read as what the link counted, kept as the look that lost it let
+    // go of it (`DirectFace::keep_reading`): the router retires the face after that look.
+    #[cfg(wz_router_resource_snapshot)]
+    fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
+        self.face().kept_reading().unwrap_or_else(|| {
+            self.read(|actions| actions.message_reading())
+                .unwrap_or_default()
+        })
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn is_shm(&self) -> bool {
+        self.read(|actions| actions.is_shm()).unwrap_or(false)
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn shm_admits(&self, protocol: u32) -> bool {
+        self.read(|actions| actions.shm_admits(protocol))
+            .unwrap_or(false)
+    }
+
+    #[cfg(wz_router_transport_shm)]
+    fn send_network_message_relayed(
+        &self,
+        msg: NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        holds: &dyn wz_session_core::extshm::ShmRelayHolds,
+    ) -> Result<bool, SendWireError> {
+        self.read(|actions| {
+            actions.send_network_message_relayed(msg, reliable, express, priority, holds)
+        })
+        .unwrap_or(Err(SendWireError::TransportUnavailable))
+    }
+
+    #[cfg(wz_router_session_extshm)]
+    fn acknowledge_shm_slice(&self, band: usize) {
+        let _ = self.read(|actions| actions.acknowledge_shm_slice(band));
+    }
+
+    // The handle is the target: each of its calls lends the session as every other call does.
+    #[cfg(wz_router_close_ingress)]
+    fn session_target(&self) -> &dyn wz_session_core::lifecycle_query::SessionTarget {
+        self
+    }
+
+    #[cfg(wz_router_adminspace)]
+    fn admin_session(
+        &self,
+        peer_zid_hex: String,
+        whatami: Option<String>,
+        weight: Option<wz_router_core::face_io::AdminLinkWeight>,
+    ) -> wz_router_core::face_io::AdminSession {
+        use wz_router_core::face_io::{AdminSession, SessionAdminRow};
+        let mut filed = Some((peer_zid_hex, whatami, weight));
+        let row = self
+            .read(|actions| {
+                let (peer_zid_hex, whatami, weight) = filed.take()?;
+                Some(SessionAdminRow::admin_session(
+                    &**actions,
+                    peer_zid_hex,
+                    whatami,
+                    weight,
+                ))
+            })
+            .flatten();
+        // A face whose link is gone is filed under what the router knows of it, with no link.
+        row.unwrap_or_else(|| {
+            let (peer_zid_hex, whatami, weight) = filed.take().unwrap_or_default();
+            AdminSession {
+                peer_zid_hex,
+                whatami,
+                weight,
+                ..AdminSession::default()
+            }
+        })
+    }
+}
+
+/// The face as the lifecycle close query reads and orders it, through the session its link holds:
+/// a face whose link is gone names no peer, so the query passes over it.
+#[cfg(wz_router_close_ingress)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    wz_session_core::lifecycle_query::SessionTarget for CoopFace<L, C, Abi>
+{
+    fn peer_zid(&self) -> Option<Vec<u8>> {
+        FaceIo::peer_zid(self)
+    }
+
+    fn close_ordered(&self) -> bool {
+        self.read(|actions| {
+            wz_session_core::lifecycle_query::SessionTarget::close_ordered(&**actions)
+        })
+        .unwrap_or(true)
+    }
+
+    fn order_close(&self) {
+        let _ = self.read(|actions| {
+            wz_session_core::lifecycle_query::SessionTarget::order_close(&**actions)
+        });
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
+    /// Route between the session's faces: the engine's router, made at the first call as a router
+    /// of the session's zid, holds each face whose link is up now, by its row, and each look of a
+    /// face from then on hands it the face's link once that comes up and takes it back once it goes
+    /// (`Self::hold_in_router`). Answers how many links it holds. Each face's read slot is taken in
+    /// turn, waited for while a read holds it, so this is called with nothing of the session held
+    /// and never from a callback a read makes.
+    pub fn route_faces(&self) -> usize {
+        let mut made = false;
+        self.router.get_or_init(|| {
+            made = true;
+            let zid = wz_routing_graph::Zid::from_slice(&wz_capi_port::SessionApi::zid(self));
+            // The router's deadlines (a destination's hold, a query's) are the session's: on its
+            // clock, which a program may move, and not the wall's.
+            let router = match self.live() {
+                Some(held) => {
+                    CoopRouter::with_clock(zid, router_clock(held.0.engine.clock.clone()))
+                }
+                None => CoopRouter::new(zid),
+            };
+            let role = RouterRole::new(router, self.reader_wake.clone());
+            // The first tick is due at once: the session's next turn of its own entry takes it.
+            // From here the router speaks for the session on its faces
+            // (`EngineHalf::speaks_on_faces`): what a face's replay still owed its peer is not
+            // told by the session.
+            if let Some(mut held) = self.live() {
+                held.0.engine.router_tick_us = 0;
+                held.0.quiet_replays();
+            }
+            role
+        });
+        if made {
+            self.host_session_subscribers();
+        }
+        self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// Have the router host each subscriber the session holds as the router is made
+    /// (`Self::host_in_router`): read under one hold of the session's lock, hosted after it.
+    fn host_session_subscribers(&self) {
+        let rows: Vec<(DeclaredRow, String, Locality)> = match self.live() {
+            Some(held) => tables(&held.0.session.app)
+                .entity_rows()
+                .filter(|(_, row)| matches!(row.callback().kind(), ListenerKind::Samples))
+                .map(|(handle, row)| {
+                    (
+                        DeclaredRow::of(handle),
+                        row.key().as_str().to_owned(),
+                        row.origin(),
+                    )
+                })
+                .collect(),
+            None => return,
+        };
+        for (row, keyexpr, origin) in rows {
+            self.host_in_router(row, &keyexpr, origin);
+        }
+    }
+
+    /// Have the router host the session's subscriber `row` on `keyexpr`, which takes what
+    /// `origin` admits: one subscriber of the router's local face for each of the session's that
+    /// hears other nodes, taking what the faces send alone, as the session's own put reaches its
+    /// subscribers without the router. What the router hands it is kept, and the session's reader
+    /// woken to hand it out (`Self::hand_routed`). Nothing while no router is made, for a
+    /// subscriber of the session's own puts alone, and for a row the router hosts already.
+    pub(super) fn host_in_router(&self, row: DeclaredRow, keyexpr: &str, origin: Locality) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        if !origin.allows_remote() {
+            return;
+        }
+        let word = row.to_bits();
+        let mut hosted = role.local.hosted();
+        if hosted.iter().any(|(at, _)| *at == word) {
+            return;
+        }
+        let local = Arc::clone(&role.local);
+        let owed = Arc::clone(&role.owed);
+        let handler = Box::new(move |sample: &SampleRef<'_>| {
+            local.owed().push_back((row, Sample::from_record(sample)));
+            owed.rouse();
+        });
+        let id = role
+            .router
+            .host_subscriber_from(keyexpr, Locality::Remote, handler);
+        hosted.push((word, id));
+    }
+
+    /// Have the router let go of the session's subscriber `row` it hosts
+    /// (`Self::host_in_router`). Nothing for a row it does not host.
+    pub(super) fn unhost_in_router(&self, row: DeclaredRow) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let word = row.to_bits();
+        let id = {
+            let mut hosted = role.local.hosted();
+            let Some(at) = hosted.iter().position(|(at, _)| *at == word) else {
+                return;
+            };
+            hosted.swap_remove(at).1
+        };
+        role.router.unhost_subscriber(id);
+    }
+
+    /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
+    /// the router, which routes it as a put of its local face: to each face whose peer declared
+    /// its key. The session's own subscribers are handed it by the session
+    /// (`Self::publish_to_subscribers`), so the router is asked for the faces alone. Nothing
+    /// while no router is made. Refused when the router cannot build the put or it is past what a
+    /// face may be sent whole, a bound every face shares.
+    pub(super) fn route_own_put(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        opts: &PublishOptions,
+    ) -> Result<(), FanoutError> {
+        let Some(router) = self.router() else {
+            return Ok(());
+        };
+        router
+            .publish_with(
+                keyexpr,
+                payload,
+                &opts.clone().with_locality(Locality::Remote),
+            )
+            .map_err(|_| FanoutError::ExceedsCapacity)
+    }
+
+    /// Hand out what the router handed the subscribers it hosts for the session, oldest first,
+    /// each to its subscriber's row alone (`Self::hand_routed_sample`). Called with nothing of
+    /// the session held.
+    fn hand_routed(&self, role: &RouterRole<L, C, Abi>) {
+        loop {
+            let next = role.local.owed().pop_front();
+            let Some((row, sample)) = next else {
+                break;
+            };
+            self.hand_routed_sample(row, &sample);
+        }
+    }
+
+    /// Hand `sample` to the subscriber `row`, by the one hand-out every sample takes
+    /// (`Self::call_pinned`): its call begun under the session's lock, made after it. A row
+    /// undeclared since the router handed it the sample, and a closed session, are handed nothing.
+    fn hand_routed_sample(&self, row: DeclaredRow, sample: &Sample) {
+        const {
+            assert!(
+                wz_session_core::session_tables::PINNED_ROWS > 0,
+                "a routed sample is handed by a call pinned in the room of every pin"
+            );
+        }
+        let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        {
+            let Some(held) = self.live() else {
+                return;
+            };
+            let Some(call) = tables(&held.0.session.app).begin_entity(row) else {
+                return;
+            };
+            // The room is empty, and holds a call at least.
+            let kept = calls.put(call).is_ok();
+            debug_assert!(kept, "an empty room holds a call");
+        }
+        let record = sample.record();
+        let mut fan = PinnedFanOut::local(record.keyexpr);
+        self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
+    }
+
+    /// The engine's router, `None` until one is made (`Self::route_faces`).
+    pub(super) fn router(&self) -> Option<&CoopRouter<L, C, Abi>> {
+        self.router.get().map(|role| &role.router)
+    }
+
+    /// Whether the router's wake rang since its last turn: what the session's own entry is read
+    /// as owed by besides its due (`direct::CoopEngine::session_came`), since a ring from another
+    /// thread writes no due of the session's.
+    pub(super) fn router_rang(&self) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.owed.woken.load(Ordering::Acquire))
+    }
+
+    /// What the router is owed at `now_us`, taken under the session's lock `tick_us` (the
+    /// session's `EngineHalf::router_tick_us`) by its bookkeeping
+    /// (`direct::CoopEngine::serve_session`), which carries it out once the lock is let go of
+    /// (`Self::carry_router`): a tick taken moves the next a period on, so the due the hold leaves
+    /// as it lets go is the next tick's.
+    pub(super) fn router_turn(&self, tick_us: &mut u64, now_us: u64) -> RouterTurn {
+        let Some(role) = self.router.get() else {
+            return RouterTurn::default();
+        };
+        // Read, not taken: the ring is taken by the turn's carrying out (`Self::carry_router`), so
+        // a bookkeeping whose caller carries nothing of the router leaves it for the next turn.
+        let woken = role.owed.woken.load(Ordering::Acquire);
+        let ticks = now_us >= *tick_us;
+        if ticks {
+            *tick_us = now_us.saturating_add(role.period_us);
+        }
+        RouterTurn { woken, ticks }
+    }
+
+    /// Carry out the router's `turn` with nothing of the session held: what it holds for links
+    /// that had no room offered to them again where it was woken, and its tick where one is due,
+    /// after which what it holds is offered again too, so room a link made with no notice (a
+    /// program's send that wrote what the link owed) is found at the latest by the next tick.
+    pub(super) fn carry_router(&self, turn: RouterTurn) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        // Taken here, with the router's own flag of the wake, so a ring after the reading is
+        // offered at the next turn and a wait on the router's wake finds none left.
+        let woken = turn.woken && role.owed.woken.swap(false, Ordering::AcqRel);
+        if woken {
+            role.loop_wake.take(Duration::ZERO);
+        }
+        if turn.ticks {
+            RouterInbound::tick(&role.router);
+        }
+        if woken || turn.ticks {
+            RouterInbound::woken(&role.router);
+        }
+        // What the router handed the session's subscribers, handed out with the router's tables
+        // let go of.
+        self.hand_routed(role);
+        // A face the router lets go of is read again: its gate's wake rang this turn, which the
+        // offer of what the router holds above may have let go of too.
+        if role.gated.load(Ordering::Acquire) != 0 {
+            for face in self
+                .turned()
+                .filter(|face| face.gated().load(Ordering::Acquire))
+            {
+                if RouterInbound::read_gate(&role.router, Self::router_face_id(face)).is_none() {
+                    Self::ungate(role, face);
+                }
+            }
+        }
+    }
+
+    /// Whether the router does not read some face now (`DirectFace::gated`).
+    pub(super) fn router_gates_any(&self) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.gated.load(Ordering::Acquire) != 0)
+    }
+
+    /// Ask the router, after a walk of `face` it read, whether it reads the face on: a face whose
+    /// messages fill what the router holds for a link with no room is not read until that is sent
+    /// (`RouterInbound::read_gate`), as the router's own engine waits on the gate's wake before
+    /// it reads the face again. The face's input is then neither taken nor waited for
+    /// (`direct::CoopEngine::link_wait`), and the gate's wake owes the router the turn that lets
+    /// the face go (`Self::carry_router`).
+    pub(super) fn gate_face(&self, face: &direct::DirectFace<L, C, Abi>) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let id = Self::router_face_id(face);
+        let Some(gate) = RouterInbound::read_gate(&role.router, id) else {
+            return;
+        };
+        let owed = Arc::clone(&role.owed);
+        // Told once for the face's gate, whichever time it is raised: every ring owes one turn.
+        let _ = gate.tell_also(move || owed.rouse());
+        if !face.gated().swap(true, Ordering::AcqRel) {
+            role.gated.fetch_add(1, Ordering::AcqRel);
+        }
+        // A gate let go of before its wake was told of the engine rang nothing this read takes.
+        if RouterInbound::read_gate(&role.router, id).is_none() {
+            Self::ungate(role, face);
+        }
+    }
+
+    /// Read `face` again (`Self::gate_face`).
+    fn ungate(role: &RouterRole<L, C, Abi>, face: &direct::DirectFace<L, C, Abi>) {
+        if face.gated().swap(false, Ordering::AcqRel) {
+            role.gated.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// `lent`, the rows a read's wait passes over as lent to another read's step, with the faces
+    /// the router does not read now (`direct::CoopEngine::link_wait`).
+    pub(super) fn gated_rows<R: RowsLent>(&self, lent: R) -> GatedRows<'_, R, L, C, Abi> {
+        GatedRows {
+            lent,
+            engine: self.router_gates_any().then_some(self),
+        }
+    }
+
+    /// How many destinations the router closed for taking none of what it held for them in time;
+    /// `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_destinations_closed(&self) -> Option<usize> {
+        self.router()
+            .map(|router| router.egress_destinations_closed())
+    }
+
+    /// How many of the session's subscribers the router hosts (`Self::host_in_router`); `None`
+    /// while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_hosted_subscribers(&self) -> Option<usize> {
+        self.router.get().map(|role| role.local.hosted().len())
+    }
+
+    /// How many faces the router does not read now; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_gated_faces(&self) -> Option<usize> {
+        self.router().map(|router| router.egress_gated_faces())
+    }
+
+    /// Owe the router a turn that offers again what it holds: a link it holds was written what it
+    /// owed by a step of its read, which is when a link of this engine makes room.
+    pub(super) fn owe_router_room(&self) {
+        if let Some(role) = self.router.get() {
+            role.owed.woken.store(true, Ordering::Release);
+        }
+    }
+
+    /// What the router's faces counted, read as a reader of its messages reads it
+    /// (`RouterMessagesView::reading`); `None` while no router is made.
+    #[cfg(all(test, wz_router_resource_snapshot))]
+    pub(crate) fn router_reading(
+        &self,
+    ) -> Option<wz_session_core::resource_snapshot::BuildMessageReading> {
+        self.router().map(|router| router.messages_view().reading())
+    }
+
+    /// The router's tick, which writes its tables; `false` while no router is made.
+    #[cfg(all(test, wz_router_resource_snapshot))]
+    pub(crate) fn router_tick(&self) -> bool {
+        self.router().map(RouterInbound::tick).is_some()
+    }
+
+    /// Run `f` holding the send place of the face whose link's peer is `zid`; `false` where no face
+    /// holds a link to that peer.
+    #[cfg(all(test, wz_router_resource_snapshot))]
+    pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
+        let peer = wz_routing_graph::Zid::from_slice(zid);
+        let Some(face) = self.turned().find(|face| {
+            face.lend_actions(|actions| actions.peer_zid())
+                .flatten()
+                .is_some_and(|at| wz_routing_graph::Zid::from_slice(&at) == peer)
+        }) else {
+            return false;
+        };
+        face.lend_actions(|_| f()).is_some()
+    }
+
+    /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or
+    /// once the look `brought_up` another link in the face's row: called by the holder of the
+    /// face's read slot with nothing else of the session held, as a look carries out what it came
+    /// to. Nothing while no router is made.
+    pub(super) fn hold_in_router(
+        &self,
+        face: &direct::DirectFace<L, C, Abi>,
+        up: bool,
+        brought_up: bool,
+    ) {
+        let Some(router) = self.router() else {
+            return;
+        };
+        let routed = face.routed();
+        let id = Self::router_face_id(face);
+        if routed.load(Ordering::Relaxed) && (!up || brought_up) {
+            RouterInbound::deregister(router, id);
+            routed.store(false, Ordering::Relaxed);
+            if let Some(role) = self.router.get() {
+                Self::ungate(role, face);
+            }
+        }
+        if up && !routed.load(Ordering::Relaxed) {
+            #[cfg(wz_router_resource_snapshot)]
+            face.forget_reading();
+            RouterInbound::register(router, id, &CoopFace::of(face));
+            routed.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The id the router holds `face` by: its row.
+    pub(super) fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
+        RouterFaceId(face.row() as u64)
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Core<L, C, Abi>
+{
+    /// Set every face's replay to owe its peer nothing: the router, made under this hold, tells
+    /// each face's peer what the session declares (`EngineHalf::speaks_on_faces`).
+    fn quiet_replays(&mut self) {
+        let faces = self
+            .engine
+            .transport
+            .links
+            .places_mut(&mut self.session.faces);
+        for (_, held) in faces.placed_mut() {
+            held.face.up.replay = super::replay::Replay::idle();
+        }
+    }
+}
+
+/// The rows a read's wait passes over (`CoopEngine::gated_rows`): those lent to another read's
+/// step, and, while the router holds back some face's read, the faces it does.
+pub(super) struct GatedRows<
+    'e,
+    R,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    lent: R,
+    /// The engine whose faces' gates are read, `None` while it gates none.
+    engine: Option<&'e CoopEngine<L, C, Abi>>,
+}
+
+impl<R: Copy, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Clone
+    for GatedRows<'_, R, L, C, Abi>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R: Copy, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Copy
+    for GatedRows<'_, R, L, C, Abi>
+{
+}
+
+impl<
+        R: RowsLent,
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    > RowsLent for GatedRows<'_, R, L, C, Abi>
+{
+    fn none(self) -> bool {
+        self.lent.none() && self.engine.is_none()
+    }
+
+    fn holds(self, at: usize) -> bool {
+        self.lent.holds(at)
+            || self.engine.is_some_and(|engine| {
+                engine
+                    .direct
+                    .get(at)
+                    .is_some_and(|face| face.gated().load(Ordering::Acquire))
+            })
+    }
+}

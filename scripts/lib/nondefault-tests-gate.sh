@@ -318,7 +318,7 @@ router-connect-reconcile,transport-link-tcp,transport-link-tls,transport-unicast
     # every push. A lifecycle test added to the module is then reported
     # `unclaimed` by the census, which is the reminder to add its path here.
     "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|--test=session_close_query"
-    "wz-runtime-tokio|hook|session-close-ingress,routing-peer,routing-router-hat,transport-link-tls|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
+    "wz-router-core|hook|router|router_forward::tests::a_lifecycle_close_orders_every_link_to_the_peer_and_no_other"
     # The heap node's grants, read from its declaration when it starts (`node_declaration::`), and
     # the verifier of the sealed commands it is sent (`lifecycle_seal::`): both modules are
     # `session-close-ingress`'s, and `transport-link-tls` rides along for the rule stated above the
@@ -927,6 +927,8 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # A table of the allocator's buffers that grow as they are written (`growing-chains`).
+    "wz-session-core|hook|growing-chains|byte_cells::tests::"
     # A node's book of its links where two to one node both ran the multilink extension.
     "wz-session-core|hook|link-admission,transport-multilink|link_admission::book_tests::links_that_both_ran"
     # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
@@ -950,8 +952,49 @@ files::decl_watch_doors::"
     "wz-link-cause|hook|std|"
     # The router's tables (`wz-router-core`'s `routing-peer`) and a peer's gossip (its `gossip`):
     # every table module, the gossip core and their unit tests, which a build without the features
-    # compiles none of. The whole crate.
-    "wz-router-core|hook|routing-peer,gossip|"
+    # compiles none of, over the host's locks (`std`'s `host_router`, whose own tests it runs
+    # too). The whole crate.
+    "wz-router-core|hook|routing-peer,gossip,std|"
+    # The router itself (`router`, its tables, routes and egress over the test engine) with every
+    # part an engine's features turn on in it: its unit tests, which no build without `router`
+    # compiles. `lane`, as the engine's wide leg is: hundreds of tests, not one module. The whole
+    # crate.
+    "wz-router-core|lane|\
+        router,\
+        access-acl,\
+        access-acl-multicast,\
+        access-downsampling,\
+        access-qos-overwrite,\
+        access-quota,\
+        adminspace-introspection-handlers,\
+        adminspace-router-linkstate,\
+        codec-close,\
+        codec-response-final,\
+        interceptor-rules,\
+        pubsub-delete,\
+        pubsub-put,\
+        pubsub-timestamp,\
+        pubsub-ts-stack,\
+        resource-snapshot,\
+        route-instruments,\
+        router-connect-reconcile,\
+        router-multicast-faces,\
+        routing-interceptor-hotreload,\
+        routing-interest-pending-gc,\
+        routing-namespace,\
+        routing-token-tables,\
+        session-close-ingress,\
+        session-extauth,\
+        session-extshm,\
+        time-hlc,\
+        transport-batching,\
+        transport-fragmentation,\
+        transport-keepalive,\
+        transport-multilink,\
+        transport-qos,\
+        transport-shm,\
+        transport-stats\
+        |"
     # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
     # a build made as the reference is compiles none of.
     "wz-capi-c|hook|clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload|"
@@ -994,6 +1037,11 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
 session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
+    # The runtime admin space on the cooperative engine, which a build with the queryable answers:
+    # a peer's root document lists the client it stands on, a space not read or not enabled answers
+    # nothing beside a queryable that does, and a build without the queryable refuses one.
+    "wz-capi-c|hook|-default,os-host,peer,query,queryable|admin_space"
+    "wz-capi-c|hook|-default,os-host|admin_space"
     # A link that joins a transport is told to the link listener alone, put as it joins and
     # deleted as it goes, and the transport listener is told the one transport.
     "wz-capi-c|hook|-default,os-host,transport_multilink|\
@@ -1003,6 +1051,12 @@ session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_n
     # the policy off.
     "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
 session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
+    # A peer's gossip on the cooperative engine (`gossip`): two peers that each dial a third come
+    # to hold a face to each other; a leaf that listens nowhere is introduced to one that listens
+    # and dials it; with the hub's gossip off no leaf is introduced (the control).
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect"
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled"
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one"
     # A peer on the cooperative engine answers the Scouts of its scouting group (`peer`, which
     # turns the engine's `scout-answer` on): a client's lookup opens to it, and a build that
     # scouts without `peer` opens a peer nobody finds.
@@ -1015,6 +1069,17 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # A build of that engine without `transport_vsock` refuses a `vsock/` endpoint by its scheme.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint"
+    # Its `quic/` links on that engine (`transport_quic`): a put each way over the streamed link,
+    # a dial that trusts another root refused, material that makes no TLS refused, a `rel=0`
+    # listener refused by its endpoint, and the scheme door listing the scheme. The filter is the
+    # shared word.
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_quic|quic"
+    "wz-capi-c|hook|-default,os-host,config-verdict,transport_quic|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
+    # The link of QUIC datagrams alone (`transport_quic_datagram`): a put each way over `rel=0`,
+    # beside the streamed link's tests.
+    "wz-capi-c|hook|-default,os-host,transport_quic_datagram|quic"
+    # A build of that engine without `transport_quic` refuses a `quic/` endpoint by its text.
+    "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -1026,6 +1091,16 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # one refused on what is no terminal, and the scheme door listing the scheme.
     "wz-capi-c|hook|-default,os-host,config-verdict,transport_serial|serial"
     "wz-capi-c|hook|-default,os-host,config-verdict,transport_unixpipe|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open"
+    # zenoh-ext's publication cache and querying subscriber on the cooperative engine: a session
+    # whose clock stamps nothing is refused a cache (with `timestamping`, beside its control, a
+    # session that stamps), and a stamping peer's cached history reaches a client's querying
+    # subscriber at its declaration, then the peer's puts and the history asked again.
+    "wz-capi-c|hook|-default,os-host,query,queryable|\
+session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing"
+    "wz-capi-c|hook|-default,os-host,query,queryable,timestamping|\
+session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing"
+    "wz-capi-c|hook|-default,os-host,query,queryable,local-subscriber,timestamping|\
+session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts"
     # The same document through the pico ABI's document door, over which its key-id doors go,
     # and against the reader the zenoh-c ABI's open reads it with (`key_ids::tests`, built with
     # `shared-key-ids` and `config-document`); and the twin of a build with the document door and
@@ -1132,6 +1207,15 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
     # row above.
     "wz-capi-coop|hook|gossip|gossip::"
+    # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
+    # once, each under its policy and waited for under the policy off (`listen-in-background`,
+    # `accept-pending-close`).
+    "wz-capi-coop|hook|app-transport,listen-in-background|tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy"
+    "wz-capi-coop|hook|accept-pending-close,query,queryable|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy"
+    # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
+    # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
+    # the face that declared its key (`tests::router_role::`, 1).
+    "wz-capi-coop|hook|router|tests::router_role::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
@@ -1165,6 +1249,9 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # (`scout_answer::tests`), a peer found by the engine's own scout over loopback and the refusals
     # (`tests::scout_answer`), and the document's `listen` key read into the config (`open_plan`).
     "wz-capi-coop|hook|open-plan,scout-answer|scout_answer"
+    # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
+    # and opens a face to it (`tests::scout_autoconnect`).
+    "wz-capi-coop|hook|scout-answer,scout-autoconnect,threads|tests::scout_autoconnect::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
@@ -1257,6 +1344,9 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # The open plan with the interceptors carried (`interceptors`): a document's access control is
     # the session's, and a kind of traffic policy the engine does not run is refused by its key.
     "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
+    # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
+    # open, and the space's key, graphs and session rows (`admin_space::tests`).
+    "wz-capi-coop|hook|admin-space,listen,open-plan|admin_space"
     # The open plan with the rate and size limits and the QoS overwrite carried: a document's
     # limits and overwrite are the session's.
     "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,open-plan|\
@@ -1373,7 +1463,7 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
-        carries-outbound-key-canon|\
+        carries-outbound-key-canon,carries-listen-in-background,carries-accept-pending-close|\
 policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # A session of an ABI that stands in for an original opens at that original's own value of a
     # policy where the build's domain holds it, as a build that selects policies does.
@@ -1509,6 +1599,28 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # Finals are counted none; once with the planes of a query and of the liveliness, whose counted
     # tables the registry and the session's own gets make. Not measured on a build host yet.
     "wz-capi-coop|hook|tables-on-use|"
+    # What the peers add grows past the build's rows (`grow-with-peers`): chains to the session's
+    # message bound, so the arena lays out no reassembly table (`tests::arena::`), and a group's
+    # members let go of for a gap kept as many as its member table holds
+    # (`engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table`).
+    "wz-capi-coop|hook|grow-with-peers|tests::arena::"
+    "wz-capi-coop|hook|grow-with-peers,group|engine::group::gap_asks_tests::the_kept_members_grow_with_the_member_table"
+    # The read task as a team of threads that lead and follow each other (`read-team`, the zenoh-c
+    # preset's), on a listening session that answers queries, as `tests::listen_host` is built:
+    # two peers' callbacks at once, each peer's order, the stop and the start of the team, a
+    # callback's refusal on any thread of it (every name holds `team`), and the seat's count of
+    # the readers waiting for it.
+    "wz-capi-coop|hook|listen,query,queryable,read-team|team"
+    "wz-capi-coop|hook|listen,query,queryable,read-team|engine::seat::tests::"
+    # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
+    # passes on the kept set and a round trip's cost hold there too, and a thread of the team that
+    # watches the face it stepped gives it back at its due, the stop and the close. The watches'
+    # own record of who watches and who recalls is `engine::watch`.
+    "wz-capi-coop|hook|listen,query,queryable,read-team|tests::listen_host::"
+    "wz-capi-coop|hook|listen,query,queryable,read-team|engine::watch::"
+    # The same team in the one-lock form, which keeps the read correct and steps no face in
+    # parallel: two peers' callbacks in turn, both heard.
+    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,listen,query,queryable,read-team|in_the_one_lock_form_a_read_team"
     "wz-capi-coop|hook|liveliness,liveliness-get,local-queryable,query,queryable,tables-on-use|"
     # A build that names both `tables-on-use` and `runtime-plan` takes its tables' memory on use,
     # their counts laid out from its config (the crate's build script, `TablePolicy`), whatever
@@ -1962,6 +2074,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # it dials again (`faces::tests`), which only that feature compiles. The heap profile's faces,
     # on their module path.
     "wz-runtime-coop|hook|alloc,connectivity,session-unicast|faces::"
+    # A port the open could not listen on, kept apart and listened on again at its pace
+    # (`listen-in-background`): its time, its place and its end with the links (`faces::tests`).
+    "wz-runtime-coop|hook|alloc,connectivity,session-unicast,listen-in-background|faces::tests::"
     "wz-runtime-coop|hook|\
         -default,\
         alloc,\
@@ -2108,6 +2223,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
     "wz-runtime-coop|hook|quic|stream_link::tests::"
     "wz-runtime-coop|hook|quic|quic_link::"
+    "wz-runtime-coop|hook|quic|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait"
     # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
     # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
     # apart; the streamed rows above as well, one row per module as above.
@@ -2164,6 +2280,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # endpoint's text, a value upstream refuses and a key beside them refused.
     "wz-runtime-coop|hook|session-extqos|locator_text::tests::"
     "wz-runtime-coop|hook|quic,session-extqos|locator_text::tests::a_quic_text"
+    # A session's Router whose chains grow to its message bound (`growing-chains`, the zenoh-c
+    # preset's), at `reassembly_rx::tests::`.
+    "wz-runtime-coop|hook|growing-chains|reassembly_rx::tests::"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.
@@ -3955,12 +4074,11 @@ wz-session-core/query-reply-err|"
     # time, by its path. The two rows share one feature set, so they share one build.
     "wz-runtime-tokio|hook|program-time|--test=session_program_time"
     "wz-runtime-tokio|hook|program-time|session::tests::a_stable_declarations_wait_on_program_time_ends_only_when_that_time_passes"
-    # The router's routing events (`router_forward::routing_spans`, built with `routing-router-hat`
-    # and `tracing-spans`) and the span a spawned task runs in (`runtime_pool::span_tests`, whose
-    # claim is the `tracing-instrument` arm). The wide leg names neither tracing feature, so the
-    # census named one test of each unclaimed. The two rows share one feature set so they share
-    # one build; each filter is its module path.
-    "wz-runtime-tokio|hook|routing-router-hat,tracing-instrument,tracing-spans|router_forward::routing_spans::"
+    # The router's routing events (`router_forward::routing_spans`, the router core's `router` with
+    # `tracing-spans`) and the span a spawned task runs in (`runtime_pool::span_tests`, whose
+    # claim is the `tracing-instrument` arm). The wide legs name neither tracing feature, so the
+    # census named one test of each unclaimed. Each filter is its module path.
+    "wz-router-core|hook|router,tracing-spans|router_forward::routing_spans::"
     "wz-runtime-tokio|hook|routing-router-hat,tracing-instrument,tracing-spans|runtime_pool::span_tests::"
     # ── R2967 — wz-capi-c's no-unstable arm ──
     #
@@ -4037,6 +4155,9 @@ wz-session-core/query-reply-err|"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|link_settings::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::facts_lock::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it"
+    # The application machine on a session's subscribers (`session`): the session's own puts and a
+    # peer's drive it through the switchboard, on loopback sessions of the cooperative engine.
+    "wz-ap-demo-app|hook|session|--test=switchboard_on_session"
 )
 
 # package|test-path|reason

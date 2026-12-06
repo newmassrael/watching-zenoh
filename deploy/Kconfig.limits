@@ -277,6 +277,17 @@ config WZ_LIMIT_ENGINE_ROWS
 	  is vacant, and the table keeps the row for the next open, as zenoh-pico
 	  allocates each session it opens.
 
+config WZ_LIMIT_HOST_THREADS
+	int "HOST_THREADS"
+	default 64
+	help
+	  The threads a host process runs at once through the library: the records of
+	  the one pool a host's threads are started from, which lie in static memory, a
+	  read task of each open session among them (two each for a library whose read
+	  task is a team). A thread past them is refused as a system that gives no
+	  thread refuses it, and the open that asked for it fails. An MCU image sizes
+	  its own kernel's threads in its own Kconfig and holds no such pool.
+
 config WZ_LIMIT_HELD_SAMPLES
 	int "HELD_SAMPLES"
 	default 18

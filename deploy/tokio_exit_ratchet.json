@@ -1,5 +1,5 @@
 {
-  "about": "The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the workspace members that depend on its two crates, and the features of the three libraries that reach them, read off the manifests. Held by scripts/lib/tokio_exit_ratchet.py; written with its --fill.",
+  "about": "The tokio engine's exit (docs/design/tokio-engine-exit.md, section 0, A1, A2, A6): the workspace members that depend on its two crates, and the features of the three libraries that reach them, read off the manifests; and the presets of the pico C library and the MCU images whose build turns on the router (router_reach, held empty). Held by scripts/lib/tokio_exit_ratchet.py; written with its --fill.",
   "schema": "wz-tokio-exit-ratchet/1",
   "dependents": {
     "wz-capi-core": {
@@ -47,13 +47,10 @@
       "activate": [
         "default",
         "engine-tokio",
-        "gossip",
-        "multicast-transport",
-        "router-node",
-        "transport_quic",
-        "transport_quic_datagram"
+        "router-node"
       ],
       "forward": [
+        "accept-pending-close",
         "advanced",
         "advanced-periodic-at-declare",
         "auth_pubkey",
@@ -62,6 +59,7 @@
         "config-verdict",
         "e2e-sender",
         "event-ring",
+        "gossip",
         "group",
         "identity-make",
         "interceptors",
@@ -70,10 +68,12 @@
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
+        "listen-in-background",
         "liveliness",
         "liveliness-get",
         "local-queryable",
         "local-subscriber",
+        "multicast-transport",
         "peer",
         "query",
         "queryable",
@@ -90,6 +90,8 @@
         "timestamping",
         "transport_compression",
         "transport_multilink",
+        "transport_quic",
+        "transport_quic_datagram",
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",
@@ -119,5 +121,6 @@
         "unstable"
       ]
     }
-  }
+  },
+  "router_reach": []
 }

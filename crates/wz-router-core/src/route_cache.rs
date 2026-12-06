@@ -841,12 +841,12 @@ pub const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::router_locks::std_locks::StdLocks;
+    use crate::host_router::HostRouter;
     use std::collections::BTreeSet;
     use wz_routing_graph::Zid;
 
     /// The memo the tests make, over the host's locks.
-    type RouteCache<T, S = Zid> = super::RouteCache<T, S, StdLocks>;
+    type RouteCache<T, S = Zid> = super::RouteCache<T, S, HostRouter>;
     use wz_session_core::keyexpr_match::{keyexpr_intersects, keyexpr_intersects_text};
 
     fn zid(b: u8) -> Zid {
@@ -871,15 +871,15 @@ mod tests {
         let want = TEST_KEYS.hash_one("demo/a");
         let keys = |kept: &Kept<u64, ()>| kept.hasher().hash_one("demo/a");
         let mut memo = RouteCache::<u64, ()>::indexed(TEST_KEYS);
-        assert_eq!(keys(&memo.kept.read().unwrap()), want, "the memo made");
+        assert_eq!(keys(&memo.kept.read()), want, "the memo made");
         RouteCache::bring_to(&mut memo, AT);
         assert_eq!(
-            keys(&memo.kept.read().unwrap()),
+            keys(&memo.kept.read()),
             want,
             "the memo brought to a version"
         );
         RouteCache::open_draft(&mut memo);
-        assert_eq!(keys(&memo.kept.read().unwrap()), want, "the draft's memo");
+        assert_eq!(keys(&memo.kept.read()), want, "the draft's memo");
         let drafted = RouteInputs { net: 1, table: 2 };
         memo.get_or_compute(drafted, &(), "demo/a", || true, || 7);
         {
@@ -890,13 +890,13 @@ mod tests {
         }
         RouteCache::bring_to(&mut memo, drafted);
         assert_eq!(
-            keys(&memo.kept.read().unwrap()),
+            keys(&memo.kept.read()),
             want,
             "the memo the draft is published into"
         );
         RouteCache::bring_to(&mut memo, RouteInputs { net: 2, table: 2 });
         assert_eq!(
-            keys(&memo.kept.read().unwrap()),
+            keys(&memo.kept.read()),
             want,
             "the memo past a topology move"
         );
@@ -1165,7 +1165,7 @@ mod tests {
     /// The keyexprs a memo of one source keeps. For an indexed memo, also requires that the index
     /// holds every route's key under its keyexpr and nothing else.
     fn kept_keys(memo: &RouteCache<u64, ()>) -> BTreeSet<String> {
-        let kept = memo.kept.read().unwrap();
+        let kept = memo.kept.read();
         if let Some(index) = &kept.by_keyexpr {
             assert_eq!(
                 index.len(),
