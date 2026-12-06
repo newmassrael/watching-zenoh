@@ -31,7 +31,18 @@ A BOOT is one image running every workload once, each program started afresh:
   * query      z_queryable listens, z_get connects and must print a reply;
   * heap       pubsub, query and thr at the largest size run again with heap_peak.so preloaded: the
                heap peak of the two processes, summed (bytes). The timed workloads run without it, so
-               the shim's cost is in no time or CPU figure.
+               the shim's cost is in no time or CPU figure;
+  * fanin_<n>p_<w>us_<s>B  one per --fan-in N:W[:S], the C families only: work_sub.c listens and spins W
+               microseconds in each call of its callback, n of upstream's z_pub_thr connect and publish
+               s bytes (8 unless S says) as fast as they can; after --warmup-s, the boot's throughput is
+               the samples work_sub counted in --window-s seconds over the time between its first and
+               last report in the window (messages a second), and its own CPU over the window divided
+               by what that rate delivers in it is the subscriber's CPU per message (nanoseconds). It
+               reads one subscriber against several faces, which the pair steps never load.
+
+--steps names the steps a boot runs, each a step's name or the part before an underscore of several
+(nodrop, heap, fanin, and thr for the diagnostic); without it a boot runs all of them. Only the
+programs of the steps run must be in DIR.
 
 The RSS of a workload is the peak resident set of each of its two processes, summed (KiB). Each program
 is started under the launcher --rss-wrapper (fork_rss.c), which forks it and reports its maxrss: the
@@ -52,7 +63,7 @@ drift of the host over the run falls on both images alike.
     parity.py --family pico|c|rust --bin-dir DIR --run DIR --boots N --image KEY --reference KEY
               --rss-wrapper PATH [--sizes 8,1024] [--client-cpus 4-7] [--server-cpus 8-11] [--pings 20000]
               [--warmup-s 3] [--window-s 10] [--nodrop-trial-s 3] [--heap-shim PATH]
-              [--size-binary P=PATH --size-binary W=PATH]
+              [--size-binary P=PATH --size-binary W=PATH] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
     parity.py --selftest
               the launcher, built here with cc, read from a runner that holds BALLAST_MIB
 
@@ -91,6 +102,16 @@ FAMILIES = ("pico", "c", "rust")
 #: bench_api.h builds against a zenoh-pico or a zenoh-c API; the Rust family has no such pair.
 NODROP_PROGRAMS = ("paced_pub", "count_sub")
 NODROP_FAMILIES = ("pico", "c")
+#: The fan-in step's programs: upstream's free-running publisher, several of it, and work_sub.c, which is C
+#: as the paced pair is.
+FANIN_PROGRAMS = ("z_pub_thr", "work_sub")
+FANIN_FAMILIES = NODROP_FAMILIES
+#: The payload of a fan-in whose --fan-in names none.
+FANIN_SIZE = 8
+#: A fan-in step's name, as fanin_name writes it.
+FANIN_NAME = re.compile(r"^fanin_(\d+)p_(\d+)us_(\d+)B$")
+#: work_sub.c's report: what it counted since its start, and when it read the count (CLOCK_MONOTONIC).
+WORK_REPORT = re.compile(r"^work_sub received=(\d+) at_ns=(\d+)$")
 #: A functional workload that did not deliver is run again this many times in all.
 FUNCTIONAL_RUNS = 3
 #: The fewest subscriber reports a throughput window must hold to give a median.
@@ -117,9 +138,64 @@ class Lost(Exception):
     """A workload that did not give a valid figure: the reason is the message."""
 
 
-def programs_of(family: str) -> tuple[str, ...]:
-    """The programs a run of the family needs in the bin directory, each as <program>_P and <program>_W."""
-    return PROGRAMS + (NODROP_PROGRAMS if family in NODROP_FAMILIES else ())
+def fanin_name(publishers: int, work_us: int, size: int) -> str:
+    return f"fanin_{publishers}p_{work_us}us_{size}B"
+
+
+def parse_fan_in(text: str) -> tuple[int, int, int]:
+    """--fan-in N:W[:S]: N publishers (at least one), W microseconds of callback work, S bytes a sample."""
+    words = text.split(":")
+    if len(words) not in (2, 3) or not all(w.isdigit() for w in words):
+        raise ValueError(f"--fan-in takes N:W or N:W:S, whole numbers, not {text!r}")
+    publishers, work_us = int(words[0]), int(words[1])
+    size = int(words[2]) if len(words) == 3 else FANIN_SIZE
+    if publishers < 1 or size < 1:
+        raise ValueError(f"--fan-in {text!r}: a fan-in has at least one publisher and a payload of a byte")
+    return publishers, work_us, size
+
+
+def wanted(steps: list[str] | None, name: str) -> bool:
+    return steps is None or any(name == s or name.startswith(s + "_") for s in steps)
+
+
+def step_plan(sizes: list[int], heap: bool, fan_ins: list[tuple[int, int, int]],
+              steps: list[str] | None) -> list[tuple[str, bool]]:
+    """Every step a boot runs, in order, with whether it is graded: the free-running pairs come last and
+    are diagnostics (Boot.run)."""
+    graded = ["rtt", *(f"nodrop_{s}B" for s in sizes), "pubsub", "query"]
+    if heap:
+        graded += ["heap_pubsub", "heap_query", f"heap_thr_{max(sizes)}B"]
+    graded += [fanin_name(*spec) for spec in fan_ins]
+    plan = [(name, True) for name in graded] + [(f"thr_{s}B", False) for s in sizes]
+    return [(name, grade) for name, grade in plan if wanted(steps, name)]
+
+
+def programs_of_step(family: str, name: str) -> tuple[str, ...]:
+    """The programs a step runs; none for a step its family loses without running anything (a C program
+    of a family that has none)."""
+    kind = name.removeprefix("heap_").partition("_")[0]
+    if kind == "nodrop":
+        return NODROP_PROGRAMS if family in NODROP_FAMILIES else ()
+    if kind == "fanin":
+        return FANIN_PROGRAMS if family in FANIN_FAMILIES else ()
+    return {"rtt": ("z_ping", "z_pong"), "pubsub": ("z_sub", "z_put"), "query": ("z_queryable", "z_get"),
+            "thr": ("z_sub_thr", "z_pub_thr")}[kind]
+
+
+def programs_needed(family: str, plan: list[tuple[str, bool]]) -> list[str]:
+    """The programs a run of the plan needs in the bin directory, each as <program>_P and <program>_W."""
+    return list(dict.fromkeys(p for name, _ in plan for p in programs_of_step(family, name)))
+
+
+def work_reports(lines: list[str]) -> list[tuple[int, int]]:
+    """work_sub's reports among the lines it printed, (count, instant in ns)."""
+    return [(int(m.group(1)), int(m.group(2))) for m in map(WORK_REPORT.match, lines) if m]
+
+
+def report_rate(reports: list[tuple[int, int]]) -> float:
+    """The rate between the first and the last report, counts a second; 0 when no time passed between them."""
+    (n0, t0), (n1, t1) = reports[0], reports[-1]
+    return (n1 - n0) / ((t1 - t0) / 1e9) if t1 > t0 else 0.0
 
 
 def rates(lines: list[str]) -> list[float]:
@@ -170,6 +246,18 @@ def pub_thr_args(family: str, size: int, where: str) -> list[str]:
     if family == "pico":
         return ["-s", str(size), *common(family, "connect", where)]
     return [str(size), *common(family, "connect", where)]
+
+
+def thr_key(family: str) -> str:
+    """The key upstream's z_pub_thr publishes on: thr in zenoh-pico's examples, test/thr in zenoh-c's."""
+    return "thr" if family == "pico" else "test/thr"
+
+
+def work_sub_args(family: str, work_us: int, where: str) -> list[str]:
+    words = ["-m", "peer", "-l", where, "-k", thr_key(family), "-w", str(work_us)]
+    if family != "pico":
+        words.append("-n")
+    return words
 
 
 def sub_thr_args(family: str, where: str) -> list[str]:
@@ -447,6 +535,46 @@ class Boot:
                                                    f"{MAX_RUNS}: " + "; ".join(reasons))
         return figures
 
+    def fanin(self, publishers: int, work_us: int, size: int) -> dict[str, float]:
+        args = self.args
+        if self.family not in FANIN_FAMILIES:
+            raise Lost(f"the {self.family} family has no fan-in subscriber (work_sub is C)")
+        tag = fanin_name(publishers, work_us, size)
+
+        def body():
+            where = endpoint()
+            sub = self.start("work_sub", work_sub_args(self.family, work_us, where), "server", tag)
+            pubs: list[Process] = []
+            try:
+                self.await_server(sub, "work_sub", where)
+                for i in range(publishers):
+                    pubs.append(self.start("z_pub_thr", pub_thr_args(self.family, size, where), "client",
+                                           f"{tag}.p{i}"))
+                time.sleep(args.warmup_s)
+                lines0 = len(sub.text().splitlines())
+                cpu0 = [sub.cpu_seconds(), *(p.cpu_seconds() for p in pubs)]
+                t0 = time.monotonic()
+                time.sleep(args.window_s)
+                cpu1 = [sub.cpu_seconds(), *(p.cpu_seconds() for p in pubs)]
+                t1 = time.monotonic()
+                lines = sub.text().splitlines()
+            finally:
+                for pub in pubs:
+                    pub.stop()
+                sub.stop()
+            if None in cpu0 or None in cpu1:
+                raise Lost("a program of the fan-in ended inside the window")
+            reports = work_reports(lines[lines0:])
+            if len(reports) < MIN_REPORTS:
+                raise Lost(f"work_sub reported {len(reports)} counts in the window, fewer than {MIN_REPORTS}")
+            rate = report_rate(reports)
+            if rate <= 0:
+                raise Lost("work_sub received nothing in the window")
+            return {f"throughput_{tag}": rate,
+                    f"cpu_ns_per_msg_sub_{tag}": (cpu1[0] - cpu0[0]) / (t1 - t0) / rate * 1e9}, [sub, *pubs]
+
+        return self.timed(body)
+
     # -- the functional workloads -------------------------------------------------------------------
 
     def functional(self, body) -> dict[str, float]:
@@ -528,33 +656,36 @@ class Boot:
 
         return self.functional(body)
 
+    def step(self, name: str) -> dict[str, float]:
+        """Runs the step step_plan named."""
+        if name == "rtt":
+            return self.rtt()
+        if name in ("pubsub", "heap_pubsub"):
+            return self.pubsub(name == "heap_pubsub")
+        if name in ("query", "heap_query"):
+            return self.query(name == "heap_query")
+        fan = FANIN_NAME.match(name)
+        if fan is not None:
+            return self.fanin(*(int(g) for g in fan.groups()))
+        kind, _, size = name.rpartition("_")
+        by_size = {"nodrop": self.nodrop, "heap_thr": self.thr_heap, "thr": self.thr}
+        return by_size[kind](int(size.removesuffix("B")))
+
     def run(self) -> dict:
         values: dict[str, float] = {}
         lost: dict[str, str] = {}
-        sizes = [int(s) for s in self.args.sizes.split(",")]
-        steps = [("rtt", self.rtt)]
-        steps += [(f"nodrop_{s}B", lambda s=s: self.nodrop(s)) for s in sizes]
-        steps += [("pubsub", lambda: self.pubsub(False)), ("query", lambda: self.query(False))]
-        if self.args.heap_shim:
-            steps += [("heap_pubsub", lambda: self.pubsub(True)), ("heap_query", lambda: self.query(True)),
-                      (f"heap_thr_{max(sizes)}B", lambda: self.thr_heap(max(sizes)))]
-        for name, step in steps:
-            try:
-                values.update(step())
-            except Lost as why:
-                lost[name] = str(why)
-        lost.update(self.partly_lost)
         # The free-running pair of upstream's throughput examples is kept as a diagnostic beside the cells
         # and never graded: it says how a pair behaves when the publisher floods it, which the reference of
         # a family may not survive (docs/upstream-parity.md section 5b), and a figure it gives is not a rate
         # at which nothing was lost.
         diagnostic: dict[str, float] = {}
         diagnostic_lost: dict[str, str] = {}
-        for size in sizes:
+        for name, graded in self.args.plan:
             try:
-                diagnostic.update(self.thr(size))
+                (values if graded else diagnostic).update(self.step(name))
             except Lost as why:
-                diagnostic_lost[f"thr_{size}B"] = str(why)
+                (lost if graded else diagnostic_lost)[name] = str(why)
+        lost.update(self.partly_lost)
         return {"values": values, "lost": lost, "diagnostic": diagnostic, "diagnostic_lost": diagnostic_lost}
 
 
@@ -680,9 +811,48 @@ def cmd_selftest() -> int:
                bare.rusage is not None and int(bare.rusage.ru_maxrss) >= held)
         expect("a program started without the launcher is refused a peak RSS", rss_or_none(bare) is None)
 
+    full = step_plan([8, 1024], True, [], None)
     expect("a family with a paced pair needs it beside upstream's programs, and the Rust family does not",
-           programs_of("pico")[-2:] == NODROP_PROGRAMS and programs_of("c")[-2:] == NODROP_PROGRAMS
-           and programs_of("rust") == PROGRAMS)
+           set(programs_needed("pico", full)) == set(PROGRAMS + NODROP_PROGRAMS)
+           and set(programs_needed("c", full)) == set(PROGRAMS + NODROP_PROGRAMS)
+           and set(programs_needed("rust", full)) == set(PROGRAMS))
+    expect("a boot without --steps runs every step, the free-running pairs last and ungraded",
+           [n for n, _ in full] == ["rtt", "nodrop_8B", "nodrop_1024B", "pubsub", "query", "heap_pubsub",
+                                    "heap_query", "heap_thr_1024B", "thr_8B", "thr_1024B"]
+           and [n for n, g in full if not g] == ["thr_8B", "thr_1024B"])
+    fans = [parse_fan_in("1:0"), parse_fan_in("4:0"), parse_fan_in("4:1"), parse_fan_in("2:5:64")]
+    engines = step_plan([8], False, fans, ["rtt", "fanin"])
+    expect("--fan-in N:W names a fan-in of 8 bytes, and N:W:S one of S",
+           fans == [(1, 0, 8), (4, 0, 8), (4, 1, 8), (2, 5, 64)])
+    expect("--steps keeps the steps it names and every step of a kind it names, and nothing else",
+           engines == [("rtt", True), ("fanin_1p_0us_8B", True), ("fanin_4p_0us_8B", True),
+                       ("fanin_4p_1us_8B", True), ("fanin_2p_5us_64B", True)])
+    expect("a run of the round trip and the fan-in needs their programs and no other",
+           programs_needed("c", engines) == ["z_ping", "z_pong", "z_pub_thr", "work_sub"])
+    expect("a family without the C subscriber needs no program for a fan-in it loses",
+           programs_needed("rust", engines) == ["z_ping", "z_pong"])
+    expect("--steps thr is the diagnostic pair, not the heap step of the same pair",
+           step_plan([8], True, [], ["thr"]) == [("thr_8B", False)])
+    refused = []
+    for text in ("4", "0:1", "4:x", "4:1:0", "1:2:3:4"):
+        try:
+            parse_fan_in(text)
+        except ValueError:
+            refused.append(text)
+    expect("a fan-in of no publisher, no payload, or not N:W[:S] is refused",
+           refused == ["4", "0:1", "4:x", "4:1:0", "1:2:3:4"])
+    printed = ["Press CTRL-C to quit...", "work_sub received=100 at_ns=1000000000",
+               "work_sub received=1100 at_ns=1500000000", "work_sub received=3100 at_ns=2000000000"]
+    expect("work_sub's rate is the count between its first and last report over the time between them",
+           work_reports(printed) == [(100, 1000000000), (1100, 1500000000), (3100, 2000000000)]
+           and report_rate(work_reports(printed)) == 3000.0)
+    expect("two reports read at one instant give no rate", report_rate([(5, 7), (9, 7)]) == 0.0)
+    expect("work_sub listens on the key its family's z_pub_thr publishes on, and zenoh-c's scouts no other run",
+           work_sub_args("c", 1, "tcp/x") == ["-m", "peer", "-l", "tcp/x", "-k", "test/thr", "-w", "1", "-n"]
+           and work_sub_args("pico", 0, "tcp/x") == ["-m", "peer", "-l", "tcp/x", "-k", "thr", "-w", "0"])
+    expect("every step the plan names is one a boot runs",
+           all(FANIN_NAME.match(n) or n.rpartition("_")[0] in ("nodrop", "heap_thr", "thr")
+               or n in ("rtt", "pubsub", "heap_pubsub", "query", "heap_query") for n, _ in full + engines))
     expect("a throughput program's rates are its positive bare numbers, with or without msg/s",
            rates(["3965575.130", "0.000", "Received 5 msg/s", "12 msg/s", "Stats being dropped"]) == [3965575.13, 12.0])
     flood = [1.5e7] * 100
@@ -716,9 +886,21 @@ def main() -> int:
     parser.add_argument("--heap-shim", default="")
     parser.add_argument("--rss-wrapper", required=True, help="the launcher built from fork_rss.c")
     parser.add_argument("--size-binary", action="append", default=[], help="ARM=PATH, the file of an arm's size cells")
+    parser.add_argument("--steps", default="", help="the steps a boot runs, comma separated; all when empty")
+    parser.add_argument("--fan-in", action="append", default=[], help="N:W[:S], a fan-in step (the C families)")
     args = parser.parse_args()
+    try:
+        fan_ins = [parse_fan_in(text) for text in args.fan_in]
+    except ValueError as why:
+        print(f"parity: {why}", flush=True)
+        return 64
+    steps = [s for s in args.steps.split(",") if s] or None
+    args.plan = step_plan([int(s) for s in args.sizes.split(",")], bool(args.heap_shim), fan_ins, steps)
+    if not args.plan:
+        print(f"parity: --steps {args.steps} names no step of this run", flush=True)
+        return 64
 
-    missing = [f"{p}_{arm}" for p in programs_of(args.family) for arm in "PW"
+    missing = [f"{p}_{arm}" for p in programs_needed(args.family, args.plan) for arm in "PW"
                if not os.access(pathlib.Path(args.bin_dir) / f"{p}_{arm}", os.X_OK)]
     if missing:
         print(f"parity: NOT-MEASURED, {args.bin_dir} lacks {', '.join(missing)}", flush=True)
@@ -743,7 +925,7 @@ def main() -> int:
           f"alternating; client side on {args.client_cpus}, server side on {args.server_cpus}; "
           f"sizes {args.sizes}; {args.pings} round trips; no-drop trials of {args.nodrop_trial_s} s; "
           f"free-running throughput (diagnostic) window {args.window_s:g} s after {args.warmup_s:g} s; "
-          f"heap shim {'on' if args.heap_shim else 'off'}", flush=True)
+          f"heap shim {'on' if args.heap_shim else 'off'}; steps {', '.join(n for n, _ in args.plan)}", flush=True)
     with (run / "manifest.tsv").open("w", encoding="utf-8") as manifest:
         for rnd in range(1, args.boots + 1):
             order = ("P", "W") if rnd % 2 else ("W", "P")
