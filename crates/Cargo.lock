@@ -3948,6 +3948,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
+ "wz-host-sync",
  "wz-node-time",
  "wz-open-plan",
  "wz-router-core",

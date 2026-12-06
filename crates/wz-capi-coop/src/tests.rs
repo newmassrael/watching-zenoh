@@ -3957,6 +3957,46 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
     SessionDrive::close(&*engine);
 }
 
+/// With `read-team` a start the system gives fewer threads than the team's is refused `NoThread`
+/// and leaves no thread of the team running: the thread made already is stopped and joined, the
+/// session stays open, and a start once the system gives every thread runs the team. CONTROL: the
+/// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
+/// thread made already stepping the session.
+#[cfg(feature = "read-team")]
+#[test]
+fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use wz_capi_port::ReadTaskStartRefused;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let ended = Arc::new(AtomicBool::new(false));
+    let mut asked = 0;
+    let refused = engine.start_reader(|body| {
+        asked += 1;
+        if asked > 1 {
+            return None;
+        }
+        let ended = ended.clone();
+        wz_platform::os::spawn(move || {
+            body.run();
+            ended.store(true, Ordering::SeqCst);
+        })
+    });
+    assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
+    assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "the thread made already was stopped and joined"
+    );
+    assert!(!SessionDrive::read_task_is_running(&*engine));
+    assert!(!SessionDrive::is_closed(&*engine), "the session stays open");
+    SessionDrive::start_read_task(&*engine).expect("a team once the system gives its threads");
+    assert!(SessionDrive::read_task_is_running(&*engine));
+    SessionDrive::close(&*engine);
+}
+
 /// Starting the read task makes nothing of the heap of its own: what the thread runs is a value
 /// handed to the system's spawn, and the stop moves the engine's run of tasks, so no box and no
 /// word is made for either. A system that gives no thread is the start's every step but the
@@ -5612,6 +5652,9 @@ mod atomic_tx;
     feature = "threads"
 ))]
 mod listen;
+// A session's ports end at its close, not with its engine.
+#[cfg(all(feature = "listen", feature = "std"))]
+mod close_ports;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.
@@ -5693,6 +5736,13 @@ mod replay;
 mod shared_key_ids;
 // The simulated world the unit tests of a session step through: an in-memory network, a clock
 // the test moves and a router stand-in on the test's own thread.
+// A peer's autoconnect finding a peer that answers its scouting group.
+#[cfg(all(
+    feature = "scout-autoconnect",
+    feature = "scout-answer",
+    feature = "threads"
+))]
+mod scout_autoconnect;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

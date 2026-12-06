@@ -466,8 +466,15 @@ fn facts(n: u8) -> PeerFacts {
 }
 
 /// Take place `at` of a table of peers for a group's face, its row tagged `tag`.
-fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, const FN: usize, P: Storage>(
-    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
+fn put_group<
+    S: PlaceStore<Place>,
+    const N: usize,
+    const PN: usize,
+    const FN: usize,
+    P: Storage,
+    G: TableGrowth,
+>(
+    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, FN, P, G>>,
     at: usize,
     dropped: &Rc<Cell<u32>>,
 ) {
@@ -775,6 +782,50 @@ fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
     );
 }
 
+/// A table that grows past the rows its policy gave takes a peer past them in a grown row, chained
+/// after the face's others, found by its key and its address, and freed for the next peer; a table
+/// that does not grow refuses that peer. Turned red by a `free_row` that refuses where the table
+/// grows, a grown row read at another index than the one its key names (`PeerRows::slot`), or a
+/// grown row freed and not taken again.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_table_that_grows_takes_a_peer_past_its_rows() {
+    use crate::table_growth::GrowingTable;
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut fixed = FaceTable::<Place, _, 3, (), PeerRows<2, 3>>::made_by(store, ());
+    put_group(&mut fixed, 1, &dropped);
+    assert!(fixed.add_peer(1, facts(1)).is_some());
+    assert!(fixed.add_peer(1, facts(2)).is_some());
+    assert!(
+        fixed.add_peer(1, facts(3)).is_none(),
+        "CONTROL: a fixed table refuses a peer past its rows"
+    );
+
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table =
+        FaceTable::<Place, _, 3, (), PeerRows<2, 3, Profile, GrowingTable>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    let first = table.add_peer(1, facts(1)).expect("a row the policy gave");
+    let _ = table.add_peer(1, facts(2)).expect("the second");
+    let grown = table.add_peer(1, facts(3)).expect("a row grown past them");
+    assert_eq!(peer_ports(&table, 1), [1, 2, 3], "chained after the others");
+    assert_eq!(table.peer(grown).map(|facts| facts.addr.port()), Some(3));
+    assert_eq!(table.peer_place(grown), Some(1));
+    assert_eq!(table.peer_by_addr(1, facts(3).addr), Some(grown));
+    assert!(table.drop_peer(1, grown));
+    assert_eq!(table.peer(grown), None, "the grown row's peer went");
+    let again = table
+        .add_peer(1, facts(4))
+        .expect("the grown row taken again");
+    assert_eq!(peer_ports(&table, 1), [1, 2, 4]);
+    assert!(table.drop_peer(1, first));
+    assert_eq!(peer_ports(&table, 1), [2, 4]);
+    assert_eq!(table.peer(again).map(|facts| facts.addr.port()), Some(4));
+}
+
 /// The ports of the peers of face place `at` that stand, in the order they came.
 fn peer_ports<
     S: PlaceStore<Place>,
@@ -782,8 +833,9 @@ fn peer_ports<
     const PN: usize,
     const FN: usize,
     P: Storage,
+    G: TableGrowth,
 >(
-    table: &FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
+    table: &FaceTable<Place, S, N, (), PeerRows<PN, FN, P, G>>,
     at: usize,
 ) -> std::vec::Vec<u16> {
     table

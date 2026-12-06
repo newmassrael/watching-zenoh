@@ -130,6 +130,16 @@ What is lost, stated:
   `MAX_KEYEXPR_BYTES`, a declaration past its table, a sample that finds the delivery lane full,
   a reply past `MAX_PENDING_REPLIES`: each is refused with its code or counted where no call can
   be told. zenoh-pico on a host grows several of these while its allocator gives.
+  This is the contract of the zenoh-pico preset and of every image built without a heap (the
+  `no_std` images, the pico ABI's default and its API image), whose bytes it fixes. The zenoh-c
+  preset on a host (`wz-capi-c`, `os-host`) holds upstream zenoh-c's contract instead where the
+  two differ, and the largest rejoined message is one: its sessions rejoin up to their
+  `transport/link/rx/max_message_size` (upstream's 1 GiB by default) in chain buffers taken of
+  the allocator as a chain starts and grown as its fragments come
+  (`wz-capi-coop`'s `grow-with-peers`, after
+  `io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`), so a
+  message past `PICO_FRAG_MAX_BYTES` that upstream zenoh-c delivers is delivered there too. No
+  image of the pico ABI turns that feature on.
 - **A limit may not be unbounded in a C ABI build.** A limit that sizes a pool and is stated
   `unbounded` (or whose build default is the no-bound 0: `QUERY_PARAMETERS_MAX_BYTES`,
   `QUERY_ATTACHMENT_MAX_BYTES`, `QUERIER_MAX_PENDING_QUERIES`) is refused at open with
