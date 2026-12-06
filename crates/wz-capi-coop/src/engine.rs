@@ -12146,6 +12146,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.core.lock().0.engine.epoch_reads.get()
     }
 
+    /// The session's own tokens its tables still hold, read whether or not the session closed: what
+    /// a test of the close reads it left. Under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std", feature = "liveliness"))]
+    pub(crate) fn tokens_left(&self) -> usize {
+        let core = self.core.lock();
+        tables(&core.0.session.app).tokens().iter().count()
+    }
+
     /// The three counts the session's send epoch adds up (`Core::send_epoch`): the links' changes,
     /// the writes of what the peers declared and the session's subscribers' epoch, apart, for a
     /// test that tells which one moved. Read under the lock, uncounted as a take.
@@ -18508,20 +18516,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.session.app).close_keyexpr_counts();
         core.end_links();
-        // The rows of the session's own declarations, and the callbacks they hold, go after the
-        // lock is let go of, one row at a time (`Self::let_go_of_rows`).
-        // The session's tokens end with its link: the rows of its tables go, each with its hold of the
-        // declaration its key is named by.
-        #[cfg(feature = "liveliness")]
-        {
-            let tables = tables_mut(&mut core.session.app);
-            loop {
-                let Some(handle) = tables.tokens().iter().next().map(|(handle, _)| handle) else {
-                    break;
-                };
-                let _ = tables.undeclare_token(handle);
-            }
-        }
+        // The rows of the session's own declarations, its tokens among them, and the callbacks
+        // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
         // The watches end with the session; their sinks, and the C contexts they hold, are let go
         // of with no lock held.
         #[cfg(any(
