@@ -105,6 +105,10 @@
 #                                                        # nothing (a LANE, not
 #                                                        # the hook: it builds
 #                                                        # every crate twice)
+#   bash scripts/lib/nondefault-tests-gate.sh --census N [CRATE...]
+#                                                        # the hosted shape on
+#                                                        # one machine: N shards
+#                                                        # in turn, then the join
 #   bash scripts/lib/nondefault-tests-gate.sh --census-join DIR
 #                                                        # the verdict over the
 #                                                        # units the census
@@ -775,7 +779,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
                 rc=1
             fi
         done
-        echo done >"$dir/status"
+        echo "done" >"$dir/status"
         return "$rc"
     }
 
@@ -955,6 +959,8 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         # verdict checked names a package that is no member or one the census does not list.
         for row in "${SKIPS[@]}"; do
             IFS='|' read -r sp spath _ <<<"$row"
+            # A rehearsal narrowed to some crates (`--census N CRATE...`) judges theirs alone.
+            [[ -n "${CENSUS_ONLY:-}" && "$CENSUS_ONLY" != *" $sp "* ]] && continue
             if [[ " $checked_rows " != *" $sp>$spath "* ]]; then
                 echo "nondefault-tests: FAIL -- SKIPS names $sp $spath, but the" >&2
                 echo "  census never examined that package, so nothing checked the" >&2
@@ -987,12 +993,77 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         exit 1
     }
 
-    # SHARDING (hosted C1cn). Which units a shard lists is `census_shard_plan.py --units`'s: the
-    # units dealt by measured cost (`c1cn_census_weights.tsv`), heaviest first, to the least
-    # loaded shard. Every shard computes the same plan from the same tree, so it is a partition,
-    # and the join names any unit no shard handed it. `shard_matrix_binding.py` holds the
-    # workflow's `shard` list to `WZ_CENSUS_SHARDS`, and `c1cn_part_binding.py` the join to the
-    # shards.
+    # The units of shard `shard` of `shards`, listed into `out`. Which units a shard lists is
+    # `census_shard_plan.py --units`'s: the units dealt by measured cost
+    # (`c1cn_census_weights.tsv`), heaviest first, to the least loaded shard. Every shard computes
+    # the same plan from the same tree, so it is a partition, and the join names any unit no shard
+    # handed it. `shard_matrix_binding.py` holds the workflow's `shard` list to
+    # `WZ_CENSUS_SHARDS`, and `c1cn_part_binding.py` the join to the shards.
+    census_map() {
+        local shards="$1" shard="$2" out="$3" planned unit pkg tier rc=0
+        mkdir -p "$out/units" || return 1
+        printf '%s\n' "$members" >"$out/members.$shard" || return 1
+        census_units "$members" >"$tmp/units.all" || return 1
+        if [[ "$shards" -gt 1 ]]; then
+            planned="$(python3 "$here/census_shard_plan.py" --units --shards "$shards" \
+                --shard "$shard" <"$tmp/units.all")" || {
+                echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan" \
+                     "shard $shard of $shards" >&2
+                return 1
+            }
+        else
+            planned="$(awk '{ print $1 }' "$tmp/units.all")"
+        fi
+        echo "  census: shard $shard of $shards lists $(grep -c . <<<"$planned" || true) of" \
+             "$(grep -c . <"$tmp/units.all" || true) unit(s)"
+        while read -r unit; do
+            [[ -n "$unit" ]] || continue
+            read -r _ pkg _ < <(awk -v u="$unit" '$1 == u' "$tmp/units.all")
+            case "$unit" in
+                pop-*)
+                    tier="$(awk -v p="$pkg" '$1 == p { print $2 }' <<<"$members")"
+                    census_population "$pkg" "$tier" "$out/units/$unit" || rc=1
+                    ;;
+                *) census_legs "$unit" "$out/units/$unit" || rc=1 ;;
+            esac
+        done <<<"$planned"
+        return "$rc"
+    }
+
+    # A REHEARSAL of the hosted shape on one machine: `--census N [CRATE...]` lists the units of
+    # each of N shards in turn, as N jobs would, then joins them. CRATE... narrows the members to
+    # those crates, so the whole path runs in minutes; the join then leaves the SKIPS rows of
+    # other packages unjudged rather than call them stale.
+    if [[ -n "${2:-}" ]]; then
+        if ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
+            echo "nondefault-tests: FAIL -- --census takes a count of shards to rehearse," \
+                 "and '$2' is none" >&2
+            exit 1
+        fi
+        rehearse="$2"
+        if [[ $# -gt 2 ]]; then
+            narrowed=""
+            for crate in "${@:3}"; do
+                line="$(awk -v p="$crate" '$1 == p' <<<"$members")"
+                if [[ -z "$line" ]]; then
+                    echo "nondefault-tests: FAIL -- $crate is no member of the census" >&2
+                    exit 1
+                fi
+                narrowed+="$line"$'\n'
+            done
+            members="${narrowed%$'\n'}"
+            CENSUS_ONLY=" ${*:3} "
+        fi
+        echo "  census: a rehearsal of $rehearse shard(s) over" \
+             "$(grep -c . <<<"$members" || true) member(s)"
+        rc=0
+        for ((k = 0; k < rehearse; k++)); do
+            census_map "$rehearse" "$k" "$tmp/rehearsal" || rc=1
+        done
+        census_join "$tmp/rehearsal" || rc=1
+        exit "$rc"
+    fi
+
     shards="${WZ_CENSUS_SHARDS:-1}"
     shard="${WZ_CENSUS_SHARD:-0}"
     if ! [[ "$shards" =~ ^[1-9][0-9]*$ && "$shard" =~ ^[0-9]+$ ]] ||
@@ -1009,35 +1080,8 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     fi
     [[ -n "$out" ]] || out="$tmp/out"
     [[ "$out" == /* ]] || out="$repo/$out"
-    mkdir -p "$out/units" || exit 1
-    printf '%s\n' "$members" >"$out/members.$shard" || exit 1
-    census_units "$members" >"$tmp/units.all" || exit 1
-    if [[ "$shards" -gt 1 ]]; then
-        planned="$(python3 "$here/census_shard_plan.py" --units --shards "$shards" \
-            --shard "$shard" <"$tmp/units.all")" || {
-            echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan" \
-                 "shard $shard of $shards" >&2
-            exit 1
-        }
-    else
-        planned="$(awk '{ print $1 }' "$tmp/units.all")"
-    fi
-    echo "  census: shard $shard of $shards lists $(grep -c . <<<"$planned" || true) of" \
-         "$(grep -c . <"$tmp/units.all" || true) unit(s)"
-
     rc=0
-    while read -r unit; do
-        [[ -n "$unit" ]] || continue
-        read -r _ pkg _ < <(awk -v u="$unit" '$1 == u' "$tmp/units.all")
-        case "$unit" in
-            pop-*)
-                tier="$(awk -v p="$pkg" '$1 == p { print $2 }' <<<"$members")"
-                census_population "$pkg" "$tier" "$out/units/$unit" || rc=1
-                ;;
-            *) census_legs "$unit" "$out/units/$unit" || rc=1 ;;
-        esac
-    done <<<"$planned"
-
+    census_map "$shards" "$shard" "$out" || rc=1
     if [[ "$shards" -gt 1 ]]; then
         echo "  census: shard $shard wrote its units to $out; the join judges them"
         exit "$rc"
