@@ -296,11 +296,13 @@ impl CoopSession {
     /// query answered under the read permission, the metadata and the document `config` holds at
     /// that query, which the space's own `config/**` writes change, as upstream's runtime reads
     /// them there (`zenoh/src/net/runtime/adminspace.rs` @
-    /// `if !query_handler.permissions.read`). The session is held weakly, as the queryable lives
-    /// in it. A session whose open did not enable the space declares nothing.
+    /// `if !query_handler.permissions.read`), and the plugins started on the node at that query,
+    /// each with what it answers of its own part of the space. The session is held weakly, as the
+    /// queryable lives in it. A session whose open did not enable the space declares nothing.
     pub(super) fn host_admin_space(
         &self,
         config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+        #[cfg(feature = "plugins")] plugins: crate::api::plugins::PluginsStatus,
     ) {
         use wz_capi_coop::admin_space::{AdminStated, COMPLETE};
         use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink};
@@ -316,10 +318,15 @@ impl CoopSession {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
+                #[cfg(feature = "plugins")]
+                let records = plugins.records(query.keyexpr);
                 let stated = AdminStated {
                     read: statement.read,
                     metadata_json: &statement.metadata_json,
                     config_json: &statement.config_json,
+                    #[cfg(feature = "plugins")]
+                    plugins: &records,
+                    #[cfg(not(feature = "plugins"))]
                     plugins: &[],
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);

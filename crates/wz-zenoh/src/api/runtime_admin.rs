@@ -17,7 +17,8 @@
 // admin space of a session: `@/<zid>/<whatami>/**` and its `config/**` writes, started when the
 // configuration enables it, in every mode and whatever the features, as upstream's runtime starts
 // it. The answers are the `wz-admin` answerer's over views of the engine the session runs on,
-// where upstream's handlers read its runtime; the handler table and the plugins are not here.
+// where upstream's handlers read its runtime, and the started plugins' (`plugins`); the handler
+// table is not here.
 
 #[cfg(feature = "engine-tokio")]
 use zenoh_config::WhatAmI;
@@ -287,7 +288,7 @@ fn write_storage_intent(
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
-        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminPlugin, AdminRouterCtx,
+        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminRouterCtx,
     };
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -298,6 +299,8 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     let key = admin_queryable_key(&zid_hex, whatami);
     let config = session.config_notifier();
     let version = env!("CARGO_PKG_VERSION").to_owned();
+    #[cfg(feature = "plugins")]
+    let started = session.started_plugins().admin_status(&zid_hex, whatami);
     let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
         let QueryStatement {
             read,
@@ -339,7 +342,10 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                     .collect()
             })
             .unwrap_or_default();
-        let plugins: Vec<AdminPlugin> = Vec::new();
+        #[cfg(feature = "plugins")]
+        let plugins = started.records(view.keyexpr);
+        #[cfg(not(feature = "plugins"))]
+        let plugins = Vec::<wz_runtime_tokio::adminspace::AdminPlugin>::new();
         let sessions = views.admin_sessions();
         if answer_admin_query(
             view,

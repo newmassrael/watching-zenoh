@@ -14,10 +14,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, files
 // src/api/plugins.rs and src/net/runtime/adminspace.rs (https://github.com/eclipse-zenoh/zenoh, tag
-// 1.10.2): the names and the signatures of `RunningPlugin` and `RunningPluginTrait::config_checker`,
-// and the admin space's check of a plugin's configuration, which puts a change to the started
-// plugin of that name. The plugins manager, the loading and the starting of a plugin and its part
-// of the admin space are not here.
+// 1.10.2): the names and the signatures of `RunningPlugin`, `Response` and the
+// `RunningPluginTrait` methods `config_checker` and `adminspace_getter`, the admin space's check of
+// a plugin's configuration, which puts a change to the started plugin of that name, and its
+// `plugins_status` handler, which asks each started plugin for its part of the space. The plugins
+// manager and the loading and the starting of a plugin are not here.
 
 //! The plugins a node runs, as a change of the node's configuration reaches them.
 //!
@@ -34,22 +35,51 @@
 //! and this crate's does the same, whichever engine the node runs on. What starts a plugin here is
 //! the application, by [`Session::start_plugin`](crate::Session::start_plugin), where upstream's
 //! plugins manager starts one from the configuration.
+//!
+//! The admin space lists the started plugins and answers `status/plugins/<name>/**` with what the
+//! plugin of that name answers ([`RunningPluginTrait::adminspace_getter`]), as upstream's handler
+//! asks it at each query.
 
 use std::{
     collections::BTreeMap,
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
 };
 
+use wz_admin::adminspace::{AdminPlugin, AdminPluginState, AdminPluginStatusLeaf};
+use zenoh_keyexpr::keyexpr;
 use zenoh_result::{bail, ZResult};
-use zenoh_util::ffi::JsonKeyValueMap;
+use zenoh_util::ffi::{JsonKeyValueMap, JsonValue};
+
+use crate::api::key_expr::KeyExpr;
 
 type Document = serde_json::Map<String, serde_json::Value>;
 
 /// A started plugin.
 pub type RunningPlugin = Box<dyn RunningPluginTrait + Send + Sync + 'static>;
 
+/// A Response for the administration space.
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct Response {
+    /// The key the response is replied under.
+    pub key: String,
+    /// The value replied, as JSON.
+    pub value: JsonValue,
+}
+
+impl Response {
+    /// A response of `value` under `key`.
+    pub fn new(key: String, value: serde_json::Value) -> Self {
+        Self {
+            key,
+            value: value.into(),
+        }
+    }
+}
+
 /// What a started plugin answers. Of upstream's trait, the check of a change of the plugin's
-/// configuration; its report and its part of the admin space arrive with the plugins manager.
+/// configuration and its part of the admin space; its report arrives with the plugins manager.
 pub trait RunningPluginTrait: Send + Sync {
     /// Function that will be called when the configuration relevant to the plugin is about to change.
     ///
@@ -70,6 +100,31 @@ pub trait RunningPluginTrait: Send + Sync {
         _new: &JsonKeyValueMap,
     ) -> ZResult<Option<JsonKeyValueMap>> {
         bail!("Runtime configuration change not supported");
+    }
+    /// Used to request the plugin's status for the administration space.
+    /// Function called on any query on the admin space that matches this plugin's sub-part of the admin space.
+    /// Thus the plugin can reply with its contribution to the global admin space of this zenohd.
+    /// Parameters:
+    /// * `key_expr`: the key_expr selector of the query. This key_expr is
+    ///   exactly the same as it was requested by the user, for example "@/ROUTER_ID/router/plugins/PLUGIN_NAME/some/plugin/info" or "@/*/router/plugins/*/foo/bar".
+    ///   But the plugin's [RunningPluginTrait::adminspace_getter] is called only if the key_expr matches the `plugin_status_key`
+    /// * `plugin_status_key`: the actual path to the plugin's status in the admin space. For example "@/ROUTER_ID/router/plugins/PLUGIN_NAME"
+    ///   Return value:
+    /// * `Ok(Vec<Response>)`: the list of responses to the query. For example if plugins can return information on subkeys "foo", "bar", "foo/buzz" and "bar/buzz"
+    ///   and it's requested with the query "@/ROUTER_ID/router/plugins/PLUGIN_NAME/*", it should return only information on "foo" and "bar" subkeys, but not on "foo/buzz" and "bar/buzz",
+    ///   as they don't match the query.
+    /// * `Err(ZError)`: A problem occurred when processing the query.
+    ///
+    /// If the plugin implements subplugins (as the storage plugin), then it should also reply with information about its subplugins with the same rules.
+    ///
+    /// A response whose key is not below `plugin_status_key` is not replied: the space answers a
+    /// plugin's leaves below the plugin's own key.
+    fn adminspace_getter<'a>(
+        &'a self,
+        _key_expr: &'a KeyExpr<'a>,
+        _plugin_status_key: &str,
+    ) -> ZResult<Vec<Response>> {
+        Ok(Vec::new())
     }
 }
 
@@ -113,6 +168,114 @@ impl StartedPlugins {
         config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     ) {
         config.lock().set_plugin_validator(Arc::downgrade(&self.0));
+    }
+
+    /// The plugins' part of the admin space of the node `zid` runs as `whatami`.
+    pub(crate) fn admin_status(&self, zid: &str, whatami: &str) -> PluginsStatus {
+        PluginsStatus {
+            plugins: self.clone(),
+            root: format!("@/{zid}/{whatami}/status/plugins"),
+        }
+    }
+}
+
+/// The started plugins as a node's admin space lists them, and the key their own parts hang off.
+#[derive(Clone)]
+pub(crate) struct PluginsStatus {
+    plugins: StartedPlugins,
+    root: String,
+}
+
+impl PluginsStatus {
+    /// The record of each started plugin at a query of `query`, with the leaves of the plugin's own
+    /// part of the space the plugin answers (upstream's `plugins_status`,
+    /// `zenoh/src/net/runtime/adminspace.rs` @
+    /// `plugin.instance().adminspace_getter(key_expr, plugin_key)`). A plugin's path is the one of
+    /// a plugin built into the program, as the admin space reports every such plugin.
+    pub(crate) fn records(&self, query: &str) -> Vec<AdminPlugin> {
+        // Asked once the table is let go of, as a check is: a plugin may start or stop another.
+        let started: Vec<(String, Shared)> = self
+            .plugins
+            .0
+            .lock()
+            .iter()
+            .map(|(name, plugin)| (name.clone(), plugin.clone()))
+            .collect();
+        let query = KeyExpr::try_from(query).ok();
+        started
+            .into_iter()
+            .map(|(name, plugin)| {
+                let leaves = query
+                    .as_ref()
+                    .map(|query| self.leaves(&name, plugin.as_ref(), query))
+                    .unwrap_or_default();
+                AdminPlugin::wz_static(&name, &name, None, AdminPluginState::Started)
+                    .with_status_leaves(leaves)
+            })
+            .collect()
+    }
+
+    /// What the plugin `name` answers of its part of the space to `query`: nothing for a query
+    /// that does not reach into it, for a plugin that fails or panics, and for a response under a
+    /// key outside it or that is no key.
+    fn leaves(
+        &self,
+        name: &str,
+        plugin: &(dyn RunningPluginTrait + Send + Sync),
+        query: &KeyExpr<'_>,
+    ) -> Vec<AdminPluginStatusLeaf> {
+        let plugin_key = format!("{}/{name}", self.root);
+        let reached =
+            keyexpr::new(&format!("{plugin_key}/**")).is_ok_and(|space| query.intersects(space));
+        if !reached {
+            return Vec::new();
+        }
+        let answered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            plugin.adminspace_getter(query, &plugin_key)
+        }));
+        let responses = match answered {
+            Ok(Ok(responses)) => responses,
+            Ok(Err(e)) => {
+                tracing::error!("Plugin {} bailed from responding to {}: {}", name, query, e);
+                return Vec::new();
+            }
+            Err(panic) => {
+                match panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                {
+                    Some(e) => tracing::error!(
+                        "Plugin {} panicked while responding to {}: {}",
+                        name,
+                        query,
+                        e
+                    ),
+                    None => tracing::error!(
+                        "Plugin {} panicked while responding to {}. The panic message couldn't be recovered.",
+                        name,
+                        query
+                    ),
+                }
+                return Vec::new();
+            }
+        };
+        responses
+            .into_iter()
+            .filter_map(|response| {
+                let suffix = response
+                    .key
+                    .strip_prefix(plugin_key.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .filter(|_| keyexpr::new(response.key.as_str()).is_ok());
+                let Some(suffix) = suffix else {
+                    tracing::error!("Error: plugin {} replied with an invalid key", plugin_key);
+                    return None;
+                };
+                let body = serde_json::Value::from(response.value).to_string();
+                Some(AdminPluginStatusLeaf::new(suffix, body))
+            })
+            .collect()
     }
 }
 
@@ -488,5 +651,157 @@ mod tests {
             runtime_dropped.load(std::sync::atomic::Ordering::SeqCst),
             "the close of a runtime stops the plugins of its node"
         );
+    }
+    /// A plugin that answers its part of the admin space: two leaves of its own, each only to a
+    /// query it reaches, and always one under a key beside its own; it counts the queries it is
+    /// asked.
+    struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl RunningPluginTrait for Reporter {
+        fn adminspace_getter<'a>(
+            &'a self,
+            key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
+            plugin_status_key: &str,
+        ) -> ZResult<Vec<super::Response>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let responses = [
+                super::Response::new(
+                    format!("{plugin_status_key}/version"),
+                    serde_json::json!("1.2.3"),
+                ),
+                super::Response::new(
+                    format!("{plugin_status_key}/stores/a"),
+                    serde_json::json!({ "count": 1 }),
+                ),
+            ];
+            let mut reached: Vec<super::Response> = responses
+                .into_iter()
+                .filter(|response| {
+                    zenoh_keyexpr::keyexpr::new(&response.key)
+                        .expect("a key")
+                        .intersects(key_expr)
+                })
+                .collect();
+            reached.push(super::Response::new(
+                format!("{plugin_status_key}-beside/leaf"),
+                serde_json::json!(0),
+            ));
+            Ok(reached)
+        }
+    }
+
+    /// A plugin whose part of the admin space fails.
+    struct Bailing;
+
+    impl RunningPluginTrait for Bailing {
+        fn adminspace_getter<'a>(
+            &'a self,
+            _key_expr: &'a crate::api::key_expr::KeyExpr<'a>,
+            _plugin_status_key: &str,
+        ) -> ZResult<Vec<super::Response>> {
+            bail!("no status")
+        }
+    }
+
+    /// The admin space lists the started plugins and answers each one's part of it with what the
+    /// plugin answers: its path, and the leaves below its own key that the query reaches. A
+    /// plugin is not asked by a query that does not reach its part, a failing one answers its path
+    /// alone, and a stopped one is not listed. Turned red by an admin space that hosts no plugin
+    /// (`plugins: &[]` in either engine's host), by a leaf replied outside the plugin's key, or by
+    /// a plugin asked for a query of another part.
+    #[cfg(wz_engine)]
+    #[test]
+    fn the_admin_space_answers_each_started_plugin_with_what_it_answers() {
+        use std::time::Duration;
+
+        use zenoh_core::Wait;
+
+        let session = crate::open(
+            crate::config::Config::from_json5(
+                r#"{ mode: "peer",
+                     scouting: { multicast: { enabled: false } },
+                     adminspace: { enabled: true } }"#,
+            )
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("opens");
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        session.start_plugin("reporter", Box::new(Reporter(asked.clone())));
+        session.start_plugin("bailing", Box::new(Bailing));
+        let root = format!("@/{}/peer", session.zid());
+        let answers = |selector: &str| -> Vec<(String, String)> {
+            let replies = session.get(selector).wait().expect("asks");
+            let mut got = Vec::new();
+            while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
+                let sample = reply.result().expect("a sample");
+                got.push((
+                    sample.key_expr().as_str().to_owned(),
+                    sample
+                        .payload()
+                        .try_to_string()
+                        .expect("a text")
+                        .into_owned(),
+                ));
+            }
+            got.sort();
+            got
+        };
+        let status = format!("{root}/status/plugins");
+
+        assert_eq!(
+            answers(&format!("{status}/**")),
+            [
+                (
+                    format!("{status}/bailing/__path__"),
+                    "__static__".to_owned()
+                ),
+                (
+                    format!("{status}/reporter/__path__"),
+                    "__static__".to_owned()
+                ),
+                (
+                    format!("{status}/reporter/stores/a"),
+                    r#"{"count":1}"#.to_owned()
+                ),
+                (
+                    format!("{status}/reporter/version"),
+                    r#""1.2.3""#.to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            answers(&format!("{status}/reporter/stores/*")),
+            [(
+                format!("{status}/reporter/stores/a"),
+                r#"{"count":1}"#.to_owned()
+            )]
+        );
+        let asked_before = asked.load(std::sync::atomic::Ordering::SeqCst);
+        let [(_, document)]: [(String, String); 1] =
+            answers(&root).try_into().expect("one root document");
+        let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+        assert_eq!(
+            document["plugins"],
+            serde_json::json!({
+                "bailing": { "name": "bailing", "path": "__static__" },
+                "reporter": { "name": "reporter", "path": "__static__" },
+            })
+        );
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            asked_before,
+            "a query of the root does not reach a plugin's part"
+        );
+
+        assert!(session.stop_plugin("reporter"));
+        assert_eq!(
+            answers(&format!("{status}/**")),
+            [(
+                format!("{status}/bailing/__path__"),
+                "__static__".to_owned()
+            )]
+        );
+        session.close().wait().expect("closes");
     }
 }

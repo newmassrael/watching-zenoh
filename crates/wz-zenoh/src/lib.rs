@@ -473,7 +473,7 @@ pub mod internal {
     /// ([`Session::start_plugin`](crate::Session::start_plugin)).
     #[cfg(feature = "plugins")]
     pub mod plugins {
-        pub use crate::api::plugins::{RunningPlugin, RunningPluginTrait};
+        pub use crate::api::plugins::{Response, RunningPlugin, RunningPluginTrait};
     }
     #[zenoh_macros::unstable]
     pub mod builders {

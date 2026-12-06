@@ -170,8 +170,14 @@ internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/in
 # it lands (`Session::start_plugin`, `internal::plugins`), as upstream's admin space puts the
 # change to the started plugin. wz's storage intents of the admin space (`storage-add` and the
 # others) are written there as the storage manager's document they leave, which the started
-# storage manager checks as any write of it.
-plugins = ["dep:wz-admin", "dep:wz-storage", "dep:wz-session-core"]
+# storage manager checks as any write of it. The admin space lists the started plugins and answers
+# each one's part of it with what the plugin answers (`adminspace-plugins-handlers`).
+plugins = [
+    "dep:wz-admin",
+    "wz-admin/adminspace-plugins-handlers",
+    "dep:wz-storage",
+    "dep:wz-session-core",
+]
 shared-memory = [
     "dep:zenoh-shm",
     "zenoh-buffers/shared-memory",

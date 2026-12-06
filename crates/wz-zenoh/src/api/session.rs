@@ -4701,10 +4701,17 @@ impl WeakSession {
     /// what the session's configuration states at that query.
     #[cfg(wz_engine_coop)]
     pub(crate) fn host_engine_admin_space(&self) {
-        self.0
-            .engine
-            .coop()
-            .host_admin_space(self.config_notifier());
+        let config = self.config_notifier();
+        #[cfg(feature = "plugins")]
+        {
+            let whatami = config.lock().mode();
+            let plugins = self
+                .started_plugins()
+                .admin_status(&self.zid().to_string(), whatami.to_str());
+            self.0.engine.coop().host_admin_space(config, plugins);
+        }
+        #[cfg(not(feature = "plugins"))]
+        self.0.engine.coop().host_admin_space(config);
     }
 
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or
