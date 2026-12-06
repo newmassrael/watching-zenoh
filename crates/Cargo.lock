@@ -3895,7 +3895,6 @@ dependencies = [
  "sce-forge-runtime",
  "sce-rust-runtime",
  "wz-codecs",
- "wz-runtime-tokio",
  "wz-session-core",
  "wz-switchboard-schema",
 ]
