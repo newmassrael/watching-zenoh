@@ -56,10 +56,15 @@ reachable, the ranks are not read).
 
 ### 2.2 H6b: a column's walk begins its call by the one begin
 
-`walk_column` reads the row its `EntityRow` names through `DeclaredRow` and `begin_entity`,
-whose call it reads as a subscriber's (`ListenerCall::Samples`; any other kind's call is ended
-unmade, as `call_pinned` ends a fan's), and ends it through `entity_call_ended`. Deletes its own
-lookup and `samples()` begin. Estimate: -60 to -150 B, `advanced` builds only.
+Read against `364679925` (H6a landed), the step as first laid out does not pay.
+`walk_column`'s lookup is `SessionTables::subscriber`, the one `get_in` every reader of the
+table calls, not a lookup of its own. `begin_entity` decodes the table from the word at run time,
+so its `begin_of` keeps every kind's begin, and the caller would carry an arm for each kind's call
+to end it unmade. The duplicate that does stand is between `walk_column` and `attach_column`:
+each decodes the port's word to a subscriber's handle, looks the row up and reads its
+`samples()`. H6b gives both the one body `column_row` (`advanced` only). `attach_column`
+now asks whether the session stands before it reads the row, so a closed session answers
+`Closed` for any word. Estimate: -20 to -80 B on the images that hold `advanced`.
 
 ### 2.3 The rule
 

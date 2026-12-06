@@ -276,6 +276,8 @@ impl QuerierHandle {
                 plane: state.plane(),
                 key: state.keyexpr.literal(),
                 locality: state.destination(),
+                #[cfg(feature = "os-host")]
+                filter: state.interest,
             },
             #[cfg(feature = "router-node")]
             Self::Node(node) => crate::matching::MatchSubject {

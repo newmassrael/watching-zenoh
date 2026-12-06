@@ -5,6 +5,8 @@ use super::*;
 
 use std::sync::Mutex;
 
+use wz_node_time::node_clock::NodeHlc;
+
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -179,17 +181,17 @@ fn a_delete_is_sent_and_kept_as_a_del_through_the_puts_body() {
     let block = block_on("demo/del", plain(), Some(CacheStore::new(config)));
     let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
     block
-        .put_with(&hlc, b"xy", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"xy", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a put is accepted");
     assert_eq!(
-        block.delete(&hlc, |p, o| sent.send(p, o)),
+        block.delete(hlc.view(), |p, o| sent.send(p, o)),
         Ok(0),
         "a Del carries no payload"
     );
     block
-        .put_with(&hlc, b"z", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"z", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a put is accepted");
@@ -242,19 +244,19 @@ fn a_trusted_only_node_refuses_a_sample_until_its_clock_is_trusted() {
     let block = block_on("demo/untrusted", plain(), None);
     let sent = Sent::default();
     assert_eq!(
-        block.put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| sent
+        block.put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| sent
             .send(p, o)),
         Err(PublishError::ClockUntrusted)
     );
     assert_eq!(
-        block.delete(&hlc, |p, o| sent.send(p, o)),
+        block.delete(hlc.view(), |p, o| sent.send(p, o)),
         Err(PublishError::ClockUntrusted)
     );
     assert!(sent.all().is_empty(), "nothing went out");
 
     assert!(hlc.report_sync_acquired());
     block
-        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("a trusted clock stamps the sample");
@@ -279,12 +281,12 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
     let block = block_on("demo/always", plain(), None);
     let sent = Sent::default();
     block
-        .put_with(&hlc, b"x", AdvancedPutOptions::default(), |p, o| {
+        .put_with(hlc.view(), b"x", AdvancedPutOptions::default(), |p, o| {
             sent.send(p, o)
         })
         .expect("stamped with the clock as it stands");
     block
-        .delete(&hlc, |p, o| sent.send(p, o))
+        .delete(hlc.view(), |p, o| sent.send(p, o))
         .expect("and a delete too");
     let all = sent.all();
     let (first, second) = (all[0].2.unwrap(), all[1].2.unwrap());
@@ -416,7 +418,7 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
         Some(CacheStore::new(CacheConfig::default())),
     );
     let refused = block.put_with(
-        &NodeHlc::disabled(),
+        NodeHlc::disabled().view(),
         b"x",
         AdvancedPutOptions::default(),
         |_, _| Err(PublishError::HeldConduit),
@@ -595,16 +597,22 @@ fn a_cache_in_a_ring_refuses_a_record_past_the_ring_before_anything_is_sent() {
     let block = block_on("demo/ring", plain(), in_ring(config, 32 + 256));
     let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
     assert_eq!(
-        block.put_with(&hlc, &[0u8; 160], AdvancedPutOptions::default(), |p, o| {
-            sent.send(p, o)
-        }),
+        block.put_with(
+            hlc.view(),
+            &[0u8; 160],
+            AdvancedPutOptions::default(),
+            |p, o| { sent.send(p, o) }
+        ),
         Err(PublishError::ExceedsCacheRoom)
     );
     assert!(sent.all().is_empty(), "nothing was sent");
     assert_eq!(
-        block.put_with(&hlc, &[0u8; 159], AdvancedPutOptions::default(), |p, o| {
-            sent.send(p, o)
-        }),
+        block.put_with(
+            hlc.view(),
+            &[0u8; 159],
+            AdvancedPutOptions::default(),
+            |p, o| { sent.send(p, o) }
+        ),
         Ok(159)
     );
     assert_eq!(sent.all().first().map(|s| s.3), Some(Some(0)));
@@ -640,13 +648,14 @@ fn a_lent_attachment_and_schema_count_in_the_record() {
     let (hlc, sent) = (NodeHlc::disabled(), Sent::default());
     let attachment = [7u8; 149];
     assert_eq!(
-        block.put_with(&hlc, b"x", lent_options(&attachment), |p, o| sent
+        block.put_with(hlc.view(), b"x", lent_options(&attachment), |p, o| sent
             .send(p, o)),
         Err(PublishError::ExceedsCacheRoom)
     );
     assert_eq!(block.cache().map(CacheStore::len), Some(0));
     assert_eq!(
-        block.put_with(&hlc, b"", lent_options(&attachment), |p, o| sent.send(p, o)),
+        block.put_with(hlc.view(), b"", lent_options(&attachment), |p, o| sent
+            .send(p, o)),
         Ok(0)
     );
     assert_eq!(block.cache().map(CacheStore::len), Some(1));
@@ -706,7 +715,7 @@ fn the_tick_is_the_beacons_decision_and_ends_with_its_holder() {
     let put = |block: &PublisherBlock| {
         block
             .put_with(
-                &hlc,
+                hlc.view(),
                 b"x",
                 AdvancedPutOptions::default(),
                 |payload, options| sent.send(payload, options),
@@ -786,7 +795,7 @@ fn an_on_demand_beacon_says_the_last_number() {
     assert!(!block.emit_heartbeat_once(|k, p, s| beacons.record(k, p, s)));
     block
         .put_with(
-            &hlc,
+            hlc.view(),
             b"x",
             AdvancedPutOptions::default(),
             |payload, options| sent.send(payload, options),

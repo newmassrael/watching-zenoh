@@ -1375,11 +1375,11 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filters(), |row| row.key() == "held");
+    verdicts.publish(tables.kept_write_filter_rows(), |row| row.key() == "held");
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_write_filter_quietly(held).is_some());
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -1391,7 +1391,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -1403,6 +1403,45 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         None,
         "a handle of the slot's earlier row reads the later row's verdict"
     );
+}
+
+/// The tables' one-call walks visit what a walk through each table's lend visits, in slot order,
+/// a row let go of left out: the entities (`SessionTables::entity_rows`) and the write filters
+/// (`SessionTables::kept_write_filter_rows`). Turned red by either walking a table other than its
+/// own, or reading a row let go of as standing.
+#[test]
+fn the_tables_one_call_walks_visit_what_their_lends_visit() {
+    let mut tables = Tables::new();
+    let gone = subscribe(&mut tables, "a", Locality::Any, 1);
+    let kept = subscribe(&mut tables, "b", Locality::Any, 2);
+    assert!(tables.undeclare_subscriber(gone.handle).is_some());
+    let token = tables.declare_token("t", KeyForm::default()).unwrap();
+    let walked: std::vec::Vec<u32> = tables.entity_rows().map(|(_, row)| row.id).collect();
+    let lent: std::vec::Vec<u32> = tables.subscribers().iter().map(|(_, row)| row.id).collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked.len(), 2, "the row let go of is left out");
+    assert!(walked.contains(&kept.id) && walked.contains(&token.id));
+
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let first = declare(&mut tables, "first");
+    let second = declare(&mut tables, "second");
+    assert!(tables.undeclare_write_filter_quietly(first).is_some());
+    let walked: std::vec::Vec<_> = tables
+        .kept_write_filter_rows()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    let lent: std::vec::Vec<_> = tables
+        .write_filters()
+        .iter()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked, [(second, "second".len())]);
 }
 
 /// A reader on another thread that reads a row's verdict while the session lets the row go and
@@ -1431,7 +1470,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         .declare_write_filter(Plane::Subscribers, "held", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filters(), |_| true);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| true);
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
@@ -1469,7 +1508,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filters(), |_| false);
+            verdicts.publish(tables.kept_write_filter_rows(), |_| false);
         }
         done.store(true, Ordering::Release);
         let (own, none) = reader
@@ -3064,6 +3103,7 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 }
 
 /// The place of the face the admission tests' gets ask their one leg of.
+#[cfg(feature = "storage-profile")]
 const ASKED_AT: usize = 0;
 
 /// A key gate that takes every key: what the admission tests read a Response through, so a build
@@ -7000,6 +7040,82 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
     );
 }
 
+/// A matching listener declared on a key for the session's own entities alone asks the peers
+/// nothing and counts none of their declarations: with `count_local` it matches the session's own
+/// subscriber while it stands, whatever its origin, and without it nothing. It is held to the key listeners' rows, as
+/// one that counts the peers is. Turned red by a local listener's filter that reads the peers,
+/// holds an Interest, counts its own without `count_local`, or is bound apart from the others.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
+    let mut tables = Tables::new();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    let local = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
+        .unwrap();
+    let blind = tables
+        .declare_local_matching_listener_on(Plane::Subscribers, "k", false, 2)
+        .unwrap();
+    assert!(local.interest.is_none() && blind.interest.is_none());
+    assert_eq!(held_interests(&tables), 0, "neither asks the peers");
+    let filter_of =
+        |tables: &Tables, handle| tables.matching_listeners().get(handle).unwrap().filter();
+    let (local_filter, blind_filter) = (
+        filter_of(&tables, local.handle),
+        filter_of(&tables, blind.handle),
+    );
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        None,
+        "a peer's declaration counts for neither"
+    );
+    assert_eq!(peers.asked.get(), 0, "neither reads the peers");
+    let sub = subscribe(&mut tables, "k", Locality::Any, 1);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    assert_eq!(tables.next_matching_change(&mut cursor, &peers), None);
+    assert!(!tables.write_filters().get(blind_filter).unwrap().matching());
+    let _ = tables.undeclare_subscriber(sub.handle);
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, false))
+    );
+    // A subscriber of the session's own that hears only the peers counts all the same, as
+    // zenoh's status counts each of its own whatever its origin; it hears no put of the session.
+    let remote_only = subscribe(&mut tables, "k", Locality::Remote, 2);
+    assert!(!tables.local_declares(Plane::Subscribers, "k"));
+    assert!(tables.local_matches(Plane::Subscribers, "k"));
+    let mut cursor = 0;
+    assert_eq!(
+        tables.next_matching_change(&mut cursor, &peers),
+        Some((local_filter, true))
+    );
+    let _ = tables.undeclare_subscriber(remote_only.handle);
+
+    let mut bound = Tables::new();
+    bound.limit_to(&TableRows {
+        key_listeners: 1,
+        ..rows()
+    });
+    assert!(bound
+        .declare_local_matching_listener_on(Plane::Subscribers, "m", true, 3)
+        .is_ok());
+    assert_eq!(
+        bound
+            .declare_matching_listener_on(Plane::Subscribers, "n", true, 4)
+            .unwrap_err()
+            .why,
+        RegisterError::TableFull,
+        "a local listener's filter is held to the key listeners' rows"
+    );
+}
+
 /// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
 /// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
 /// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
@@ -7737,7 +7853,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         usize::MAX
     );
     let rows = TableRows {
@@ -7759,7 +7875,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener),
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
 }
@@ -9720,17 +9836,41 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
 
 /// Each table of the one table of entities names its kind and is named back by it, and the tables
 /// that hold no entity name none: the one declaration and the one undeclaration read the kind as
-/// this data. Turned red by an arm of `DeclaredTable::listener` or `DeclaredTable::of_listener`
-/// that names another kind, or by a key expression's or a filter's table that names one.
+/// this data. Each kind's facts name its table and what its call is handed, the session's own
+/// token's nothing. Turned red by an arm of `DeclaredTable::listener` or of `ListenerKind::facts`
+/// that names another kind's table or record, or by a key expression's or a filter's table that
+/// names one.
 #[test]
 fn each_entity_table_names_its_kind_and_is_named_back() {
-    let pairs = [
-        (ListenerKind::Samples, DeclaredTable::Subscribers),
-        (ListenerKind::Tokens, DeclaredTable::LivelinessSubscribers),
-        (ListenerKind::Token, DeclaredTable::Tokens),
-        (ListenerKind::Queries, DeclaredTable::Queryables),
+    let rows = [
+        (
+            ListenerKind::Samples,
+            DeclaredTable::Subscribers,
+            KindRecord::Sample,
+        ),
+        (
+            ListenerKind::Tokens,
+            DeclaredTable::LivelinessSubscribers,
+            KindRecord::Token,
+        ),
+        (
+            ListenerKind::Token,
+            DeclaredTable::Tokens,
+            KindRecord::Nothing,
+        ),
+        (
+            ListenerKind::Queries,
+            DeclaredTable::Queryables,
+            KindRecord::Query,
+        ),
+        (
+            ListenerKind::Matching,
+            DeclaredTable::MatchingListeners,
+            KindRecord::Verdict,
+        ),
     ];
-    for (kind, table) in pairs {
+    for (kind, table, record) in rows {
+        assert_eq!(kind.facts(), KindFacts { table, record });
         assert_eq!(DeclaredTable::of_listener(kind), table);
         assert_eq!(table.listener(), Some(kind));
     }
