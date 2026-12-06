@@ -9,9 +9,10 @@
 //! unicast link and fails its open when none comes up, which a group never does. Both refusals
 //! happen before a socket is opened, so these legs need no multicast route and run everywhere.
 //! A group in `listen/endpoints` is the joined one, and is witnessed against zenohd by
-//! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M.
+//! `zenoh_c_peer_multicast_on_wz_capi.rs` in Layer M. The refusals are the open plan's, which
+//! both engines read, so they hold on the cooperative one wherever it opens a peer.
 
-#![cfg(feature = "engine-tokio")]
+#![cfg(any(feature = "engine-tokio", feature = "peer"))]
 
 use crate::opened::Opened;
 use std::ffi::CString;
