@@ -39,10 +39,11 @@
 //! of the C types a program allocates), `capabilities` (`[id, supported]` pairs),
 //! `catalog_version`, `engine` (`tokio` or `coop`), `format`, `format_version`,
 //! `limits` (`[id, value]`), `platform` (`host` or a platform's word) and `policies`
-//! (`[id, value]`), keys sorted, no whitespace. The engine is the ABI's
-//! (`wz_config.statement_engine`), and the platform is read from the pico crate's features by
-//! the rule `statement_platform` applies, over the feature list generated into
-//! `items_generated.rs`. Every word
+//! (`[id, value]`), keys sorted, no whitespace. The engine is the build's
+//! (`wz_config.statement_engine`): the pico ABI's cooperative one, the zenoh-c ABI's cooperative
+//! one where the build names its feature and its tokio one otherwise. The platform is read from
+//! the pico crate's features by the rule `statement_platform` applies, over the feature list
+//! generated into `items_generated.rs`. Every word
 //! in it is a declaration word (`wz_config.rust_word`), so no escaping arises; one that would
 //! need it is refused rather than escaped differently from the other side. The fixture test below
 //! and the selftest arm of `wz_config.py` assert the same digest of the same fixture, so the two
@@ -223,8 +224,9 @@ pub fn of_build(
             .any(|(_, abis)| abis.contains(&abi)),
         "{abi:?} is not an ABI of the declaration"
     );
-    // The pico ABI has one engine, the cooperative one; the other ABIs have only the tokio engine.
-    let coop = abi == "pico";
+    // The pico ABI has one engine, the cooperative one; the zenoh-c ABI runs on it where the build
+    // names its feature and on the tokio engine otherwise, as the core does.
+    let coop = abi == "pico" || (abi == "c" && has_feature(items::C_COOP_ENGINE_FEATURE));
     let engine = if coop { "coop" } else { "tokio" };
     let platform = if abi == "pico" {
         items::PLATFORM_FEATURES
@@ -234,9 +236,10 @@ pub fn of_build(
     } else {
         "host"
     };
-    // A stage after the build selects a policy in every build on the tokio engine, whose runtime
-    // resolves a document's policies, and in a pico build with a selecting feature.
-    let selects = !coop
+    // A stage after the build selects a policy in every build of the zenoh-c ABI and the core,
+    // whose sessions open from a zenoh document on either engine, and in a pico build with a
+    // selecting feature.
+    let selects = abi != "pico"
         || items::POLICY_SELECTION_FEATURES
             .iter()
             .any(|&feature| has_feature(feature));
@@ -519,8 +522,29 @@ mod tests {
             coop.digest(),
             "the platform alone moves the digest"
         );
-        let c = of_build("c", |id| id == "os-host" || id == "os-zephyr", |_| None);
+        let c = of_build("c", |id| id == "os-zephyr", |_| None);
         assert_eq!((c.engine, c.platform), ("tokio", "host"));
+    }
+
+    #[test]
+    fn a_zenoh_c_build_states_the_engine_its_features_put_it_on() {
+        let coop = of_build("c", |id| id == "os-host", |_| None);
+        let tokio = of_build("c", |_| false, |_| None);
+        let router = of_build(
+            "c",
+            |id| id == "engine-tokio" || id == "router-node",
+            |_| None,
+        );
+        assert_eq!(coop.engine, "coop");
+        assert_eq!(tokio.engine, "tokio");
+        assert_eq!(router.engine, "tokio");
+        assert_ne!(
+            coop.digest(),
+            tokio.digest(),
+            "the engine alone moves the digest"
+        );
+        // Either engine opens its sessions from a zenoh document, so the policies stay.
+        assert_eq!(coop.policies, tokio.policies);
     }
 
     /// Every build `wz_config.py --emit statement-vectors` states has, read the way a build script
