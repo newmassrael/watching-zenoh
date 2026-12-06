@@ -1899,6 +1899,31 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         queries.pin_request_in_place(record, spaces, room, finals)
     }
 
+    /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
+    /// the face's peer and the session's own under one lookup of the face: what the session's
+    /// ingress rules judge the record by. `None` for a record that names no key, an alias the
+    /// face's peer never declared, and a face the face table no longer holds.
+    #[cfg(feature = "interceptors")]
+    pub(super) fn governed_key(
+        &mut self,
+        face: HeldFace,
+        facts: &wz_router_core::interceptor::JudgedFacts<'_>,
+    ) -> Option<alloc::string::String> {
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        wz_router_core::interceptor::keyexpr::resolve_governed_keyexpr_in(
+            facts,
+            looked.peer.subscribers().mapping_spaces_over(own),
+        )
+    }
+
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
     /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
     /// whose token it may bind: an alive token answering a pending liveliness get is that get's,

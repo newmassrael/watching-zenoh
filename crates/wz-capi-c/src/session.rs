@@ -74,11 +74,10 @@ pub(crate) use tokio_engine::not_a_registry;
 pub(crate) use tokio_engine::session_state;
 // The open with a client storage of its own, which `shm`'s `z_open_with_custom_shm_clients` is.
 #[cfg(all(
-    feature = "engine-tokio",
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
 ))]
-pub(crate) use tokio_engine::open_session;
+pub(crate) use engine::open_with_shm_clients;
 
 /// Read the [`SessionHandle`] behind a loaned session.
 ///

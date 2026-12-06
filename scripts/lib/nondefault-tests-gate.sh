@@ -969,6 +969,9 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # Shared memory on the cooperative engine: a large put copied into the client's provider
+    # reaches a peer opened over a client storage as shared memory.
+    "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -1183,6 +1186,13 @@ files::decl_watch_doors::"
         transport-compression,\
         transport-lowlatency\
         |open_plan::tests::"
+    # The open plan with the interceptors carried (`interceptors`): a document's access control is
+    # the session's, and a kind of traffic policy the engine does not run is refused by its key.
+    "wz-capi-coop|hook|interceptors,open-plan|open_plan::tests::"
+    # The open plan with the rate and size limits and the QoS overwrite carried: a document's
+    # limits and overwrite are the session's.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,open-plan|\
+open_plan::tests::"
     # The keys a session names by a dictionary it shares with its peers (`tests::shared_key_ids::`,
     # 19), compiled with `shared-key-ids` beside `listen`, `query` and `queryable`, the four the
     # module's `cfg` names; the rest of the crate's tests are the leg above's. `liveliness` and
@@ -1530,6 +1540,16 @@ tests::arena::"
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
+    # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
+    # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
+    # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
+    "wz-capi-coop|hook|connectivity,interceptors,listen|tests::access_rules::"
+    # The rate and size limits and the QoS overwrite of a session's traffic policy
+    # (`access-downsampling`, `access-quota`, `access-qos-overwrite`): each face and each link
+    # limited on its own, a limit naming another link protocol leaving the face unlimited, a put
+    # above a size limit refused both ways, and a put the overwrite governs heard on its band.
+    "wz-capi-coop|hook|access-downsampling,access-qos-overwrite,access-quota,connectivity,listen|\
+tests::traffic_rules::"
     # Links that negotiate shared memory (`transport-shm`) with a peer that does or not, a buffer
     # put to such a peer or another, the session's own subscriber handed the buffer, and the
     # document's key that turns it on.
@@ -1575,6 +1595,10 @@ tests::arena::"
     # publishes of `tests::congestion::stalled_link::retried::`, and the retry a session carries
     # out passing its statements (`engine::link_sets::publish_refusals::`). One build for the two.
     "wz-capi-coop|hook|admission-retry,listen|tests::congestion::stalled_link::retried::"
+    # The same retry under an egress rate limit (`access-downsampling`): a message offered on
+    # several passes is asked of the limit once.
+    "wz-capi-coop|hook|access-downsampling,admission-retry,listen|\
+tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate_limit_once"
     "wz-capi-coop|hook|admission-retry,listen|engine::link_sets::publish_refusals::"
     # A write filter answered link by link (`filter-links`) and the set of an entity and of a write
     # filter read back off its row (`set-reads`), each over the `link-sets` it turns on: each build
@@ -3466,6 +3490,19 @@ declared_keyexprs::"
     # the bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,codec-response,reply-egress-gate|\
 session_actions::bundle_tests::reply_egress_gate::"
+    # The egress gate a link's owner installs on everything the link sends
+    # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
+    # send it refuses is not written and the same send it admits is, a key named by an id the link
+    # declared is read as its literal, and a link with no gate of its own judges nothing but its
+    # replies. The codecs and declarations are the sends the tests make.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate|\
+session_actions::bundle_tests::egress_gate::"
+    # The QoS a link's egress gate gives what it admits (`egress-qos-overwrite`): each send of a
+    # message it gives one writes what the same send of a message carrying it writes.
+    "wz-session-core|hook|session-unicast,codec-push,codec-request,codec-response,\
+declare-subscriber,declare-keyexpr,declare-undeclare,declare-interest,reply-egress-gate,\
+egress-qos-overwrite|session_actions::bundle_tests::egress_gate::overwrite::"
     # The group session's core with the three declaration planes and no Put body op
     # (`session-multicast` and the peer-declare registries, without `pubsub-put` or
     # `pubsub-delete`). Every other row that compiles the observer's cross-talk tests has a Put

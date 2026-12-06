@@ -1448,7 +1448,7 @@ pub(crate) unsafe fn get_with_selector(
         let (opts, value) = with_promoted_value(opts, value, |bytes| {
             crate::shm::promoted(
                 held,
-                wz_capi_core::session_defaults::PromotedMessage::Query,
+                wz_open_plan::session_defaults::PromotedMessage::Query,
                 bytes,
             )
         });
@@ -1575,7 +1575,7 @@ mod tests {
     ))]
     #[test]
     fn a_large_query_value_is_copied_into_the_sessions_provider_as_the_configuration_says() {
-        use wz_capi_core::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessage, PromotedMessages, ShmPromotion};
         let queries = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,

@@ -522,7 +522,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "the simulated world; `transport-multilink` gates `SessionMaxLinks`, the count of links "
         "to one peer `CoopConfig::max_links` runs the multilink extension under (an empty enum of "
         "the same name without it), which the crate's own `tests::multilink_offer` runs between "
-        "two sessions of the simulated world; `lease-beside-read` gates `LeaseTurn`, "
+        "two sessions of the simulated world; `interceptors` gates `SessionTrafficPolicy`, the "
+        "traffic policy `CoopConfig::traffic_policy` judges each record a face's peer sends and "
+        "each message a link sends by (an empty enum of the same name without it), which the "
+        "crate's own `tests::access_rules` and `tests::traffic_rules` run between two sessions "
+        "of the simulated world; `lease-beside-read` gates `LeaseTurn`, "
         "`LeaseTurnRefused` and `CoopEngine::lease_turn`, the keep-alives a thread of the ABI's "
         "sends beside the read, and `LeaseBesideRead`, what `CoopConfig::lease_beside_read` "
         "holds (an empty enum of the same name without it), which the crate's own "
@@ -549,6 +553,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "gossip",
                 "group",
                 "group-host",
+                "interceptors",
                 "key-set-closed",
                 "lease-beside-read",
                 "link-peer",
@@ -1320,7 +1325,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the "
         "tokio engine re-exports behind its `transport-shm`, and `session-extauth` the "
         "`SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports "
-        "behind its `session-extauth`. Held to `AXIS_REACHABLE` below "
+        "behind its `session-extauth`. `transport-stats` gates the form of "
+        "`linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's "
+        "statistics, at the path its twin without the feature has, which the tokio engine "
+        "re-exports behind its `transport-stats`. Held to `AXIS_REACHABLE` below "
         "rather than to this sentence",
         frozenset(
             {
@@ -1337,6 +1345,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "access-quota",
                 "session-extauth",
                 "transport-shm",
+                "transport-stats",
             }
         ),
     ),
@@ -2090,7 +2099,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # row is excused only while the axis could take it for free; `route-instruments` gates methods
     # inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
     # gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
-    # compound, and `session-extauth` an item inside the public `session_auth`, nested.
+    # compound, `session-extauth` an item inside the public `session_auth`, nested, and
+    # `transport-stats` a function inside the public `linkstate_routes` behind
+    # `all(interceptors, transport-stats)`, a compound.
     "wz-router-core": frozenset(
         {
             "routing-peer",
@@ -2106,6 +2117,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "access-quota",
             "session-extauth",
             "transport-shm",
+            "transport-stats",
         }
     ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),
