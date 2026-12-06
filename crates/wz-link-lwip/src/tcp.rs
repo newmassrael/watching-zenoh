@@ -41,9 +41,9 @@ use alloc::boxed::Box;
 use lwip_sys::{
     err_enum_t_ERR_MEM, err_enum_t_ERR_OK, err_enum_t_ERR_VAL, err_t, ip_addr_t, pbuf,
     pbuf_copy_partial, pbuf_free, tcp_abort, tcp_accept, tcp_arg, tcp_bind, tcp_close, tcp_connect,
-    tcp_err, tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved,
-    tcp_write, wz_lwip_tcp_remote_ip, wz_lwip_tcp_remote_port, wz_lwip_tcp_sndbuf,
-    wz_lwip_tcp_window, wz_lwip_tcp_write_room,
+    tcp_err, tcp_listen_with_backlog, tcp_new, tcp_output, tcp_pcb, tcp_recv, tcp_recved, tcp_sent,
+    tcp_write, wz_lwip_now_ms, wz_lwip_tcp_remote_ip, wz_lwip_tcp_remote_port, wz_lwip_tcp_sndbuf,
+    wz_lwip_tcp_tmr_interval, wz_lwip_tcp_window, wz_lwip_tcp_write_room,
 };
 
 use crate::LwipLink;
@@ -108,6 +108,18 @@ struct TcpInner<const RX: usize> {
     /// The oldest unread byte of `rx`, and how many are held.
     head: usize,
     held: usize,
+    /// How many acknowledgements lwIP has reported (`tcp_sent`), wrapping: what frees the memory
+    /// a refused write waited for.
+    acked: u32,
+    /// The last write lwIP refused for memory, as `acked` and lwIP's clock stood then: no write is
+    /// tried again until an acknowledgement or a tick of lwIP's TCP timer has come since.
+    refused: Option<(u32, u32)>,
+    /// How many writes lwIP refused for memory.
+    refusals: u32,
+    /// Tests: how many writes to refuse for memory before lwIP is asked, as lwIP refuses them
+    /// once a pool runs out, which a host port that takes its pools from the heap never does.
+    #[cfg(test)]
+    refuse: u32,
     rx: [u8; RX],
     _pin: PhantomPinned,
 }
@@ -135,6 +147,11 @@ impl<const RX: usize> TcpInner<RX> {
             write(addr_of_mut!((*at).state), TcpState::Connecting);
             write(addr_of_mut!((*at).head), 0);
             write(addr_of_mut!((*at).held), 0);
+            write(addr_of_mut!((*at).acked), 0);
+            write(addr_of_mut!((*at).refused), None);
+            write(addr_of_mut!((*at).refusals), 0);
+            #[cfg(test)]
+            write(addr_of_mut!((*at).refuse), 0);
             write(addr_of_mut!((*at)._pin), PhantomPinned);
             // The receive buffer is left as the allocation had it: only `held` bytes of it are
             // ever read, and each of those was written first.
@@ -276,6 +293,17 @@ unsafe extern "C" fn recv_thunk<const RX: usize>(
     err_enum_t_ERR_OK as err_t
 }
 
+unsafe extern "C" fn sent_thunk<const RX: usize>(
+    arg: *mut c_void,
+    _pcb: *mut tcp_pcb,
+    _len: u16,
+) -> err_t {
+    // SAFETY: as `connected_thunk`.
+    let inner = unsafe { &mut *arg.cast::<TcpInner<RX>>() };
+    inner.acked = inner.acked.wrapping_add(1);
+    err_enum_t_ERR_OK as err_t
+}
+
 unsafe extern "C" fn err_thunk<const RX: usize>(arg: *mut c_void, err: err_t) {
     // SAFETY: as `connected_thunk`; lwIP has already freed the control block.
     let inner = unsafe { &mut *arg.cast::<TcpInner<RX>>() };
@@ -332,6 +360,7 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         unsafe {
             tcp_arg(pcb, arg);
             tcp_recv(pcb, Some(recv_thunk::<RX>));
+            tcp_sent(pcb, Some(sent_thunk::<RX>));
             tcp_err(pcb, Some(err_thunk::<RX>));
         }
         Self { inner }
@@ -412,6 +441,7 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         let connect = unsafe {
             tcp_arg(pcb, arg);
             tcp_recv(pcb, Some(recv_thunk::<RX>));
+            tcp_sent(pcb, Some(sent_thunk::<RX>));
             tcp_err(pcb, Some(err_thunk::<RX>));
             tcp_connect(pcb, &ip, port, Some(connected_thunk::<RX>))
         };
@@ -420,6 +450,7 @@ impl<const RX: usize> LwipTcpSocket<RX> {
             unsafe {
                 tcp_arg(pcb, ptr::null_mut());
                 tcp_recv(pcb, None);
+                tcp_sent(pcb, None);
                 tcp_err(pcb, None);
                 tcp_abort(pcb);
             }
@@ -443,14 +474,42 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         self.inner.held
     }
 
-    /// How many bytes [`Self::send_some`] would queue now: none once the control block is gone.
+    /// How many bytes [`Self::send_some`] would queue now: none once the control block is gone,
+    /// while the send buffer, the connection's queue or lwIP's pool of segments is full, and
+    /// while a write lwIP refused for memory stands ([`Self::refusal_stands`]).
     pub fn write_room(&self) -> usize {
         let pcb = self.inner.pcb;
-        if pcb.is_null() {
+        if pcb.is_null() || self.refusal_stands() {
             return 0;
         }
         // SAFETY: `pcb` is the live control block of this connection.
         unsafe { wz_lwip_tcp_write_room(pcb) as usize }
+    }
+
+    /// Whether the last write lwIP refused for memory still stands: neither an acknowledgement of
+    /// this connection's (which frees its segments) nor a tick of lwIP's TCP timer (in which
+    /// another's may have) has come since, so a write tried now would be refused again. A writer
+    /// that asks as fast as it can is thus let through once a tick at most, and never spins on
+    /// lwIP's refusals.
+    pub fn refusal_stands(&self) -> bool {
+        let Some((acked, at_ms)) = self.inner.refused else {
+            return false;
+        };
+        // SAFETY: reads the port's clock and a constant; no state.
+        let (now_ms, tick_ms) = unsafe { (wz_lwip_now_ms(), wz_lwip_tcp_tmr_interval()) };
+        acked == self.inner.acked && now_ms.wrapping_sub(at_ms) < tick_ms
+    }
+
+    /// How many writes lwIP has refused for memory over the connection's life.
+    pub fn refusals(&self) -> u32 {
+        self.inner.refusals
+    }
+
+    /// Tests: refuse the next `count` writes for memory before lwIP is asked, as lwIP refuses
+    /// them while its pools are out, which a host port that takes them from the heap never is.
+    #[cfg(test)]
+    fn refuse_for_memory(&mut self, count: u32) {
+        self.state_mut().refuse = count;
     }
 
     /// The local port of the connection: the one the stack picked at the connect. Zero once the
@@ -471,8 +530,9 @@ impl<const RX: usize> LwipTcpSocket<RX> {
     /// # Errors
     ///
     /// As [`Self::send_parts`], never [`TcpError::WouldBlock`]: a connection that takes nothing
-    /// is `Ok(0)`, lwIP's refusal for want of a segment (`ERR_MEM`, which queues nothing of the
-    /// write) among it.
+    /// is `Ok(0)`, lwIP's refusal for want of memory (`ERR_MEM`, which queues nothing of the
+    /// write) among it. No write is tried while such a refusal stands
+    /// ([`Self::refusal_stands`]).
     pub fn send_some(&mut self, bytes: &[u8]) -> Result<usize, TcpError> {
         let room = self.write_room();
         let state = self.state_mut();
@@ -492,11 +552,29 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         if len16 == 0 {
             return Ok(0);
         }
-        // SAFETY: `pcb` is live; the bytes are copied (`WRITE_COPY`).
-        let err = unsafe { tcp_write(pcb, part.as_ptr().cast(), len16, WRITE_COPY) };
+        #[cfg(test)]
+        let refused_here = if state.refuse > 0 {
+            state.refuse -= 1;
+            true
+        } else {
+            false
+        };
+        #[cfg(not(test))]
+        let refused_here = false;
+        let err = if refused_here {
+            err_enum_t_ERR_MEM as err_t
+        } else {
+            // SAFETY: `pcb` is live; the bytes are copied (`WRITE_COPY`).
+            unsafe { tcp_write(pcb, part.as_ptr().cast(), len16, WRITE_COPY) }
+        };
         if err as core::ffi::c_int == err_enum_t_ERR_MEM as core::ffi::c_int {
+            // SAFETY: reads the port's clock; no state.
+            let now_ms = unsafe { wz_lwip_now_ms() };
+            state.refused = Some((state.acked, now_ms));
+            state.refusals = state.refusals.wrapping_add(1);
             return Ok(0);
         }
+        state.refused = None;
         if err as core::ffi::c_int != err_enum_t_ERR_OK as core::ffi::c_int {
             self.abort();
             return Err(TcpError::Write(err));
@@ -599,6 +677,7 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         unsafe {
             tcp_arg(pcb, ptr::null_mut());
             tcp_recv(pcb, None);
+            tcp_sent(pcb, None);
             tcp_err(pcb, None);
             if tcp_close(pcb) as core::ffi::c_int != err_enum_t_ERR_OK as core::ffi::c_int {
                 tcp_abort(pcb);
@@ -618,6 +697,7 @@ impl<const RX: usize> LwipTcpSocket<RX> {
         unsafe {
             tcp_arg(pcb, ptr::null_mut());
             tcp_recv(pcb, None);
+            tcp_sent(pcb, None);
             tcp_err(pcb, None);
             tcp_abort(pcb);
         }
@@ -1100,6 +1180,96 @@ mod tests {
         assert_eq!(read, sent, "every byte the writes took, in order");
         until(&link, || client.write_room() > 0);
         assert!(client.send_some(b"after").expect("a write") > 0);
+    }
+
+    static REFUSING: LwipTcpListener<RX, 2, 2> = LwipTcpListener::new();
+
+    /// Pumps lwIP until `done`, for at most `ms` of the port's clock: an acknowledgement lwIP
+    /// delays waits for its timer, which a count of polls does not.
+    #[track_caller]
+    fn within(link: &LwipLink, ms: u32, mut done: impl FnMut() -> bool) {
+        let from = link.now_ms();
+        while link.now_ms().wrapping_sub(from) < ms {
+            pump(link);
+            if done() {
+                return;
+            }
+        }
+        panic!("the condition did not come in {ms} ms");
+    }
+
+    fn drain(accepted: &mut LwipTcpSocket<RX>, read: &mut std::vec::Vec<u8>) {
+        let mut buf = [0u8; 1_024];
+        while let Ok(Some(n)) = accepted.try_read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            read.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    /// A write lwIP refuses for memory is not tried again before an acknowledgement or a tick of
+    /// lwIP's TCP timer could have freed some: a writer that asks as fast as it can while every
+    /// write is refused is let through once a tick at most, and the room says no in between.
+    /// Once the memory is back the writes go on to the end, every byte in order. A write is
+    /// taken before any is refused (the control). Turned red by a `write_room` that answers the
+    /// buffer's room while a refusal stands: every ask then tries lwIP again.
+    #[test]
+    fn a_write_refused_for_memory_is_tried_again_a_tick_later_at_most() {
+        let (_gate, link) = lwip_test_link();
+        tcp_listen(&REFUSING, 47_440).unwrap();
+        let mut client = tcp_connect::<RX>(&link, [127, 0, 0, 1], 47_440).unwrap();
+        until(&link, || REFUSING.waiting() == 1);
+        let mut accepted = REFUSING.accept().expect("the connection that arrived");
+        until(&link, || client.state() == TcpState::Open);
+
+        let total: std::vec::Vec<u8> = (0..32_768u32).map(|at| (at % 251) as u8).collect();
+        let mut read = std::vec::Vec::new();
+
+        let full = client.write_room();
+        let mut at = client.send_some(&total[..512]).expect("a write");
+        assert_eq!(at, 512, "control: memory is not out, the write is taken");
+        assert_eq!(client.refusals(), 0);
+        assert!(!client.refusal_stands());
+        // Read and acknowledged, so no acknowledgement lets a write through below.
+        within(&link, 5_000, || {
+            drain(&mut accepted, &mut read);
+            client.write_room() == full
+        });
+
+        client.refuse_for_memory(u32::MAX);
+        assert_eq!(client.send_some(&total[at..]), Ok(0), "memory is out");
+        assert_eq!(client.refusals(), 1);
+        assert!(client.refusal_stands());
+        assert_eq!(client.write_room(), 0, "no room while the refusal stands");
+        // SAFETY: reads a constant.
+        let tick = unsafe { wz_lwip_tcp_tmr_interval() };
+        let from = link.now_ms();
+        let mut asks = 0u32;
+        while link.now_ms().wrapping_sub(from) < 3 * tick {
+            pump(&link);
+            asks += 1;
+            assert_eq!(client.send_some(&total[at..]), Ok(0), "memory is still out");
+        }
+        let tried = client.refusals() - 1;
+        assert!(
+            (2..=4).contains(&tried),
+            "three ticks let {tried} of {asks} asks through to lwIP"
+        );
+        assert!(asks > tried);
+        assert_eq!(client.state(), TcpState::Open, "a refusal fails nothing");
+
+        client.refuse_for_memory(0);
+        within(&link, 5_000, || client.write_room() > 0);
+        within(&link, 10_000, || {
+            if at < total.len() {
+                at += client.send_some(&total[at..]).expect("a write");
+            }
+            drain(&mut accepted, &mut read);
+            read.len() == total.len()
+        });
+        assert_eq!(read, total, "every byte, in order");
+        assert!(!client.refusal_stands());
     }
 
     /// A connection that arrives is handed out as a socket that reads and writes like a dialled

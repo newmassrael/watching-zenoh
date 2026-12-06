@@ -274,8 +274,12 @@ Out of scope:
   lwIP on the port's clock. The five-second bound is gone: a peer that never reads ends the link
   at the session's lease (`LostCause::Timeout`), shown by a test.
 - Serial: the line's write never waited and its wait for room polls the line; unchanged.
-- Left: an `ERR_MEM` of lwIP's segment pool with room in the buffer answers room at once, so the
-  link asks again without waiting until a segment is freed.
+- lwIP's memory: `wz_lwip_tcp_write_room` is none while lwIP's segment pool is out (a port
+  that takes segments from the heap never is), and an `ERR_MEM` stands
+  (`LwipTcpSocket::refusal_stands`, room none) until an acknowledgement of the connection's
+  (lwIP's `sent` callback) or a tick of lwIP's TCP timer, so `wait_writable` pumps lwIP
+  until then and a write is tried once a tick at most; shown by a test that refuses every
+  write for three ticks and then writes to the end.
 
 ### The depth of a place
 

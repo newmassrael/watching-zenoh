@@ -25,6 +25,9 @@
 
 #if LWIP_TCP
 #include "lwip/tcp.h"
+#include "lwip/memp.h"
+#include "lwip/priv/memp_priv.h"
+#include "lwip/priv/tcp_priv.h"
 
 /* The `tcp` feature: two readings of the TCP configuration that are macros in lwIP and so cannot
  * be reached from Rust. `tcp_sndbuf` is a macro over a field of the pcb, and TCP_WND is an option
@@ -36,20 +39,38 @@ unsigned int wz_lwip_tcp_sndbuf(const struct tcp_pcb *pcb) {
     return (unsigned int)tcp_sndbuf(pcb);
 }
 
-/* The bytes one `tcp_write` of a copied part takes on `pcb` now, as far as the pcb tells: none
+/* Whether lwIP's pool of TCP segments has one free: a write takes at least one. A port whose
+ * pools are the heap's (MEMP_MEM_MALLOC) keeps no count of them, and a refused write tells. */
+static int wz_lwip_tcp_segment_free(void) {
+#if MEMP_MEM_MALLOC
+    return 1;
+#else
+    return *memp_pools[MEMP_TCP_SEG]->tab != NULL;
+#endif
+}
+
+/* The bytes one `tcp_write` of a copied part takes on `pcb` now, as far as lwIP tells: none
  * while its queue holds as many pbufs as the port allows (the check `tcp_write_checks` makes
- * before anything is queued), and otherwise the send buffer, held to a segment for each place
- * left in that queue, since a write whose segments would pass it is refused whole. */
+ * before anything is queued) or the segment pool has none free, and otherwise the send buffer,
+ * held to a segment for each place left in that queue, since a write whose segments would pass
+ * it is refused whole. */
 unsigned int wz_lwip_tcp_write_room(const struct tcp_pcb *pcb) {
     u16_t most = (u16_t)LWIP_MIN(TCP_SND_QUEUELEN, (TCP_SNDQUEUELEN_OVERFLOW + 1));
     u32_t by_queue;
     u32_t buf;
-    if (pcb->snd_queuelen >= most) {
+    if (pcb->snd_queuelen >= most || !wz_lwip_tcp_segment_free()) {
         return 0;
     }
     by_queue = (u32_t)(most - pcb->snd_queuelen) * (u32_t)tcp_mss(pcb);
     buf = (u32_t)tcp_sndbuf(pcb);
     return (unsigned int)(buf < by_queue ? buf : by_queue);
+}
+
+/* lwIP's TCP timer interval in milliseconds (TCP_TMR_INTERVAL): how often its timers retransmit
+ * and free what an acknowledgement released, so a write lwIP refused for memory is worth trying
+ * again once a tick has passed. */
+unsigned int wz_lwip_tcp_tmr_interval(void) {
+    return (unsigned int)TCP_TMR_INTERVAL;
 }
 
 /* The receive window the port advertises with every byte of it free (TCP_WND): the most a peer
