@@ -19,7 +19,7 @@ use super::transport_mode::{tapped_exchange_between, two_sessions_exchange_puts}
 use crate::{CoopConfig, SessionMaxLinks};
 
 /// The client's config, holding up to `max_links` links to a peer.
-fn holding(max_links: usize) -> CoopConfig {
+pub(super) fn holding(max_links: usize) -> CoopConfig {
     CoopConfig {
         max_links: Some(SessionMaxLinks::new(max_links).expect("more than one link")),
         ..client_config()

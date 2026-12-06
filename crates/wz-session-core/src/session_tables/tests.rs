@@ -1905,9 +1905,10 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
-/// listener never overlap. Turned red by a walk that hands a verdict twice, that hands a change
-/// undone before it was handed, or that begins a call beside one that runs (`take_owed_matching`
-/// reading no `running`).
+/// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
+/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::reaches` recording
+/// no `told`), that hands a change undone before it was handed, or that begins a call beside one
+/// that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let mut tables = latched_tables();
@@ -1918,19 +1919,26 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let listener = tables
         .declare_matching_listener(filter, latched(3))
         .unwrap();
-    let owed = |tables: &LatchedTables| {
-        tables
-            .take_owed_matching(&mut 0)
-            .map(|(handle, matching, call)| {
-                let number = call.call;
-                assert!(
-                    !ended::<CClosure<u32>>(call),
-                    "a standing row is not let go"
-                );
-                (handle, matching, number)
-            })
+    let owed = |tables: &mut LatchedTables| {
+        let mut matching = false;
+        let mut calls = BoundedVec::<_, 8, Static>::new_static();
+        let reach = PinReach::Verdict {
+            now: &mut matching,
+            taken: false,
+        };
+        let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call, ListenerCall::Matching(_))),
+            "a verdict pins a matching listener alone"
+        );
+        let taken = numbers(&calls);
+        assert_eq!(whole, taken.is_empty(), "one listener a pin");
+        assert!(!end_all(&mut calls), "a standing row is not let go");
+        taken.first().map(|&number| (matching, number))
     };
-    assert_eq!(owed(&tables), None, "nothing moved");
+    assert_eq!(owed(&mut tables), None, "nothing moved");
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
@@ -1938,17 +1946,17 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     let running = begun(&tables, listener).unwrap();
-    assert_eq!(owed(&tables), None, "a call of it runs");
+    assert_eq!(owed(&mut tables), None, "a call of it runs");
     assert!(
         !ended::<CClosure<u32>>(running),
         "a standing row is not let go"
     );
     assert_eq!(
-        owed(&tables),
-        Some((listener, true, 3)),
+        owed(&mut tables),
+        Some((true, 3)),
         "still owed once its call ended"
     );
-    assert_eq!(owed(&tables), None, "handed once");
+    assert_eq!(owed(&mut tables), None, "handed once");
     peers.declares.set(false);
     peers.written.set(1);
     assert_eq!(
@@ -1962,7 +1970,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     assert_eq!(
-        owed(&tables),
+        owed(&mut tables),
         None,
         "a change undone before it was handed owes nothing"
     );
@@ -8559,6 +8567,55 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
     );
     assert!(pinned_in_turn(&mut tables, &mut PinnedFanOut::new("a/b", b)).is_empty());
     assert_eq!(tables.key_gate_refused().peer_not_allowed, 1);
+}
+
+/// The one pin takes the rows of the kind its record is handed to and no other: a message's fan
+/// on a key a subscriber and a queryable both declare pins the subscriber alone, and a peer
+/// token's fan the liveliness subscriber alone, though each other row's pattern meets the key and
+/// its origin admits the record. The CONTROL is every kind's row standing in the one table.
+/// Turned red by a reach that matches a row by its pattern alone (`handed` dropped from the arm
+/// of `fan_reaches` that reads `KindRecord::Sample`).
+#[test]
+fn one_pin_takes_the_rows_of_its_records_kind_alone() {
+    use crate::row_callback::ListenerKind;
+    let mut tables = latched_tables();
+    tables
+        .declare_subscriber("demo/k", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    tables
+        .declare_queryable(
+            "demo/k",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(2),
+        )
+        .unwrap();
+    tables
+        .declare_liveliness_subscriber("demo/k", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let kinds = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
+        let mut calls = BoundedVec::<ListenerKind, 8, Static>::new_static();
+        assert!(tables.pin(PinReach::Fan(&mut fan), &mut calls, |callback| {
+            Some(callback.kind())
+        }));
+        calls.iter().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tables.entity_rows().count(),
+        3,
+        "CONTROL: every kind's row stands in the one table"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::local("demo/k")),
+        std::vec![ListenerKind::Samples],
+        "a message pins the subscriber alone"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::token("demo/k", false)),
+        std::vec![ListenerKind::Tokens],
+        "a token pins the liveliness subscriber alone"
+    );
 }
 
 /// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one

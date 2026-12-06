@@ -140,7 +140,7 @@ use wz_runtime_core::error::SpawnRefusal;
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{
     DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
-    LinkSupervisor, NoRowsLent, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
+    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
 };
 // A link's gates and its actions lie in cells of the session's tables where the round holds the
 // links back; the direct read places neither.
@@ -5225,7 +5225,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
 /// A matching listener's callback as its row of the one table of entities holds it: called where
 /// the row lies, on its latch, as every entity's callback is. A change of the listener's status is
 /// found under the session's lock and owed in the row; the delivery after the lock begins a call
-/// of the callback while none runs (`SessionTables::take_owed_matching`), and the last call of a
+/// of the callback while none runs (`PinReach::Verdict`), and the last call of a
 /// row undeclared meanwhile lets it go (`CoopEngine::entity_call_ended`).
 pub(crate) type ListenerRow<M> = LatchedRow<M, (), ()>;
 
@@ -6509,6 +6509,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         !self.actions.link_accepted()
     }
 
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        self.actions.multilink_negotiated()
+    }
+
     fn end(&self) {
         self.actions.send_close_with_reason(CloseReason::Generic);
     }
@@ -6820,14 +6825,12 @@ impl<M: MatchingCallback> ListenerRow<M> {
 }
 
 impl<M: MatchingCallback> RowCall<M, (), ()> {
-    /// Tell the listener's callback `matching`, then end the call: what its ender does of the row
-    /// ([`CallEnd`]).
-    fn tell(self, matching: bool) -> CallEnd {
+    /// Tell the listener's callback `matching`; its caller ends the call, by the one end every
+    /// kind's call shares in the hand-out.
+    fn tell(&self, matching: bool) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a row's sink after it is declared.
         MatchingCallback::tell(&unsafe { self.0.as_ref() }.sink, matching);
-        // SAFETY: as above; the call ends with no lock held.
-        unsafe { self.finish() }
     }
 }
 
@@ -8032,7 +8035,7 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
 /// holds, whatever the clock and the sink. The link is its own gate (`LinkCalls::gate`), placed in
-/// no cell, and its actions lie in the face's row (`direct::ActionsRoom`).
+/// no cell, and its actions lie in the face's row (`direct::RowRoom`).
 #[cfg(not(wz_on_use))]
 pub(crate) fn link_cells<L: CoopLinks>(links: &L) -> usize {
     links.link_cell_bytes()
@@ -9610,11 +9613,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// dial role's face is judged again on what is left (`Self::rest_dial`).
     #[cfg(feature = "listen")]
     fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if !self.goes_on_without(Without::Listen(None), false) {
+        if !self.rest_or_end(Without::Listen(None)) {
             return Err(refused);
         }
-        self.rest_dial();
         Ok(())
+    }
+
+    /// Whether the session goes on without the listen locator `without` names, let go of after
+    /// the open returned (`Self::goes_on_without`, nothing counted ahead), and, where it does, the
+    /// locator passed over, a group by its place (`GroupFace::pass_over`), and the dial role's face
+    /// judged again on what is left (`Self::rest_dial`). `false` when the session ends.
+    // Out of line: a port's loss and a group's are judged by this one body.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn rest_or_end(&mut self, without: Without) -> bool {
+        if !self.goes_on_without(without, false) {
+            return false;
+        }
+        #[cfg(feature = "group")]
+        if let Without::Listen(Some(at)) = without {
+            if let Some(group) = group_at_mut(&self.session.faces, &mut self.engine.groups, at) {
+                group.pass_over();
+            }
+        }
+        self.rest_dial();
+        true
     }
 
     /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
@@ -9622,7 +9645,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`OpenPersistence::listen`): the pace as the locator's last refusal left it (`kept`), or
     /// counted from now for its first, moved on, and when the try is made; `None` once the retry
     /// is over, at once where the open tries nothing again.
+    // Out of line: a port's retry and a group's read the one pace.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
         let persistence = &self.engine.config.persistence;
         let mut pace = kept.unwrap_or_else(|| {
@@ -9642,7 +9667,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`):
     /// what the open still opens past it (`ahead`), or what the session holds besides it
     /// (`Self::holds_else`).
+    // Out of line: every locator's judgment, at the open and after it, is this one call.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn goes_on_without(&self, without: Without, ahead: bool) -> bool {
         let persistence = &self.engine.config.persistence;
         let required = match without {
@@ -9736,14 +9763,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return true;
         }
-        if !self.goes_on_without(Without::Listen(Some(at)), false) {
-            return false;
-        }
-        if let Some(group) = group_at_mut(&self.session.faces, &mut self.engine.groups, at) {
-            group.pass_over();
-        }
-        self.rest_dial();
-        true
+        self.rest_or_end(Without::Listen(Some(at)))
     }
 
     /// The next call a declaration watch is owed (`DeclWatches::next_call`), its event copied
@@ -13471,30 +13491,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.within(|_| self.hand_out_ended_gets());
     }
 
-    /// Each listener owed its verdict, one at a time: a call of its callback is begun on its row
-    /// under the session's lock and made after it. A row whose call runs begins none, so two
-    /// calls of one never overlap, and the walk after a call ends finds the verdict owed since. A
-    /// listener undeclared since its verdict changed is handed nothing. Whether any was called.
-    fn hand_matching(&self) -> bool {
-        let mut handed = false;
-        while let Some((matching, call)) = self.owed_matching() {
-            handed = true;
-            self.entity_call_ended(call.tell(matching));
-        }
-        handed
-    }
-
     /// Hand out, with no lock held, the verdicts the producer's hold left owed (`owed`): a read of
     /// the listeners that found a change (`Self::read_matching`), or a listener's declaration,
     /// which is owed its first verdict whether or not a filter's status changed. Called by the
     /// producer on its own thread once it let go of that hold, as zenoh-pico calls each callback
     /// where the filter's state changed (`vendor/zenoh-pico/src/net/filtering.c` @
-    /// `_z_write_filter_ctx_update_state`).
+    /// `_z_write_filter_ctx_update_state`). Each listener owed its verdict is told one at a time,
+    /// by the one hand-out every sample, token and query takes (`Self::call_pinned`): a call of
+    /// its callback is begun on its row under the session's lock and made after it. A row whose
+    /// call runs begins none, so two calls of one never overlap, and the pin after a call ends
+    /// finds the verdict owed since. A listener undeclared since its verdict changed is handed
+    /// nothing.
     #[inline(never)]
     fn tell_matching(&self, owed: bool) {
-        if owed {
-            self.deliveries.within(|_| self.hand_matching());
+        if !owed {
+            return;
         }
+        let Some(held) = self.live() else {
+            return;
+        };
+        self.pin_and_call(held, pinned::Walk::Verdict(false), false);
     }
 
     /// Tell the faces' watchers the changes a hold of this thread made (a link a look brought up
@@ -13538,15 +13554,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 core.take_face_change()
             }
         })
-    }
-
-    /// The next listener owed its verdict whose call runs none, under the session's lock: a call
-    /// begun on its row, and the verdict it is owed.
-    fn owed_matching(&self) -> Option<(bool, RowCall<Abi::Matching, (), ()>)> {
-        let core = self.live()?;
-        tables(&core.0.session.app)
-            .take_owed_matching(&mut 0)
-            .map(|(_, matching, call)| (matching, call))
     }
 
     /// Undeclare the declaration watch `id`, then return once its sink is let go of, as an

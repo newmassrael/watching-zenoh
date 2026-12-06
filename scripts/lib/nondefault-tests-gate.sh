@@ -927,6 +927,8 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # A node's book of its links where two to one node both ran the multilink extension.
+    "wz-session-core|hook|link-admission,transport-multilink|link_admission::book_tests::links_that_both_ran"
     # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
     # to its tag and written back by its name, which a build without it reads as no link's.
     "wz-session-core|hook|link-quic-datagram|endpoint::tests::a_scheme_is_read_to_its_tag"
@@ -985,6 +987,11 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
 session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
+    # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
+    # answered by its peer's token under the session's `interest-answer` policy and by none with
+    # the policy off.
+    "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
+session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1579,6 +1586,14 @@ tests::arena::"
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
+    # A second link to a peer a face is up to joins that face, or is refused with why.
+    "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_join::"
+    # The same where each end admits its links (`link-admission`): a second link that ran the
+    # extension is the join's, not the admission's.
+    "wz-capi-coop|hook|connectivity,link-admission,listen,transport-multilink|tests::multilink_join::"
+    # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
+    # the link whose settled band holds it, both ways.
+    "wz-capi-coop|hook|connectivity,listen,session-extqos,transport-multilink|tests::multilink_join::"
     # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.
@@ -2082,8 +2097,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"
     # The user-password authentication a session's links run (`auth-usrpwd`): each side runs the
-    # method of what the session states for it, and an empty dictionary asks nothing.
-    "wz-runtime-coop|hook|alloc,auth-usrpwd|auth::tests::"
+    # method of what the session states for it, and an empty dictionary asks nothing. Built with
+    # the transport state that installs the methods (`reassembly`).
+    "wz-runtime-coop|hook|alloc,auth-usrpwd,reassembly|auth::usrpwd_tests::"
     # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
     # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
     # by member and left, and a group's room answered from the table, inside the loop and out.
@@ -2111,13 +2127,21 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # sockets), each link opened over the stack its endpoint states (`either_links::`).
     "wz-runtime-coop|hook|alloc,link-settings,session-unicast|either_links::"
     # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
-    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd|auth::"
+    "wz-runtime-coop|hook|auth-pubkey,auth-usrpwd,reassembly|auth::"
     # The pubkey method and the key set its handshakes share, in the crate that holds them
     # (`wz-auth`'s `pubkey`): a responder's key admitted or refused by the initiator, a challenge
     # answered wrong, a key added at run time, and the set's own lookups.
     "wz-auth|hook|pubkey|pubkey::"
-    # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`.
-    "wz-runtime-coop|hook|transport-multilink|peer_links::"
+    # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`,
+    # with the transport state that builds and installs it (`reassembly`).
+    "wz-runtime-coop|hook|reassembly,transport-multilink|peer_links::"
+    # Two links to one node that both ran the multilink extension are no rivals of each other,
+    # with the link admission too (`link-admission`).
+    "wz-runtime-coop|hook|link-admission,transport-multilink|faces::tests::with_the_admission_links_that_both_ran"
+    # The QoS band and class an IP endpoint states (`session-extqos`): read by every reader of an
+    # endpoint's text, a value upstream refuses and a key beside them refused.
+    "wz-runtime-coop|hook|session-extqos|locator_text::tests::"
+    "wz-runtime-coop|hook|quic,session-extqos|locator_text::tests::a_quic_text"
     # The fixed-memory profile's secure channel (decision D9): its tests run the channel, so they
     # link the Mbed TLS `vendored` builds from the pinned submodules, which is not a default.
     # `host-lock` serialises the library's calls for the tests that run two engines on two threads.
