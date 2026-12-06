@@ -1129,8 +1129,6 @@ impl Work {
             writes: read(&takes.place_tries),
             slots: read(&takes.read_slot_takes),
             turns: read(&takes.face_turns),
-            walks: read(&takes.face_passes),
-            face_dues: read(&takes.pass_wait_dues),
             dues: side.due_readings(),
         }
     }
@@ -1147,8 +1145,6 @@ impl Work {
             writes: self.writes - before.writes,
             slots: self.slots - before.slots,
             turns: self.turns - before.turns,
-            walks: self.walks - before.walks,
-            face_dues: self.face_dues - before.face_dues,
             dues: self.dues - before.dues,
         }
     }
@@ -2260,6 +2256,8 @@ impl OwnedWork {
             writes: read(&takes.place_tries),
             slots: read(&takes.read_slot_takes),
             turns: read(&takes.face_turns),
+            walks: read(&takes.face_passes),
+            face_dues: read(&takes.pass_wait_dues),
             dues: side.due_readings(),
         }
     }
@@ -2274,6 +2272,8 @@ impl OwnedWork {
             writes: self.writes - before.writes,
             slots: self.slots - before.slots,
             turns: self.turns - before.turns,
+            walks: self.walks - before.walks,
+            face_dues: self.face_dues - before.face_dues,
             dues: self.dues - before.dues,
         }
     }
