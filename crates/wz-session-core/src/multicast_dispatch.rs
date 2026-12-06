@@ -108,10 +108,7 @@ use crate::multicast_peer::{
 // no-alloc MCU profile (run-ci Layer G.12).
 use crate::duty_outbox::{Duties, DutyOutbox};
 use crate::multicast_peer_lost::{MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason};
-#[cfg(feature = "alloc")]
-pub use crate::multicast_peer_rows::GrowingTable;
-pub use crate::multicast_peer_rows::{FixedTable, TableGrowth};
-use crate::multicast_peer_rows::{PeerRows, RowIndex};
+use crate::multicast_peer_rows::PeerRows;
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -128,6 +125,10 @@ use crate::session_fsm_multicast::{
     SessionFsmMulticastPolicy, SessionFsmMulticastState,
 };
 use crate::sn;
+#[cfg(feature = "alloc")]
+pub use crate::table_growth::GrowingTable;
+use crate::table_growth::RowIndex;
+pub use crate::table_growth::{FixedTable, TableGrowth};
 use core::mem::MaybeUninit;
 use core::net::SocketAddr;
 use core::ptr::addr_of_mut;
@@ -245,6 +246,21 @@ impl MulticastConfig {
         Self {
             max_sessions,
             ..self
+        }
+    }
+
+    /// How many members a table of `fixed` rows that grows as `Grow` says may hold under this
+    /// config at once: the fixed rows where no cap is stated, so a table grows only to a cap a
+    /// configuration asked for; a stated cap as it is in a table that grows
+    /// ([`TableGrowth::GROWS`]), and the lesser of it and the fixed rows otherwise, which
+    /// [`MulticastDispatcher::stated_cap_fits`] refuses rather than leave the table holding fewer
+    /// than the configuration says. What a table kept beside the members, one for each of them,
+    /// is bounded by too.
+    pub fn member_cap<Grow: TableGrowth>(&self, fixed: usize) -> usize {
+        match self.max_sessions {
+            None => fixed,
+            Some(stated) if Grow::GROWS => stated,
+            Some(stated) => stated.min(fixed),
         }
     }
 
@@ -2269,21 +2285,12 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         self.join_refusals
     }
 
-    /// How many members the table may hold at once. A config that states no cap
-    /// ([`MulticastConfig::max_sessions`] `None`) leaves the fixed rows the bound, so a table grows
-    /// only to a cap a configuration asked for. A stated cap is held as it is by a table that grows
-    /// ([`TableGrowth::GROWS`]) and is the lesser of it and the fixed rows otherwise, which
-    /// [`Self::stated_cap_fits`] refuses and [`Self::create`] does not bring up, rather than leave
-    /// the table holding fewer than the configuration says.
+    /// How many members the table may hold at once, as its config says of a table of its rows
+    /// that grows as it does ([`MulticastConfig::member_cap`]); a cap beyond its rows in a table
+    /// that does not grow is refused by [`Self::stated_cap_fits`] and [`Self::create`] does not
+    /// bring it up.
     pub fn member_cap(&self) -> usize {
-        let Some(stated) = self.config.max_sessions else {
-            return MAX_PEERS;
-        };
-        if Grow::GROWS {
-            stated
-        } else {
-            stated.min(MAX_PEERS)
-        }
+        self.config.member_cap::<Grow>(MAX_PEERS)
     }
 
     /// Whether this table can hold the cap its config states: `Err` when the config asks for more
@@ -3068,10 +3075,11 @@ where
     feature = "codec-join",
     feature = "codec-close"
 ))]
-impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S> MemberChains
-    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S>
+impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S, G> MemberChains
+    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S, G>
 where
     S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    G: TableGrowth,
 {
     fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
         crate::face_rejoin::MemberRejoin::clear_channel(self, member, reliable, priority);
@@ -3943,6 +3951,29 @@ mod tests {
         let none = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         assert_eq!(none.stated_cap_fits(), Ok(()));
         assert_eq!(none.member_cap(), 4);
+    }
+
+    /// A config's cap on a table's members is read the same by the table and by what is kept
+    /// beside it, one for each member: the fixed rows with no cap stated, a stated cap held to the
+    /// rows by a table that does not grow and as it is by one that grows. Turned red by a cap that
+    /// reads past the rows of a table that cannot add any, or a growing table held to its rows.
+    #[test]
+    fn a_configs_member_cap_reads_the_tables_growth() {
+        let unstated = MulticastConfig::new(5_000);
+        assert_eq!(unstated.member_cap::<FixedTable>(4), 4);
+        let stated = unstated.with_max_sessions(Some(9));
+        assert_eq!(stated.member_cap::<FixedTable>(4), 4);
+        assert_eq!(
+            stated
+                .with_max_sessions(Some(3))
+                .member_cap::<FixedTable>(4),
+            3
+        );
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(unstated.member_cap::<GrowingTable>(4), 4);
+            assert_eq!(stated.member_cap::<GrowingTable>(4), 9);
+        }
     }
 
     /// zenoh's order: a Join from an address no member holds meets the cap before its terms are

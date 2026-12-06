@@ -236,6 +236,31 @@ concurrent-reads = ["threads"]
 # fragment that finds no buffer free closes the session. The pico ABI's capability of the same
 # name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
 reassembly-router = []
+# `grow-with-peers`: what a remote peer adds to the session grows on the allocator past the rows
+# the build fixes, up to the bound the session states, whatever policy the tables are of (one
+# choice, `crate::PeerGrowth`, since the peers add them all). The reassembly chains take their
+# buffers of the allocator, each grown as its chain is written up to the session's
+# `transport/link/rx/max_message_size`, and no chain is ended by time: upstream's defragmentation
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`). A
+# group's member table admits members past `MAX_GROUP_MEMBERS` up to its `max_sessions`, as
+# upstream's multicast transport holds its peers in a map, and the members' fragment buffers and
+# their rows among the faces' peers grow with it. What the zenoh-c preset on a host keeps. Off, a
+# chain is held to the build's `PICO_FRAG_MAX_BYTES` in a buffer the open lent or a chain took
+# whole, as zenoh-pico holds one (docs/c-abi-engine-and-memory.md section 3), and a group to its
+# fixed rows, a `max_sessions` above them refused when the group is joined.
+grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
+# `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
+growing-chains = ["grow-with-peers"]
+# `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
+# leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
+# face leaves the next face it owes a turn to the read that leads the next pass, so the faces of
+# two peers are stepped, their callbacks run, at once, however late a thread of the team comes to
+# the seat: upstream's receive tasks, one a link, on a runtime of two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
+# zenoh-c preset on a host keeps. A thread that stepped a quiet face while another read sits in the
+# seat watches that face alone until a read needs it back (`src/engine/watch.rs`), so a message to
+# it costs that thread one wait and wakes no other. Off, which is zenoh-pico's one read task, a pass claims every face
+# it owes a turn and one thread steps them in turn.
+read-team = ["concurrent-reads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
@@ -282,6 +307,11 @@ scout = ["scout-datagram", "dep:wz-runtime-posix"]
 # asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
 # calling thread between windows, which takes `std`.
 scout-survey = ["scout", "std"]
+# A session's autoconnect (`scout::autoconnect`): for its life it scouts for the roles its ABI
+# names and opens a face beside the dial role's to each node that answers and is admitted, as
+# zenoh's runtime connects a peer to the nodes it scouts. The faces are the listening role's
+# (`listen`). zenoh-pico connects to no node it scouts, so its ABI leaves it off.
+scout-autoconnect = ["scout-survey", "listen"]
 # `scout-answer`: a node that is found. The session answers each Scout of its scouting group
 # that asks for its role with a Hello naming its zid, its role and where its listeners are reached
 # (`scout_answer`), as zenoh's node answers under `scouting/multicast/listen`: the group's socket
@@ -538,6 +568,23 @@ tx-held-wait = ["wz-session-core/tx-held-wait", "wz-session-core/carries-tx-held
 # and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
 # does, so a connect the other end does not answer holds the open or the redial for as long.
 dial-in-flight = ["wz-runtime-coop/dial-in-flight", "wz-session-core/carries-dial-in-flight"]
+# `listen-in-background`: a listen locator the open does not require is tried once and the open
+# goes on, for a session whose policy of the same name is on: one the network refuses is listened
+# on again behind the open at the pace of its retry (the runtime's feature of the same name keeps
+# such a port), and none it could not listen on fails it, as zenoh's open adds such a listener.
+# Without it, or with the policy off, the open retries it in the call and fails when it is left
+# with nothing to open, as zenoh-pico's does. The feature puts `on` in the policy's domain.
+listen-in-background = [
+    "listen",
+    "wz-runtime-coop/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+# `accept-pending-close`: a connection that arrives while as many handshakes are under way as
+# `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
+# is on, as zenoh closes it. Without it, or with the policy off, it waits on its port until a
+# handshake ends, as zenoh-pico's accept task leaves it queued. The feature puts `on` in the
+# policy's domain.
+accept-pending-close = ["listen", "wz-session-core/carries-accept-pending-close"]
 # `dial-address-reader`: a dial reads the address its endpoint writes with the runtime's reader, held
 # to zenoh's grammar, and hands the host's resolver names alone, for a session whose policy of the
 # same name is on. The runtime's feature of the same name. Without it, or with the policy off,
@@ -684,8 +731,17 @@ unixpipe-host = ["dep:wz-runtime-posix", "wz-runtime-posix/unixpipe"]
 # that names a group beside an endpoint to dial or listen on, or two groups, is refused by name
 # before anything is built, and a face attached to a session that joined a group is refused the
 # same. It changes nothing in a build that joins no group. The zenoh-pico ABI's door never asks for
-# either, so its library leaves it off.
+# either, so its library leaves it off. Two of a session's groups on one port are refused by the
+# later group's row at its join, by the links (`LinkOpenError::GroupPortShared`), unless they
+# tell them apart (`group-shared-port`): a host that binds each group's socket on its port's
+# wildcard hands it every group joined on that port.
 multicast-beside-unicast = []
+# `group-shared-port`: two groups of a session on one port, each group's link over the host's
+# sockets keeping the datagrams sent to its own group by the address each was sent to, which the
+# host tells with each one (`wz-runtime-posix`'s `group-destinations`) (wz-own). Off, as no
+# upstream build has it, a later group on an earlier one's port is refused, and nothing of the
+# reading is linked. The program's transport tells no destination, so over it the refusal stands.
+group-shared-port = ["multicast-beside-unicast", "wz-runtime-posix?/group-destinations"]
 # The `reth/` groups of `group` joined on the host's raw packet sockets: the runtime's joiner of
 # them (`raweth_group`), re-exported for the ABI that wraps the host's groups in it beside
 # `wz_runtime_posix::raweth`'s sockets. Linux only, where zenoh-pico has its raweth transport.

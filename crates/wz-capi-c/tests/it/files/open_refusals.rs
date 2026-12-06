@@ -14,6 +14,7 @@
 
 #![cfg(feature = "engine-tokio")]
 
+use crate::opened::Opened;
 use std::ffi::CString;
 
 use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
@@ -35,11 +36,14 @@ unsafe fn open_code(entries: &[(&str, &str)]) -> i8 {
         );
     }
     let mut session: z_owned_session_t = std::mem::zeroed();
-    z_open(
+    let rc = z_open(
         &mut session,
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
-    )
+    );
+    // A row the open does not refuse leaves a session, which is closed with the row.
+    drop(Opened::new(session));
+    rc
 }
 
 /// The key the config stores multicast scouting under, turned off in every row so that "nothing

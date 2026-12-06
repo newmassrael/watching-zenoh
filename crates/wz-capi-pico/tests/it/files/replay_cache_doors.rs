@@ -731,12 +731,17 @@ unsafe fn open_under_key_policy(endpoint: &CStr, value: &CStr) -> Option<z_owned
         ),
         Z_OK
     );
-    if wz_capi_pico::config_policy::zext_config_set_policy(
-        z_config_loan_mut(&mut cfg),
-        c"outbound-key-canon".as_ptr(),
-        value.as_ptr(),
-    ) != Z_OK
-    {
+    // A build that does not carry the gate has no such policy to state, and `off` alone.
+    let refused = if cfg!(feature = "outbound-key-canon") {
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            c"outbound-key-canon".as_ptr(),
+            value.as_ptr(),
+        ) != Z_OK
+    } else {
+        value != c"off"
+    };
+    if refused {
         wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
         return None;
     }

@@ -465,6 +465,11 @@ pub enum OpenRefusal {
     /// The gossip target for this role names `client`, which upstream refuses at open
     /// (`"client" is not allowed as gossip target`).
     GossipTarget,
+    /// The document states the gossip of a peer's or a router's links (`scouting/gossip`) on,
+    /// for an engine without gossip ([`EngineCarries::gossip`]). A node told to gossip that
+    /// opens and gossips with nobody would be doing less than it was told. A document that states
+    /// no gossip key, or turns it off, opens without it.
+    GossipNotInBuild,
     /// A client with no endpoint to dial and no scouting to find one (zenoh's `start_client` bails
     /// "No peer specified and multicast scouting deactivated!").
     NothingToDial,
@@ -529,6 +534,11 @@ pub enum OpenRefusal {
     /// process was made under ([`OpenPlan::admit_process_limits`]). The process has one runtime,
     /// so a session that opened on another would state two.
     ProcessLimitsTaken,
+    /// The endpoints to dial, or those to listen on, state `#exit_on_failure` or
+    /// `#retry_period_*` tails that give them different failure policies or retry schedules, for
+    /// an engine that runs one of each for every endpoint of a phase. An open that ran them all
+    /// under the phase's own would drop what the tails asked for, and nothing would say so.
+    EndpointTailsDiffer,
 }
 
 impl OpenRefusal {
@@ -547,6 +557,8 @@ impl OpenRefusal {
             Self::TimestampingNotInBuild => "timestamping/enabled",
             Self::MulticastCompressionNotInBuild => "transport/multicast/compression/enabled",
             Self::GossipTarget => "scouting/gossip/target",
+            Self::GossipNotInBuild => "scouting/gossip",
+            Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -1515,8 +1527,14 @@ impl OpenPlan {
         //
         // R3075 -- before this the session gossiped under the shipped policy whatever the
         // config said.
-        // An engine without gossip has no policy to hold.
-        let gossip = if !E::CARRIES.gossip || role == WhatAmI::Client {
+        // An engine without gossip has no policy to hold, and refuses a document that states
+        // one rather than drop it.
+        let gossip = if role == WhatAmI::Client {
+            None
+        } else if !E::CARRIES.gossip {
+            if node.as_ref().is_some_and(states_gossip) {
+                return Err(OpenRefusal::GossipNotInBuild);
+            }
             None
         } else {
             match node.as_ref().map_or_else(
@@ -1780,6 +1798,20 @@ const fn held(present: bool) -> &'static str {
     }
 }
 
+/// Whether `node` states the gossip on: `scouting/gossip/enabled` true, or another of its keys
+/// stated where `enabled` is not turned off.
+fn states_gossip(node: &ZenohNodeConfig) -> bool {
+    match node.scout_gossip_enabled {
+        Some(enabled) => enabled,
+        None => {
+            node.scout_gossip_target.is_some()
+                || node.scout_gossip_autoconnect.is_some()
+                || node.scout_gossip_autoconnect_strategy.is_some()
+                || node.scout_gossip_multihop.is_some()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2039,6 +2071,28 @@ mod tests {
         let peer = |plan: Result<OpenPlan, OpenRefusal>| plan.expect("a peer opens").gossip;
         assert!(peer(plan_of::<NoGossip>(WhatAmI::Peer, &[DIAL], &[], &off)).is_none());
         assert!(peer(plan_of::<Everything>(WhatAmI::Peer, &[DIAL], &[], &off)).is_some());
+    }
+
+    /// An engine without gossip refuses a peer's document that states gossip on, by its key, and
+    /// opens one that turns it off or that a client reads; one with gossip opens all three.
+    /// Turned red by a stated gossip dropped in silence, or a refusal of a document that turned
+    /// it off.
+    #[test]
+    fn an_engine_without_gossip_refuses_a_document_that_states_it() {
+        let on = format!("{{ {OFF}, scouting: {{ gossip: {{ enabled: true }} }} }}");
+        let multihop = format!("{{ {OFF}, scouting: {{ gossip: {{ multihop: true }} }} }}");
+        let off =
+            format!("{{ {OFF}, scouting: {{ gossip: {{ enabled: false, multihop: true }} }} }}");
+        for document in [&on, &multihop] {
+            assert_eq!(
+                refusal_of::<NoGossip>(WhatAmI::Peer, &[DIAL], &[], document),
+                OpenRefusal::GossipNotInBuild
+            );
+            assert!(plan_of::<Everything>(WhatAmI::Peer, &[DIAL], &[], document).is_ok());
+            assert!(plan_of::<NoGossip>(WhatAmI::Client, &[DIAL], &[], document).is_ok());
+        }
+        assert!(plan_of::<NoGossip>(WhatAmI::Peer, &[DIAL], &[], &off).is_ok());
+        assert_eq!(OpenRefusal::GossipNotInBuild.key(), "scouting/gossip");
     }
 
     /// An engine without scouting holds no scouting plan, so a client with nothing to dial has

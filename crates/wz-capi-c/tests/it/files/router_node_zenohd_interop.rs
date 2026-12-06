@@ -62,6 +62,7 @@
 
 #![cfg(feature = "router-node")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -72,10 +73,9 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_query_t, z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_query_t,
-    z_moved_closure_sample_t, z_moved_config_t, z_moved_session_t, z_owned_bytes_t,
-    z_owned_closure_query_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t,
-    z_owned_querier_t, z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t,
-    z_view_keyexpr_t,
+    z_moved_closure_sample_t, z_moved_config_t, z_owned_bytes_t, z_owned_closure_query_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_querier_t,
+    z_owned_queryable_t, z_owned_session_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -88,7 +88,7 @@ use wz_capi_c::put::z_put;
 use wz_capi_c::querier::{z_declare_querier, z_querier_loan};
 use wz_capi_c::query::{z_closure_query, z_declare_queryable};
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_runtime_tokio_test_support::free_port;
 
@@ -146,7 +146,7 @@ fn spawn_zenohd(port: u16) -> ChildGuard {
 }
 
 /// Open a session with `entries` inserted as json5 values.
-unsafe fn open(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -164,7 +164,7 @@ unsafe fn open(entries: &[(&str, String)]) -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "a session opens on {entries:?}");
-    session
+    Opened::new(session)
 }
 
 fn endpoints(port: u16) -> String {
@@ -172,7 +172,7 @@ fn endpoints(port: u16) -> String {
 }
 
 /// A client that dials `port`.
-unsafe fn open_client(port: u16) -> z_owned_session_t {
+unsafe fn open_client(port: u16) -> Opened {
     open(&[
         ("mode", String::from("\"client\"")),
         ("scouting/multicast/enabled", String::from("false")),
@@ -184,9 +184,9 @@ unsafe fn open_client(port: u16) -> z_owned_session_t {
     ])
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 struct CountCtx {
@@ -428,7 +428,7 @@ fn a_node_below_a_zenohd_learns_of_the_subscriber_and_queryable_beyond_it() {
         let mut querier: z_owned_querier_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut()
@@ -437,7 +437,7 @@ fn a_node_below_a_zenohd_learns_of_the_subscriber_and_queryable_beyond_it() {
         );
         assert_eq!(
             z_declare_publisher(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut apart,
                 z_view_keyexpr_loan(&elsewhere_view),
                 std::ptr::null_mut()
@@ -446,7 +446,7 @@ fn a_node_below_a_zenohd_learns_of_the_subscriber_and_queryable_beyond_it() {
         );
         assert_eq!(
             z_declare_querier(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut querier,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null_mut()
@@ -584,7 +584,7 @@ mod advanced_and_group {
     const GROUP: &str = "wz/router-node/zenohd/group";
 
     /// A peer node that keeps a south apart on `own`, dialing `zenohd` only when `dial` says so.
-    unsafe fn node(own: u16, zenohd: u16, dial: bool) -> Session {
+    unsafe fn node(own: u16, zenohd: u16, dial: bool) -> Opened {
         let south = [(
             "gateway",
             String::from(r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#),
@@ -959,7 +959,7 @@ mod a_stock_peer_in_the_south {
     }
 
     /// A wz peer listening on `port`, with gossip off for the reason the stock peer has it off.
-    unsafe fn taker(port: u16) -> z_owned_session_t {
+    unsafe fn taker(port: u16) -> Opened {
         open(&[
             ("mode", String::from("\"peer\"")),
             ("scouting/multicast/enabled", String::from("false")),
@@ -969,7 +969,7 @@ mod a_stock_peer_in_the_south {
     }
 
     /// A peer node that accepts no session, dials `dial` and keeps [`SOUTH`] apart.
-    unsafe fn gateway(dial: &[u16]) -> z_owned_session_t {
+    unsafe fn gateway(dial: &[u16]) -> Opened {
         let connect = dial
             .iter()
             .map(|port| format!("\"tcp/127.0.0.1:{port}\""))

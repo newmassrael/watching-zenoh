@@ -269,6 +269,13 @@ RUST_LIMITS = ROOT / "crates" / "wz-session-core" / "src" / "caps_generated.rs"
 KCONFIG_POLICIES = ROOT / "deploy" / "Kconfig.policies"
 RUST_POLICIES = ROOT / "crates" / "wz-session-core" / "src" / "policy_generated.rs"
 RUST_LIMIT_BINDINGS = ROOT / "crates" / "wz-session-core" / "src" / "caps_binding_generated.rs"
+# The crates below the session core that size storage of their own by a limit (`crate` of a
+# `[[limit]]`), each reading it from a module generated into it, as the session core reads every
+# limit from `RUST_LIMITS`: the module, and the crate's feature a zenoh preset's build turns on
+# through the session core's `limits-zenoh`.
+LIMIT_CRATES = {
+    "wz-host-sync": (ROOT / "crates" / "wz-host-sync" / "src" / "limits_generated.rs", "limits-zenoh"),
+}
 # The limits a stage after the build may decide, as types and snapshots (`crate::limits`).
 RUST_LIMIT_SNAPSHOTS = ROOT / "crates" / "wz-session-core" / "src" / "limits_generated.rs"
 # The manifest of the crate the limit snapshots are generated into, where the generated
@@ -530,6 +537,8 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_policy_capabilities(data)
     out += validate_switches(data)
     out += validate_limit_presets(data)
+    out += validate_limit_zenoh_presets(data)
+    out += validate_limit_crates(data)
     out += validate_limit_derivations(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
@@ -1754,7 +1763,8 @@ LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
-              "pico_preset", "open_count", "process_open_count", "derived"}
+              "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
+              "derived"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -1797,6 +1807,12 @@ LIMIT_UPSTREAM_NONE = "none"
 # and every other build keeps the defaults.
 LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
+# The zenoh preset (`[limit.zenoh_preset]`) raises a bound upstream zenoh has none of, where the
+# declared default would bind a zenoh preset's program before upstream's does: `value`, over the
+# default, and `reason`, which says what it holds and what it costs. It is the limit's default in a
+# session core built with `ZENOH_LIMITS_FEATURE`, as a `zenoh_build` value is, so every reader of
+# a zenoh preset's defaults (`zenoh_build_defaults`) takes it; every other build keeps the default.
+LIMIT_ZENOH_PRESET_KEYS = {"value", "reason"}
 # A limit whose least value follows from others (`[limit.derived]`): `max_of`, the parameters whose
 # widest it holds, `plus`, the bytes it holds beyond that, and `reason`. The floor is no number a
 # build states: the one resolver computes it from the configuration's own values of `max_of`
@@ -1965,6 +1981,59 @@ def validate_limit_presets(data: dict) -> list[str]:
         if lid in anchored:
             out.append(f"{where}: a zenoh-pico value switch anchors to it, so its default is "
                        f"pico's own constant and it has no preset")
+    return out
+
+
+def validate_limit_zenoh_presets(data: dict) -> list[str]:
+    """A limit's zenoh preset raises a bound upstream zenoh has none of: a table of `value` and
+    `reason`, the value a positive integer over the default, on a limit whose upstream is
+    '`LIMIT_UPSTREAM_NONE`' and that takes no `zenoh_build`, which would be a second zenoh value."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        if "zenoh_preset" not in lim:
+            continue
+        where = f"limit `{lim.get('id', '?')}`"
+        preset = lim["zenoh_preset"]
+        if not isinstance(preset, dict):
+            out.append(f"{where}: `zenoh_preset` is a table of `value` and `reason`")
+            continue
+        for key in sorted(set(preset) - LIMIT_ZENOH_PRESET_KEYS):
+            out.append(f"{where}: `zenoh_preset.{key}` is not a key a zenoh preset has")
+        value = preset.get("value")
+        default = lim.get("default")
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            out.append(f"{where}: `zenoh_preset.value` is not a positive integer")
+        elif isinstance(default, int) and value <= default:
+            out.append(f"{where}: its zenoh preset {value} is not over its default {default}; a "
+                       f"zenoh preset only raises a bound upstream zenoh has none of")
+        elif isinstance(lim.get("most"), int) and value > lim["most"]:
+            out.append(f"{where}: its zenoh preset {value} is over its most, {lim['most']}")
+        reason = preset.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its zenoh preset states no reason")
+        up = lim.get("upstream")
+        if not isinstance(up, dict) or up.get("zenoh") != LIMIT_UPSTREAM_NONE:
+            out.append(f"{where}: a zenoh preset raises a bound upstream zenoh has none of, and its "
+                       f"upstream is not '{LIMIT_UPSTREAM_NONE}'")
+        elif "zenoh_build" in up:
+            out.append(f"{where}: it states both a zenoh preset and `upstream.zenoh_build`")
+    return out
+
+
+def validate_limit_crates(data: dict) -> list[str]:
+    """A limit read by a crate below the session core (`crate`) names one of `LIMIT_CRATES`, and
+    is a capacity of the build that no snapshot holds: the crate is built before any session, so
+    the build's value is the one it has."""
+    out: list[str] = []
+    for lim in data["limit"]:
+        if "crate" not in lim:
+            continue
+        where = f"limit `{lim.get('id', '?')}`"
+        if lim["crate"] not in LIMIT_CRATES:
+            out.append(f"{where}: `crate` is {lim['crate']!r}, not one of {sorted(LIMIT_CRATES)}")
+        if lim.get("storage") != "capacity" or "read" in lim or "read_by" in lim:
+            out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
+                       f"the build, read from no snapshot")
     return out
 
 
@@ -2382,16 +2451,21 @@ def limit_zenoh_build_problems(lid: str, lim: dict, members: dict[str, str] | No
 
 
 def zenoh_build_defaults(limits: list[dict]) -> dict[str, int]:
-    """Each limit that states `zenoh_build`, in declared order, to zenoh's own value of it, the
-    default of a session core built with `ZENOH_LIMITS_FEATURE`. zenoh's configuration is read
-    only where a limit states it. Raises ValueError where it cannot be read or states no number."""
-    if not any(isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]
-               for lim in limits):
-        return {}
-    members = upstream_config_members()
+    """Each limit whose default a session core built with `ZENOH_LIMITS_FEATURE` takes in place of
+    the declared one, in declared order: zenoh's own value of a limit that states `zenoh_build`,
+    and the value of a zenoh preset (`[limit.zenoh_preset]`). zenoh's configuration is read only
+    where a limit states `zenoh_build`. Raises ValueError where it cannot be read or states no
+    number."""
+    members: dict[str, str] | None = None
+    if any(isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]
+           for lim in limits):
+        members = upstream_config_members()
     out: dict[str, int] = {}
     for lim in limits:
-        value = zenoh_build_value(lim, members)
+        value = zenoh_build_value(lim, members) if members is not None else None
+        preset = lim.get("zenoh_preset")
+        if value is None and isinstance(preset, dict) and isinstance(preset.get("value"), int):
+            value = preset["value"]
         if value is not None:
             out[lim["id"]] = value
     return out
@@ -3995,12 +4069,13 @@ def rust_floor_asserts(lim: dict) -> list[str]:
     return out
 
 
-def rust_zenoh_or() -> list[str]:
-    """The default a limit that states `zenoh_build` is compiled with: zenoh's own value where the
-    session core is built with `ZENOH_LIMITS_FEATURE`, else the declared default."""
+def rust_zenoh_or(built: str = "a session core") -> list[str]:
+    """The default a limit that states `zenoh_build` or a zenoh preset is compiled with: the zenoh
+    preset's value where `built` (the crate the module is generated into) is built with
+    `ZENOH_LIMITS_FEATURE`, else the declared default."""
     return [
-        "/// The default of a limit a zenoh preset opens upstream's own document at (`zenoh_build`):",
-        f"/// `zenoh` in a session core built with `{ZENOH_LIMITS_FEATURE}`, else the declared `own`.",
+        "/// The default of a limit in a zenoh preset's build (`zenoh_build`, `zenoh_preset`):",
+        f"/// `zenoh` in {built} built with `{ZENOH_LIMITS_FEATURE}`, else the declared `own`.",
         "const fn zenoh_or(zenoh: usize, own: usize) -> usize {",
         f'    if cfg!(feature = "{ZENOH_LIMITS_FEATURE}") {{',
         "        zenoh",
@@ -4025,6 +4100,43 @@ def rust_zenoh_build_note(lim: dict) -> list[str]:
     ]
 
 
+def rust_zenoh_preset_note(lim: dict) -> list[str]:
+    """What a limit with a zenoh preset holds, beside its const: the feature it takes the preset's
+    value under."""
+    return [
+        f"// A zenoh preset's build (`{ZENOH_LIMITS_FEATURE}`, the zenoh-c ABI's `os-host`) takes "
+        "its",
+        "// `zenoh_preset` value: upstream has no such bound.",
+    ]
+
+
+def emit_rust_crate_limits(decl: dict, crate: str) -> str:
+    """The module a crate below the session core reads the limits it sizes storage by from
+    (`crate` of a `[[limit]]`): the same value the session core's `caps_generated.rs` compiles,
+    the crate's own `limit` reading the build's environment, and its own `ZENOH_LIMITS_FEATURE`,
+    which the session core's forwards to it, choosing a zenoh preset's default."""
+    zenoh = zenoh_build_defaults(decl["limits"])
+    own = [lim for lim in decl["limits"] if lim.get("crate") == crate]
+    out = generated_header("//", f"rust-limits:{crate}") + [
+        "",
+        "//! The value of each limit this crate sizes storage by, as its code reads it: the number the",
+        "//! build's environment states as `WZ_LIMIT_<NAME>`, or the declared default when it states",
+        "//! none. The session core reads the same declaration (`caps.rs`).",
+        "",
+        "use super::limit;",
+        "",
+    ]
+    if any(lim["id"] in zenoh for lim in own):
+        out += rust_zenoh_or("this crate")
+    for lim in own:
+        default: object = lim["default"]
+        if lim["id"] in zenoh:
+            out += rust_zenoh_preset_note(lim)
+            default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
+        out += rust_limit_const(lim["id"], lim["kconfig"], default)
+    return "\n".join(out) + "\n"
+
+
 def emit_rust_limits(decl: dict) -> str:
     zenoh = zenoh_build_defaults(decl["limits"])
     out = generated_header("//", "rust-limits") + [
@@ -4041,7 +4153,8 @@ def emit_rust_limits(decl: dict) -> str:
     for lim in decl["limits"]:
         default: object = lim["default"]
         if lim["id"] in zenoh:
-            out += rust_zenoh_build_note(lim)
+            out += rust_zenoh_preset_note(lim) if "zenoh_preset" in lim \
+                else rust_zenoh_build_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
         if "read_by" in lim:
@@ -5507,16 +5620,56 @@ def policy_field_rust(pol: dict) -> list[str]:
             f"        policy.{field}.get()", "    }", "}"]
 
 
+def carried_cfg(pol: dict) -> list[str]:
+    """The `#[cfg]` line that leaves out a row or a statement of `pol` where the build does not carry
+    the capability the policy turns on (`carrier_feature`); none for a policy no capability carries."""
+    feature = carrier_feature(pol)
+    return [f'#[cfg(feature = "{feature}")]'] if feature is not None else []
+
+
 def policy_table_rust(pols: list[dict]) -> list[str]:
     """`POLICY_COUNT` and `POLICIES`, the row of every policy a reader that names it by its id
-    dispatches on, in the order of the fields of `SessionPolicy`."""
-    out = ["/// How many policies the declaration states: the length of [`POLICIES`] and of every table kept",
-           "/// per policy.",
-           f"pub const POLICY_COUNT: usize = {len(pols)};", "",
-           "/// Every policy as a reader that names it by its id sees it, in the order of the fields of",
-           "/// [`SessionPolicy`]."]
-    rows = [f"PolicyEntry::of::<{camel(pol['id'])}>()" for pol in pols]
-    return out + rust_static_array("pub static POLICIES: [PolicyEntry; POLICY_COUNT] =", rows)
+    dispatches on, in the order of the fields of `SessionPolicy`. A policy whose capability the
+    build does not carry has no row (`carried_cfg`): no reader of the build names it, as its
+    domain is upstream's value alone, so the build links neither its row nor the accessors the row
+    points at. `CARRIED` holds, for each such policy, whether the build carries it, which the
+    count reads."""
+    carried = [pol for pol in pols if carrier_feature(pol) is not None]
+    out = []
+    if carried:
+        out += ["/// Whether the build carries the capability of each policy one turns on, in the order of",
+                "/// [`POLICIES`]: a policy it does not carry has no row there."]
+        out += rust_static_array(f"const CARRIED: [bool; {len(carried)}] =",
+                                 [f'cfg!(feature = "{carrier_feature(pol)}")' for pol in carried])
+        out += ["",
+                "/// How many of `flags` are set.",
+                "const fn count_set(flags: &[bool]) -> usize {",
+                "    let mut count = 0;",
+                "    let mut rest = flags;",
+                "    while let [flag, tail @ ..] = rest {",
+                "        if *flag {",
+                "            count += 1;",
+                "        }",
+                "        rest = tail;",
+                "    }",
+                "    count",
+                "}",
+                ""]
+    count = (f"{len(pols) - len(carried)} + count_set(&CARRIED)" if carried else f"{len(pols)}")
+    out += ["/// How many policies the build has: those the declaration states, but one whose capability the",
+            "/// build does not carry. The length of [`POLICIES`] and of every table kept per policy.",
+            f"pub const POLICY_COUNT: usize = {count};", "",
+            "/// Every policy of the build as a reader that names it by its id sees it, in the order of the",
+            "/// fields of [`SessionPolicy`]."]
+    head = "pub static POLICIES: [PolicyEntry; POLICY_COUNT] ="
+    if not carried:
+        rows = [f"PolicyEntry::of::<{camel(pol['id'])}>()" for pol in pols]
+        return out + rust_static_array(head, rows)
+    out.append(f"{head} [")
+    for pol in pols:
+        out += [f"    {line}" for line in carried_cfg(pol)]
+        out.append(f"    PolicyEntry::of::<{camel(pol['id'])}>(),")
+    return out + ["];"]
 
 
 def rust_statement(pid: str, value: str) -> list[str]:
@@ -5541,11 +5694,28 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
     statements so a policy or value the build does not have refuses it; and `PROFILES`, every one
     of them; each preceded by a blank line."""
     out: list[str] = []
+    carried = [pol["id"] for pol in pols if carrier_feature(pol) is not None]
     for prof in profiles:
         stated = prof["policies"]
-        count = sum(1 for pol in pols if pol["id"] in stated)
+        stated_carried = [pol for pol in pols if pol["id"] in stated and pol["id"] in carried]
+        count = str(sum(1 for pol in pols if pol["id"] in stated) - len(stated_carried))
+        flags: list[str] = []
+        if stated_carried:
+            # A statement of a policy the build does not carry has no row to be held by, and is
+            # left out with the row (`policy_table_rust`), so the count reads the same flags.
+            if [pol["id"] for pol in stated_carried] == carried:
+                count += " + count_set(&CARRIED)"
+            else:
+                name = f"{profile_const(prof)}_CARRIED"
+                flags = [""] + rust_doc(f"Whether the build carries each policy of a capability the profile "
+                                        f"`{prof['id']}` states.", "") + rust_static_array(
+                    f"const {name}: [bool; {len(stated_carried)}] =",
+                    [f'cfg!(feature = "{carrier_feature(pol)}")' for pol in stated_carried])
+                count += f" + count_set(&{name})"
         lines = [line for pol in pols if pol["id"] in stated
-                 for line in rust_statement(pol["id"], stated[pol["id"]])]
+                 for line in ([f"        {cfg}" for cfg in carried_cfg(pol)]
+                              + rust_statement(pol["id"], stated[pol["id"]]))]
+        out += flags
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
         out += [f"const {profile_const(prof)}: Profile = Profile {{",
                 f"    id: {rust_word(prof['id'])},"]
@@ -6011,6 +6181,8 @@ def generated_files(decl: dict) -> dict[str, tuple[pathlib.Path, str]]:
         out["kconfig-axes"] = (KCONFIG_AXES, emit_kconfig_axes(decl))
     if decl["policies"]:
         out["kconfig-policies"] = (KCONFIG_POLICIES, emit_kconfig_policies(decl))
+    for crate, (path, _) in LIMIT_CRATES.items():
+        out[f"rust-limits:{crate}"] = (path, emit_rust_crate_limits(decl, crate))
     for original in BASE_ABI:
         out[f"defconfig:{original}"] = (defconfig_path(original), emit_defconfig(decl, original))
     for image in decl["images"]:
@@ -7296,6 +7468,18 @@ wire-mode = "off"
 """
 
 
+def _profile_counts(stated: dict) -> tuple[str, int, str | None]:
+    """For a profile stating `stated` of the policies `x` (capability `a`), `y` (`b`) and `z`
+    (none): the count its assert reads, how many statements carry a `#[cfg]`, and the flag of a
+    table of its own, if it has one."""
+    pols = [{"id": "x", "capability": "a"}, {"id": "y", "capability": "b"}, {"id": "z"}]
+    text = profiles_rust(pols, [{"id": "p", "help": "h", "policies": stated}])
+    asserted = next(line for line in text if "statements.len() ==" in line)
+    flag = next((line for line in text if "_CARRIED: [bool" in line), None)
+    gated = sum(1 for line in text if line.startswith('        #[cfg(feature = "carries-'))
+    return asserted.split(" == ")[1].removesuffix(");"), gated, flag
+
+
 def cmd_selftest() -> int:
     ok = bad = 0
 
@@ -8451,6 +8635,17 @@ Close early.
            and '        DEFAULTS_ONLY,\n        cfg!(feature = "carries-a"),\n    );\n' in crust
            and "from_stated_carried" not in emit_rust_policies(pdecl)
            and carrier_feature({"capability": "a"}) == "carries-a" and carrier_feature({}) is None)
+    cpols = cpdecl["policies"]
+    uncarried = sum(1 for p in cpols if carrier_feature(p) is None)
+    expect("a carried policy's row and statements are the build's only where it carries the policy",
+           '    #[cfg(feature = "carries-a")]\n    PolicyEntry::of::<EagerFlush>(),\n' in crust
+           and f"pub const POLICY_COUNT: usize = {uncarried} + count_set(&CARRIED);\n" in crust
+           and "count_set" not in emit_rust_policies(pdecl)
+           and _profile_counts({"x": "on", "y": "off", "z": "off"}) == (
+               "1 + count_set(&CARRIED)", 2, None)
+           and _profile_counts({"x": "on", "z": "off"}) == (
+               "1 + count_set(&PROFILE_P_CARRIED)", 1,
+               'const PROFILE_P_CARRIED: [bool; 1] = [cfg!(feature = "carries-a")];'))
     expect("a statement of a build without a policy's capability refuses its other value",
            _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "on"})
            and not _refuses_env_of(cpdecl, [], {"WZ_POLICY_EAGER_FLUSH": "off"})
@@ -9275,11 +9470,58 @@ Close early.
     except ValueError as exc:
         core_word_refused = "neither `0` nor `1`" in str(exc)
     expect("a core's statement in no word of it is refused", core_word_refused)
-    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration",
-           zenoh_build_defaults(load_decl()["limits"]) == {"PICO_UNICAST_BATCH_BYTES": 65535})
+    expect("the declaration's zenoh preset opens upstream's own batch, read from its configuration, "
+           "and raises the host's threads past the sessions upstream opens",
+           zenoh_build_defaults(load_decl()["limits"])
+           == {"PICO_UNICAST_BATCH_BYTES": 65535, "HOST_THREADS": 1024})
+    # A zenoh preset raises a bound upstream zenoh has none of, in a zenoh preset's build alone.
+    raised = SAMPLE.replace(none_block, none_block + '\n[limit.zenoh_preset]\nvalue = 9\n'
+                            'reason = "Nine hold what upstream holds."\n')
+    expect("a zenoh preset over the default validates and is a zenoh preset's default of the limit",
+           validate_decl(read_decl_toml(raised)) == []
+           and zenoh_build_defaults(read_decl_toml(raised)["limit"]) == {"MAX_A": 9})
+    expect("a zenoh preset compiles the limit at its value under the zenoh preset's feature",
+           'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))'
+           in emit_rust_limits({"limits": read_decl_toml(raised)["limit"]}))
+    expect("a zenoh preset not over the default is refused",
+           limit_refused(raised.replace("value = 9", "value = 4"), "is not over its default 4"))
+    expect("a zenoh preset that states no reason is refused",
+           limit_refused(raised.replace('reason = "Nine hold what upstream holds."\n', ""),
+                         "its zenoh preset states no reason"))
+    expect("a zenoh preset of a limit upstream has a key for is refused",
+           limit_refused(SAMPLE.replace(none_block, "[limit.upstream]\n"
+                                        'zenoh = "transport/link/tx/lease"\n'
+                                        f"{lease_cite}\n"
+                                        '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n'),
+                         "and its upstream is not 'none'"))
+    # A limit a crate below the session core sizes storage by: generated into that crate too.
+    held = limit_text(storage='"capacity"')
+    expect("CONTROL: the sample limit as a capacity validates", validate_decl(read_decl_toml(held)) == [])
+    below = held.replace(none_block, 'crate = "wz-host-sync"\n' + none_block
+                         + '\n[limit.zenoh_preset]\nvalue = 9\nreason = "r"\n')
+    below_limits = {"limits": read_decl_toml(below)["limit"]}
+    expect("a limit a crate below the session core reads validates",
+           validate_decl(read_decl_toml(below)) == [])
+    expect("the crate's module reads it as the session core does, under its own zenoh feature",
+           'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))'
+           in emit_rust_crate_limits(below_limits, "wz-host-sync")
+           and 'limit(option_env!("WZ_LIMIT_MAX_A"), zenoh_or(9, 4))' in emit_rust_limits(below_limits)
+           and "MAX_A" not in emit_rust_crate_limits({"limits": read_decl_toml(held)["limit"]},
+                                                     "wz-host-sync"))
+    expect("a limit read by a crate the declaration does not know is refused",
+           limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-other"'),
+                         "`crate` is 'wz-other'"))
+    expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
+           limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
+                         "a capacity of the build, read from no snapshot"))
     expect("the zenoh-c ABI's cooperative engine builds the core for a zenoh preset (the control)",
            (SESSION_CORE, ZENOH_LIMITS_FEATURE) in reached_features("wz-capi-c", ["os-host"])
            and (SESSION_CORE, ZENOH_LIMITS_FEATURE) not in reached_features("wz-capi-c", ["default"]))
+    expect("a zenoh preset's build turns on the zenoh feature of each crate below the core that "
+           "reads a limit, and a build that is no zenoh preset's does not",
+           all((crate, feature) in reached_features("wz-capi-c", ["os-host"])
+               and (crate, feature) not in reached_features("wz-capi-c", ["default"])
+               for crate, (_, feature) in LIMIT_CRATES.items()))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
     expect("the JSON5 reader keeps the first token of each member's value",
