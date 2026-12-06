@@ -19,6 +19,7 @@ mod peer_start_window_binary_from_a_config_file;
 mod reconnect_retry_schedule_binary;
 mod sessions_driver_advanced_binary;
 mod sessions_driver_binary;
+mod sessions_driver_coop_binary;
 mod sessions_driver_group_binary;
 mod sessions_driver_liveliness_binary;
 mod sessions_driver_query_binary;

@@ -15,14 +15,14 @@
 //! one decision for both engines.
 //!
 //! What this module adds is what the session joins a group under: the group as the transport read
-//! it (`wz_session_core::group_locator`), the two link policies it runs under, and the port a group
-//! named on port 0 keeps across a join again. The transport the session's group face runs on is the runtime's
+//! it (`wz_session_core::group_locator`), the two link policies it runs under, the port a group
+//! named on port 0 keeps across a join again, and the refusal of a group on the port of another
+//! the session joined, where the build's sockets do not tell the two apart. The transport the session's group face runs on is the runtime's
 //! (`HostGroupTransport`), which the shared group drive loop steps.
 
-use core::cell::RefCell;
 use core::marker::PhantomData;
 
-use wz_runtime_coop::group_transport::{GroupBuffer, GroupJoiner, GroupRx};
+use wz_runtime_coop::group_transport::{GroupBuffer, GroupJoiner, GroupRx, JoinedPorts};
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
 #[cfg(feature = "multicast-locator-keys")]
@@ -43,11 +43,11 @@ use crate::prelude::*;
 pub struct HostGroups<S> {
     loopback: Loopback,
     link_requires_iface: bool,
-    /// The port each group named on port 0 was given when it was first joined: a join again after
-    /// the link was lost binds the same one, so the group is addressed by one port for as long as
-    /// the session holds it, as the tokio runtime's group face keeps it. Keyed by the group as read,
-    /// so two endpoints that state the same group and keys share it.
-    ports: RefCell<Vec<(UdpGroup, u16)>>,
+    /// The port each group was joined on at its first join: a join again after the link was lost
+    /// binds the same one, so a group named on port 0 is addressed by one port for as long as the
+    /// session holds it, as the tokio runtime's group face keeps it; and a group on the port of
+    /// another is refused where the sockets tell no groups apart.
+    ports: JoinedPorts,
     sockets: PhantomData<fn() -> S>,
 }
 
@@ -63,18 +63,9 @@ impl<S> HostGroups<S> {
                 MulticastLoopback::Off => Loopback::Off,
             },
             link_requires_iface: policy.multicast_link_requires_iface(),
-            ports: RefCell::new(Vec::new()),
+            ports: JoinedPorts::default(),
             sockets: PhantomData,
         }
-    }
-
-    /// The port `group` was given when it was first joined, if it named port 0 and was.
-    fn port_given(&self, group: &UdpGroup) -> Option<u16> {
-        self.ports
-            .borrow()
-            .iter()
-            .find(|(named, _)| named == group)
-            .map(|(_, port)| *port)
     }
 }
 
@@ -82,27 +73,36 @@ impl<S: MulticastSocket + 'static> GroupJoiner for HostGroups<S> {
     // The host's transport, held by the group's session as its own type.
     type Transport = HostGroupTransport<S>;
 
-    /// A buffer of the group's own the heap refuses is exhausted before any socket is made; a
-    /// group's own buffer reads the largest UDP payload whole where the session sized none.
+    /// A group on the port of another the session joined, where the sockets tell no groups apart,
+    /// is refused, and a buffer of the group's own the heap refuses is exhausted, before any
+    /// socket is made; a group's own buffer reads the largest UDP payload whole where the session
+    /// sized none.
     fn join(
         &self,
         group: &GroupLocator,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
+        // Only a session that holds more than one group can join two on one port.
+        let apart = self.tells_groups_apart() || cfg!(not(feature = "multicast-beside-unicast"));
+        let given = self.ports.port_of(group, apart)?;
         let rx = GroupRx::of_heap(rx, UDP_RX_CAPACITY).ok_or(LinkOpenError::Exhausted)?;
-        let named_port = group.group().port();
-        let given = self.port_given(group);
-        let transport = join::<S>(group, given.unwrap_or(named_port), self, rx).map_err(|e| {
+        let port = given.unwrap_or(group.group().port());
+        let transport = join::<S>(group, port, self, rx).map_err(|e| {
             wz_session_core::diag_warn!("group {}: the host did not join it: {e}", group.group());
             LinkOpenError::Refused
         })?;
-        if named_port == 0 && given.is_none() {
-            self.ports
-                .borrow_mut()
-                .push((group.clone(), transport.group().port()));
+        if given.is_none() {
+            self.ports.keep(group, transport.group().port());
         }
         Ok(transport)
+    }
+
+    // Each group's reader keeps the datagrams sent to its group, where the host's sockets tell
+    // where each was sent. Only a build that lets groups share a port reads it.
+    #[cfg(feature = "group-shared-port")]
+    fn tells_groups_apart(&self) -> bool {
+        S::GIVES_DESTINATION
     }
 }
 
@@ -134,7 +134,11 @@ fn join<S: MulticastSocket>(
         mark_traffic_class(&link.write, dscp).map_err(MulticastError::Socket)?;
     }
     Ok(HostGroupTransport::with_rx(
-        link.read, link.write, link.group, rx,
+        link.read,
+        link.write,
+        link.group,
+        rx,
+        link.destinations,
     ))
 }
 
@@ -152,6 +156,32 @@ mod tests {
     /// The group `endpoint` names, read as the transport reads it before it asks the joiner.
     fn read(endpoint: &str) -> GroupLocator {
         wz_session_core::group_locator::parse_group_locator(endpoint).expect("a group endpoint")
+    }
+
+    /// A group on the port of a group the session joined is refused before the host is asked,
+    /// where the build's sockets tell no groups apart; the same group joined again is not refused
+    /// by its port, and reaches the host, which refuses its keys. Turned red by a joiner that asks
+    /// the host to join a group on a joined group's port, or refuses a group's join again.
+    #[cfg(all(
+        feature = "multicast-beside-unicast",
+        not(feature = "group-shared-port")
+    ))]
+    #[test]
+    fn a_group_on_a_joined_groups_port_is_refused_before_the_host_is_asked() {
+        let joiner = groups();
+        let joined = read("udp/239.255.77.13:7447#iface=::1");
+        joiner.ports.keep(joined.udp().expect("a UDP group"), 7447);
+        assert!(matches!(
+            joiner.join(
+                &read("udp/239.255.77.14:7447#iface=::1"),
+                GroupBuffer::Unsized
+            ),
+            Err(LinkOpenError::GroupPortShared)
+        ));
+        assert!(matches!(
+            joiner.join(&joined, GroupBuffer::Unsized),
+            Err(LinkOpenError::Refused)
+        ));
     }
 
     /// A group whose keys make no socket is refused, and the refusal is the open's: an `#iface=`
@@ -258,5 +288,30 @@ mod tests {
         b.close();
         assert!(!b.recv_with(&mut |_, _| panic!("a datagram for a member that left")));
         assert!(b.carrier_up(), "a released link is not a failed one");
+    }
+
+    /// The host's sockets tell a group's datagrams apart by where each was sent exactly where the
+    /// build reads it (`group-shared-port`) and the host tells it: the open then lets two groups
+    /// share a port. Red when the joiner claims a reading the build did not link.
+    #[cfg(feature = "group-shared-port")]
+    #[test]
+    fn a_build_that_reads_destinations_tells_groups_apart_where_the_host_tells_them() {
+        assert_eq!(
+            groups().tells_groups_apart(),
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "windows"
+            ))
+        );
+    }
+
+    /// A build that reads no destination tells no groups apart, so the open refuses a group on an
+    /// earlier one's port. Red when a joiner without the reading lets two groups share a port.
+    #[cfg(not(feature = "group-shared-port"))]
+    #[test]
+    fn a_build_that_reads_no_destination_tells_no_groups_apart() {
+        assert!(!groups().tells_groups_apart());
     }
 }
