@@ -80,9 +80,11 @@ fn report(step: &str) {
     );
 }
 
-/// Print the process's mappings with at least a MiB resident, the largest first: each one's
-/// range and name, its size and what of it is resident (`/proc/self/smaps`).
-fn print_large_mappings() {
+/// Print what the process's mappings hold resident (`/proc/self/smaps`): the sum of each kind
+/// (the files mapped, the heap, the stacks, the anonymous mappings), and each mapping that is no
+/// file's with at least 64 KiB resident, the largest first, by its range, its size and what of it
+/// is resident.
+fn print_mappings() {
     let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the system lists the mappings");
     let mut mappings: Vec<(String, usize, usize)> = Vec::new();
     for line in smaps.lines() {
@@ -111,7 +113,23 @@ fn print_large_mappings() {
             mappings.push((line.to_owned(), 0, 0));
         }
     }
-    mappings.retain(|(_, _, rss)| *rss >= 1024);
+    // The sixth field of a mapping's line names what it maps: a file's path, a bracketed name of
+    // the system's, or nothing for an anonymous mapping.
+    let kind = |head: &str| match head.split_whitespace().nth(5) {
+        None => "anonymous",
+        Some("[heap]") => "heap",
+        Some(name) if name.starts_with("[stack") => "stack",
+        Some(name) if name.starts_with('[') => "system",
+        Some(_) => "file",
+    };
+    for wanted in ["file", "heap", "stack", "system", "anonymous"] {
+        let (count, rss) = mappings
+            .iter()
+            .filter(|(head, _, _)| kind(head) == wanted)
+            .fold((0, 0), |(count, rss), (_, _, each)| (count + 1, rss + each));
+        std::println!("  {wanted:<10} {count:>4} mapping(s), {rss:>8} KiB resident");
+    }
+    mappings.retain(|(head, _, rss)| kind(head) != "file" && *rss >= 64);
     mappings.sort_by(|a, b| b.2.cmp(&a.2));
     for (head, size, rss) in mappings {
         std::println!("  {rss:>8} KiB resident of {size:>8} KiB  {head}");
@@ -136,7 +154,7 @@ fn print_what_a_listening_and_a_dialling_peer_make_resident() {
     let dialer = open_peer("connect/endpoints", &endpoint);
     std::thread::sleep(Duration::from_secs(1));
     report("the dialer open and a second on");
-    print_large_mappings();
+    print_mappings();
     close(dialer);
     close(listener);
     report("both closed");
