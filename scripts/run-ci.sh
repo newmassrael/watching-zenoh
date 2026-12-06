@@ -12522,7 +12522,15 @@ layer_c1d_cargo_test_pubsub() {
     # 7 -> 9 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 9 -> 6: 95c0410cc1 deleted the plain-put receive lane and its three tests this filter took,
     # the frame of repeated keys among them; the owned path's own tests stay.
-    _runci_guarded_test "C1d match cache out" 6 \
+    # 6 -> 7: 85b7a7102b added pubsub's `a_region_match_memory_is_made_no_slot`, a test of the
+    # memory itself, which the filter takes. The seven: limits'
+    # `match_memo_slots_with_nothing_stated_holds_the_build_value` and
+    # `match_memo_slots_stated_is_the_count_the_cache_holds`; pubsub's
+    # `a_region_match_memory_is_made_no_slot`, `a_match_memory_of_zero_bytes_remembers_no_answer`,
+    # `the_match_memory_follows_the_subscriptions_and_the_locality`,
+    # `a_repeated_key_is_matched_once_with_slots_and_every_time_without` and
+    # `match_memo_position_tests`' one.
+    _runci_guarded_test "C1d match cache out" 7 \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
         --lib --quiet -- match_mem repeated_key || return 1
@@ -13016,7 +13024,14 @@ layer_c1g_cargo_test_observer() {
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 22 \
+    # 22 -> 23: declare::lent_tests compiles 8 here (its `interest-future` case is off) and
+    # peer_tables::lent_tests 15. 98073ae415 and 604c4b682b added the set's key handle cases
+    # (`a_set_names_one_key_handle_its_tables_share`,
+    # `every_view_a_set_lends_is_lent_the_sets_own_handle`,
+    # `tables_let_go_give_their_keys_back_through_the_sets_handle`); a459b8ea99 deleted
+    # `a_lent_stage_holds_a_replys_identities` with the reply stage and 9510a18f32
+    # `a_lent_peer_holds_a_liveliness_answer` when interest answers went to a writer.
+    _runci_guarded_test C1g 23 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
