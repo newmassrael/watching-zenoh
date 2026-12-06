@@ -11448,16 +11448,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // drain, which waits for each conduit's lock.
             //
             // A paced link has no writer to tell: this sender decides whether the frames leave
-            // now (`Self::pace_staged`).
+            // now (`Self::pace_staged`). A build that paces nothing keeps the one test.
+            #[cfg(wz_paced_sends)]
+            if !self.tx.conduits.caller_window_open() && !self.pace_staged(held) {
+                if let Some(link) = self.link.tx.hold() {
+                    link.tx_staged();
+                }
+            }
+            #[cfg(not(wz_paced_sends))]
             if !self.tx.conduits.caller_window_open() {
-                #[cfg(wz_paced_sends)]
-                let paced = self.pace_staged(held);
-                #[cfg(not(wz_paced_sends))]
-                let paced = false;
-                if !paced {
-                    if let Some(link) = self.link.tx.hold() {
-                        link.tx_staged();
-                    }
+                if let Some(link) = self.link.tx.hold() {
+                    link.tx_staged();
                 }
             }
         }
@@ -11702,11 +11703,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     // A paced link has no writer that pulls what the hold left: the release
                     // writes it, as on a link with no window of its own.
                     #[cfg(wz_paced_sends)]
-                    let writer_pulls =
-                        self.tx.conduits.is_auto() && self.tx.conduits.pace().limit_us().is_none();
+                    if !self.tx.conduits.caller_window_open()
+                        && !(self.tx.conduits.is_auto()
+                            && self.tx.conduits.pace().limit_us().is_none())
+                    {
+                        self.flush_open_batch();
+                    }
                     #[cfg(not(wz_paced_sends))]
-                    let writer_pulls = self.tx.conduits.is_auto();
-                    if !self.tx.conduits.caller_window_open() && !writer_pulls {
+                    if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
                         self.flush_open_batch();
                     }
                 });
