@@ -127,8 +127,10 @@ transport_tcp = ["zenoh-config/transport_tcp"]
 transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
-transport_tls = ["wz-capi-core?/transport_tls"]
-transport_quic = ["wz-capi-core?/transport_quic"]
+# The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
+# made of that one block, as zenoh feeds it to both links.
+transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls"]
+transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
@@ -251,6 +253,8 @@ zenoh-util = { path = "../wz-zenoh-util" }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
+rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.

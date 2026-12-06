@@ -105,6 +105,8 @@ mod host {
     }
 }
 
+mod links;
+
 /// The longest the read task waits for a link to have something to read before it steps the
 /// session, in milliseconds: it returns as soon as something is there, so the bound paces only the
 /// steps of a session with nothing to read, as the zenoh-c ABI's session over this engine does.
@@ -126,7 +128,7 @@ pub(super) struct CoopSession {
     /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
     /// session.
     lease: LeaseTask,
-    drive: CoopDrive<host::Links, host::Clock>,
+    drive: CoopDrive<links::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
     /// The row of each entity the session declared, by the id the API names it by: the engine
@@ -189,13 +191,16 @@ impl CoopSession {
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
         };
+        // The links are made of the plan's certificate material, which the engine's config does
+        // not carry: material that cannot make a channel refuses the open here.
+        let session_links = links::made(&plan, &host::clock())?;
         let PlannedOpen { config, policy, .. } =
             PlannedOpen::of(plan, choices).map_err(|refused| match refused {
                 PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
                 other => zerror!("this configuration cannot be opened: {other:?}").into(),
             })?;
         let engine = CoopEngine::open_with_key_ids(
-            host::links(),
+            session_links,
             host::clock(),
             host::entropy(),
             config,
