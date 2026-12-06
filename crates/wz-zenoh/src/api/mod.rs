@@ -24,7 +24,7 @@ pub(crate) type Id = u32;
 pub(crate) mod admin;
 // The runtime's part, `@/<zid>/<whatami>/**`, which upstream's runtime starts whatever the
 // features: a build with an engine to open a session on starts it.
-#[cfg(feature = "engine-tokio")]
+#[cfg(wz_engine)]
 pub(crate) mod runtime_admin;
 // The chunks of the admin space's keys, which the root exposes with `internal` as upstream's does.
 #[cfg(any(feature = "internal", feature = "unstable"))]

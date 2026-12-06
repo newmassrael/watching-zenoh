@@ -30,6 +30,23 @@ leave every member examined, so neither refuses. A table that drifts shows up as
 pair of census jobs, which `job-budget-margin.sh` already reports; refresh the table from the
 `(Ns)` the census prints after every member.
 
+## The census's units
+
+A member used to be dealt whole, and run 47633449680 read two members past what one job holds
+alone: `wz-capi-coop` and `wz-capi-pico` were each the only member of their shard, and each was
+cancelled at the 1800 s timeout after 1,625 s and 1,584 s of census with its legs still listing.
+No weight splits a member, so the census is dealt in UNITS (`--units`): a member's population
+(its listings at default features and with every feature) and each group of its legs that name
+one feature set, which build once and so stay in one shard. Each shard lists its units and writes
+them out; the verdict (`nondefault-tests-gate.sh --census-join`) reads every shard's units and
+judges each member whole.
+
+A unit weighs the sum of its keys' rows: `<crate>:population` for a population, each leg's key
+(`--list-legs`) for a group of legs. A key with no row takes its crate's share: the crate's row,
+which is its whole census as the table held it before units, over the number of the crate's keys.
+A crate with no row is taken at the median of the crate rows. The census prints `(Ns)` after
+each population and each leg, which is what the rows are refreshed from.
+
 ## The test legs of Layer C1bnl
 
 The legs of `nondefault-tests-gate.sh --all-legs` were split the same way, by position, and run
@@ -101,13 +118,77 @@ def plan(members: list[tuple[str, str]], weights: dict[str, int], shards: int,
     names = {name for name, _ in members}
     for name in sorted(set(weights) - names):
         notes.append(f"{name} has a weight but is no member; the row is ignored")
-    loads = [0] * shards
+    return _deal(cost, shards)
+
+
+def _deal(cost: dict[str, float], shards: int) -> list[list[str]]:
+    """The items of each shard, heaviest first to the least loaded shard, ties by name."""
+    loads = [0.0] * shards
     out: list[list[str]] = [[] for _ in range(shards)]
     for name in sorted(cost, key=lambda n: (-cost[n], n)):
         target = min(range(shards), key=lambda s: (loads[s], s))
         loads[target] += cost[name]
         out[target].append(name)
     return out
+
+
+POPULATION = ":population"
+
+
+def read_units(text: str) -> list[tuple[str, str, list[str]]]:
+    """`<unit> <crate> <key>...` lines, as `nondefault-tests-gate.sh` prints the census's units."""
+    units: list[tuple[str, str, list[str]]] = []
+    seen_units: set[str] = set()
+    seen_keys: set[str] = set()
+    for number, raw in enumerate(text.splitlines(), 1):
+        fields = raw.split()
+        if not fields:
+            continue
+        if len(fields) < 3:
+            raise ValueError(f"line {number}: {raw!r} is not '<unit> <crate> <key>...'")
+        name, crate, keys = fields[0], fields[1], fields[2:]
+        if name in seen_units:
+            raise ValueError(f"line {number}: unit {name} is named twice")
+        twice = sorted(set(keys) & seen_keys) or sorted({k for k in keys if keys.count(k) > 1})
+        if twice:
+            # A key weighed in two units would be paid twice and its leg listed twice.
+            raise ValueError(f"line {number}: key(s) {twice} belong to a unit already")
+        seen_units.add(name)
+        seen_keys.update(keys)
+        units.append((name, crate, keys))
+    return units
+
+
+def plan_units(units: list[tuple[str, str, list[str]]], weights: dict[str, int], shards: int,
+               notes: list[str], narrowed: bool = False) -> list[list[str]]:
+    """The census units of each shard: each weighs the sum of its keys' rows, and a key with no
+    row takes its crate's row over the crate's number of keys. `narrowed` is a census of some
+    members only, whose units leave the other crates' rows unread without making them stale."""
+    keys_of: dict[str, list[str]] = {}
+    for _name, crate, keys in units:
+        keys_of.setdefault(crate, []).extend(keys)
+    known = [weights[crate] for crate in keys_of if crate in weights]
+    fallback = int(statistics.median(known)) if known else 1
+    total: dict[str, int] = {}
+    for crate in sorted(keys_of):
+        if crate in weights:
+            total[crate] = weights[crate]
+        else:
+            total[crate] = fallback
+            notes.append(f"{crate} has no weight; its units share the median, {fallback} s")
+        unweighed = [key for key in keys_of[crate] if key not in weights]
+        if unweighed:
+            notes.append(f"{crate}: {len(unweighed)} of {len(keys_of[crate])} key(s) have no "
+                         f"weight; each takes {total[crate]} s / {len(keys_of[crate])}")
+    every_key = {key for keys in keys_of.values() for key in keys}
+    for name in sorted(set(weights) - set(keys_of) - every_key) if not narrowed else []:
+        notes.append(f"{name} has a weight but is no unit's crate or key; the row is ignored")
+
+    def weight(crate: str, key: str) -> float:
+        return float(weights[key]) if key in weights else total[crate] / len(keys_of[crate])
+
+    cost = {name: sum(weight(crate, key) for key in keys) for name, crate, keys in units}
+    return _deal(cost, shards)
 
 
 def selftest() -> int:
@@ -137,6 +218,39 @@ def selftest() -> int:
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
+    # The census's units: a key with a row weighs its row, one without takes its crate's share.
+    units = read_units(
+        "pop-a a a:population\n"
+        "legs-a-0 a a:x a:y\n"
+        "legs-a-2 a a:z\n"
+        "pop-b b b:population\n"
+        "legs-b-3 b b:w\n"
+    )
+    unit_notes: list[str] = []
+    # a: 100 s over its four keys, 25 each, but a:z has its own 60. b has no row: the median of
+    # the crate rows (a's 100) over its two keys, 50 each.
+    unit_parts = plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, unit_notes)
+    assert sorted(n for p in unit_parts for n in p) == sorted(u[0] for u in units), unit_parts
+    # legs-a-2 at 60, then legs-a-0, legs-b-3 and pop-b at 50 by name, then pop-a at 25.
+    assert unit_parts == [["legs-a-2", "pop-b"], ["legs-a-0", "legs-b-3", "pop-a"]], unit_parts
+    assert any(n.startswith("b has no weight") for n in unit_notes), unit_notes
+    assert any(n.startswith("a: 3 of 4 key(s)") for n in unit_notes), unit_notes
+    assert any(n.startswith("stale has a weight") for n in unit_notes), unit_notes
+    # A census narrowed to some members reads no other crate's row, and calls none of them stale.
+    narrowed_notes: list[str] = []
+    assert plan_units(units, {"a": 100, "a:z": 60, "stale": 3}, 2, narrowed_notes,
+                      narrowed=True) == unit_parts
+    assert not any("stale" in n for n in narrowed_notes), narrowed_notes
+    # The order the units arrive in does not move the plan, so every shard computes the same one.
+    assert plan_units(list(reversed(units)), {"a": 100, "a:z": 60}, 2, []) == unit_parts
+    # A unit named twice, a key in two units, or a line with no key is refused: each would make the
+    # partition pay or list something twice, or plan a unit that lists nothing.
+    for bad in ("u a a:1\nu a a:2\n", "u a a:1\nv a a:1\n", "u a\n", "u a a:1 a:1\n"):
+        try:
+            read_units(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
     # The committed tables read.
     read_weights(WEIGHTS.read_text(encoding="utf-8"))
     read_weights(LEG_WEIGHTS.read_text(encoding="utf-8"))
@@ -151,6 +265,10 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
     parser.add_argument("--weights", type=pathlib.Path, default=WEIGHTS)
+    parser.add_argument("--units", action="store_true",
+                        help="stdin holds the census's units, not its members")
+    parser.add_argument("--narrowed", action="store_true",
+                        help="the units are some members' only: no row is stale for lack of one")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -163,6 +281,22 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError) as err:
         print(f"census-shard-plan: FAIL -- {args.weights}: {err}", file=sys.stderr)
         return 2
+    if args.units:
+        try:
+            units = read_units(sys.stdin.read())
+        except ValueError as err:
+            print(f"census-shard-plan: FAIL -- the units on stdin: {err}", file=sys.stderr)
+            return 2
+        if not units:
+            print("census-shard-plan: FAIL -- no units on stdin", file=sys.stderr)
+            return 2
+        unit_notes: list[str] = []
+        unit_parts = plan_units(units, weights, args.shards, unit_notes, narrowed=args.narrowed)
+        for note in unit_notes:
+            print(f"census-shard-plan: {note}", file=sys.stderr)
+        for name in unit_parts[args.shard]:
+            print(name)
+        return 0
     members = read_members(sys.stdin.read())
     if not members:
         print("census-shard-plan: FAIL -- no members on stdin", file=sys.stderr)

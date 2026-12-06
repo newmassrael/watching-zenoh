@@ -925,7 +925,7 @@ pub mod common {
     pub enum PicoLibraryForm {
         /// The build of the reference header arm (`pico_build_coop_reference`): the features its
         /// config.h states, with the host's secure channel, under the policies zenoh-pico built
-        /// from that header runs. The drop-in legs of Layers E, E5, M and Z link it.
+        /// from that header runs. The drop-in legs of Layers E, E5, E10, M and Z link it.
         Reference,
         /// The C library's crate with its default features, the library a program that names no
         /// feature gets (`pico_build_default`). Layers Epico, S and C1cc link it.

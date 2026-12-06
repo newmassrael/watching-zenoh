@@ -961,23 +961,26 @@ mod over_memory {
         Box::leak(Box::new(Identity::generate(subject).expect("an identity")))
     }
 
+    /// A stream over `end` whose pinned handshake is to be made as `role`, with an identity of
+    /// `subject`.
+    fn handshaking(end: End, role: Role, subject: &CStr) -> TlsStream<End> {
+        let session = Policy::Pinned(identity(subject))
+            .session(role, None)
+            .expect("a session");
+        let channel = MbedChannel {
+            state: SessionCell::new(Sealing {
+                session,
+                wire: crate::wire::test_wire(),
+            }),
+        };
+        TlsStream::handshaking(end, channel, true)
+    }
+
     /// The two ends' streams, pinned, their handshake carried by their own turns over the pipes,
     /// each turn ending in the peer it learned once its handshake is done.
     fn opened(client: End, server: End) -> (TlsStream<End>, TlsStream<End>) {
-        let open = |end: End, role: Role, subject: &CStr| {
-            let session = Policy::Pinned(identity(subject))
-                .session(role, None)
-                .expect("a session");
-            let channel = MbedChannel {
-                state: SessionCell::new(Sealing {
-                    session,
-                    wire: crate::wire::test_wire(),
-                }),
-            };
-            TlsStream::handshaking(end, channel, true)
-        };
-        let mut client = open(client, Role::Client, c"CN=wz-client");
-        let mut server = open(server, Role::Server, c"CN=wz-server");
+        let mut client = handshaking(client, Role::Client, c"CN=wz-client");
+        let mut server = handshaking(server, Role::Server, c"CN=wz-server");
         let (mut client_done, mut server_done) = (false, false);
         for _ in 0..1_000 {
             if !client_done {
@@ -1266,5 +1269,44 @@ mod over_memory {
         );
         assert_eq!(table.in_use(), 1, "the handshake holds the cell");
         assert_eq!(listener.dropped(), 1, "and nothing more was dropped");
+    }
+
+    /// A handshake under way whose flight the stream below had no room for waits for room on its
+    /// stream as well as for input, and only while that flight waits. CONTROL: waiting for the
+    /// client's hello, it waits for input alone. Turned red by a listener that answers it waits
+    /// for input alone (`TlsListener::waits_for_room` reading no `Pending::want`), one that
+    /// keeps no want from the handshake's turn (`Pending::want` left as `Want::Read`), or a turn
+    /// that waits for the peer with its flight left unsent (`TlsStream::open_turn` returning
+    /// `Want::Read` before it flushes).
+    #[test]
+    fn a_handshake_whose_flight_finds_no_room_waits_for_room() {
+        let _library = crate::tests::library();
+        let (client_end, server_end, _, to_client) = End::pair(Duration::from_secs(30));
+        let listener = TlsDial::new(
+            wz_runtime_coop::stream_link::NoDial,
+            identity(c"CN=wz-server"),
+        )
+        .with_accept(AcceptBudget {
+            clock: never,
+            timeout_ms: 1_000,
+        })
+        .listener(Handing(RefCell::new(Some(server_end))))
+        .expect("a listener");
+        assert!(listener.accept().expect("the handshake begins").is_none());
+        assert!(
+            !listener.waits_for_room(),
+            "CONTROL: it waits for the client's hello"
+        );
+        to_client.room.store(0, Ordering::SeqCst);
+        let mut client = handshaking(client_end, Role::Client, c"CN=wz-client");
+        assert!(!client.connected().expect("the client's hello is sent"));
+        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(listener.waits_for_room(), "its flight found no room");
+        to_client.room.store(usize::MAX, Ordering::SeqCst);
+        assert!(listener.accept().expect("the handshake goes on").is_none());
+        assert!(
+            !listener.waits_for_room(),
+            "the flight went: it waits for the client's"
+        );
     }
 }
