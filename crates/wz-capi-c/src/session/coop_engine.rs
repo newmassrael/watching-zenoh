@@ -28,6 +28,10 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::WhatAmI;
 
 use super::{plan_of, refusal_code, take_config};
+
+// The session's own admin space, `@/<zid>/session/**`, which every session declares.
+#[cfg(feature = "queryable")]
+mod session_admin;
 use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
 use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
@@ -889,6 +893,45 @@ fn declare_admin_space(
         .map_err(|_| NotOpened::AdminSpace)
 }
 
+/// Declare the session's own admin space on the session `engine` holds, as zenoh declares it at
+/// every open (`zenoh/src/api/admin.rs:164-191`): its queryable of `@/<zid>/session/**` and its
+/// advanced publisher's, each complete and answering queries of this session alone, over the
+/// faces the session holds as it is asked. Upstream lets a declaration it could not make go
+/// unsaid, and so does this: the session opens without it. Held weakly, as
+/// [`declare_admin_space`] holds it.
+#[cfg(feature = "queryable")]
+fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
+    use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, SessionApi, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::query_sink::QueryRef;
+
+    let admin = session_admin::SessionAdmin::new(zid, cfg!(feature = "zenoh-c-shared-memory"));
+    for (advertised, key) in [false, true].into_iter().zip(admin.queryable_keys()) {
+        let session = <EngineHold as EngineHolder>::downgrade(engine);
+        let admin = admin.clone();
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+            // A session that is gone answers nothing.
+            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                let faces = engine.face_snapshots();
+                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    admin.answer(&faces, query.keyexpr, advertised, out);
+                });
+            }
+        });
+        let _ = engine.declare_entity_on_wire(
+            &key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Queryable {
+                history: false,
+                complete: true,
+                allowed_origin: Locality::SessionLocal,
+                sink,
+            },
+        );
+    }
+}
+
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
 /// node it finds (`scout`).
@@ -1116,6 +1159,8 @@ fn open_planned(
         );
         declare_admin_space(drive.engine_hold(), space)?;
     }
+    #[cfg(feature = "queryable")]
+    declare_session_admin(drive.engine_hold(), &drive.zid());
     Ok(SessionHandle {
         lease,
         drive,
@@ -3912,6 +3957,56 @@ mod tests {
                     (&mut at_client as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
                 ),
                 Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// A session answers its own get of `@/<zid>/session/**` with its transport to the peer it
+    /// reached and that transport's link, in upstream's JSON, whatever its config says of the
+    /// admin space; the peer's get of the client's is answered nothing, as the space answers its
+    /// own session alone. Turned red by an open that declares no session space, a transport or a
+    /// link answered under another key or with other fields, or a space another session reads.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn a_session_answers_its_own_transports_under_its_session_space() {
+        use crate::abi::z_moved_session_t;
+
+        let port = wz_runtime_tokio_test_support::free_port();
+        let endpoint = format!("[\"tcp/127.0.0.1:{port}\"]");
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let space = format!("@/{}/session/**", zid_text(&client));
+            let answered = texts_of_get(&client, &space);
+            assert_eq!(answered.len(), 2, "{answered:?}");
+            assert!(
+                answered[0].starts_with(&format!(
+                    "{{\"zid\":\"{}\",\"whatami\":\"peer\",\"is_qos\":",
+                    zid_text(&peer)
+                )),
+                "{answered:?}"
+            );
+            assert!(
+                answered[1].starts_with("{\"src\":\"tcp/127.0.0.1:")
+                    && answered[1].contains(&format!("\"dst\":\"tcp/127.0.0.1:{port}\""))
+                    && answered[1].contains("\"group\":null,\"mtu\":")
+                    && answered[1].contains("\"is_streamed\":true"),
+                "{answered:?}"
+            );
+            assert!(
+                texts_of_get(&peer, &space).is_empty(),
+                "the client's space answers the peer"
             );
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
