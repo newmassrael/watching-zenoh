@@ -5504,6 +5504,13 @@ fn join_latch(latch: Option<&wz_session_core::row_callback::CallLatch>) -> Optio
     }
 }
 
+/// What an undeclaration of an entity hands back (`Core::take_entity`): the row the tables took
+/// out, where they hand it back rather than retire it, and the join of its calls in flight.
+type TakenEntity<Abi> = (
+    Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
+    Option<Joined>,
+);
+
 /// End the next get at or after `cursor` that `picks` names in `hand`'s tables, standing or ended,
 /// as its asker's cancellation or the session's close ends it, its callback told which (`end`):
 /// marked cancelled, so no call of it hands anything from here (`get::GetShown`), retired, what it
@@ -9295,10 +9302,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row: DeclaredRow,
         joins: bool,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Option<(
-        Option<wz_session_core::session_tables::TakenRow<CoopRows<Abi>>>,
-        Option<Joined>,
-    )> {
+    ) -> Option<TakenEntity<Abi>> {
         let joined = joins
             .then(|| join_latch(tables(&self.session.app).join_entity(row)))
             .flatten();
@@ -18728,6 +18732,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::defer_let_go`].
+    ///
+    /// # Safety
+    /// `node` stands, unmoved, until its function has run, and is deferred once: its function
+    /// runs now where no delivery is in flight, and otherwise where the last one returns, on
+    /// whichever thread that is.
     // The session's own list, run where the last delivery in flight returns.
     pub unsafe fn defer_let_go(
         &self,
@@ -18993,6 +19002,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::keep_abi_value`].
+    ///
+    /// # Safety
+    /// A place answered holds a valid value of `layout` before anything can let the engine go,
+    /// since the engine runs `drop` on it at its teardown; `drop` drops that value where it lies,
+    /// and nothing reaches the value once the engine went.
     // The place the open's plan laid out for the value (`HeldPlaces::with_abi_value`), kept once.
     pub unsafe fn keep_abi_value(
         &self,
@@ -19008,6 +19022,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::key_of_loan`].
+    ///
+    /// # Safety
+    /// `words` are what [`SessionApi::entity_key_loan`] or [`SessionApi::filter_key_loan`]
+    /// answered of an entity of this engine that still stands; the key answered is that row's, read
+    /// while it stands.
     pub unsafe fn key_of_loan(
         &self,
         words: NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,

@@ -779,9 +779,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .places_mut(&mut self.session.faces),
-            Place::Made(place, declared),
-            delta.as_ref(),
-            links,
+            FacesChange {
+                place: Place::Made(place, declared),
+                delta: delta.as_ref(),
+                links,
+            },
             fails_whole(true, whatami),
             #[cfg(feature = "interest-answer")]
             asked,
@@ -938,9 +940,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .places_mut(&mut self.session.faces);
         let _ = fan_out(
             faces,
-            Place::Gone(place),
-            gone.as_ref(),
-            links,
+            FacesChange {
+                place: Place::Gone(place),
+                delta: gone.as_ref(),
+                links,
+            },
             false,
             #[cfg(feature = "interest-answer")]
             asked,
@@ -1875,6 +1879,16 @@ enum Place {
     Gone(usize),
 }
 
+/// One change as [`fan_out`] walks the faces with it: where it lies in the replay's order
+/// (`place`), what is sent of it (`delta`, none for a change with nothing to send), and the links
+/// its declaration admits (`links`, read while the declaration stood).
+#[derive(Clone, Copy)]
+struct FacesChange<'a, 't> {
+    place: Place,
+    delta: Option<&'a Delta<'t>>,
+    links: RowLinks,
+}
+
 /// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
 /// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
 /// ask, what it `asked`.
@@ -1979,13 +1993,13 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
     }
 }
 
-/// Tell `delta`, when there is one, to each face of `faces` that is up, through `legs`, where the
-/// face's replay is past `place` and the declaration's `links` admit the face's link, and move
-/// the replay of every face that is up by `place`: whether a face it was sent to refused it. The
-/// one walk of the faces for every change, a declaration and a retraction of every kind alike;
-/// `faces` alone, so a caller can read another part of the session (a row of the session core's
-/// tables, which `delta` borrows) while the faces are written. A plan tells the change in one
-/// entry, made for the first face it is told to and marked for each face after.
+/// Tell the `change`'s `delta`, when there is one, to each face of `faces` that is up, through
+/// `legs`, where the face's replay is past its `place` and the declaration's `links` admit the
+/// face's link, and move the replay of every face that is up by `place`: whether a face it was
+/// sent to refused it. The one walk of the faces for every change, a declaration and a retraction
+/// of every kind alike; `faces` alone, so a caller can read another part of the session (a row of
+/// the session core's tables, which `delta` borrows) while the faces are written. A plan tells the
+/// change in one entry, made for the first face it is told to and marked for each face after.
 ///
 /// A face whose replay has not reached the place tells the declaration in its turn, and was never
 /// told one that went before it, so a retraction is told only to a face whose peer was told what
@@ -2002,14 +2016,17 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
 #[inline(never)]
 fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &mut impl FacePlaces<Face<C, L, Abi>, LinkCount>,
-    place: Place,
-    delta: Option<&Delta<'_>>,
-    links: RowLinks,
+    change: FacesChange<'_, '_>,
     refusal_fails_whole: bool,
     #[cfg(feature = "interest-answer")] asked: Option<&super::CoopTables<Abi>>,
     legs: &mut Legs<'_, C, L, Abi>,
     entry: &mut EntryAt,
 ) -> bool {
+    let FacesChange {
+        place,
+        delta,
+        links,
+    } = change;
     #[cfg(not(feature = "declaration-refusal-excludes"))]
     let _ = refusal_fails_whole;
     // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
