@@ -700,6 +700,14 @@ impl Engine {
             |_| snapshot,
         )
         .map_err(open_document::refusal_error)?;
+        // The key ids the member's `zext/key-ids` states reach the session through the plan, as
+        // a document that states them hands them: the document above is zenoh's alone.
+        #[cfg(feature = "shared-key-ids")]
+        let plan = {
+            let mut plan = plan;
+            plan.session.key_ids = config.resolve_key_ids()?;
+            plan
+        };
         // Subregions of `gateway/south` are placed by a node alone: a shape that fits none is
         // refused by the key's name and not opened as the registry of faces, which has no south.
         plan.refuse_uncarried_south(role, true)
@@ -7702,6 +7710,121 @@ mod tests {
             .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
             .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
             .expect("a free port below the ephemeral range")
+    }
+
+    /// What a listener that holds no dictionary hears of a dialler's puts on `lab/rig/alpha`,
+    /// `lab/rig/gamma` and `lab/mark`, in that order, when the dialler's `zext/key-ids` holds a
+    /// dictionary that covers the first two and states `form` for the endpoint between them. Read
+    /// once the last key is heard, which the link carries after the two put before it.
+    #[cfg(feature = "shared-key-ids")]
+    fn heard_under_key_ids(form: &str) -> std::collections::BTreeSet<String> {
+        const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+        let endpoint = format!("tcp/127.0.0.1:{}", unautoselected_port());
+        let listener = open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("the listening peer opens");
+        let heard = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let (told, marked) = std::sync::mpsc::channel();
+        let told = std::sync::Mutex::new(told);
+        let keeping = heard.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/**")
+            .callback(move |sample| {
+                let key = sample.key_expr().as_str().to_owned();
+                let last = key == KEYS[2];
+                keeping.lock().unwrap().insert(key);
+                if last {
+                    let _ = told.lock().unwrap().send(());
+                }
+            })
+            .wait()
+            .expect("declares");
+        let dialler = open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [] }},
+                      connect: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      zext: {{ "key-ids": {{
+                          dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                          links: [ {{ locator: "{endpoint}", form: "{form}" }} ] }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("the dialling peer opens");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            if marked
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_ok()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never heard under {form}",
+                KEYS[2]
+            );
+        }
+        subscriber.undeclare().wait().expect("undeclares");
+        let heard = heard.lock().unwrap().clone();
+        heard
+    }
+
+    /// Under `shared` the dialler names the two keys its member's dictionary covers by their ids,
+    /// which the listener has no dictionary to read, and the uncovered one by its text: the
+    /// listener hears that one alone. Turned red by an open that does not hand the session the
+    /// member's key ids, whose links then name every key by its declaration.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_key_ids_name_a_covered_key_by_its_id_on_a_shared_link() {
+        assert_eq!(
+            heard_under_key_ids("shared"),
+            std::collections::BTreeSet::from(["lab/mark".to_owned()]),
+            "the covered keys went by their ids"
+        );
+    }
+
+    /// CONTROL: under `literal` every key goes as its text and the listener hears all three, so
+    /// the silence above is the form's and not a harness that delivers nothing.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_literal_form_names_every_key_by_its_text() {
+        assert_eq!(
+            heard_under_key_ids("literal"),
+            ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
+                .map(str::to_owned)
+                .into(),
+        );
+    }
+
+    /// A peer opened as the node, which names keys on each face by the declarations that face
+    /// holds as upstream's router does and reads no id of a dictionary, is refused the member's key
+    /// ids by name rather than opened naming its keys otherwise than it was told. Turned red by an
+    /// open that does not hand the session the member's key ids, which the node then never sees.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_key_ids_are_refused_by_a_node_by_name() {
+        let config = Config::from_json5(
+            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
+                 scouting: { multicast: { enabled: false } },
+                 zext: { "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let Err(error) = with_the_node(|| open(config).wait()) else {
+            panic!("the node opened with the member's key ids");
+        };
+        let error = error.to_string();
+        assert!(error.contains("the key ids every node shares"), "{error}");
     }
 
     /// The keys a node holds as declared: a key declared again is the same declaration with one

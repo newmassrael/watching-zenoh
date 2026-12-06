@@ -4015,8 +4015,11 @@ wz-session-core/query-reply-err|"
         unstable|"
     "zenoh|hook|shared-memory,unstable|"
     # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
-    # of the surface): the one test of the reader behind it.
+    # of the surface): the one test of the reader behind it, and the tests of the tokio engine's
+    # session it is handed to (a shared link, its literal control, a node's refusal), whose names
+    # all begin `the_members_`.
     "zenoh|hook|shared-key-ids|api::config::tests::the_members_key_ids_are_read_as_a_documents"
+    "zenoh|hook|shared-key-ids|api::session::tests::the_members_"
     # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
     # `engine-tokio` does not run, so the leg builds without the default features: the open, the
     # entities the engine carries, the refusals of what it does not, a blocking wait inside its
