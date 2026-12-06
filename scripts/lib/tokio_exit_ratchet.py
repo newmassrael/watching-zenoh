@@ -114,9 +114,9 @@ value by value:
     a merge whose rows make no table (a feature in both lists) is refused
 
 The merge reads the copies by their shape, not by this program's list of keys. git runs the
-driver from one side's tree, so the program that merges can be older than the copy that brought
-a key (`router_reach` reached a branch's copy before this program on main knew it); such a key
-merges as its side wrote it, its lists held to sorted names with no repeat.
+driver from one side's tree, so the program that merges can be older or newer than the copy
+that brought a key (`router_reach` reached branches' copies before the program on main knew
+it); such a key merges as its side wrote it, its lists held to sorted names with no repeat.
 
 The result is written in the form --fill writes. A refused merge leaves git's text merge of the
 three copies, conflict markers and all, and exits 1, so the path stays unmerged as it would with
@@ -956,11 +956,12 @@ def selftest() -> int:
            == render(json.loads(side(add_feature))) == side(add_feature))
 
     # The merges of 2026-12-06 that git made with no text conflict and a first form of this
-    # driver refused: it read each copy by this program's list of keys, and our side's copy was
-    # written by a program that knew one more (`router_reach`). Our side rewrote `about` and
-    # added that key; their side moved features of wz-capi-c from activate to forward, and in the
-    # last three also stopped wz-capi-pico depending on wz-capi-core and emptied its two lists.
-    # Each merge's result is the one the text merge and the committed merge hold.
+    # driver refused: it read each copy by its own program's list of keys, and the copies were
+    # written by programs that knew different keys. Our side's program knew `router_reach`, and
+    # the ancestor's and their side's did not: our side rewrote `about` and added that key;
+    # their side moved features of wz-capi-c from activate to forward, and in the last three also
+    # stopped wz-capi-pico depending on wz-capi-core and emptied its two lists. Each merge's
+    # result is the one the text merge and the committed merge hold.
     replayed = (
         ("341e848227", ("identity-make", "transport_serial", "transport_tls",
                         "transport_unixpipe", "transport_vsock", "transport_ws"), False),
@@ -983,6 +984,7 @@ def selftest() -> int:
 
     for merge, moved, pico_leaves in replayed:
         def case_base(t: dict, moved=moved) -> None:
+            del t["router_reach"]
             t["features"]["wz-capi-c"]["activate"] = sorted({"renamed", *moved})
 
         def ours_case(t: dict) -> None:
@@ -990,6 +992,7 @@ def selftest() -> int:
             knows_more(t)
 
         def theirs_case(t: dict, moved=moved, pico_leaves=pico_leaves) -> None:
+            del t["router_reach"]
             t["features"]["wz-capi-c"] = {"activate": ["renamed"], "forward": sorted(moved)}
             if pico_leaves:
                 del t["dependents"]["wz-capi-core"]["wz-capi-pico"]
@@ -999,7 +1002,7 @@ def selftest() -> int:
             theirs_case(t)
             knows_more(t)
 
-        expect(f"merge {merge}: a key only our side's program knows merges as it wrote it, and "
+        expect(f"merge {merge}: a key only our side's copy holds merges as it wrote it, and "
                "their moved rows land",
                merges(side(case_base), side(ours_case), side(theirs_case))
                == side(merged_case))
@@ -1019,10 +1022,19 @@ def selftest() -> int:
                              side(reach_named("b"))) or "{}").get("router_reach") == ["a", "b"]
            and json.loads(merges(side(reach_named("a", "b")), side(reach_named("a")),
                                  side(reach_named("b"))) or "{}").get("router_reach") == [])
-    unsorted = json.loads(side(reach_named("a")))
-    unsorted["router_reach"] = ["b", "a"]
+
+    # A key no program here knows yet, as a branch's newer program would write it.
+    def later(*names: str):
+        def edit(t: dict) -> None:
+            t["later_rows"] = list(names)
+        return edit
+
+    expect("a key this program does not know merges as a set of names, after ours",
+           list(json.loads(merges(clean, side(later("a")), side(later("b"))) or "{}").items())[-1:]
+           == [("later_rows", ["a", "b"])]
+           and merges(clean, side(later("a")), clean) == side(later("a")))
     expect("a key this program does not know is still held to sorted names with no repeat",
-           merges(side(reach_named()), json.dumps(unsorted), side(reach_named())) is None)
+           merges(clean, side(later("b", "a")), clean) is None)
 
     with tempfile.TemporaryDirectory() as tmp:
         base_p, ours_p, theirs_p = (Path(tmp) / n for n in ("O", "A", "B"))
