@@ -122,6 +122,52 @@ fn open_member_with(
         .expect("the member joins the group on the host's sockets")
 }
 
+/// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, opens
+/// under zenoh-pico's group terms and under zenoh's, as a session of the Rust API opens one on the
+/// host's sockets: zenoh's rule of the JOIN, its QoS lanes, its group batch and the subscribers
+/// it announces on the group. The CONTROL is
+/// zenoh-pico's terms. Turned red by a group whose first step ends its session under either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
+    let zenoh = GroupProfile {
+        max_sessions: Some(1_000),
+        batch_size: 8_192,
+        is_qos: true,
+        join_rule: GroupJoinRule::Zenoh,
+        ..profile()
+    };
+    for (terms, profile, declarations) in [
+        (
+            "CONTROL: zenoh-pico's",
+            profile(),
+            GroupDeclarations::Entities,
+        ),
+        ("zenoh's", zenoh, GroupDeclarations::Subscribers),
+    ] {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            groups: vec![GroupJoin {
+                endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+                profile,
+                is_shm: false,
+                declarations,
+            }],
+            ..client_config()
+        };
+        let policy = SessionPolicy::defaults();
+        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+            .waited_by_owner()
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed();
+        match Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy) {
+            Ok(member) => wz_capi_port::SessionDrive::close(&*member),
+            Err(why) => panic!("the peer under {terms} terms did not open: {why:?}"),
+        }
+    }
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);
