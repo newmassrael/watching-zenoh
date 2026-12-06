@@ -182,7 +182,7 @@ impl<S: ExtEnvelopeStorage> ExtEnvelopeIn<S> {
     /// Decode the next frame from `cursor`. On success the cursor advances
     /// past the consumed bytes; on a refusal it does not move, so a caller that
     /// receives `NeedMoreBytes` reads the frame again from the same place once
-    /// more bytes have arrived (RFC §synth-5-B L494-519, docs/adr/0128).
+    /// more bytes have arrived (RFC §synth-5-B, docs/adr/0128).
     pub fn decode<'f>(cursor: &mut SceCursor<'f>) -> Result<Self, CodecError> where S: ExtEnvelopeFrom<'f> {
         let mut _out = Self::default();
         Self::decode_into(cursor, &mut _out)?;
@@ -677,7 +677,7 @@ impl<'a> ExtEnvelopeView<'a> {
             }
             let _rest = cursor.rest();
             let mut _first = None;
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, &mut Noted { first: &mut _first });
+            let ::sce_forge_runtime::codec::ChainScanned { count: _count, first_end: _first_end } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &EXT_ENVELOPE_EXTENSIONS_SCAN, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, Some(&mut Noted { first: &mut _first }));
             extensions = cursor.settle(::sce_forge_runtime::codec::NonEmptyListView::scanned(ListView::new(_rest, _count, []), _first, _first_end).ok_or(CodecError::NeedMoreBytes).and_then(|_l| Bounded::new(_l).ok_or(CodecError::TooManyElements)));
         }
         Self {

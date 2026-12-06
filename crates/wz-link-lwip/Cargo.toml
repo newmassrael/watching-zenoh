@@ -65,6 +65,10 @@ heapless = "0.8"
 # dependencies itself, which is why it can be added here without inverting the
 # layering that keeps this crate down to lwip-sys + heapless.
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The generational slot index the generated buffer pools re-export (the scout, session and Ethernet rx pools): SCE ADR 0195 moved
+# `SlotIndex` out of each emitted pool into the SCE portable runtime, so every crate that
+# includes a pool names that runtime itself. No allocator and no default features.
+sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
 
 # R311y22b — no [build-dependencies]: the scout/session rx buffer-pool codegen
 # moved to the committed out/wz-link-lwip/*.rs via the `xtask` codegen SSOT.
