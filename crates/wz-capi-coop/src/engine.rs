@@ -10439,6 +10439,104 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The link of the place at `at` joined the face of another place: the row it joined as, `row`,
+    /// and the names of its ends, `names`, kept in its place, and its arrival held untold where
+    /// the session's faces are watched, a link of a face that stands.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn link_joined(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        row: FaceLinkRow,
+        names: EndNames,
+    ) {
+        let watched = session.faces_watched();
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        if let Some(place) = self.transport.links.place_mut(faces, at) {
+            place.up.names = names;
+            place.told.joined = Some(row);
+            if watched {
+                watchers.came(&mut place.told.links);
+            }
+        }
+    }
+
+    /// The link of the place at `at` that joined the face at `face_at` was lost, for `cause`: its
+    /// departure is held untold as the row it joined as. Where the face goes with it, its last
+    /// link (`ends_face`), the face's own link gone before, the face's departure is told by it
+    /// instead, the names of its ends moved to the face's place, and no link's departure is.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn joined_link_lost(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        face_at: usize,
+        ends_face: bool,
+        cause: wz_session_core::link::LinkCause,
+    ) {
+        let watched = session.faces_watched();
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        let Some(place) = self.transport.links.place_mut(faces, at) else {
+            return;
+        };
+        let Some(mut row) = place.told.joined.take() else {
+            return;
+        };
+        row.cause = cause;
+        if !ends_face {
+            if watched {
+                watchers.went(&mut place.told.links, row);
+            }
+            return;
+        }
+        let names = core::mem::take(&mut place.up.names);
+        if let Some(face) = self.transport.links.place_mut(faces, face_at) {
+            if let Some(facts) = face.face.up.facts.as_mut() {
+                facts.row = Some(FaceLinkRow {
+                    link: 0,
+                    links: 1,
+                    ..row
+                });
+                face.up.names = names;
+            }
+        }
+    }
+
+    /// The face at `at` lost its own link, for `cause`, and goes on over the links that joined it:
+    /// the link's departure is held untold as the row the face came up with, a link of a face
+    /// that stands.
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    fn own_link_left(
+        &mut self,
+        session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+        cause: wz_session_core::link::LinkCause,
+    ) {
+        if !session.faces_watched() {
+            return;
+        }
+        let SessionState {
+            faces, watchers, ..
+        } = &mut *session;
+        let Some(place) = self.transport.links.place_mut(faces, at) else {
+            return;
+        };
+        let Some(mut row) = place
+            .face
+            .facts(&*place.row)
+            .and_then(UpFacts::standing_row)
+            .copied()
+        else {
+            return;
+        };
+        row.cause = cause;
+        watchers.went(&mut place.told.links, row);
+    }
+
     /// What a lost link of the face at `at`, numbered `id`, takes with it: its peer's chains,
     /// its room, what its peer declared, and the face's watchers are told it went, for `told`
     /// when the caller read why off the link's session, else for what the row or the link says.
@@ -19683,12 +19781,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()
-            .map_or_else(Vec::new, |core| core.0.standing_faces())
+            .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
     #[cfg(feature = "connectivity")]
     fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.live().and_then(|core| core.0.face_link_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_at(at, &self.direct))
     }
 
     // Without the connectivity plane the engine keeps no row of its faces, and lists none.
@@ -19708,7 +19807,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        self.live().and_then(|core| core.0.face_link_facts_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
     // The number a history starts at is read, and its watcher registered, in the span of the core

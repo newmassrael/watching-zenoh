@@ -427,8 +427,10 @@ transport_unixsock-stream = [
     "wz-runtime-posix?/unixsock-stream",
 ]
 # The multilink establishment extension. A session holds one link per peer, which is what
-# upstream does at its default `transport/unicast/max_links` of 1.
-transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
+# upstream does at its default `transport/unicast/max_links` of 1. Each engine runs it, the
+# cooperative one through `wz-capi-coop`'s `transport-multilink`, where a later link to a peer
+# the session holds joins that peer's transport, so it selects neither.
+transport_multilink = ["wz-capi-core?/transport_multilink", "wz-capi-coop?/transport-multilink"]
 # The public-key handshake: a config stating the RSA identity of `transport/auth/pubkey`
 # presents it to the peers the node dials and asks it of the peers the node accepts. As
 # upstream's, the set of peer keys a node built from its config admits is empty, so such a node

@@ -987,6 +987,17 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
 session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
+    # The multilink extension on the cooperative engine: a peer that dials another twice holds one
+    # transport over two links (`transport_multilink`), and a build without it refuses a config
+    # that asks for more than one link to a peer by its key.
+    "wz-capi-c|hook|-default,os-host,transport_multilink|\
+session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
+    # A link that joins a transport is told to the link listener alone, put as it joins and
+    # deleted as it goes, and the transport listener is told the one transport.
+    "wz-capi-c|hook|-default,os-host,transport_multilink|\
+session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event"
     # The answer to a peer's Interest on the cooperative engine: a client's liveliness get is
     # answered by its peer's token under the session's `interest-answer` policy and by none with
     # the policy off.

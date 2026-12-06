@@ -56,7 +56,6 @@
         "gossip",
         "multicast-transport",
         "router-node",
-        "transport_multilink",
         "transport_quic",
         "transport_quic_datagram"
       ],
@@ -96,6 +95,7 @@
         "time-base",
         "timestamping",
         "transport_compression",
+        "transport_multilink",
         "transport_serial",
         "transport_tls",
         "transport_unixpipe",

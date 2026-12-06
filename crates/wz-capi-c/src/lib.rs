@@ -91,7 +91,6 @@ tokio_only!(
     "router-node",
     "transport_quic",
     "transport_quic_datagram",
-    "transport_multilink",
 );
 
 pub mod abi;
