@@ -211,6 +211,11 @@ pub(crate) trait PooledSession: Send + Sync {
 
     /// A readiness set of the session's stack, for an owner the pool makes.
     fn ready_set(&self) -> Option<Box<dyn ReadySet>>;
+
+    /// A wait an owner counted for the session's faces (`OwnedRun::waiting`) is over with no
+    /// turn of them to count it: the owner holds none of them any more.
+    #[cfg(test)]
+    fn wait_ended(&self);
 }
 
 /// A face in an owner's share, as the pool keeps it.
@@ -264,6 +269,17 @@ struct Entry {
     reach: Arc<dyn PooledSession>,
     mine: OwnedRun,
     over: bool,
+}
+
+// An owner lets go of a session's entry once its faces left it, moved to another owner as well
+// as given back: a wait it counted for them ends there, as its next turn of them would end it.
+#[cfg(test)]
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if self.mine.waiting {
+            self.reach.wait_ended();
+        }
+    }
 }
 
 /// The owners of faces of the sessions that give theirs to it ([`PROCESS`] in a program; a test
@@ -1059,6 +1075,9 @@ mod tests {
         /// The row in a turn, whose read slot is held.
         in_turn: AtomicUsize,
         passes: AtomicUsize,
+        /// The waits its owners counted for its faces, and those of them ended.
+        waits: AtomicUsize,
+        waits_ended: AtomicUsize,
         threads: Mutex<Vec<usize>>,
         given_back: AtomicUsize,
         /// What the next turn does first, once.
@@ -1074,6 +1093,8 @@ mod tests {
                 block: AtomicBool::new(false),
                 in_turn: AtomicUsize::new(NONE),
                 passes: AtomicUsize::new(0),
+                waits: AtomicUsize::new(0),
+                waits_ended: AtomicUsize::new(0),
                 threads: Mutex::new(Vec::new()),
                 given_back: AtomicUsize::new(0),
                 first: Mutex::new(None),
@@ -1125,6 +1146,9 @@ mod tests {
             if let Some(first) = self.first.lock().unwrap().take() {
                 first();
             }
+            if core::mem::take(&mut mine.waiting) {
+                self.waits_ended.fetch_add(1, Ordering::SeqCst);
+            }
             self.passes.fetch_add(1, Ordering::SeqCst);
             self.threads
                 .lock()
@@ -1146,6 +1170,8 @@ mod tests {
                     self.in_turn.store(NONE, Ordering::SeqCst);
                 }
             }
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            mine.waiting = true;
             Pass {
                 gone: LentSet::new(),
                 wait_ms: Some(5),
@@ -1163,6 +1189,10 @@ mod tests {
 
         fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
             Some(Box::new(FakeSet::default()))
+        }
+
+        fn wait_ended(&self) {
+            self.waits_ended.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1365,6 +1395,31 @@ mod tests {
         );
         stuck.block.store(false, Ordering::SeqCst);
         stop_all(pool, &[&stuck, &other]);
+    }
+
+    /// A wait an owner counted for a session's faces ends once they left it for another owner,
+    /// with no turn of them by the owner that counted it: a test reads the owners waiting on a
+    /// session's faces from those counts. The face moves as a turn of another session sticks.
+    /// CONTROL: the face moved. Turned red by an owner that lets go of the session's entry with
+    /// its wait counted begun and never ended (`Entry`'s drop).
+    #[test]
+    fn a_wait_counted_for_faces_that_moved_ends_with_the_move() {
+        let pool = pool(1);
+        let (stuck, other) = (Fake::new(), Fake::new());
+        assert!(stuck.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
+        pool.name(NonZeroUsize::new(2));
+        stuck.block_at.store(0, Ordering::SeqCst);
+        stuck.block.store(true, Ordering::SeqCst);
+        until("the other face moved", || {
+            other.owners.owner_of(0).is_some_and(|owner| owner != 0)
+        });
+        stuck.block.store(false, Ordering::SeqCst);
+        stop_all(pool, &[&stuck, &other]);
+        until("every wait counted for the other session ended", || {
+            other.waits.load(Ordering::SeqCst) == other.waits_ended.load(Ordering::SeqCst)
+        });
     }
 
     /// The pool is as wide as the CPUs where nothing is named, the preset's count where the host

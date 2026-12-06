@@ -6116,6 +6116,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn ready_set(&self) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
         wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
     }
+
+    #[cfg(test)]
+    fn wait_ended(&self) {
+        self.takes.owner_waits_ended.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Name how many threads own faces in the process from here on, `None` to leave it to the CPUs
