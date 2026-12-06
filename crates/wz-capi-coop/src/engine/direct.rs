@@ -3505,7 +3505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // share.
         let at = self.at();
         let read = core.session.faces.place(at).and_then(|place| {
-            let wire = place.face.link.placed()?.wire();
+            let wire = place.face.link.wire()?;
             Some(
                 place
                     .row
@@ -3565,15 +3565,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return input;
         };
-        core.engine.transport.links.read_dial_node(
-            &core.session.faces,
-            super::WIRES,
-            at,
-            id,
-            phase,
-            input,
-            over,
-        )
+        core.engine
+            .transport
+            .links
+            .read_dial_node(&core.session.faces, at, id, phase, input, over)
     }
 
     /// Dial the session's endpoint at `row` for the face, as the life asked: what the dial came to
@@ -4493,10 +4488,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         _row: usize,
     ) -> Refusal {
-        let why = self
-            .half
-            .transport
-            .end_handshake(&state.faces, super::WIRES, at);
+        let why = self.half.transport.end_handshake(&state.faces, at);
         self.half
             .transport
             .links
@@ -6158,10 +6150,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its owner waits on reads its stack by what was found there.
     #[inline(always)]
     fn tell_found(&self, core: &mut Core<L, C, Abi>, wait: &IdleWait) {
-        core.engine
-            .transport
-            .links
-            .seen(&core.session.faces, super::WIRES, wait);
+        core.engine.transport.links.seen(&core.session.faces, wait);
     }
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is
@@ -8712,7 +8701,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.engine
                 .transport
                 .links
-                .abort_link(&core.session.faces, super::WIRES, at);
+                .abort_link(&core.session.faces, at);
         }
         // A paced replay's next turn is a look's, which no other event of the face makes: the
         // life's entry is armed at it, under the hold that turned the replay.
@@ -9546,7 +9535,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.engine
             .transport
             .links
-            .abort_link(&core.session.faces, super::WIRES, at);
+            .abort_link(&core.session.faces, at);
         core.engine.ledger.owe();
         drop(live);
         self.wake_face(face);

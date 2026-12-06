@@ -338,7 +338,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What the link says beyond its row is read off it here, with the snapshot that
             // takes the heap anyway: kept in the facts, its names would take the heap when
             // the link comes up, after the open.
-            let link = match super::WIRES.link(at, &face.link).map(|wire| {
+            let link = match face.link.wire().map(|wire| {
                 wire.try_session(|session| SnapshotFacts::of_actions(&*session.actions))
             }) {
                 Some(Lend::Lent(link)) => link,

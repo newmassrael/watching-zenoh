@@ -169,12 +169,12 @@ fn counted<W: LinkCounts, D>(link: &Link<W, D>) -> Option<BuildMessageReading> {
 
 /// One face as the session keeps it: the face's number and its link, beside whatever else the
 /// session keeps of the face. The supervisor reads and replaces the link alone, and reads the
-/// link's wire where the link lies ([`FaceWires`]).
+/// link's wire off what the record keeps of it ([`PlacedWire`]).
 pub trait FaceRecord<N: CountKind = OneTask>: 'static {
     /// What the face keeps of its link while the link is up or in its handshake: what the session
     /// owns of it ([`PlacedLink`]), the link's parts lying apart from the session's state, or, for
     /// a record whose link lies in it, the link's wire itself.
-    type Placed: LinkCounts;
+    type Placed: LinkCounts + PlacedWire;
 
     /// What the drive loop pumps for the face's link, which a dial under way makes, and how
     /// whatever reads the link shares it ([`SharedPump`]): a dial answers with the two handles
@@ -239,37 +239,25 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
             None
         }
     }
+
+    /// The wire of the face's link while it is up ([`Self::up`]).
+    fn up_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+        self.up(row).map(PlacedWire::wire)
+    }
 }
 
-/// The wires of a session's faces where their links lie: what the supervisor reads a face's link
-/// through while the face's record says a link is placed ([`Link::Placed`]), `P` being what the
-/// record keeps of a placed link ([`FaceRecord::Placed`]). The engine's records keep a handle on
-/// the row each link was placed from, which lies apart from the session's state, and answer with a
-/// view of the row's place ([`PlacedRows`]); a record whose link lies in it answers with the link.
-pub trait FaceWires<P> {
-    /// The wire of one face's link, as a read borrows it.
+/// What a face's record keeps of its placed link ([`FaceRecord::Placed`]), read as the link's wire:
+/// a view of the place of the row the link was placed from ([`PlacedLink`]), or, for a record whose
+/// link lies in it, the link itself. Read off the record alone, so a walk that reads its faces'
+/// links carries nothing of its own beside the walk.
+pub trait PlacedWire {
+    /// The wire of the link, as a read borrows it.
     type Wire<'w>: FaceWire
     where
-        Self: 'w,
-        P: 'w;
+        Self: 'w;
 
-    /// The wire of the link the face at place `at` holds, which its record keeps as `placed`.
-    fn wire<'w>(&'w self, at: usize, placed: &'w P) -> Option<Self::Wire<'w>>;
-
-    /// The wire of the face at place `at` whose record holds `link`, while a link is placed.
-    fn link<'w, D>(&'w self, at: usize, link: &'w Link<P, D>) -> Option<Self::Wire<'w>> {
-        self.wire(at, link.placed()?)
-    }
-
-    /// The wire of the face at place `at`, `face` beside its `row`, while its link is up.
-    fn up<'w, F: FaceRecord<N, Placed = P>, N: CountKind>(
-        &'w self,
-        at: usize,
-        face: &'w F,
-        row: &F::Row,
-    ) -> Option<Self::Wire<'w>> {
-        self.wire(at, face.up(row)?)
-    }
+    /// The wire of the link the record keeps as `self`.
+    fn wire(&self) -> Self::Wire<'_>;
 }
 
 /// What the supervisor reads of a face's link while it is up or in its handshake, and how it ends
@@ -1457,13 +1445,6 @@ impl<R: SiteRow> PlacedLink<R> {
         self
     }
 
-    /// The link as a read sees it: a view of the place of the row it was placed from, its session
-    /// ended through the row's end.
-    #[inline(always)]
-    pub fn wire(&self) -> SiteWire<'_, R> {
-        SiteWire { placed: self }
-    }
-
     /// The row the link was placed from.
     #[inline(always)]
     fn row(&self) -> &R {
@@ -1516,26 +1497,24 @@ impl<R: SiteRow> LinkCounts for PlacedLink<R> {
     }
 }
 
-/// The links of faces whose records keep a handle on the row each was placed from
-/// ([`PlacedLink`]): a read reaches the row through the record, and the place names nothing more.
-pub struct PlacedRows;
-
-impl<R: SiteRow> FaceWires<PlacedLink<R>> for PlacedRows {
+impl<R: SiteRow> PlacedWire for PlacedLink<R> {
     type Wire<'w>
         = SiteWire<'w, R>
     where
-        PlacedLink<R>: 'w;
+        R: 'w;
 
+    /// The link as a read sees it: a view of the place of the row it was placed from, its session
+    /// ended through the row's end.
     #[inline(always)]
-    fn wire<'w>(&'w self, _: usize, placed: &'w PlacedLink<R>) -> Option<SiteWire<'w, R>> {
-        Some(placed.wire())
+    fn wire(&self) -> SiteWire<'_, R> {
+        SiteWire { placed: self }
     }
 }
 
 /// A face's link whose parts lie in a face's place ([`FaceSite`]), apart from the session's
 /// state, read where the session's record of the face says a link is placed: a view of what the
 /// record keeps of the link ([`PlacedLink`]), the place and the end of the row it was placed from
-/// reached through it, made for each read and holding nothing of its own ([`FaceWires`]).
+/// reached through it, made for each read and holding nothing of its own ([`PlacedWire`]).
 ///
 /// The supervisor reads it under the session's lock, which never waits on a face, and a send may
 /// hold the place while it waits for its link's room, so each fact of the link is read off the
@@ -1795,6 +1774,14 @@ impl<W, D> Link<W, D> {
             Link::Placed(placed) => Some(placed),
             _ => None,
         }
+    }
+
+    /// The wire of the link while it is in its handshake or up ([`PlacedWire`]).
+    pub fn wire(&self) -> Option<W::Wire<'_>>
+    where
+        W: PlacedWire,
+    {
+        self.placed().map(PlacedWire::wire)
     }
 
     /// No link in place of a dial: whether the link was one. The dial lies in its place's row
@@ -3694,25 +3681,21 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// Whether a face other than `id` holds the node `zid` or brings a link to it up: its link is
     /// up or in its handshake, and reaches that node, each face's number read off its row in
     /// `rows`.
-    pub fn node_is_held<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-        zid: &[u8],
-        id: FaceId,
-    ) -> bool {
+    pub fn node_is_held<P: FacePlaces<F, N>>(&self, faces: &P, zid: &[u8], id: FaceId) -> bool {
         // Where the session takes faces off a port, the scan the judging of two links asks too.
         #[cfg(feature = "listen")]
         {
-            self.link_to_node(faces, wires, zid, id, false, NodeLinks::Any)
+            self.link_to_node(faces, zid, id, false, NodeLinks::Any)
                 .is_some()
         }
         #[cfg(not(feature = "listen"))]
         {
-            faces.placed().any(|(at, place)| {
+            faces.placed().any(|(_, place)| {
                 place.face.id(place.row) != Some(id)
-                    && wires
-                        .link(at, place.face.link())
+                    && place
+                        .face
+                        .link()
+                        .wire()
                         .is_some_and(|wire| wire.reaches(zid))
             })
         }
@@ -3731,10 +3714,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     // Out of line, so its caller reads the role as a value and takes one path for either role.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Wr: FaceWires<F::Placed>, Q: Storage>(
+    pub fn read_face<P: FacePlaces<F, N, Dial = L::Dial>, Q: Storage>(
         &mut self,
         faces: &mut P,
-        wires: &Wr,
         at: usize,
         id: FaceId,
         now_us: u64,
@@ -3802,7 +3784,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         // alone can find the node it reached held by another face, and an end at every phase.
         // A face that holds no link reads the departure of the one it lost, which the dial role's
         // face waits for before it dials again where its departures are held for watchers.
-        let LinkRead { input, over } = match wires.link(at, face.link()) {
+        let LinkRead { input, over } = match face.link().wire() {
             Some(wire) => face.life(face_row).map_or(LinkRead::NOTHING, |life| {
                 life.read_link(now_us, || wire.established(), || wire.finished())
             }),
@@ -3815,7 +3797,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             None => LinkRead::NOTHING,
         };
         #[cfg(feature = "listen")]
-        let input = self.read_node(faces, wires, at, id, role, phase, LinkRead { input, over });
+        let input = self.read_node(faces, at, id, role, phase, LinkRead { input, over });
         #[cfg(not(feature = "listen"))]
         let _ = (id, over);
         FaceRead { role, input }
@@ -3839,10 +3821,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
-    fn read_node<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
+    fn read_node<P: FacePlaces<F, N>>(
         &mut self,
         faces: &P,
-        wires: &Wr,
         at: usize,
         id: FaceId,
         role: LinkRole,
@@ -3853,12 +3834,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if !P::TAKES {
             return input;
         }
-        let own = faces.face(at).and_then(|face| wires.link(at, face.link()));
+        let own = faces.face(at).and_then(|face| face.link().wire());
         let node = own.as_ref().and_then(FaceSession::node);
         if over && role == LinkRole::Dial {
-            if let Some(node) =
-                node.filter(|node| self.node_is_held(faces, wires, node.as_slice(), id))
-            {
+            if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
                 self.stood_by = Some(node);
                 return LinkInput::HeldElsewhere;
             }
@@ -3866,14 +3845,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if input == LinkInput::Established {
             if let (Some(own), Some(node)) = (own, node) {
                 let own_dialled = own.dialled();
-                if let Some((rival_at, dialled)) = self.link_to_node(
-                    faces,
-                    wires,
-                    node.as_slice(),
-                    id,
-                    own_dialled,
-                    NodeLinks::Rival,
-                ) {
+                if let Some((rival_at, dialled)) =
+                    self.link_to_node(faces, node.as_slice(), id, own_dialled, NodeLinks::Rival)
+                {
                     let tie = self.tie;
                     // A node the session has not been told orders below every zid in either order,
                     // so the order named for it decides nothing.
@@ -3895,9 +3869,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                             if rival_at == 0 {
                                 self.stood_by = Some(node);
                             }
-                            if let Some(wire) = faces
-                                .face(rival_at)
-                                .and_then(|face| wires.link(rival_at, face.link()))
+                            if let Some(wire) =
+                                faces.face(rival_at).and_then(|face| face.link().wire())
                             {
                                 wire.end();
                             }
@@ -3910,7 +3883,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             && phase == LinkPhase::Held
             && !self
                 .stood_by
-                .is_some_and(|node| self.node_is_held(faces, wires, node.as_slice(), id))
+                .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
         {
             return LinkInput::NodeFree;
         }
@@ -3926,10 +3899,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// handshake. Out of line: one scan of the faces for every question about a node.
     #[cfg(feature = "listen")]
     #[inline(never)]
-    fn link_to_node<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
+    fn link_to_node<P: FacePlaces<F, N>>(
         &self,
         faces: &P,
-        wires: &Wr,
         zid: &[u8],
         id: FaceId,
         own_dialled: bool,
@@ -3939,7 +3911,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if place.face.id(place.row) == Some(id) {
                 return None;
             }
-            let wire = wires.link(place_at, place.face.link())?;
+            let wire = place.face.link().wire()?;
             if !wire.reaches(zid) {
                 return None;
             }
@@ -3966,10 +3938,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// taken face's input is as it came.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
-    pub fn read_dial_node<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
+    pub fn read_dial_node<P: FacePlaces<F, N>>(
         &mut self,
         faces: &P,
-        wires: &Wr,
         at: usize,
         id: FaceId,
         phase: LinkPhase,
@@ -3981,21 +3952,20 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         } else {
             LinkRole::Taken
         };
-        self.read_node(faces, wires, at, id, role, phase, LinkRead { input, over })
+        self.read_node(faces, at, id, role, phase, LinkRead { input, over })
     }
 
     /// The node the link of the face at `at`, numbered `id`, reached, when another face holds
     /// that node or brings a link to it up: what the dial role's face stands by for once its
     /// handshake is over. Read before the link's task is ended.
-    pub fn held_node<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
+    pub fn held_node<P: FacePlaces<F, N>>(
         &self,
         faces: &P,
-        wires: &Wr,
         at: usize,
         id: FaceId,
     ) -> Option<SessionZid> {
-        let node = wires.link(at, faces.face(at)?.link())?.node()?;
-        if !self.node_is_held(faces, wires, node.as_slice(), id) {
+        let node = faces.face(at)?.link().wire()?.node()?;
+        if !self.node_is_held(faces, node.as_slice(), id) {
             return None;
         }
         Some(node)
@@ -4003,13 +3973,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Why the handshake of the face at `at` ended: the Close its peer sent, its task's end, or
     /// its deadline. A face that holds no link ended with it.
-    pub fn handshake_end<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-        at: usize,
-    ) -> HandshakeEnd {
-        match faces.face(at).and_then(|face| wires.link(at, face.link())) {
+    pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
+        match faces.face(at).and_then(|face| face.link().wire()) {
             Some(wire) => match (wire.close_reason(), wire.finished()) {
                 (Some(reason), _) => HandshakeEnd::Closed(reason),
                 (None, true) => HandshakeEnd::Ended,
@@ -4022,27 +3987,18 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// End the task of the link of the face at `at`, if it holds one.
     /// Out of line: a face's poll and the bring-up of a link end a link in three places.
     #[inline(never)]
-    pub fn abort_link<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-        at: usize,
-    ) {
-        if let Some(wire) = faces.face(at).and_then(|face| wires.link(at, face.link())) {
+    pub fn abort_link<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) {
+        if let Some(wire) = faces.face(at).and_then(|face| face.link().wire()) {
             wire.abort();
         }
     }
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
     /// a link whose stack has room by now gives back the outbound slot its frame held.
-    pub fn write_owed_now<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-    ) {
+    pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()
-            .filter_map(|(at, place)| wires.link(at, place.face.link()))
+            .filter_map(|(_, place)| place.face.link().wire())
         {
             wire.write_owed_now();
         }
@@ -4051,15 +4007,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
     /// not in it.
-    pub fn owing_waits<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-    ) -> OwingWaits {
+    pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         let owing = faces
             .placed()
-            .filter_map(|(at, place)| wires.link(at, place.face.link()))
+            .filter_map(|(_, place)| place.face.link().wire())
             .filter(|wire| wire.owes_write())
             .filter_map(|wire| wire.input_wait());
         for on in owing {
@@ -4094,11 +4046,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// on none leaves it there. A face of `faces` whose row is lent is passed over: its input, what
     /// its link holds and its time are the step's that holds it.
     #[allow(clippy::too_many_arguments)]
-    pub fn idle_wait<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>, R: RowsLent>(
+    pub fn idle_wait<P: FacePlaces<F, N>, R: RowsLent>(
         &mut self,
         room: &mut WaitRoom,
         faces: WaitedFaces<'_, P, R>,
-        wires: &Wr,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         others: impl IntoIterator<Item = LinkWait>,
@@ -4139,7 +4090,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 let left_ms = wake_us.saturating_sub(read_now()).saturating_div(1000);
                 dial_left_ms = Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
             }
-            match wires.link(at, face.link()) {
+            match face.link().wire() {
                 Some(wire) => match wire.look() {
                     WireLook::HoldsInput => holds = true,
                     // Its input waits in the stack until another link gives a receive buffer
@@ -4261,12 +4212,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// ([`WaitRoom::put_back`]); telling it again tells the same. Out of line: the open's steps and
     /// each read tell their wait.
     #[inline(never)]
-    pub fn seen<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &mut self,
-        faces: &P,
-        wires: &Wr,
-        wait: &IdleWait,
-    ) {
+    pub fn seen<P: FacePlaces<F, N>>(&mut self, faces: &P, wait: &IdleWait) {
         // A read that made no wait on its links (none to wait on, a sleep) found nothing of them
         // and tells them nothing: what a link was last told stands.
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -4281,14 +4227,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         #[cfg(any(feature = "listen", feature = "group"))]
         for wire in faces
             .placed()
-            .filter_map(|(at, place)| wires.link(at, place.face.link()))
+            .filter_map(|(_, place)| place.face.link().wire())
         {
             if let Some(port) = wire.input_wait() {
                 wire.input_seen(found.iter().any(|ready| ready.on == port));
             }
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let _ = (faces, wires);
+        let _ = faces;
         #[cfg(feature = "listen")]
         for listening in self.listeners.iter_mut() {
             if listening
@@ -4308,14 +4254,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// what a link took in one receive) passes over a stack that gave nothing until the move
     /// that ends it, so no link waits longer than a move for its input to be read.
     #[cfg(any(feature = "listen", feature = "group"))]
-    pub fn links_moved<P: FacePlaces<F, N>, Wr: FaceWires<F::Placed>>(
-        &self,
-        faces: &P,
-        wires: &Wr,
-    ) {
+    pub fn links_moved<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()
-            .filter_map(|(at, place)| wires.link(at, place.face.link()))
+            .filter_map(|(_, place)| place.face.link().wire())
         {
             if wire.input_wait().is_some() {
                 wire.input_seen(true);
@@ -4338,15 +4280,14 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// End every face's link, whatever it is doing, telling an established peer so, after
     /// `each` is shown the face. Each face's life is closed, which lets go of what it held; the
     /// dial role's face stays, with no link and no redial; the others go.
-    pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>, Wr: FaceWires<F::Placed>>(
+    pub fn end_faces<P: FacePlaces<F, N, Dial = L::Dial>>(
         &mut self,
         faces: &mut P,
-        wires: &Wr,
         mut each: impl FnMut(&mut F),
     ) {
         self.regenerated();
         self.moved();
-        for (at, place) in faces.placed_mut() {
+        for (_, place) in faces.placed_mut() {
             let PlaceMut {
                 face,
                 row: face_row,
@@ -4359,7 +4300,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(life) = face.life_mut(face_row) {
                 let _ = life.input(LinkInput::Close, 0);
             }
-            if let Some(wire) = wires.link(at, face.link()) {
+            if let Some(wire) = face.link().wire() {
                 wire.close();
                 wire.abort();
             }
@@ -4520,11 +4461,8 @@ mod tests {
     /// The faces of these tests over the network `L`: the supervisor and the table it is handed,
     /// each method the supervisor's own over that table, so a test reads as it would of a
     /// supervisor that held its faces.
-    struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8, Wr = InRecord> {
+    struct Supervised<L: SessionLinks, F: FaceRecord = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
-        /// Where the supervisor reads the faces' wires: in their records, or in the places of the
-        /// rows their records keep a handle on ([`PlacedRows`]).
-        wires: Wr,
         /// The reader's buffer of waits, which each wait is gathered in.
         room: WaitRoom,
         table: TestTable<F, L::Dial, NP>,
@@ -4537,25 +4475,11 @@ mod tests {
     where
         L: SessionLinks,
         F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()>,
-        F::Placed: FaceWire,
     {
-        /// The faces, each record holding its own link's wire.
+        /// The faces, each link's wire read off its record.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
-            Self::over(links, dial, places, waits, InRecord)
-        }
-    }
-
-    impl<L, F, const NP: usize, Wr> Supervised<L, F, NP, Wr>
-    where
-        L: SessionLinks,
-        F: FaceRecord<Pump = L::Pump, Dial = L::Dial, Row = (), Told = ()>,
-        Wr: FaceWires<F::Placed>,
-    {
-        /// The faces, their wires read through `wires`.
-        fn over(links: L, dial: F, places: usize, waits: usize, wires: Wr) -> Option<Self> {
             Some(Self {
                 links: LinkSupervisor::new(links),
-                wires,
                 room: WaitRoom::reserved(waits)?,
                 table: table(dial, places),
                 texts: EndpointTexts::counted(0, 0),
@@ -4690,23 +4614,27 @@ mod tests {
 
         #[cfg(feature = "listen")]
         fn node_is_held(&self, _: &(), zid: &[u8], id: FaceId) -> bool {
-            self.links.node_is_held(&self.table, &self.wires, zid, id)
+            self.links.node_is_held(&self.table, zid, id)
         }
 
         /// Whether a face's link holds input, as its handle reads it.
         fn holds_input(&self) -> bool {
-            self.table.placed().any(|(at, place)| {
-                self.wires
-                    .link(at, place.face.link())
+            self.table.placed().any(|(_, place)| {
+                place
+                    .face
+                    .link()
+                    .wire()
                     .is_some_and(|wire| wire.holds_input())
             })
         }
 
         /// Whether a face's link owes its stack a write, as its handle reads it.
         fn owes_write(&self) -> bool {
-            self.table.placed().any(|(at, place)| {
-                self.wires
-                    .link(at, place.face.link())
+            self.table.placed().any(|(_, place)| {
+                place
+                    .face
+                    .link()
+                    .wire()
                     .is_some_and(|wire| wire.owes_write())
             })
         }
@@ -4722,7 +4650,6 @@ mod tests {
         ) -> FaceRead {
             self.links.read_face(
                 &mut self.table,
-                &self.wires,
                 at,
                 id,
                 now_us,
@@ -4743,24 +4670,24 @@ mod tests {
             over: bool,
         ) -> LinkInput {
             self.links
-                .read_dial_node(&self.table, &self.wires, at, id, phase, input, over)
+                .read_dial_node(&self.table, at, id, phase, input, over)
         }
 
         fn held_node(&self, _: &(), at: usize, id: FaceId) -> Option<SessionZid> {
-            self.links.held_node(&self.table, &self.wires, at, id)
+            self.links.held_node(&self.table, at, id)
         }
 
         fn handshake_end(&self, at: usize) -> HandshakeEnd {
-            self.links.handshake_end(&self.table, &self.wires, at)
+            self.links.handshake_end(&self.table, at)
         }
 
         fn abort_link(&self, at: usize) {
-            self.links.abort_link(&self.table, &self.wires, at);
+            self.links.abort_link(&self.table, at);
         }
 
         #[cfg(feature = "session-unicast-accept")]
         fn owing_waits(&self) -> OwingWaits {
-            self.links.owing_waits(&self.table, &self.wires)
+            self.links.owing_waits(&self.table)
         }
 
         fn idle_wait(
@@ -4774,7 +4701,6 @@ mod tests {
             self.links.idle_wait(
                 &mut self.room,
                 WaitedFaces::every(&self.table),
-                &self.wires,
                 most,
                 now_us,
                 others,
@@ -4784,13 +4710,13 @@ mod tests {
 
         /// Tell what `wait` found and put its buffer back, as the reader does.
         fn waited(&mut self, wait: IdleWait) {
-            self.links.seen(&self.table, &self.wires, &wait);
+            self.links.seen(&self.table, &wait);
             self.room.put_back(wait);
         }
 
         #[cfg(any(feature = "listen", feature = "group"))]
         fn links_moved(&self) {
-            self.links.links_moved(&self.table, &self.wires);
+            self.links.links_moved(&self.table);
         }
 
         fn end_dials_and_ports(&mut self) {
@@ -4798,7 +4724,7 @@ mod tests {
         }
 
         fn end_faces(&mut self, _: &mut (), each: impl FnMut(&mut F)) {
-            self.links.end_faces(&mut self.table, &self.wires, each);
+            self.links.end_faces(&mut self.table, each);
         }
 
         #[cfg(feature = "resource-snapshot")]
@@ -4807,18 +4733,26 @@ mod tests {
         }
     }
 
-    /// The wires of faces whose records hold them: what a record keeps of its placed link is the
-    /// link's wire.
-    struct InRecord;
-
-    impl<W: FaceWire> FaceWires<W> for InRecord {
+    /// A record that holds its link's wire keeps the wire itself as its placed link.
+    impl<S, E, N: CountKind> PlacedWire for Wire<S, E, N>
+    where
+        Self: FaceWire,
+    {
         type Wire<'w>
-            = &'w W
+            = &'w Self
         where
-            W: 'w;
+            Self: 'w;
 
-        fn wire<'w>(&'w self, _: usize, placed: &'w W) -> Option<&'w W> {
-            Some(placed)
+        fn wire(&self) -> &Self {
+            self
+        }
+    }
+
+    impl PlacedWire for ApartWire {
+        type Wire<'w> = &'w Self;
+
+        fn wire(&self) -> &Self {
+            self
         }
     }
 
@@ -5770,16 +5704,11 @@ mod tests {
             };
             let mut faces = supervisor(Link::Placed(wire_over(session(true, None), task, link)), 1);
             let Supervised {
-                links,
-                room,
-                table,
-                wires,
-                ..
+                links, room, table, ..
             } = &mut faces;
             let wait = links.idle_wait(
                 room,
                 WaitedFaces::beside(&*table, LentRows::of(&[0])),
-                &*wires,
                 10,
                 &mut || 0u64,
                 core::iter::empty(),
@@ -7449,8 +7378,8 @@ mod tests {
             link: placed_from(row),
             life: idle_life(),
         };
-        let mut faces: Supervised<Net, SiteFace, 8, PlacedRows> =
-            Supervised::over(Net, dial, 1, 2, PlacedRows).expect("the heap holds two waits");
+        let mut faces: Supervised<Net, SiteFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         let (taken, done) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -7498,10 +7427,10 @@ mod tests {
             link: placed_from(first),
             life: idle_life(),
         };
-        let mut faces: Supervised<Net, SiteFace, 8, PlacedRows> =
-            Supervised::over(Net, dial, 1, 2, PlacedRows).expect("the heap holds two waits");
+        let mut faces: Supervised<Net, SiteFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
         let face = faces.face(0).expect("the dial role's face");
-        let wire = PlacedRows.link(0, face.link()).expect("a link is placed");
+        let wire = face.link().wire().expect("a link is placed");
         assert!(
             Rc::ptr_eq(&wire.end(), &first_end),
             "CONTROL: the first link reads its row"
@@ -8865,16 +8794,11 @@ mod tests {
         );
         let wait_with = |faces: &mut Supervised<Net>, rows: &[u64]| {
             let Supervised {
-                links,
-                room,
-                table,
-                wires,
-                ..
+                links, room, table, ..
             } = faces;
             links.idle_wait(
                 room,
                 WaitedFaces::beside(&*table, LentRows::of(rows)),
-                &*wires,
                 10,
                 &mut || 0u64,
                 [group],

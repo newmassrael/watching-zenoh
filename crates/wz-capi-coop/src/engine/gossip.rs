@@ -214,8 +214,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let _ = self.planned_with(Some(&send), |core, legs| {
                 let up = core.session.faces.placed().find_map(|(at, place)| {
-                    super::WIRES
-                        .up(at, place.face, place.row)
+                    place
+                        .face
+                        .up_wire(place.row)
                         .filter(|_| place.row.id == face)
                         .map(|wire| (at, wire))
                 });

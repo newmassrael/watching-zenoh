@@ -46,8 +46,8 @@ use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWires,
-    IdleWait, LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
+    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
+    LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -260,9 +260,6 @@ pub type GroupOf<T> = <T as TransportFaces>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
-
-/// What a face's record keeps of its link while the link is placed (`FaceRecord::Placed`).
-pub type PlacedOf<T> = <<T as TransportFaces>::Face as FaceRecord<CountOf<T>>>::Placed;
 
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
@@ -913,23 +910,15 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn face_step(
         &mut self,
         rows: &mut FaceRowsOf<T>,
-        wires: &impl FaceWires<PlacedOf<T>>,
         at: usize,
         id: FaceId,
         now_us: u64,
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
-        let FaceRead { role, input } = self.links.read_face(
-            rows,
-            wires,
-            at,
-            id,
-            now_us,
-            answer,
-            dialled,
-            &self.endpoints,
-        );
+        let FaceRead { role, input } =
+            self.links
+                .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
         let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
@@ -948,14 +937,9 @@ impl<T: TransportFaces> TransportState<T> {
     /// End the handshake of the face at `at` that is over, and say why: the Close its peer sent,
     /// its task's end, or its deadline. Its task is told to stop, and ends in the session's next
     /// pass of its tasks; the link is let go of then by the caller.
-    pub fn end_handshake(
-        &self,
-        faces: &FaceRowsOf<T>,
-        wires: &impl FaceWires<PlacedOf<T>>,
-        at: usize,
-    ) -> Refusal {
-        let why = Refusal::from(self.links.handshake_end(faces, wires, at));
-        self.links.abort_link(faces, wires, at);
+    pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize) -> Refusal {
+        let why = Refusal::from(self.links.handshake_end(faces, at));
+        self.links.abort_link(faces, at);
         why
     }
 
@@ -1256,14 +1240,13 @@ impl<T: TransportFaces> TransportState<T> {
         &mut self,
         room: &mut WaitRoom,
         rows: WaitedFaces<'_, FaceRowsOf<T>, impl RowsLent>,
-        wires: &impl FaceWires<PlacedOf<T>>,
         others: impl Iterator<Item = LinkWait>,
         most: u32,
         now_us: &mut dyn FnMut() -> u64,
         beside: Option<LinkWait>,
     ) -> IdleWait {
         self.links
-            .idle_wait(room, rows, wires, most, now_us, others, beside)
+            .idle_wait(room, rows, most, now_us, others, beside)
     }
 
     /// What a read waits on for the input of each of `groups` whose session runs and whose stack
