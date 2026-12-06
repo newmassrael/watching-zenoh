@@ -168,10 +168,17 @@ tokens on the same key; a token a face's peer told the session before the router
 in that face's tables; a write filter of
 the routing session holds nothing back, as the tokio router node's does, the router routing each
 write by its own tables, and one addressed to one node matches nothing, the router answering for
-the other nodes together; a put, and a get's value, that lie in shared memory are handed to the
-router as their bytes; a session's groups are told and sent what they were (the group faces are
+the other nodes together; a session's groups are told and sent what they were (the group faces are
 T4's); a face's peer the session told its declarations before the router was made keeps them
 beside the router's.
+
+A put of the routing session, and a get's value, that lie in a buffer of shared memory are routed
+as the buffer (`CoopEngine::route_own_put`, `CoopEngine::route_get`): the router sends each face
+whose peer negotiated shared memory the buffer's descriptor and any other face its bytes
+(`FaceRouter::publish_shm_with`, `FaceRouter::local_get_shm`, and `FaceRouter::local_get_to_shm`
+for a get addressed to one node), as the session's own legs send them without the router. A
+build with `router` and `transport-shm` carries the router core's shared memory for it
+(`wz-router-core`'s `session-extshm`); `tests::router_role::routed_shared_memory::` runs it.
 
 R8c's first landing: the routing session's write filters read what the other nodes declare off
 the router (`FaceRouter::matching`, by the answers `RoutedMatches` keeps per filter key, asked
