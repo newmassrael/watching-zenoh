@@ -443,7 +443,9 @@ where
     // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
     // so its request and its deadline are read on time.
     fn asked_when_ready(&self) -> bool {
-        self.idle() && self.has_room() && self.listener.asked_when_ready()
+        self.idle()
+            && self.has_room()
+            && crate::stream_link::listener_asked_when_ready(&*self.listener)
     }
 }
 
