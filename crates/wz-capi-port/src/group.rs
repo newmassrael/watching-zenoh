@@ -471,8 +471,6 @@ mod tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
-            slot: None,
-            loopback: None,
         }
     }
 
