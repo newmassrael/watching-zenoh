@@ -527,8 +527,8 @@ pub(crate) fn push_body(
 /// constant it had before sized an eighteen-byte Put's buffer at 2 456 bytes (measured: 2.4 of the
 /// 2.8 KiB a delivered copy cost the router).
 ///
-/// Exact matters, because the lend path asks a link for a slot of this size (`send_lent`) and a slot
-/// too small is a refused send.
+/// Exact matters, because the lend path asks a link for a slot of this size and a slot too small is
+/// a refused send.
 ///
 /// Its callers are the owned send of a link and a group (`owned_send::push`).
 ///

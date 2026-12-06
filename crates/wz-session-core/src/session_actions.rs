@@ -5840,8 +5840,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The link is this binding's own, as `TxRoute::send_unframed`'s is and
     /// `send_wire`'s is for a session that does not aggregate links, which the
     /// lend-only profile is (`transport-multilink` is not covered by it). The
-    /// lend is the one a lean frame takes (`TxRoute::send_lent_on`),
-    /// asked for `want` bytes.
+    /// lend is `TxRoute::send_lent_on`'s, asked for `want` bytes.
     #[cfg(all(
         feature = "tx-lend-only",
         any(feature = "codec-init-body", feature = "codec-open-body"),
@@ -11123,77 +11122,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // transport-lowlatency — the lean send path (zenoh
         // `TransportBodyLowLatencyRef::Network(b) => write the bare
         // NetworkMessage`, codec/transport/mod.rs:47): when this session
-        // negotiated lowlatency, emit the network message's OWN bytes with NO
+        // negotiated lowlatency, the network message's OWN bytes go with NO
         // Frame(sn) wrapper, NO fragmentation, and NO batching — `encode_body`
         // is already the bare NetworkMessage encoder (the same closure the Frame
-        // path wraps). This precedes the MTU / SN / batch-lock machinery below,
-        // which lowlatency deletes by design (zenoh's lowlatency transport tracks
-        // no SN and never fragments — defrag and the half-window gate do not
-        // exist on this path). The gate above lets a data send through only once the
-        // link is established, by when the capability is final (negotiated at the
-        // Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
+        // path wraps). The conduit's send place writes them as a batch of their own
+        // (`SendPlace::push_lean`), which waits for room within the message's deadline
+        // and is kept where the link cannot begin it yet, as a frame's batch is: a lean
+        // message is not lost behind a frame the link is still writing. Upstream's lean
+        // link writes each message under its own lock and waits for the write
+        // (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+        // `pub(super) async fn send_with_link(`). The gate above lets a data send through
+        // only once the link is established, by when the capability is final (negotiated
+        // at the Init exchange), so reading `is_lowlatency()` here needs no guard of its own.
         #[cfg(feature = "transport-lowlatency")]
-        if self.is_lowlatency() {
-            // ARCHITECTURE section 9.1 — the bare message straight into a slot the
-            // link lends, when it lends one; the heap encode below is the answer
-            // for every link that does not, and for a message the slot cannot
-            // hold. Nothing is sent when `fill` says no.
-            #[cfg(feature = "transport-tx-lend")]
-            {
-                #[cfg(not(feature = "tx-lend-only"))]
-                let want = worst_case_payload;
-                // A lend-only build asks for the whole batch budget, as each of its frames does.
-                #[cfg(feature = "tx-lend-only")]
-                let want = mtu;
-                let write = crate::transport_tx::lent_write(|slot| {
-                    let mut sink = crate::tx_buf::TxSink::new(slot);
-                    encode_body.write_body(&mut sink)
-                });
-                let lent = self
-                    .route()
-                    .send_lent(wire_reliability, priority, want, &write);
-                if lent == crate::transport_tx::Lend::Sent {
-                    count_pushed();
-                    return Ok(Dispatched::Sent);
-                }
-                // Fixed-memory step S4 — no slot, or one the message does not
-                // fit, is a refusal under `tx-lend-only`: there is no heap
-                // encode to answer it with.
-                #[cfg(feature = "tx-lend-only")]
-                return Err(SendWireError::LinkRefused(
-                    self.tx.refuse(crate::link::LinkDropCause::NoTxSlot),
-                ));
-            }
-            #[cfg(not(feature = "tx-lend-only"))]
-            {
-                let mut wire = Vec::with_capacity(worst_case_payload);
-                {
-                    // The vector refuses no write, but the body can refuse its message.
-                    let mut sink = crate::tx_buf::TxSink::new(&mut wire);
-                    encode_body.write_body(&mut sink)?;
-                }
-                // No congestion decision on this path: upstream's lowlatency
-                // transport writes to the link under its own lock and has no
-                // pipeline to be full.
-                count_pushed();
-                self.route().send_wire(
-                    &wire,
-                    wire_reliability,
-                    priority,
-                    crate::transport_tx::Handover::Queued,
-                );
-                return Ok(Dispatched::Sent);
-            }
-        }
+        let lean = self.is_lowlatency();
         // R2952 (open-debt item 835) — a `BlockFirst` message leaves the
         // synchronous path here, once it has a link (upstream schedules it
-        // after link selection, and its lowlatency transport, returned above,
-        // has no block-first at all): see [`Self::schedule_block_first`].
+        // after link selection, and its lowlatency transport has no block-first
+        // at all): see [`Self::schedule_block_first`].
         // Scheduled or dropped, it is a sent message to the caller, as
         // upstream's `schedule` reports it. A lend-only session sends it as a blocking one.
         #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
+        let block_first = qos.congestion() == crate::qos::CongestionControl::BlockFirst;
+        #[cfg(all(
+            feature = "alloc",
+            not(feature = "tx-lend-only"),
+            feature = "transport-lowlatency"
+        ))]
+        let block_first = block_first && !lean;
+        #[cfg(all(feature = "alloc", not(feature = "tx-lend-only")))]
         if stage == DispatchStage::Fresh
-            && qos.congestion() == crate::qos::CongestionControl::BlockFirst
+            && block_first
             && self.schedule_block_first(
                 message_priority,
                 Conduit::new(priority, reliable),
@@ -11400,6 +11359,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 priority,
                 held,
                 reserved,
+                #[cfg(feature = "transport-lowlatency")]
+                lean,
             },
             crate::transport_tx::FrameEmit {
                 reliable,

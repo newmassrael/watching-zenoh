@@ -72,14 +72,14 @@ Production paths only; tests are left out. Line numbers are left out because the
 | tokio group network messages | yes, the same `TxRoute` over the group's link | `transport_tx::GroupTx::send_within` |
 | MCU and cooperative group network messages | yes, `SendPlace<OwnBatch<GroupBatch>>` | `group_drive::stage::push_encoded` |
 | MCU and cooperative group JOIN and Close | yes, `SendPlace::send_unframed` | `group_drive::tx_state` |
-| 1. lowlatency network messages | no | `dispatch_network_message_in`, `transport-lowlatency` branch |
+| 1. lowlatency network messages | yes, the conduit's place, as a batch of their own | `TxRoute::write`, `SendPlace::push_lean` |
 | 2. handshake: InitSyn, InitAck, OpenSyn, OpenAck | no | `send_init_syn`, `send_init_ack_with_cookie`, `send_open_syn`, `send_open_ack`; lend-only `send_init_lent`, `send_open_lent` |
 | 3. replay of a held establishment answer | no | `resend_held_answer` |
 | 4. Close | no, the link's last write | `write_close_on_this_link`, `send_link_close`, `close_and_take_down` |
 | 5. KeepAlive | no | `send_keep_alive_apart` |
 | 6. tokio group JOIN and Close | no | `multicast_pipeline::Link::enqueue_control` |
 
-Rows 1 to 5 leave by `TxRoute::send_wire`, `send_wire_this_link`, `send_wire_urgent_this_link`
+Rows 2 to 5 leave by `TxRoute::send_wire`, `send_wire_this_link`, `send_wire_urgent_this_link`
 or `send_lent_on`, and from there by `TransportTx::emit_on_link`. Below that sit the link drivers
 (`send_prioritized`, `send_framed`, `send_urgent`), which a send place writes through too.
 Scouting is not a transport's send and is not in the table.
@@ -109,8 +109,12 @@ group's one link.
 
 Out of scope:
 
-- Row 1. A lowlatency link frames nothing and numbers nothing, so it has no batch for a place to
-  hold. It is another wire, not a send place's job.
+- Row 1 was out of scope here, and moved in D4a-3: handed to the link to wait in its one place
+  for a waiting frame, a lowlatency message was lost when that place was taken. The conduit's
+  place now writes it as a batch of its own, which no frame wraps, nothing joins and no number
+  is taken for, waits for room as a frame does and is kept where the link cannot begin it yet.
+  Upstream's lean link writes each message whole and waits for the write
+  (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @ `pub(super) async fn send_with_link(`).
 - Rows 2 and 3. A lend-only build already writes each in one lent slot, and a heap build in one
   vector, so a move gains little.
 ## 5. D4a-3 and what lies outside D4a

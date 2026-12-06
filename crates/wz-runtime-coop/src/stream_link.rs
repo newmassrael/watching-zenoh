@@ -6577,6 +6577,71 @@ mod tests {
             );
         }
 
+        /// A lean message sent while the stream owes the rest of an earlier one and a KeepAlive
+        /// waits behind it is not lost: its send place writes it as a batch of its own and keeps
+        /// it, and it leaves behind the KeepAlive once the stream takes the rest and the drive
+        /// offers what the conduits keep. The CONTROL is the wire after the link's own step alone,
+        /// which holds the earlier message and the KeepAlive and not the kept one. Asked of a
+        /// build whose places keep what the link refuses. Turned red by a lean message handed to
+        /// the link to wait in its one place for a waiting frame, which finds it taken.
+        #[cfg(all(feature = "transport-lowlatency", feature = "transport-keepalive"))]
+        #[test]
+        fn a_lean_message_behind_a_waiting_keep_alive_is_kept_not_lost() {
+            if !wz_session_core::link::SESSION_KEEPS_REFUSED {
+                return;
+            }
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert!(actions.set_lowlatency_offer(true), "a lean session");
+            actions.enter_established();
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            actions.send_keep_alive();
+            let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    false,
+                    Priority::Data,
+                )
+                .expect("the message is handed over");
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            let has =
+                |wire: &[u8], what: &[u8]| wire.windows(what.len()).any(|bytes| bytes == what);
+            let control = pipe(&link).writes.borrow().concat();
+            assert!(has(&control, b"home/first"), "CONTROL: {control:?}");
+            assert!(!has(&control, b"home/second"), "CONTROL: kept, {control:?}");
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            let second = frames
+                .iter()
+                .position(|frame| has(&frame[..], b"home/second"))
+                .expect("the kept message left");
+            let keep = frames
+                .iter()
+                .position(|frame| {
+                    frame.first().map(|header| header & 0x1f)
+                        == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
+                })
+                .expect("the KeepAlive left");
+            assert!(keep < second, "behind the KeepAlive: {wire:?}");
+        }
+
         /// A blocking message of another conduit sent while the stream still owes a frame is
         /// written into a slot and kept by its conduit's send place, not begun by the link: once
         /// the stream takes the owed frame, the drive's offer of the kept batches writes the

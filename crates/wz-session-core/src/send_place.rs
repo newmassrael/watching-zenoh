@@ -519,6 +519,10 @@ struct PlaceState {
     head: Option<FrameHead>,
     /// Whether a message of the head's lane may join the batch: a frame is open at its end.
     open: bool,
+    /// The lane of the batch where it is one message of the lean transport, which nothing joins:
+    /// a lean peer reads one message a batch.
+    #[cfg(feature = "transport-lowlatency")]
+    lean: Option<Lane>,
     /// Whether the batch is a datagram the socket refused, kept for the next write.
     #[cfg(wz_place_keeps)]
     held: bool,
@@ -936,6 +940,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 len: 0,
                 head: None,
                 open: false,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: None,
                 #[cfg(wz_place_keeps)]
                 held: false,
                 #[cfg(feature = "transport-batching")]
@@ -1163,6 +1169,10 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
+        #[cfg(feature = "transport-lowlatency")]
+        {
+            self.lean = None;
+        }
         #[cfg(wz_place_keeps)]
         {
             self.held = false;
@@ -1294,6 +1304,8 @@ impl PlaceState {
             },
             |head| head.lane,
         );
+        #[cfg(feature = "transport-lowlatency")]
+        let lane = self.lean.unwrap_or(lane);
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(io.written(self.len));
@@ -1350,6 +1362,10 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
+        #[cfg(feature = "transport-lowlatency")]
+        {
+            self.lean = None;
+        }
         #[cfg(wz_place_keeps)]
         {
             self.held = false;
@@ -1425,6 +1441,33 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             ride,
             deadline,
         )
+    }
+
+    /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
+    /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
+    /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+    /// `pub(super) async fn send_with_link(`). It waits for room as a frame does, and a batch its
+    /// link has no room to begin yet is kept as a frame's is, where the place keeps one.
+    /// `reserved` says the sender holds the link's room for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::push_riding`]'s.
+    #[cfg(feature = "transport-lowlatency")]
+    pub fn push_lean<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        message: PlaceMessage,
+        body: &dyn WireWrite,
+        reserved: bool,
+        deadline: PushDeadline,
+    ) -> Result<PushOutcome, SendWireError>
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let mut io = IoOf { lend, wire };
+        state.push_lean(as_body(&mut io), message, body, reserved, deadline)
     }
 
     /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
@@ -1620,6 +1663,63 @@ impl PlaceState {
         if self.claimed && self.len == 0 && !self.held() {
             io.release();
             self.claimed = false;
+        }
+    }
+
+    /// [`SendPlace::push_lean`].
+    #[cfg(feature = "transport-lowlatency")]
+    #[cfg_attr(wz_place_one_body, inline(never))]
+    fn push_lean<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        message: PlaceMessage,
+        body: &dyn WireWrite,
+        reserved: bool,
+        mut deadline: PushDeadline,
+    ) -> Result<PushOutcome, SendWireError> {
+        let lane = Lane {
+            priority: self.limits.conduit_of(message.priority),
+            reliable: message.reliable,
+        };
+        // What the place holds leaves first: a kept batch, then an open one.
+        if !self.room(io, &mut deadline) {
+            return Ok(PushOutcome::Congested);
+        }
+        let may_wait = deadline.ask().wait_us() > 0;
+        self.send_batch(io, may_wait);
+        if !self.room(io, &mut deadline) {
+            return Ok(PushOutcome::Congested);
+        }
+        if !reserved {
+            match frame_room(io, lane, &mut deadline) {
+                LinkRoom::Free => {}
+                LinkRoom::Congested => return Ok(PushOutcome::Congested),
+                LinkRoom::Gone => return Err(writer_gone()),
+            }
+        }
+        if !self.claim(io, lane, BatchKind::Frame) {
+            return io.unlent();
+        }
+        match self.write_at(io, 0, |buf| body.write_body(&mut TxSink::new(buf))) {
+            Ok(((), written)) => {
+                self.len = written;
+                self.head = None;
+                self.lean = Some(lane);
+                self.open = false;
+                io.began();
+                self.send_batch(io, may_wait);
+                Ok(PushOutcome::Pushed)
+            }
+            // A lean message is never cut: one past bytes that end before the batch does is the
+            // lender's to answer, and one past the batch is refused.
+            Err(CodecError::BufferOverflow) if !self.spans_batch(io) => {
+                self.release(io);
+                io.fell_short()
+            }
+            Err(error) => {
+                self.release(io);
+                Ok(PushOutcome::Refused(error))
+            }
         }
     }
 

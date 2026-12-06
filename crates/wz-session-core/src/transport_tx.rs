@@ -1766,8 +1766,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         None
     }
 
-    /// The lend of one transport message written whole into a slot `link` lends, a frame the
-    /// batch window never keeps open (a lean frame) or a handshake or close message:
+    /// The lend of one handshake message written whole into a slot `link` lends:
     /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
     /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
     /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
@@ -1775,29 +1774,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     ///
     /// Out of line, with the message's writer a trait object: every such send is this one body,
     /// and none carries the lend, the refusal and the emit again.
-    #[cfg(any(
-        all(
-            feature = "transport-tx-lend",
-            feature = "transport-lowlatency",
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
-        ),
-        all(
-            feature = "tx-lend-only",
-            feature = "session-unicast",
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ),
+    #[cfg(all(
+        feature = "tx-lend-only",
+        feature = "session-unicast",
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-unicast-open", feature = "session-unicast-accept")
     ))]
     #[inline(never)]
     pub(crate) fn send_lent_on(
@@ -1835,44 +1816,6 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             Handover::Queued,
         );
         Lend::Sent
-    }
-
-    /// The lend for a path that writes its own frame (a lean frame): the link
-    /// `send_wire` would route to lends the slot ([`Self::send_lent_on`]). A `Frame`'s lend is
-    /// its send place's claim ([`LinkLend`]).
-    ///
-    /// `write` answers whether the slot now holds a frame to send. `Err(why)`
-    /// abandons the slot (the lease's drop gives it back) and the caller encodes
-    /// on the heap, so the answer is also how a path says "this frame does not
-    /// fit, or must be cut up", in its own words (`Lend::Refused`); a link
-    /// that lent no slot at all is `Lend::NoSlot`. The decision belongs to the
-    /// path, and the slot, the routing and the single send funnel do not.
-    #[cfg(all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
-    pub(crate) fn send_lent(
-        &self,
-        reliability: crate::reliability::Reliability,
-        priority: crate::qos::Priority,
-        want: usize,
-        write: &dyn LentWrite,
-    ) -> Lend<sce_forge_runtime::codec::CodecError> {
-        self.with_conduit_link(reliability, priority, |link| {
-            self.send_lent_on(link, reliability, priority, want, write)
-        })
     }
 
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
@@ -2062,7 +2005,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 deadline: left.get(),
                 ..emit
             };
-            self.write(batch, on.held, on.priority, on.reserved, emit, body)
+            self.write(batch, on, emit, body)
         };
         let conduits = &self.tx.conduits;
         // A probe's one try is the first try of a take that tries until the lock is free, through
@@ -2151,13 +2094,17 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     pub(crate) fn write(
         &self,
         batch: &mut BatchTx,
-        held: bool,
-        priority: Priority,
-        reserved: bool,
+        on: PushOn,
         emit: FrameEmit,
         encode_body: &dyn crate::tx_buf::WireWrite,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
+        let PushOn {
+            priority,
+            held,
+            reserved,
+            ..
+        } = on;
         let _sender = SenderInside::mark(self.tx.conduits.sender_flag(priority));
         #[cfg(feature = "transport-batching")]
         let windows = self.tx.conduits.windows();
@@ -2181,14 +2128,25 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "transport-batching")]
         let open_before = place.open_frame();
         let wire = LinkWire::new(self);
+        let message = PlaceMessage {
+            priority,
+            reliable: emit.reliable,
+            express: false,
+            droppable: emit.deadline.droppable(),
+        };
+        // A lean message is a batch of its own, which leaves no frame open behind it.
+        #[cfg(feature = "transport-lowlatency")]
+        if on.lean {
+            let pushed = place.push_lean(&wire, message, encode_body, reserved, emit.deadline);
+            #[cfg(feature = "transport-batching")]
+            {
+                batch.count = 0;
+            }
+            return Pushed::Written(pushed);
+        }
         let pushed = place.push_riding(
             &wire,
-            PlaceMessage {
-                priority,
-                reliable: emit.reliable,
-                express: false,
-                droppable: emit.deadline.droppable(),
-            },
+            message,
             encode_body,
             PlaceRide {
                 in_window,
@@ -3136,6 +3094,8 @@ impl<R: SessionRuntime> GroupTx<R> {
                 priority,
                 held: false,
                 reserved,
+                #[cfg(feature = "transport-lowlatency")]
+                lean: false,
             },
             FrameEmit {
                 reliable: message.conduit.reliable,
@@ -3630,29 +3590,11 @@ impl FrameLendCounts {
 /// What one lend came to (`SessionLinkActions::send_lent_on`): the message left
 /// as the slot, the link lent no slot, or the writer refused the slot it was lent
 /// for a reason of its own.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lend<E> {
@@ -3668,29 +3610,11 @@ pub(crate) enum Lend<E> {
 /// handed over as a trait object so the lend is one body whatever the message. A trait of its
 /// own and not `dyn Fn`: a closure's `dyn Fn` table also holds its `FnOnce` shim, which
 /// carries a second copy of the writer's body.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) trait LentWrite {
     /// Write the message into `buf`, or refuse it.
@@ -3700,29 +3624,11 @@ pub(crate) trait LentWrite {
     ) -> Result<(), sce_forge_runtime::codec::CodecError>;
 }
 
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 impl<F> LentWrite for F
 where
@@ -3738,29 +3644,11 @@ where
 
 /// `write` as a [`LentWrite`]: a closure handed to a lend is written here, where its argument's
 /// type comes from the bound, and not where a `dyn LentWrite` is expected, which names none.
-#[cfg(any(
-    all(
-        feature = "transport-tx-lend",
-        feature = "transport-lowlatency",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ),
-    all(
-        feature = "tx-lend-only",
-        feature = "session-unicast",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ),
+#[cfg(all(
+    feature = "tx-lend-only",
+    feature = "session-unicast",
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(feature = "session-unicast-open", feature = "session-unicast-accept")
 ))]
 pub(crate) fn lent_write<F>(write: F) -> F
 where
@@ -4976,6 +4864,9 @@ impl Handover {
         priority: crate::qos::Priority,
     ) -> Option<crate::link::LinkSendOutcome> {
         use crate::link::BoxedLinkDriver;
+        // Only a frame that waits in a conduit's turn, or is offered to one, names its band.
+        #[cfg(not(any(wz_hands_queued, wz_link_keeps)))]
+        let _ = priority;
         match self {
             #[cfg(any(
                 wz_hands_queued,
@@ -5054,6 +4945,10 @@ pub(crate) struct PushOn {
     pub(crate) priority: Priority,
     pub(crate) held: bool,
     pub(crate) reserved: bool,
+    /// The message is one of the lean transport: a batch of its own, no frame
+    /// ([`crate::send_place::SendPlace::push_lean`]).
+    #[cfg(feature = "transport-lowlatency")]
+    pub(crate) lean: bool,
 }
 
 /// What a push came to ([`TxRoute::push`]).

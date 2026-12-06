@@ -8139,6 +8139,8 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
+                    #[cfg(feature = "transport-lowlatency")]
+                    lean: false,
                 },
                 FrameEmit {
                     reliable: true,

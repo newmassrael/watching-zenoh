@@ -200,16 +200,15 @@ fn main() {
     }
 
     // Whether a sender hands its link a frame to wait behind what the link holds
-    // (`transport_tx::Handover::Queued`): a handshake message, a lowlatency message, and a batch
-    // of a build whose link keeps none of a place's. A Close is the link's last write and a
+    // (`transport_tx::Handover::Queued`): a handshake message, and a batch of a build whose link
+    // keeps none of a place's. A Close is the link's last write and a
     // KeepAlive overtakes, so a build with none of these has no such frame.
     println!("cargo:rustc-check-cfg=cfg(wz_hands_queued)");
     let lend_only = on("CARGO_FEATURE_TX_LEND_ONLY");
     let handshake = (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_CODEC_OPEN_BODY"))
         && (on("CARGO_FEATURE_SESSION_UNICAST_OPEN") || on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"));
-    let lowlatency = on("CARGO_FEATURE_TRANSPORT_LOWLATENCY") && !lend_only;
     let bytes_batches = data_send && !link_keeps && !lend_only;
-    if handshake || lowlatency || bytes_batches {
+    if handshake || bytes_batches {
         println!("cargo:rustc-cfg=wz_hands_queued");
     }
 
