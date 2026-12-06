@@ -556,9 +556,15 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`tests::scout_answer` runs against the engine's own scout over loopback; "
         "`scout-autoconnect` gates `scout::autoconnect`, the faces a peer opens to the nodes "
         "its scouting finds, which the C ABI crate's `peer` runs and the crate's own "
-        "`tests::scout_autoconnect` runs against a peer that answers over loopback",
+        "`tests::scout_autoconnect` runs against a peer that answers over loopback; "
+        "`admin-space` gates `admin_space` (`AdminSpace`, `COMPLETE`), the runtime admin space "
+        "a session answers on `@/<zid>/<whatami>/**`, off by default as upstream's is, which the "
+        "zenoh-c ABI's cooperative session declares at its open where its config enables it, and "
+        "which the crate's own `admin_space` tests and the C ABI crate's admin space tests run "
+        "between a peer and a client over loopback",
         frozenset(
             {
+                "admin-space",
                 "advanced-cache",
                 "app-transport",
                 "auth-pubkey",

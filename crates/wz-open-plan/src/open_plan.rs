@@ -1154,6 +1154,52 @@ pub struct OpenPlan {
     /// session, already lent under the build's values; the open holds the process to it
     /// ([`Self::admit_process_limits`]).
     pub process_limits: ProcessStatement,
+    /// The admin space the document enables (`adminspace/enabled`), or `None` when it does not,
+    /// upstream's default. What hosts it is the engine's to decide: one that hosts none refuses a
+    /// plan that carries one.
+    pub admin_space: Option<AdminSpaceStatement>,
+}
+
+/// What an admin space is opened under, read off the document that enables it: what upstream's
+/// runtime reads off its configuration when it starts one (`zenoh/src/net/runtime/mod.rs` @
+/// `let start_admin_space = *config.adminspace.enabled();`) and at each query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminSpaceStatement {
+    /// `adminspace/permissions/read`: whether a query is answered at all.
+    pub read: bool,
+    /// `adminspace/permissions/write`: whether a write under the space's `config/**` is applied.
+    pub write: bool,
+    /// The document's `metadata` as JSON, `null` when it states none, which the root document
+    /// of the space reports.
+    pub metadata_json: String,
+    /// The document as JSON, which the space's `config` leg reports.
+    pub config_json: String,
+}
+
+impl AdminSpaceStatement {
+    /// The statement of what `ingest` read from `document`, when it enables an admin space: when
+    /// it states `adminspace/enabled` true. The reader keeps the permissions of a block that
+    /// states them without the flag, which upstream leaves off (`enabled` defaults to false).
+    fn of(ingest: &ZenohConfigIngest, document: Option<&str>) -> Option<Self> {
+        if !ingest.named.contains(&"adminspace/enabled") {
+            return None;
+        }
+        let node = &ingest.config;
+        let permissions = node.adminspace?;
+        let metadata_json = node
+            .metadata
+            .as_ref()
+            .map_or_else(|| String::from("null"), |value| value.to_json_text());
+        let config_json = document
+            .and_then(|text| wz_session_core::json5::parse(text).ok())
+            .map_or_else(|| String::from("{}"), |value| value.to_json_text());
+        Some(Self {
+            read: permissions.read,
+            write: permissions.write,
+            metadata_json,
+            config_json,
+        })
+    }
 }
 
 /// The policies and the limits an open from `node` (the document the open read, or `None` when
@@ -1340,6 +1386,9 @@ impl OpenPlan {
             ignored.sort_unstable();
             ignored
         });
+        let admin_space = ingest
+            .as_ref()
+            .and_then(|ingest| AdminSpaceStatement::of(ingest, document));
         let node = ingest.map(|ingest| ingest.config);
         let snapshot = snapshot_of(node.as_ref());
         let session_policy = snapshot.policy;
@@ -1648,6 +1697,7 @@ impl OpenPlan {
             session_limits: snapshot.limits.session,
             runtime_limits: snapshot.limits.runtime,
             process_limits,
+            admin_space,
         })
     }
 
@@ -1948,6 +1998,54 @@ mod tests {
         let none = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &format!("{{ {OFF} }}"))
             .expect("a document with no namespace opens");
         assert_eq!(none.namespace, None);
+    }
+
+    /// The admin space reaches the plan when the document enables it, with the permissions and
+    /// the metadata it states; a document that leaves it off, or states its permissions without
+    /// enabling it, carries none.
+    #[test]
+    fn the_admin_space_a_document_enables_reaches_the_plan() {
+        let with = |admin: &str| format!("{{ {OFF}, {admin} }}");
+        let plan = plan_of::<Everything>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            &with(
+                r#"adminspace: { enabled: true, permissions: { read: false, write: true } },
+                     metadata: { name: "n1" }"#,
+            ),
+        )
+        .expect("an enabled admin space opens");
+        let space = plan.admin_space.expect("the document enables it");
+        assert!(!space.read);
+        assert!(space.write);
+        assert_eq!(space.metadata_json, r#"{"name":"n1"}"#);
+        assert!(
+            space.config_json.contains(r#""adminspace""#),
+            "{}",
+            space.config_json
+        );
+        // Unstated permissions are upstream's: read on, write off; unstated metadata is null.
+        let plain = plan_of::<Everything>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            &with("adminspace: { enabled: true }"),
+        )
+        .expect("opens");
+        let space = plain.admin_space.expect("the document enables it");
+        assert!(space.read);
+        assert!(!space.write);
+        assert_eq!(space.metadata_json, "null");
+        for off in [
+            "adminspace: { enabled: false }",
+            "adminspace: { permissions: { read: true } }",
+            "metadata: { name: \"n1\" }",
+        ] {
+            let plan =
+                plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &with(off)).expect("opens");
+            assert_eq!(plan.admin_space, None, "{off}");
+        }
     }
 
     /// A node that joins a group with its compression on is refused by an engine without the
