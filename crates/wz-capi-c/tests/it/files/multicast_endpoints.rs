@@ -13,17 +13,18 @@
 
 #![cfg(feature = "engine-tokio")]
 
+use crate::opened::Opened;
 use std::ffi::CString;
 
-use wz_capi_c::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
+use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 
 /// A group no test joins.
 const GROUP: &str = "udp/224.0.0.227:7455";
 
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -40,12 +41,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 /// A peer that would dial `connect`, listening on nothing and scouting for nothing.

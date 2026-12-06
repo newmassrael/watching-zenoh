@@ -15,14 +15,14 @@
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
-    z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
-    z_view_string_t,
+    z_moved_config_t, z_owned_config_t, z_owned_session_t, z_view_keyexpr_t, z_view_string_t,
 };
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::group::{
@@ -39,13 +39,13 @@ use wz_capi_c::group::{
 };
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
 use wz_runtime_tokio_test_support::free_port;
 
 const GROUP: &str = "wz/node-group/demo";
 
-unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open_with(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -65,12 +65,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 fn endpoint(port: u16) -> String {
@@ -78,7 +78,7 @@ fn endpoint(port: u16) -> String {
 }
 
 /// A node that keeps a south of clients apart, and a registry peer that dials it.
-unsafe fn node_and_peer() -> (z_owned_session_t, z_owned_session_t) {
+unsafe fn node_and_peer() -> (Opened, Opened) {
     let (port_node, port_peer) = (free_port(), free_port());
     let node = open_with(&[
         ("scouting/multicast/enabled", "false".to_owned()),
@@ -268,7 +268,7 @@ fn a_node_that_joined_second_finds_a_peer_by_asking_and_misses_it_when_it_is_gon
 
 /// A node that keeps a south of clients apart, and two registry clients that dial it: the two
 /// clients share no link, so all they hear of one another passes through the node.
-unsafe fn node_and_two_clients() -> (z_owned_session_t, z_owned_session_t, z_owned_session_t) {
+unsafe fn node_and_two_clients() -> (Opened, Opened, Opened) {
     let port_node = free_port();
     let node = open_with(&[
         ("scouting/multicast/enabled", "false".to_owned()),

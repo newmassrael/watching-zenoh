@@ -767,6 +767,9 @@ zenoh-core = { path = "../wz-zenoh-core", optional = true }
 wz-shm-host = { path = "../wz-shm-host", optional = true }
 
 [dev-dependencies]
+# `host_threads_bound` holds every thread of the host's pool (`spawn_fn`) to show an open past it is
+# refused. Dev-only; already in the graph under the cooperative engine.
+wz-host-sync = { path = "../wz-host-sync" }
 # The joiner the segment sender's integration test reads its pieces back with
 # (`segment_chain`), an oracle that is the analysis plane's and never the
 # library's: the library's `segment-sender` links `wz-app-frame` alone. Named as
