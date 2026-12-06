@@ -235,6 +235,17 @@ A postsubmit lane nothing on a push stands in for stays on the push: C1cs and F 
 (the wz-capture tests), C1bz (doc links), C1cf (builds with the defaults off). E stays because
 `release.yml` runs it on a tag push too.
 
+The Platform workflow (`platform.yml`: Windows, macOS and the Linux rows beside them, 23 jobs)
+runs once a night too, at 02:43 UTC, and on a manual dispatch; a push no longer starts it. The
+same `nightly-verdict` job prints its reds on the next push run, under the lane name Platform.
+
+| lane | what a push still judges of it | moved |
+|---|---|---|
+| Platform | the same crates' tests on Linux (C1 and the feature lanes); nothing stands in for a Windows or macOS host, whose reds are read once a day | 2026-12-07 |
+
+Its runs that a push started ended failure on all 14 read; moving it does not repay that red,
+which is attributed as debt of its own.
+
 ## What this does not decide
 
 - How the account's hosted slots are shared between repositories. Once stage 5

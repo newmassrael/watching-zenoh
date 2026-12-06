@@ -25,135 +25,24 @@
 # decision 2026-12-05). That is the intended coupling: a host that does not run
 # wz is a red, not a note.
 #
-# Triggers. A push to main that touches what the leg builds or the gate that
-# declares it, and a manual dispatch for a narrowed or repeated run. "What the
-# leg builds" is the dependency closure of its crates, not only the crates it is
-# about: `scripts/lib/platform_trigger_paths_gate.py` derives that closure and
-# fails when a crate in it has no path here.
+# Triggers. A nightly schedule over the whole tree, and a manual dispatch for a
+# narrowed or repeated run (see `on:` below). Until 2026-12-07 a push to main that
+# touched what the leg builds started it, under a path list
+# `scripts/lib/platform_trigger_paths_gate.py` derived from the leg's dependency
+# closure; a scheduled run builds the whole tree, so that gate now holds only that
+# the workflow keeps its schedule.
 
 name: Platform
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/platform.yml"
-      - "scripts/lib/platform_surface_matrix.py"
-      - "scripts/lib/upstream_link_axis_gate.py"
-      - "scripts/pico-c-program.sh"
-      - "scripts/lib/rust-toolchain-pinned.sh"
-      # The router's pin: the release record the router steps read its channel from, and its reader.
-      - "scripts/lib/upstream_releases.json"
-      - "scripts/lib/upstream_release_distance.py"
-      # What the Windows package of the pico library is made from beyond the crates below: its
-      # packager and the steps that run it, the preset and the configuration reader that resolve its
-      # features, the header tree and licences it copies, and the schemas it ships.
-      - ".github/actions/pico-windows-package/**"
-      - "scripts/lib/pico_windows_package.py"
-      # The ship rule every crate of the library is compiled with and the check of what it ships.
-      - "scripts/lib/build_normalization.py"
-      - "scripts/lib/shipped_names.py"
-      # The pinning repository whose package the pinned-library job builds under its own name.
-      - "examples/pinned-library/**"
-      # zenoh-pico's own programs run on the package (`pico-upstream-windows`): the runner, the
-      # units it links beside them, which live under crates/wz-capi-pico below, and the integration
-      # lane's file it reads the client test's replacements from.
-      - "scripts/lib/pico_upstream_programs.py"
-      - "crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs"
-      # The ceiling the nostd rows hold the release DLL to: its table, the rule of a row, the
-      # verdict it imports, and the script that builds zenoh-pico for the reading.
-      - "deploy/pico_host_ceiling.json"
-      - "scripts/lib/pico_host_ceiling.py"
-      - "scripts/lib/kit_compare.py"
-      - "scripts/host-bench/windows/size_ceiling.ps1"
-      - "scripts/lib/wz_config.py"
-      - "scripts/lib/upstream_switch_map.py"
-      - "scripts/requirements-kconfig.txt"
-      # The one preparation of that interpreter, which every job reaching the reader uses.
-      - ".github/actions/kconfig-interpreter/**"
-      - "scripts/provision-kconfiglib.sh"
-      - "configs/**"
-      - "deploy/Kconfig*"
-      - "deploy/wz-config.toml"
-      - "deploy/wz-config.schema.json"
-      - "deploy/message-catalog.schema.json"
-      - "vendor/zenoh-pico"
-      - "LICENSE"
-      - "LICENSE-COMMERCIAL.md"
-      - "crates/wz-runtime-tokio/**"
-      - "crates/wz-session-core/**"
-      - "crates/wz-auth/**"
-      - "crates/wz-storage/**"
-      - "crates/wz-admin/**"
-      - "crates/wz-integration-tests/**"
-      - "crates/wz-capi-core/**"
-      - "crates/wz-capi-port/**"
-      - "crates/wz-platform/**"
-      - "crates/wz-capi-coop/**"
-      - "crates/wz-session-mcu/**"
-      - "crates/wz-command-seal/**"
-      - "crates/wz-runtime-coop/**"
-      - "crates/wz-runtime-posix/**"
-      - "crates/wz-capi-pico/**"
-      - "crates/wz-capi-c/**"
-      - "crates/zenoh-pico-sys/**"
-      - "crates/wz-host-interop-tests/**"
-      - "crates/wz/**"
-      - "crates/wz-access-control/**"
-      - "crates/wz-capi-dissect/**"
-      - "crates/wz-capi-replay/**"
-      - "crates/wz-replay/**"
-      - "crates/wz-analyze/**"
-      - "crates/wz-packet-socket/**"
-      - "crates/wz-host-net/**"
-      - "crates/wz-link-cause/**"
-      - "crates/wz-tls-pem/**"
-      - "crates/wz-tls-rustls/**"
-      - "crates/wz-ext-pubsub/**"
-      - "crates/wz-node-time/**"
-      - "crates/wz-workload/**"
-      - "crates/wz-tls-record/**"
-      - "crates/wz-capture/**"
-      - "crates/wz-app-frame/**"
-      - "crates/wz-app-schema/**"
-      - "crates/wz-cdylib-build/**"
-      - "crates/wz-abi-stamp/**"
-      - "crates/wz-conformance-build/**"
-      # The patched copies of three crates.io packages the lane builds (THIRD_PARTY.md): a change to
-      # one is a change to what the macOS and Windows legs compile.
-      - "third-party/quinn-udp/**"
-      - "third-party/ring/**"
-      - "third-party/socket2/**"
-      - "crates/wz-codecs/**"
-      - "crates/wz-codecs-test-support/**"
-      - "crates/wz-codegen-build/**"
-      - "crates/wz-mesh-client/**"
-      - "crates/wz-packet-fixtures/**"
-      - "crates/wz-rest/**"
-      - "crates/wz-routing-graph/**"
-      - "crates/wz-router-core/**"
-      - "crates/wz-runtime-core/**"
-      - "crates/wz-heap/**"
-      - "crates/wz-runtime-tokio-test-support/**"
-      - "crates/wz-session-core-test-support/**"
-      - "crates/wz-session-wire-fixtures/**"
-      - "crates/wz-statechart-bridge/**"
-      - "crates/wz-switchboard-schema/**"
-      - "vendor/sce"
-      - "crates/Cargo.toml"
-      - "crates/Cargo.lock"
-      # The pico library without `std` (`os-host`): its host's locks, threads and clocks, and
-      # the configuration its profile is built with.
-      - "crates/wz-host-sync/**"
-      - "crates/wz-zenoh-buffers/**"
-      - "crates/wz-zenoh-collections/**"
-      - "crates/wz-zenoh-core/**"
-      - "crates/wz-zenoh-keyexpr/**"
-      - "crates/wz-zenoh-result/**"
-      - "crates/wz-zenoh-runtime/**"
-      - "crates/wz-zenoh-shm/**"
-      - "crates/.cargo/capi-nostd.toml"
-      - "rust-toolchain.toml"
+  # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
+  # A push to main may hold about six of the account's twenty concurrent jobs
+  # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
+  # off the hour every schedule asks for and apart from ci.yml's 00:13 run. A red is printed
+  # on the push runs that follow it by ci.yml's `nightly-verdict` job.
+  schedule:
+    - cron: "43 2 * * *"
   workflow_dispatch:
     inputs:
       host:
@@ -2073,13 +1962,14 @@ jobs:
   # The superseded generations of this workflow's two saved classes, deleted as
   # soon as the savers finish. The why, the least-privilege argument and the
   # rule are written once, on the `evict-superseded` job of ci.yml, and
-  # `workflow_cache_budget_gate.py` holds this job's script to that one.
+  # `workflow_cache_budget_gate.py` holds this job's script to that one. Here the
+  # run on main is the scheduled one, as ci.yml's is the push.
   evict-superseded:
     name: evict superseded cache generations
     needs:
       - leg
       - interop
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     permissions:

@@ -8830,10 +8830,10 @@ jobs:
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
 
-  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (NIGHTLY LANES, at the top) are
-  # judged by the scheduled run, which nobody reading the push runs would open. This job
-  # names every job of the newest finished scheduled run that failed, ran out of time or
-  # was cancelled, as `nightly red: <lane>, run <id>`, in the run's summary and as a
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (NIGHTLY LANES, at the top) and
+  # platform.yml, which runs once a night, are judged by scheduled runs, which nobody
+  # reading the push runs would open. This job names every job of each workflow's newest
+  # finished scheduled run that failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
   # warning annotation, on every push run after it until a night is green again. It does
   # not fail the push run: the red belongs to the commit the night judged, and its repair
   # is a round of its own. It reads the Actions API alone: no checkout, no code of the
@@ -8846,34 +8846,41 @@ jobs:
     permissions:
       actions: read
     steps:
-      - name: Name every red job of the newest finished scheduled run
+      - name: Name every red job of the newest finished scheduled run of each workflow
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          newest="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=1" \
-            --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
-          if [ -z "$newest" ]; then
-            echo "nightly-verdict: no scheduled run of ci.yml has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          read -r id sha <<<"$newest"
-          gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
-            > "$RUNNER_TEMP/nightly-red.txt"
-          if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-            echo "nightly-verdict: run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          while IFS= read -r job; do
-            lane="unnamed"
-            if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
-              lane="${BASH_REMATCH[1]}"
+          # ci.yml's nightly lanes are named by their `Layer <lane>` job; platform.yml's
+          # jobs are one lane, Platform.
+          for pair in "ci.yml:unnamed" "platform.yml:Platform"; do
+            wf="${pair%%:*}"
+            fallback="${pair#*:}"
+            newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=schedule&branch=main&status=completed&per_page=1" \
+              --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
+            if [ -z "$newest" ]; then
+              echo "nightly-verdict: no scheduled run of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
             fi
-            line="nightly red: $lane, run $id (${sha:0:10}): $job"
-            echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=nightly red::$line"
-          done < "$RUNNER_TEMP/nightly-red.txt"
+            read -r id sha <<<"$newest"
+            gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+              > "$RUNNER_TEMP/nightly-red.txt"
+            if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
+              echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            while IFS= read -r job; do
+              lane="$fallback"
+              if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
+                lane="${BASH_REMATCH[1]}"
+              fi
+              line="nightly red: $lane, $wf run $id (${sha:0:10}): $job"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            done < "$RUNNER_TEMP/nightly-red.txt"
+          done
+
 
   # Open-debt item 945: a manifest change makes every rust-cache saver write a new
   # generation while the previous one stays until `cache-prune.yml` runs, which is
