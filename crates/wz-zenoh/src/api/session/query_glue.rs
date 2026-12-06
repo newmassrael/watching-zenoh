@@ -41,7 +41,7 @@ use super::port_glue::{
 };
 #[cfg(feature = "unstable")]
 use super::port_glue::{engine_stack_of, protocol_stack_of, source_info_from, source_info_hint_of};
-use super::{GetsOwner, QueryRequest};
+use super::{GetsOwner, LivelinessRequest, QueryRequest};
 use crate::api::{
     bytes::ZBytes,
     cancellation::SyncGroupNotifier,
@@ -518,6 +518,51 @@ pub(super) fn ask(engine: &wz_capi_port::PortEngine, request: QueryRequest<'_>) 
         .map_err(|refused| zerror!("the engine refused the query: {refused}").into())
 }
 
+/// What issues the legs of a liveliness query: the key, the key as the wire names it, the
+/// timeout in milliseconds, the token that cancels the legs, and the query's one callback.
+/// The number of legs issued, or `None` from an engine that asks no liveliness queries.
+pub(super) type IssueLiveliness<'a> = dyn FnOnce(
+        &str,
+        &WireKey,
+        u32,
+        Option<wz_capi_port::cancellation::TokenRef>,
+        ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal>
+    + 'a;
+
+/// Ask the liveliness query `request` says through `issue`, handing each token that is alive
+/// to its callback as a reply, as [`ask`] does for a query. `issue` is the engine's own door:
+/// the router node's, which reads no set of links, or the one of an engine that does.
+pub(super) fn ask_liveliness(
+    request: LivelinessRequest<'_>,
+    issue: Box<IssueLiveliness<'_>>,
+) -> ZResult<()> {
+    let LivelinessRequest {
+        key,
+        scope,
+        suffix,
+        timeout,
+        links: _,
+        callback,
+        #[cfg(feature = "unstable")]
+        cancellation_token,
+        notifier,
+    } = request;
+    let mut callback = callback;
+    #[cfg(feature = "unstable")]
+    let query_token = tie_to_end(cancellation_token, notifier, &mut callback)?;
+    #[cfg(not(feature = "unstable"))]
+    let query_token = tie_to_end(notifier, &mut callback);
+    let wire = wire_key_of(scope, suffix);
+    // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
+    // instant one.
+    let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
+    let reply = reply_callback(callback, ConsolidationMode::None);
+    issue(key, &wire, timeout_ms, query_token, reply)
+        .map(|_| ())
+        .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
+}
+
 /// What a query asks of an engine, in the engine's own types: the key, how the wire names
 /// it, the options of the query, the callback its replies go to, what stops it, and how
 /// its replies are consolidated across the legs.
@@ -826,72 +871,6 @@ impl Consolidator {
     }
 }
 
-#[cfg(test)]
-mod consolidation_tests {
-    use zenoh_protocol::core::{ZenohIdProto, NTP64};
-
-    use super::*;
-    use crate::api::builders::sample::SampleBuilder;
-
-    fn reply(key: &'static str, payload: &str, time: Option<u64>) -> Reply {
-        let id = ZenohIdProto::try_from([1u8].as_slice()).expect("an id");
-        let sample = SampleBuilder::put(KeyExpr::try_from(key).expect("a key"), payload)
-            .timestamp(time.map(|time| Timestamp::new(NTP64(time), id.into())));
-        Reply {
-            result: Ok(sample.into()),
-            #[cfg(feature = "unstable")]
-            replier_id: None,
-        }
-    }
-
-    fn payload_of(reply: &Reply) -> String {
-        reply
-            .result()
-            .expect("a sample")
-            .payload()
-            .try_to_string()
-            .expect("a text")
-            .into_owned()
-    }
-
-    #[test]
-    fn latest_holds_the_most_recent_reply_of_each_key_until_the_end() {
-        let consolidator = Consolidator::new(ConsolidationMode::Latest).expect("consolidates");
-        assert!(consolidator.admit(reply("a", "old", Some(1))).is_none());
-        assert!(consolidator.admit(reply("a", "new", Some(2))).is_none());
-        assert!(consolidator.admit(reply("a", "stale", Some(1))).is_none());
-        assert!(consolidator.admit(reply("b", "only", None)).is_none());
-        let released: Vec<String> = consolidator.release().iter().map(payload_of).collect();
-        assert_eq!(released, ["new", "only"]);
-        assert!(consolidator.release().is_empty(), "released once");
-    }
-
-    #[test]
-    fn replies_without_a_timestamp_tie_and_the_later_one_is_kept() {
-        let consolidator = Consolidator::new(ConsolidationMode::Auto).expect("consolidates");
-        assert!(consolidator.admit(reply("a", "first", None)).is_none());
-        assert!(consolidator.admit(reply("a", "second", None)).is_none());
-        let released: Vec<String> = consolidator.release().iter().map(payload_of).collect();
-        assert_eq!(released, ["second"]);
-    }
-
-    #[test]
-    fn monotonic_hands_on_a_reply_at_least_as_recent_as_the_last_of_its_key() {
-        let consolidator = Consolidator::new(ConsolidationMode::Monotonic).expect("consolidates");
-        let told = |reply| consolidator.admit(reply).map(|reply| payload_of(&reply));
-        assert_eq!(told(reply("a", "one", Some(2))), Some("one".to_owned()));
-        assert_eq!(told(reply("a", "stale", Some(1))), None);
-        assert_eq!(told(reply("a", "same", Some(2))), Some("same".to_owned()));
-        assert_eq!(told(reply("b", "other", Some(1))), Some("other".to_owned()));
-        assert!(consolidator.release().is_empty(), "monotonic holds nothing");
-    }
-
-    #[test]
-    fn a_query_that_asks_for_none_consolidates_nothing() {
-        assert!(Consolidator::new(ConsolidationMode::None).is_none());
-    }
-}
-
 /// Have the callback of the query tell, when it is dropped with the last leg, whoever waits on
 /// its end: the `token` it was made with, and the querier that asks it, through `notifier`.
 /// The query is tied to `token` through a token of the engine's of its own, which it is to be
@@ -1004,4 +983,70 @@ pub(super) fn reply_of(view: &ReplyRef<'_>) -> ZResult<Reply> {
             Some(zenoh_protocol::core::EntityGlobalIdProto { zid, eid })
         }),
     })
+}
+
+#[cfg(test)]
+mod consolidation_tests {
+    use zenoh_protocol::core::{ZenohIdProto, NTP64};
+
+    use super::*;
+    use crate::api::builders::sample::SampleBuilder;
+
+    fn reply(key: &'static str, payload: &str, time: Option<u64>) -> Reply {
+        let id = ZenohIdProto::try_from([1u8].as_slice()).expect("an id");
+        let sample = SampleBuilder::put(KeyExpr::try_from(key).expect("a key"), payload)
+            .timestamp(time.map(|time| Timestamp::new(NTP64(time), id.into())));
+        Reply {
+            result: Ok(sample.into()),
+            #[cfg(feature = "unstable")]
+            replier_id: None,
+        }
+    }
+
+    fn payload_of(reply: &Reply) -> String {
+        reply
+            .result()
+            .expect("a sample")
+            .payload()
+            .try_to_string()
+            .expect("a text")
+            .into_owned()
+    }
+
+    #[test]
+    fn latest_holds_the_most_recent_reply_of_each_key_until_the_end() {
+        let consolidator = Consolidator::new(ConsolidationMode::Latest).expect("consolidates");
+        assert!(consolidator.admit(reply("a", "old", Some(1))).is_none());
+        assert!(consolidator.admit(reply("a", "new", Some(2))).is_none());
+        assert!(consolidator.admit(reply("a", "stale", Some(1))).is_none());
+        assert!(consolidator.admit(reply("b", "only", None)).is_none());
+        let released: Vec<String> = consolidator.release().iter().map(payload_of).collect();
+        assert_eq!(released, ["new", "only"]);
+        assert!(consolidator.release().is_empty(), "released once");
+    }
+
+    #[test]
+    fn replies_without_a_timestamp_tie_and_the_later_one_is_kept() {
+        let consolidator = Consolidator::new(ConsolidationMode::Auto).expect("consolidates");
+        assert!(consolidator.admit(reply("a", "first", None)).is_none());
+        assert!(consolidator.admit(reply("a", "second", None)).is_none());
+        let released: Vec<String> = consolidator.release().iter().map(payload_of).collect();
+        assert_eq!(released, ["second"]);
+    }
+
+    #[test]
+    fn monotonic_hands_on_a_reply_at_least_as_recent_as_the_last_of_its_key() {
+        let consolidator = Consolidator::new(ConsolidationMode::Monotonic).expect("consolidates");
+        let told = |reply| consolidator.admit(reply).map(|reply| payload_of(&reply));
+        assert_eq!(told(reply("a", "one", Some(2))), Some("one".to_owned()));
+        assert_eq!(told(reply("a", "stale", Some(1))), None);
+        assert_eq!(told(reply("a", "same", Some(2))), Some("same".to_owned()));
+        assert_eq!(told(reply("b", "other", Some(1))), Some("other".to_owned()));
+        assert!(consolidator.release().is_empty(), "monotonic holds nothing");
+    }
+
+    #[test]
+    fn a_query_that_asks_for_none_consolidates_nothing() {
+        assert!(Consolidator::new(ConsolidationMode::None).is_none());
+    }
 }

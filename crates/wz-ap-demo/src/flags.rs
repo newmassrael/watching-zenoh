@@ -95,6 +95,7 @@ pub(crate) const FLAGS: &[Flag] = &[
     value("--connect-retry"),
     value("--connect-scouted"),
     value("--connect-timeout"),
+    switch("--coop-engine").requires("engine-coop", cfg!(feature = "engine-coop")),
     value("--cpu-share"),
     value("--declare-id"),
     value("--declare-token"),
@@ -309,6 +310,7 @@ mod tests {
     const SOURCES: &[(&str, &str)] = &[
         ("main.rs", include_str!("main.rs")),
         ("args.rs", include_str!("args.rs")),
+        ("coop_demo.rs", include_str!("coop_demo.rs")),
         ("runner.rs", include_str!("runner.rs")),
         ("sessions.rs", include_str!("sessions.rs")),
         ("sessions_access.rs", include_str!("sessions_access.rs")),

@@ -29,7 +29,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-admin/src/adminspace.rs` | S6 | |
 | `crates/wz-admin/src/lib.rs` | S6 | |
 | `crates/wz-ap-demo-app/src/lib.rs` | S10 | |
+| `crates/wz-ap-demo-app/src/session.rs` | S10 | |
 | `crates/wz-ap-demo/src/args.rs` | S10 | |
+| `crates/wz-ap-demo/src/coop_demo.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
 | `crates/wz-ap-demo/src/runner.rs` | S10 | |
@@ -178,6 +180,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/cache_ring.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
@@ -238,6 +241,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/atomic_tx.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/compression.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_serial.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/host_unixpipe.rs` | excluded: test | Test-only file by its name. |

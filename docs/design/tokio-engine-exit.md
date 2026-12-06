@@ -334,7 +334,26 @@ T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` depe
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
-**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to `SwitchboardRegistry::dispatch` (`wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read; `wz-ap-demo-app` names the session core alone.
+**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to the switchboard (`SwitchboardRegistry::dispatch_pattern`, `wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read. `wz-ap-demo-app`'s `session::attach` declares one subscriber for each pattern of the sidecar's rows, so a row fires once for a sample two patterns meet; the demo calls it once it opens its session on the cooperative engine.
+
+**The demo's single-session run at T9** stands twice for a bounded time. In a build with `engine-coop`, `--coop-engine` runs the `--listen` / `--connect` session on the zenoh API over the cooperative engine (`wz-ap-demo/src/coop_demo.rs`, through the facade's `zenoh-engine-coop`), beside the tokio run (`runner::run_demo`). The run reads `zenoh::FEATURES` before it opens and refuses a build whose zenoh crate turns the tokio engine on, so it cannot run on the tokio engine while it says it runs here; it refuses the flag beside another run-mode (`--peer`, `--client-node`, `--router`, `--router-hat`, `--storage-host`), which runs on the tokio engine. `--reconnect` keeps the session open across the loss of its node, and the engine dials its endpoints again, as upstream's client does when its session closes (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+
+The tokio run, and what only it reads in `runner.rs`, `tasks.rs` and `teardown.rs`, is deleted when both hold: the demo's E-layer legs that run the single-session run against zenoh-pico and zenohd give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
+
+What the cooperative run refuses by its flag, each a debt of T9 until the run carries it:
+
+| Refused | Why |
+|---|---|
+| `--namespace` | the zenoh crate refuses a namespace on the cooperative engine by name |
+| `--declare-id`, `--batch`, `--matching-log`, `--matching-poll` | options of a declared publisher, which the zenoh crate refuses on the cooperative engine by name |
+| `--querier-matching-log` | the querier, refused there by name too |
+| `--tls-cert`/`--tls-key`, `--tls-ca`, `--tls-connect-cert`/`--tls-connect-key`, `--quic-cert`/`--quic-key`, `--quic-ca`, `--shm`, `--qos`, `--lowlatency`, `--compression` | link and transport options the run does not write into the configuration yet |
+| transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
+| `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
+| `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
+| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
+| `--config-queryable` | the admin space the tokio run hosts |
 
 ### 3.1 The basis of the size ranges
 
@@ -915,6 +934,31 @@ The order:
 - (b) once the admin space is the engine's, the bridge's `rest` plugin record moves onto it;
 - (c) once T5 and the storage binding stand, the storage host and the hot reload
   (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
+
+### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
+
+This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
+`Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
+`crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
+`engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
+lands alone.
+
+| # | what | on the cooperative arm today | owner | state |
+|---|---|---|---|---|
+| 9 | where the listeners are reached (`info().locators()`) and the transports (`info().transports()`, `links()`) | an empty list, so a port named 0 could not be told | this lane | done: `host-locators` lists each port as bound, a port named 0 by the port the stack chose and an unspecified address by the host's addresses without loopback, as upstream lists them after binding (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`); the faces come from the connectivity snapshots |
+| 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
+| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
+| 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | |
+| 4 | `declare_querier` | refused as not carried | the scouting lane | |
+| 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's with row 4 |
+| 6 | admin space (`runtime_admin`) | tokio-only | this lane, split with the admin bridge lane where they overlap | |
+| 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | |
+| 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | the QoS and clock lane | |
+| 10 | namespace | refused at the open | the scouting lane | |
+| 11 | a publisher's QoS overwrite (`qos/publication`) | refused by key | the QoS and clock lane | |
+| 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | |
+| 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | cooperative variants before the default moves |
+| 14 | `mode` = `"router"` | refused | R8 | depends on R8, not part of this table's close |
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

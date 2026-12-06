@@ -291,7 +291,11 @@ scout-survey = ["scout", "std"]
 # role is what a Hello names (`listen`); an unspecified listener stands for the host's own
 # addresses, read where the host's other runtime reads them (`wz-host-net`). zenoh-pico's peer
 # answers no Scout, so the pico ABI leaves it off.
-scout-answer = ["scout-survey", "listen", "dep:wz-host-net"]
+scout-answer = ["scout-survey", "host-locators"]
+# Where the session's ports are reached, read off the host (`advertised`): each port as bound,
+# and an unspecified one by the host's own addresses (`wz-host-net`), which a Hello names and
+# `SessionApi::listen_locators` answers. A host's alone; the pico ABI leaves it off.
+host-locators = ["listen", "dep:wz-host-net"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
@@ -458,6 +462,15 @@ set-reads = ["link-sets"]
 # Carried out where each face's legs are sent apart on a build that listens; every other arm, a
 # build without it and a session whose policy is off refuse a stated retry by name.
 admission-retry = ["wz-session-core/publish-statements"]
+# `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
+# tokio engine carries it out: every face the publish reaches is asked to promise room for the
+# whole of its frame chain without waiting, under the face's own send place, and only when none
+# had too little is each sent its chain under its promise; otherwise every promise is given back,
+# nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
+# its delay. Carried out where each face's legs are sent apart on a build that listens and has no
+# egress gate (`interceptors`), whose judgement the promise does not pass through; every other
+# build, and a session whose policy is off or that joins a group, refuses the form by name.
+atomic-tx = ["wz-session-core/publish-statements"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent

@@ -306,9 +306,10 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
-// Where the session's ports are reached, which a Hello and the admin space name.
+// Where the session's ports are reached, which a Hello, the admin space and the session's answer
+// to where it listens name.
 #[cfg(any(
-    feature = "scout-answer",
+    feature = "host-locators",
     all(feature = "admin-space", feature = "listen")
 ))]
 mod advertised;
@@ -359,6 +360,12 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
     wz_face_places,
     feature = "listen"
 ));
+
+/// Whether this build carries out a publish that states the all-or-none form (policy
+/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
+/// build that takes faces on its ports and judges no send by an egress gate. Any other build
+/// refuses the form by name, whatever the session's policy.
+pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;

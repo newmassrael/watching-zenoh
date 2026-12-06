@@ -104,16 +104,11 @@
     },
     "zenoh": {
       "activate": [
-        "admission-retry",
-        "atomic-publish",
         "default",
-        "engine-tokio",
-        "link-restriction",
-        "open-policies",
-        "shared-key-ids",
-        "targeted-query"
+        "engine-tokio"
       ],
       "forward": [
+        "shared-key-ids",
         "shared-memory",
         "tracing-instrument",
         "transport_quic",

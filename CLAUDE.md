@@ -61,8 +61,9 @@ restructure the prose. Background: `docs/agent-reference.md` § Atomic store.
 
 ## Local CI gates
 
-One-time per clone: `git config core.hooksPath .githooks`. Requires
-`mnemosyne-cli` and `python3` on `PATH` (a missing python3 is a hard FAIL).
+One-time per clone: `git config core.hooksPath .githooks`, and the merge
+driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
+§ Local CI gates). Requires `mnemosyne-cli` and `python3` on `PATH` (a missing python3 is a hard FAIL).
 
 - **pre-commit** — Cargo.toml ↔ Cargo.lock pairing, `cargo fmt --check`,
   schema pin (store `schema_version` ≤ `MNEMOSYNE_MAX_SCHEMA`; bump

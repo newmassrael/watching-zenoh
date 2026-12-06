@@ -675,3 +675,17 @@ window_max     = 1
 [land.merge.atomic-store]
 paths  = ["docs/.atomic/workspace.atomic.json"]
 driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
+
+# THE TOKIO EXIT RATCHET TABLE IS MERGED BY ITS ROWS (bx RFC 0024, 4.5b). Two items that each move
+# rows of deploy/tokio_exit_ratchet.json meet there as a text conflict though no row conflicts.
+# scripts/lib/tokio_exit_ratchet.py --merge merges each list of rows as a set, (ours | theirs) less
+# what either side removed, and refuses a scalar both sides changed differently, which returns the
+# item as a conflict. It does not write the table again from the merged manifests: that would take
+# in, unseen, every row they grew. Its --check, the tokio_exit_ratchet leg of scripts/run-ci.sh,
+# judges the merged table against the merged manifests, and a row either side lost or gained in
+# the merge fails there, where review reads it.
+# .gitattributes names the same driver as `wz-ratchet-table` for a session's own clone; the
+# integrator's `info/attributes` line, which bx writes from this section, outranks it.
+[land.merge.ratchet-table]
+paths  = ["deploy/tokio_exit_ratchet.json"]
+driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"

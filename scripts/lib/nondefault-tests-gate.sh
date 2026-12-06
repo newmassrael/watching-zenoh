@@ -1199,6 +1199,14 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
     # row above.
     "wz-capi-coop|hook|gossip|gossip::"
+    # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
+    # passes of its two phases, the refusals of a publish's statements that read it, and a session
+    # that admits it beside one that does not.
+    "wz-capi-coop|hook|atomic-tx,listen|engine::atomic::"
+    "wz-capi-coop|hook|atomic-tx,listen|engine::link_sets::publish_refusals::"
+    "wz-capi-coop|hook|atomic-tx,listen|tests::atomic_tx::"
+    # Where the session's ports are reached, read off the host (`host-locators`).
+    "wz-capi-coop|hook|host-locators|advertised::"
     # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
     # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
     # the face that declared its key (`tests::router_role::`, 1).
@@ -4089,8 +4097,39 @@ wz-session-core/query-reply-err|"
         unstable|"
     "zenoh|hook|shared-memory,unstable|"
     # The configuration's `zext/key-ids`, which an open hands its session (`shared-key-ids`, no item
-    # of the surface): the one test of the reader behind it.
+    # of the surface): the one test of the reader behind it, and the tests of the tokio engine's
+    # session it is handed to (a shared link, its literal control, a node's refusal), whose names
+    # all begin `the_members_`.
     "zenoh|hook|shared-key-ids|api::config::tests::the_members_key_ids_are_read_as_a_documents"
+    "zenoh|hook|shared-key-ids|api::session::tests::the_members_"
+    # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
+    # `engine-tokio` does not run, so the leg builds without the default features: the open, the
+    # entities the engine carries, the refusals of what it does not, a blocking wait inside its
+    # callback, and the four wz-only doors it carries. Without the default features no other leg
+    # and no `--all-features` build compiles the module, so the census never counts it; the filter
+    # is the module, so a test added there is run.
+    "zenoh|hook|-default,engine-coop,transport_tcp,transport_udp,\
+        link-restriction,\
+        admission-retry,\
+        targeted-query,\
+        atomic-publish,\
+        open-policies,\
+        shared-key-ids|api::session::coop_engine::"
+    # The same module where the build's defaults turn on the four policies those doors state, so a
+    # statement each refuses above is taken, and carried to the engine, here.
+    "zenoh|hook|-default,engine-coop,transport_tcp,transport_udp,\
+        link-restriction,\
+        admission-retry,\
+        targeted-query,\
+        atomic-publish,\
+        @env:WZ_POLICY_ENTITY_LINK_RESTRICTION=on,\
+        @env:WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on,\
+        @env:WZ_POLICY_TARGETED_QUERY=on,\
+        @env:WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on|api::session::coop_engine::"
+    # A watch of the faces on the cooperative engine, a door of `unstable`.
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_face_"
+    # Where the session's ports are reached, a port named 0 among them, and its transports.
+    "zenoh|hook|-default,engine-coop,transport_tcp,unstable|api::session::coop_engine::tests::a_port_"
     # ── a router's relayed Push, written once from the bytes it came as ──
     #
     # `wz-session-core`'s `encoded_push` is `codec-push`'s, which is not a default feature, so the
@@ -4111,6 +4150,9 @@ wz-session-core/query-reply-err|"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|link_settings::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::facts_lock::"
     "wz-session-core|hook|codec-push,link-loss-count,link-settings,session-unicast|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it"
+    # The application machine on a session's subscribers (`session`): the session's own puts and a
+    # peer's drive it through the switchboard, on loopback sessions of the cooperative engine.
+    "wz-ap-demo-app|hook|session|--test=switchboard_on_session"
 )
 
 # package|test-path|reason
