@@ -76,8 +76,11 @@ LINES_SHOWN = 6
 #: How many of origin/main's merges `--check` judges.
 CHECKED = 20
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-OPEN = re.compile(r"^<{7,}( |$)")
-CLOSE = re.compile(r"^>{7,}( |$)")
+#: A conflict marker opening or closing a region, its run of characters caught: git writes an inner
+#: conflict (one inside a recursive merge's virtual base) with a longer run than the region around
+#: it, and the two close apart.
+OPEN = re.compile(r"^(<{7,})( |$)")
+CLOSE = re.compile(r"^(>{7,})( |$)")
 POLICY = ("A merge carries its conflict resolution and nothing else; a fix the merged tree needs is "
           "a commit of its own right after the merge, with its own subject.")
 
@@ -147,18 +150,25 @@ def remerge(root: Path, p1: str, p2: str) -> tuple[str, set[str]]:
 
 
 def regions(text: str) -> list[tuple[int, int]]:
-    """The 1-based line spans, markers included, of the outermost conflict regions of `text`."""
+    """The 1-based line spans, markers included, of the outermost conflict regions of `text`.
+
+    A region closes at the first closing marker of its opening marker's length. A recursive merge's
+    virtual base can hold an inner region cut short (its opening marker and no closing one), and a
+    count of every marker would leave the outer region open to the end of the file. The `|||||||`
+    and `=======` markers inside a region bound nothing this reads, so whatever their length they
+    move no span."""
     out: list[tuple[int, int]] = []
-    depth, start = 0, 0
+    width, start = 0, 0
     for n, line in enumerate(text.split("\n"), 1):
-        if OPEN.match(line):
-            if depth == 0:
-                start = n
-            depth += 1
-        elif CLOSE.match(line) and depth:
-            depth -= 1
-            if depth == 0:
-                out.append((start, n))
+        if not width:
+            opened = OPEN.match(line)
+            if opened:
+                width, start = len(opened.group(1)), n
+            continue
+        closed = CLOSE.match(line)
+        if closed and len(closed.group(1)) == width:
+            out.append((start, n))
+            width = 0
     return out
 
 
@@ -486,6 +496,29 @@ def selftest() -> int:
         expect("a range git cannot read is usage", run_range(root, "nosuch..alsonot", still) == EXIT_USAGE)
         v = judge(root, mine, still)
         expect("a commit that is no merge is not judged", v.unjudged == "not a merge" and v.findings == [])
+
+    # Red when a region is bounded by a marker of another length. The first text is what a
+    # re-merge writes where a side is itself a recursive merge: the diff3 base is a virtual one
+    # that holds an inner region cut short, a nine-character opening marker and no closing one.
+    cut = ["keep 1", "<<<<<<< ours", "ours", "||||||| merged common ancestors",
+           "<<<<<<<<< Temporary merge branch 1", "=======", "theirs", ">>>>>>> theirs", "keep 2",
+           "<<<<<<< ours", "second", "=======", "other", ">>>>>>> theirs", "keep 3"]
+    got = regions("\n".join(cut))
+    expect("a region whose virtual base holds an inner region cut short closes at its own marker",
+           got == [(2, 8), (10, 14)], got)
+    resolved = ["keep 1", "resolved", "keep 2", "second", "keep 3"]
+    lost = lost_blocks("\n".join(cut), "\n".join(resolved))
+    expect("its resolution keeps every clean block", lost == ([], []), lost)
+    expect("a resolution that drops the clean line between the regions is still refused",
+           lost_blocks("\n".join(cut), "\n".join(["keep 1", "resolved", "second", "keep 3"]))[0]
+           == ["keep 2"])
+    # The CONTROL: markers of one length, and an inner region closed whole, as git writes them.
+    plain = ["keep 1", "<<<<<<< ours", "ours", "=======", "theirs", ">>>>>>> theirs", "keep 2",
+             "<<<<<<< ours", "|||||||  base", "<<<<<<<<< inner", "=========", ">>>>>>>>> inner",
+             "=======", "theirs", ">>>>>>> theirs"]
+    got = regions("\n".join(plain))
+    expect("CONTROL: regions of one marker length, an inner region whole, are found as before",
+           got == [(2, 6), (8, 15)], got)
 
     # The repository's own history, where this clone holds it: the merge the gate was written for,
     # and four merges that resolved true conflicts and also changed lines git had merged cleanly to

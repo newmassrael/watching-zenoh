@@ -17,7 +17,7 @@
 //!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
 //!    Python's `OSError` text.
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -63,6 +63,35 @@ const REQUIRED: &[Required] = &[
         why: "item 791: gate 0b reads the checkout, so a commit that added a home-path line and \
               a later one that removed it left the tip clean and the gate green while the blob \
               was published; this reads each pushed commit's own blobs against its parents'",
+        judges: true,
+    },
+    Required {
+        needles: &["merge_keeps_parents_gate.py"],
+        seconds: "0.0 to 0.3 a clean merge (the last 20 of main), 1 to 7 one it refuses",
+        why: "a merge of main into an integration branch took the branch's side of regions git \
+              had merged, and five landed commits of run-ci.sh and part of about twenty-five \
+              crate commits left the next landing's tree through every gate; this refuses a \
+              pushed merge that differs from git's re-merge of its parents outside the conflict \
+              regions",
+        judges: true,
+    },
+    Required {
+        needles: &["scripts/lib/red_lanes.py --judge"],
+        seconds: "0.39 (origin/main~5..origin/main, no row on main; a row adds lane_digest's \
+                  digest of that unit at both ends)",
+        why: "a unit red on main is a row of deploy/red-lanes.json, and a landing that moves it \
+              would land on a red no run has judged since; this refuses a landing to main that \
+              moves a red unit with no commit saying \x60Repays: <unit>\x60, or that claims a \
+              repay of a unit that is not red",
+        judges: true,
+    },
+    Required {
+        needles: &["wz_fmt_landed"],
+        seconds: "0.39 (a landing of 8 commits and 2 .rs files, 2026-12-07; each blob read once)",
+        why: "pre-commit formats what each commit carries, and the merge a landing's integrator \
+              makes is a tree no commit hook saw, while the whole-tree check (Layer 0) runs once \
+              a night; this refuses a landing to main that carries an unformatted .rs it adds \
+              or changes",
         judges: true,
     },
     Required {
@@ -189,8 +218,6 @@ const COMMIT_MOVED: &[Deferred] = &[
     },
 ];
 
-/// The hosted workflows, `runci_plan.HOSTED_WORKFLOWS` of the script.
-const HOSTED_WORKFLOWS: [&str; 2] = [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
 /// A lane the dispatch script registers, and its function.
 static RUN_LAYER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][\w:.-]*)", pyre::M));
@@ -953,7 +980,7 @@ mod tests {
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
         assert_eq!(
-            lines[2],
+            lines[5],
             format!(
                 "  RUNS      {:<62} 0.0 (one git config read)s",
                 "wz.land-integrator"
@@ -961,7 +988,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 2 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 5 check(s) run on every push through .githooks/pre-push, \
              12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(

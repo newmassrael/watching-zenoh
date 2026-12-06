@@ -3980,6 +3980,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 512)],
+            closed_whole: false,
         };
         let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let mut held = held(2);

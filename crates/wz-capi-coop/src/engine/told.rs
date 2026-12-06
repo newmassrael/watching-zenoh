@@ -702,6 +702,7 @@ mod snapshot_tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tcp/a0", "tcp/b", None, 1500)],
+            closed_whole: false,
         }
     }
 

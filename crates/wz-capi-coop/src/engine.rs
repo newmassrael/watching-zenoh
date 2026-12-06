@@ -1282,6 +1282,75 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
 
+/// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`),
+/// behind a count of its own: a QUIC connection keeps its endpoint, and its waker with it,
+/// until the session's last link of it goes, which may be after the session's wake, whose waker
+/// may count nothing (`SessionWake::waker`). A port wakes the wake through this cell, which the
+/// session empties first ([`PortWakeOwner`]); a wake after that reaches nothing.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+struct PortWake(wz_host_sync::in_place::Mutex<Option<core::task::Waker>>);
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl alloc::task::Wake for PortWake {
+    fn wake(self: alloc::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+        if let Some(waker) = self.0.lock().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+/// The session's hold of its [`PortWake`], which empties it as it is dropped.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+struct PortWakeOwner(alloc::sync::Arc<PortWake>);
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl PortWakeOwner {
+    /// The cell of `wake`'s waker.
+    ///
+    /// # Safety
+    /// The owner is dropped before `wake` (a field of the session's declared before it).
+    unsafe fn of(wake: &impl SessionWake) -> Self {
+        // SAFETY: the clone is let go of as the owner is dropped, before `wake` (the caller's
+        // contract), and is woken only while it is held.
+        let waker = unsafe { wake.waker() };
+        Self(alloc::sync::Arc::new(PortWake(
+            wz_host_sync::in_place::Mutex::new(Some(waker)),
+        )))
+    }
+
+    /// A waker of the cell, which any port may keep past the session.
+    fn waker(&self) -> core::task::Waker {
+        core::task::Waker::from(alloc::sync::Arc::clone(&self.0))
+    }
+}
+
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+impl Drop for PortWakeOwner {
+    fn drop(&mut self) {
+        let waker = self.0 .0.lock().take();
+        drop(waker);
+    }
+}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -6143,6 +6212,13 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
         not(feature = "threads")
     ))]
     group_places_made: usize,
+    /// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`):
+    /// declared before `wake`, so they let go of its waker before the wake closes its handles.
+    #[cfg(all(
+        feature = "threads",
+        any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+    ))]
+    port_wake: Option<PortWakeOwner>,
     /// The session's wake, made by the links' stack at the open, which every read waits on beside
     /// its links: a get asked from another thread that lowered the bookkeeping's due wakes it
     /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
@@ -6779,6 +6855,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
 
     fn end_cause(&self) -> wz_session_core::link::LinkCause {
         self.actions.end_cause()
+    }
+
+    fn closed_whole(&self) -> bool {
+        self.actions.closed_whole()
     }
 
     #[cfg(feature = "resource-snapshot")]
@@ -7784,9 +7864,9 @@ struct GetSend<'a> {
     rid: core::cell::Cell<wz_session_core::wire_id::RequestId>,
     /// Why the last link that did not take the request refused it.
     refused: core::cell::Cell<Option<SendWireError>>,
-    /// The places of the faces whose link took the request: a column noted in place, never
-    /// copied out and back for a bit (`Self::told`).
-    took: core::cell::RefCell<registry::GetColumn>,
+    /// The places of the faces whose link took the request (`Self::told`). A column is a few
+    /// words, so each note copies it out and back: no borrow is held, and none can fail.
+    took: core::cell::Cell<registry::GetColumn>,
     /// Whether the session passes over a face whose link ended under the send
     /// (`Core::passes_ended_links`), read by the decision under the session's lock.
     passes_ended: core::cell::Cell<bool>,
@@ -7796,7 +7876,7 @@ struct GetSend<'a> {
     ended_now: core::cell::Cell<bool>,
     /// The places of the faces whose link ended under the send and which the session passes over:
     /// no refusal of theirs is the get's.
-    ended: core::cell::RefCell<registry::GetColumn>,
+    ended: core::cell::Cell<registry::GetColumn>,
     /// Whether the egress gate of the link sent to last refused the request
     /// (`SendWireError::EgressRefused`): what that face's `Self::told` notes.
     #[cfg(feature = "interceptors")]
@@ -7807,7 +7887,7 @@ struct GetSend<'a> {
     /// (`zenoh/src/net/primitives/mux.rs` @ `face.reject_interest(interest_id);`), so the get
     /// does not wait for it.
     #[cfg(feature = "interceptors")]
-    answered: core::cell::RefCell<registry::GetColumn>,
+    answered: core::cell::Cell<registry::GetColumn>,
     /// The buffer the query's value lies in, which each link whose peer reads it is sent the
     /// descriptor of.
     #[cfg(feature = "transport-shm")]
@@ -7827,13 +7907,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     }
 
     fn told(&self, at: usize, took: bool) {
-        use wz_session_core::get_legs::LegColumn;
         let ended = self.ended_now.replace(false);
         #[cfg(feature = "interceptors")]
         if self.answered_now.replace(false) && took {
-            if let Ok(mut answered) = self.answered.try_borrow_mut() {
-                let _ = answered.owe(at, wz_session_core::get_legs::LegOwes::Final);
-            }
+            note_owed(&self.answered, at);
         }
         let column = if took {
             &self.took
@@ -7842,10 +7919,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         } else {
             return;
         };
-        // No other borrow of a column runs while a face is told, so the note is never lost.
-        if let Ok(mut noted) = column.try_borrow_mut() {
-            let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
-        }
+        note_owed(column, at);
     }
 
     // A leg the plan's write found on no link was decided on a link that ended before the write:
@@ -7856,6 +7930,26 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
     }
+}
+
+/// Note place `at` in the column `column` holds. Nothing runs between the copy out and the copy
+/// back but the note itself, so no other note can be lost under it.
+#[cfg(feature = "query")]
+fn note_owed(column: &core::cell::Cell<registry::GetColumn>, at: usize) {
+    use wz_session_core::get_legs::LegColumn;
+    let mut noted = column.get();
+    let _ = noted.owe(at, wz_session_core::get_legs::LegOwes::Final);
+    column.set(noted);
+}
+
+/// Take what place `at` owes in the column `column` holds, which is left without it.
+#[cfg(all(feature = "query", feature = "interceptors"))]
+fn take_owed(column: &core::cell::Cell<registry::GetColumn>, at: usize) -> u16 {
+    use wz_session_core::get_legs::LegColumn;
+    let mut owed = column.get();
+    let taken = owed.take(at);
+    column.set(owed);
+    taken
 }
 
 /// The owned request of `parts` whose value is the descriptor of `buffer`, the buffer the value
@@ -8026,14 +8120,14 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         request: None,
         rid: core::cell::Cell::new(7),
         refused: core::cell::Cell::new(None),
-        took: core::cell::RefCell::new(registry::GetColumn::NONE),
+        took: core::cell::Cell::new(registry::GetColumn::NONE),
         passes_ended: core::cell::Cell::new(false),
         ended_now: core::cell::Cell::new(false),
-        ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+        ended: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "interceptors")]
         answered_now: core::cell::Cell::new(false),
         #[cfg(feature = "interceptors")]
-        answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+        answered: core::cell::Cell::new(registry::GetColumn::NONE),
         #[cfg(feature = "transport-shm")]
         shm: InShm::default(),
     };
@@ -8045,7 +8139,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
     told(1, true);
     told(2, false);
     told(3, true);
-    let took = send.took.borrow();
+    let took = send.took.get();
     assert!(
         took.owes(1) && took.owes(3),
         "the faces whose links took it"
@@ -8073,26 +8167,75 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             request: None,
             rid: core::cell::Cell::new(7),
             refused: core::cell::Cell::new(None),
-            took: core::cell::RefCell::new(registry::GetColumn::NONE),
+            took: core::cell::Cell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(passes_ended),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            ended: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
-            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+            answered: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
         <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
         assert_eq!(
-            send.ended.borrow().owes(2),
+            send.ended.get().owes(2),
             passes_ended,
             "passes over ended links: {passes_ended}"
         );
-        assert!(!send.took.borrow().owes(2), "no link took it");
+        assert!(!send.took.get().owes(2), "no link took it");
         assert!(!send.ended_now.get(), "the note is that face's alone");
     }
+}
+
+/// A face whose link's egress gate refused a get's request is noted once in the answered column
+/// beside the faces whose link took it, and taking its answer leaves the other notes in place:
+/// each note copies the column out and back, so none is lost to another. Turned red by a
+/// `note_owed` that sets a copy it does not put back, or a `take_owed` that clears the column.
+#[cfg(all(test, feature = "query", feature = "std", feature = "interceptors"))]
+#[test]
+fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
+    use crate::tests::PosixLinks;
+    use wz_runtime_posix::PosixClock;
+    use wz_session_core::get_legs::LegColumn;
+    let send = GetSend {
+        keyexpr: "demo/a",
+        abi: (0, Some("demo/a")),
+        request: None,
+        rid: core::cell::Cell::new(7),
+        refused: core::cell::Cell::new(None),
+        took: core::cell::Cell::new(registry::GetColumn::NONE),
+        passes_ended: core::cell::Cell::new(false),
+        ended_now: core::cell::Cell::new(false),
+        ended: core::cell::Cell::new(registry::GetColumn::NONE),
+        answered_now: core::cell::Cell::new(false),
+        answered: core::cell::Cell::new(registry::GetColumn::NONE),
+        #[cfg(feature = "transport-shm")]
+        shm: InShm::default(),
+    };
+    let told =
+        |at, took| <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told(&send, at, took);
+    for at in [1, 2] {
+        send.answered_now.set(true);
+        told(at, true);
+    }
+    // CONTROL: a refusal of the gate on a link that did not take the request is no answer.
+    send.answered_now.set(true);
+    told(3, false);
+    assert!(send.answered.get().owes(1) && send.answered.get().owes(2));
+    assert!(
+        !send.answered.get().owes(3),
+        "CONTROL: not taken, not answered"
+    );
+    assert!(send.took.get().owes(1) && send.took.get().owes(2));
+    assert_eq!(take_owed(&send.answered, 1), 1, "the note is there to take");
+    assert_eq!(take_owed(&send.answered, 1), 0, "and is taken once");
+    assert!(send.answered.get().owes(2), "taking one leaves the other");
+    assert!(
+        send.took.get().owes(1),
+        "the answered column is apart from the took"
+    );
 }
 
 /// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,
@@ -8894,6 +9037,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// once and the open goes on, nothing it is left with failing it (`Self::listen_behind`). A
     /// build without `listen` refuses every port.
     fn open_ports(&mut self) -> Result<(), OpenError> {
+        // A port, or a link the stack dials, whose work moves where no wait on it finds it wakes
+        // the session's reader: given before the first port and the first dial.
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        if let Some(owner) = self.engine.port_wake.as_ref() {
+            let waker = owner.waker();
+            self.engine.transport.links.wake_links_with(waker);
+        }
         #[cfg(feature = "listen")]
         {
             let persistence = self.engine.config.persistence;
@@ -9060,12 +9213,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// own handle on the link's actions: called by that read under the session's lock and before
     /// it lets go of it, so a face stands for a reader of the session exactly while its link's
     /// session does, and the look lends nothing of the face's send place, which a send may hold.
-    /// Its facts stay until the loss is taken, which is told by them.
+    /// Its facts stay until the loss is taken, which is told by them, whether its transport was
+    /// closed whole (`closed_whole`) with them.
     fn end_closed_facts(
         &mut self,
         at: usize,
         established: bool,
         cause: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         // Looked at in place first: a face reached to be written counts as a move of the links,
         // which a look that ended no session must not make.
@@ -9089,9 +9244,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "connectivity")]
             if let Some(row) = facts.row.as_mut() {
                 row.cause = cause;
+                #[cfg(feature = "transport-closed-whole")]
+                {
+                    row.closed_whole = closed_whole;
+                }
             }
             #[cfg(not(feature = "connectivity"))]
             let _ = cause;
+            #[cfg(not(feature = "transport-closed-whole"))]
+            let _ = closed_whole;
         }
     }
 
@@ -11024,9 +11185,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         id: FaceId,
         told: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         #[cfg(not(feature = "connectivity"))]
         let _ = told;
+        #[cfg(not(feature = "transport-closed-whole"))]
+        let _ = closed_whole;
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -11061,6 +11225,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 {
                     if told.is_stated() || !row.cause.is_stated() {
                         row.cause = ending;
+                    }
+                    // Whether the transport was closed whole, as the cause: what the caller read off
+                    // the link's session, what the read that saw its session end told the row, or
+                    // what the link's session says as it goes.
+                    #[cfg(feature = "transport-closed-whole")]
+                    {
+                        row.closed_whole = closed_whole
+                            || row.closed_whole
+                            || place
+                                .face
+                                .link()
+                                .wire()
+                                .is_some_and(|wire| wire.closed_whole());
                     }
                     watchers.went(&mut place.told.untold, row);
                 }
@@ -11798,6 +11975,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // wakes it by its word.
         #[cfg(feature = "threads")]
         let wake = waits.wake();
+        // SAFETY: the owner is a field of the session's state declared before its wake
+        // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
+        #[cfg(all(
+            feature = "threads",
+            any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+        ))]
+        let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
         #[cfg(all(feature = "threads", feature = "query"))]
@@ -12060,6 +12244,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*session).plane).write(());
             addr_of_mut!((*session).lane).write(());
+            #[cfg(all(
+                feature = "threads",
+                any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+            ))]
+            addr_of_mut!((*at).engine.port_wake).write(port_wake);
             #[cfg(any(feature = "time-base", feature = "threads"))]
             addr_of_mut!((*at).engine.wake).write(wake);
             #[cfg(not(wz_on_use))]
@@ -12180,6 +12369,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     shm: _,
                                 router: _,
                             },
+                        #[cfg(all(
+                            feature = "threads",
+                            any(
+                                feature = "quic",
+                                all(feature = "listen", feature = "serial-host")
+                            )
+                        ))]
+                            port_wake: _,
                         #[cfg(any(feature = "time-base", feature = "threads"))]
                             wake: _,
                         #[cfg(not(wz_on_use))]
@@ -17222,14 +17419,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             request,
             rid: core::cell::Cell::new(0),
             refused: core::cell::Cell::new(None),
-            took: core::cell::RefCell::new(registry::GetColumn::NONE),
+            took: core::cell::Cell::new(registry::GetColumn::NONE),
             passes_ended: core::cell::Cell::new(false),
             ended_now: core::cell::Cell::new(false),
-            ended: core::cell::RefCell::new(registry::GetColumn::NONE),
+            ended: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "interceptors")]
             answered_now: core::cell::Cell::new(false),
             #[cfg(feature = "interceptors")]
-            answered: core::cell::RefCell::new(registry::GetColumn::NONE),
+            answered: core::cell::Cell::new(registry::GetColumn::NONE),
             #[cfg(feature = "transport-shm")]
             shm: asked_for.shm,
         };
@@ -17467,7 +17664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A leg its link's egress gate refused is answered now: no Final of it
                         // will come.
                         #[cfg(feature = "interceptors")]
-                        if send.answered.borrow_mut().take(at) > 0 {
+                        if take_owed(&send.answered, at) > 0 {
                             let _ = tables_mut(&mut core.session.app).answer_leg(get, at);
                             self.note_ended_gets(&core.session, ended);
                         }
@@ -17488,7 +17685,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A face whose link ended under it is not asked where the session passes
                         // over such a face, as one whose link went before the walk is not: no
                         // refusal.
-                        if !send.ended.borrow().owes(at) {
+                        if !send.ended.get().owes(at) {
                             unsent = Some(unsent_refusal(took.and_then(|_| send.refused.get())));
                         }
                         // A get its forget ended in this hold had no leg go out: no other leg
@@ -17546,7 +17743,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // write reported (`GetSend::told`) the get takes back under the session's lock
         // (`SessionTables::unsent_leg`), told why when no other leg goes out, not ended as one that
         // reached nobody. Where every leg went out no hold is taken.
-        let took = send.took.borrow();
+        let took = send.took.get();
         let mut untaken = registry::GetColumn::NONE;
         // The places that owe are walked by the column's words, not by every place of the build.
         let mut from = 0;
@@ -17558,7 +17755,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let _ = untaken.owe(at, wz_session_core::get_legs::LegOwes::Final);
             }
         }
-        drop(took);
         // The legs a plan's write found refused by their link's egress gate, each answered in the
         // hold after the write, as a Final that came would be.
         #[cfg(feature = "interceptors")]
@@ -17582,7 +17778,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // A face whose link ended under the write, which the session passes over, is not asked,
             // as one whose link went before the walk is not: no refusal of its is the get's.
-            let link_ended = send.ended.borrow();
+            let link_ended = send.ended.get();
             let mut refused_by_a_link = false;
             let mut over = false;
             let mut from = 0;
@@ -17592,7 +17788,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     tables_mut(&mut core.session.app).unsent_leg(get, at) == Some(LegEnded::Over);
                 refused_by_a_link |= !link_ended.owes(at);
             }
-            drop(link_ended);
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
             }
@@ -21985,6 +22180,7 @@ mod up_facts_tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tls/a:1", "tls/b:2", None, 512)],
+            closed_whole: false,
         };
         let (mut row, texts) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         row.links = links;

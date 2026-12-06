@@ -3829,6 +3829,80 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A droppable chain its link cuts once its first fragment left does not cost the peer the
+    /// next chain, with a frame between the two: the peer's receive judges whether a fragment
+    /// follows the partial message it holds against the last `Frame` or `Fragment` its channel's
+    /// gate admitted, as zenoh-pico does, so the next chain's first fragment follows the frame and
+    /// its start marker ends the partial message. Turned red by a receive that judges a fragment
+    /// against the last fragment it read alone, which drops the next chain with the partial one.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_cut_chain_leaves_its_peer_the_next_chain_whole() {
+        use crate::driver_loop::IterationEvent;
+        use crate::face_rejoin::FaceRejoin;
+
+        /// The longest message the peer's buffers take, past the two batches of a chain.
+        const CAP: usize = 1 << 13;
+
+        let link = CuttingLink::new(usize::MAX, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))),
+            "CONTROL: the chain is cut after its first fragment"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())), "a frame between the chains");
+        assert_eq!(
+            put(&actions, long),
+            Some(Ok(())),
+            "the next chain leaves whole"
+        );
+
+        // The peer rejoins its fragments in its face's own buffers, its chains read under the
+        // start and drop markers.
+        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
+        peer.core
+            .peer
+            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        assert!(
+            long < CAP && long <= peer.params.link_rx.max_message_size,
+            "CONTROL: a chain fits the peer's buffers and its bound"
+        );
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+        let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
+            crate::chain_staging::OwnStaging::over(&cells, 2),
+        );
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut records = 0usize;
+        let mut closed = false;
+        for unit in link.sent.lock().expect("the sends").iter() {
+            let path = crate::drive::dispatch_datagram_rejoining_in(
+                crate::drive::LentDatagram::bytes(unit),
+                &*peer,
+                &mut engine,
+                &mut reader,
+                &mut face,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if matches!(event, IterationEvent::InPlace(_)) {
+                        records += 1;
+                    }
+                },
+            );
+            closed |= path == crate::drive::DatagramPath::FragmentClosed;
+        }
+        assert!(!closed, "CONTROL: the peer has a buffer for each chain");
+        assert_eq!(
+            records, 2,
+            "the peer reads the frame's put and the second chain's, rejoined whole"
+        );
+    }
+
     /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
     /// is given back: the cap is asked once the first fragment's write has measured the message,
     /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
@@ -7231,6 +7305,39 @@ mod unicast_transport {
             "a reopen clears it"
         );
     }
+
+    /// A transport closed whole is told so from then on, apart from the cause of its link, and a
+    /// reopen clears it: what a face's departure tells a watcher of which end it came to. Turned
+    /// red by a fact a note leaves unset, or one a reopen leaves for the next link.
+    #[cfg(feature = "transport-closed-whole")]
+    #[test]
+    fn a_transport_closed_whole_is_told_until_a_reopen() {
+        use crate::link::{LinkCause, LinkCauseKind};
+
+        let (actions, _link) = bundle();
+        assert!(!actions.closed_whole(), "CONTROL: a transport that stands");
+        actions.note_end_cause(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
+        assert!(
+            !actions.closed_whole(),
+            "a cause alone closes nothing whole"
+        );
+        actions.note_closed_whole();
+        assert!(actions.closed_whole());
+        actions.reset_for_reopen();
+        #[cfg(feature = "session-reconnect")]
+        assert!(!actions.closed_whole(), "a reopen clears it");
+    }
+
+    /// A build that does not tell a transport closed whole from one lost with its link keeps no
+    /// such fact: a note leaves the transport told as lost with its link. Turned red by a build
+    /// that keeps the fact where no ABI of its reads it.
+    #[cfg(not(feature = "transport-closed-whole"))]
+    #[test]
+    fn a_build_that_tells_no_close_whole_keeps_none() {
+        let (actions, _link) = bundle();
+        actions.note_closed_whole();
+        assert!(!actions.closed_whole());
+    }
 }
 
 // A group's transmit state over a runtime of this crate's own: what its one link is handed, and
@@ -9181,6 +9288,51 @@ mod link_place {
             link.aborted.load(Ordering::SeqCst),
             1,
             "the slot lent with a room no frame took went back with the wire"
+        );
+    }
+
+    /// A frame's room replaces the one before it, whose slot goes back as it is replaced, and a
+    /// claim takes the room whole: the slot lent with it is the claim's, and the wire is left
+    /// holding nothing to give back, so the next claim is lent no slot of that room and the wire's
+    /// end gives nothing back. Turned red by a replaced room kept past its replacement, or a claim
+    /// that leaves the room's slot with the wire, which its end would give back as well as send.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_frames_room_replaces_the_last_and_its_claim_takes_it_whole() {
+        use crate::send_place::PlaceWire;
+        let link = Lender::new(64, true);
+        let group = group(&link);
+        let route = group.route();
+        {
+            let wire = LinkWire::new(&route);
+            let mut lend = LinkLend::new();
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "CONTROL: one room");
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                link.aborted.load(Ordering::SeqCst),
+                1,
+                "the replaced room's slot went back as it was replaced"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.from_slot(),
+                [alloc::vec![1, 2, 3, 4]],
+                "the room's slot"
+            );
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.as_bytes(),
+                [alloc::vec![1, 2, 3, 4]],
+                "a claim past the room's is lent no slot of it"
+            );
+            assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        }
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the wire's end gives back nothing the claim took"
         );
     }
 

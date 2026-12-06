@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::ArenaRefused;
+use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
@@ -1411,9 +1411,19 @@ fn open_planned(
             .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
-    let engine =
-        CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
-            .map_err(NotOpened::Engine)?;
+    // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
+    // and resident only as the session writes it, so the tables a peer's bounds lay out for links
+    // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    let engine = CoopEngine::open_in(
+        links,
+        clock,
+        host::entropy(),
+        config,
+        policy,
+        key_ids,
+        &HostPages,
+    )
+    .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, as
     // the tokio engine's session is handed them, before the program can declare anything.
@@ -4776,9 +4786,11 @@ mod tests {
     }
 
     /// A session's own subscriber of its space is told a transport, and its link, put when a
-    /// client comes and deleted when it goes, under the keys the space answers them by, as
-    /// upstream's session publishes its transport and link events. Turned red by a session that
-    /// tells no change, one told under another key, or a departure told as a put.
+    /// client comes, under the keys the space answers them by, and the transport alone deleted when
+    /// the client closes its session, as upstream's session publishes its transport and link events
+    /// and deletes no link of a transport the peer closes whole. Turned red by a session that
+    /// tells no change, one told under another key, a departure told as a put, or the link of a
+    /// transport closed whole told deleted.
     #[cfg(all(
         feature = "queryable",
         feature = "local-queryable",
@@ -4853,11 +4865,28 @@ mod tests {
             }
             assert!(holds(true), "{:?}", told.lock().unwrap());
             z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            // A link's delete is told before the delete of its transport, so once the transport's
+            // is told, a link's would be too.
+            let gone = || {
+                told.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, kind)| *key == transport && !*kind)
+            };
             let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !holds(false) && std::time::Instant::now() < stall {
+            while !gone() && std::time::Instant::now() < stall {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            assert!(holds(false), "{:?}", told.lock().unwrap());
+            assert!(gone(), "{:?}", told.lock().unwrap());
+            assert!(
+                !told
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(key, kind)| key.starts_with(&link) && !*kind),
+                "a transport closed whole deletes no link: {:?}",
+                told.lock().unwrap()
+            );
             assert_eq!(
                 crate::sub::z_undeclare_subscriber(
                     (&mut subscriber as *mut z_owned_subscriber_t)

@@ -3405,6 +3405,27 @@ fn end_cause_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
     })
 }
 
+/// Whether the link's session closed its transport whole, read off the read's own handle on its
+/// actions as [`end_cause_of`] reads why it ended; `false` while no pump is written. A build
+/// that does not tell the two ends apart reads nothing: every departure there is a lost link's.
+#[cfg(feature = "transport-closed-whole")]
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    read: &RowRead<L, C, Abi>,
+) -> bool {
+    records_of(read).is_some_and(|records| records.actions.closed_whole())
+}
+
+/// [`closed_whole_of`] in a build that does not tell a transport closed whole from one lost with
+/// its link: not, with nothing read.
+#[cfg(not(feature = "transport-closed-whole"))]
+#[inline(always)]
+fn closed_whole_of<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    _read: &RowRead<L, C, Abi>,
+) -> bool {
+    false
+}
+
 /// Drop the pump of the row `read`, when one is written, and what its steps are handed, the link
 /// retired first. The row's words are left as they stand: what holds the slot as the row goes has
 /// no wait to end.
@@ -4914,8 +4935,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // below: the face holds no wire to read it from.
             // A get whose last leg the face held ended with it: the look that lost the link
             // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
-            self.half
-                .lose_face_link(state, at, id, end_cause_of(self.slot));
+            self.half.lose_face_link(
+                state,
+                at,
+                id,
+                end_cause_of(self.slot),
+                closed_whole_of(self.slot),
+            );
         }
         self.face.drop_recorded_link(
             state,
@@ -7295,6 +7321,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all && any
     }
 
+    /// Whether the stack under `face`'s link is due now (`FaceWire::step_due_ms`): input a call
+    /// over another user of its socket took off it into the stack, or a timer of the stack's own
+    /// that came due. Read through a try of the face's place: a link another thread holds now is
+    /// that holder's to step, and reads as not due here.
+    #[cfg(all(
+        feature = "quic",
+        feature = "threads",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn stack_due_now(face: &DirectFace<L, C, Abi>) -> bool {
+        let due = face
+            .site
+            .try_lend(|held| held.lend(|parts| parts.wire().and_then(FaceWire::step_due_ms)));
+        matches!(due, Lend::Lent(Some(0)))
+    }
+
     /// Whether `face` is quiet: its link's session established and its life looked at at no time,
     /// so a read steps it with no look until its step tells an event or its life's entry is armed.
     #[cfg(all(
@@ -7387,10 +7429,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return ControlFlow::Continue(most_ms);
             }
             let read = facts.read();
+            // A link that waits for a buffer, or for its `udp/` port to take a source its read
+            // sorted there, is waited on by no wait on the set
+            // (`SessionDatagramLink::waits_for_buffer`).
             if read.waits_for_buffer || !read.established {
                 return ControlFlow::Continue(most_ms);
             }
             holds_input |= read.holds_input;
+            // What a call over another user of the link's socket took off it waits in the stack,
+            // where the wait on the kept set does not find it (`LinkSupervisor::idle_wait` reads
+            // it so).
+            #[cfg(feature = "quic")]
+            {
+                holds_input = holds_input || Self::stack_due_now(face);
+            }
         }
         // A test may have every read find input held, as the gathered wait does
         // (`Self::faces_hold_input`); a read that finds it so waits for nothing, which it counts.
@@ -8458,7 +8510,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let established = established_of(slot) || face.carried.load(Ordering::Acquire);
         #[cfg(not(wz_face_joins))]
         let established = established_of(slot);
-        core.end_closed_facts(face.at(), established, end_cause_of(slot));
+        core.end_closed_facts(
+            face.at(),
+            established,
+            end_cause_of(slot),
+            closed_whole_of(slot),
+        );
         if let Some(wait) = wait {
             self.tell_found(core, wait);
         }
