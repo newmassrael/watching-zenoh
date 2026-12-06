@@ -205,6 +205,10 @@ pub mod stream;
 // Android. The heap profile's, as the engine's unixpipe links are: a slot build has none.
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe;
+// The host's Unix-domain stream sockets as the ends of the cooperative engine's unixsock-stream
+// links. The heap profile's, as the engine's unixsock-stream links are: a slot build has none.
+#[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
+pub mod unixsock;
 #[cfg(windows)]
 pub mod windows;
 // The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links

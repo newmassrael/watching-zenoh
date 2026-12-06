@@ -1608,9 +1608,25 @@ pub struct WriteFilterRow<Key: KeyBacking> {
 enum FilterOwner {
     /// A publisher or a querier.
     Entity,
-    /// A matching listener declared on a key, with no entity's filter to judge through.
+    /// A matching listener declared on a key, with no entity's filter to judge through: one that
+    /// counts what the peers declare (`peers`), or the session's own entities alone, which asks
+    /// the peers nothing.
     #[cfg(feature = "key-matching-listener")]
-    KeyListener,
+    KeyListener { peers: bool },
+}
+
+impl FilterOwner {
+    /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
+    /// to the entities', every key listener's to the key listeners', whatever it counts.
+    fn bound_with(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Entity, Self::Entity) => true,
+            #[cfg(feature = "key-matching-listener")]
+            (Self::KeyListener { .. }, Self::KeyListener { .. }) => true,
+            #[cfg(feature = "key-matching-listener")]
+            _ => false,
+        }
+    }
 }
 
 /// What numbers a write filter on the wire, as its admission takes an id for it or none.
@@ -1756,7 +1772,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         match self.owner {
             FilterOwner::Entity => self.named.spent(),
             #[cfg(feature = "key-matching-listener")]
-            FilterOwner::KeyListener => None,
+            FilterOwner::KeyListener { .. } => None,
         }
     }
 
@@ -2104,8 +2120,7 @@ impl<F: RowCallbacks, P: Storage> OwnTokens<F, P> {
     /// Every token standing, in the table's order.
     pub fn iter(&self) -> impl Iterator<Item = (TokenHandle, &Subscriber<F, P>)> + '_ {
         self.0
-            .subscribers()
-            .iter()
+            .entity_rows()
             .filter(|(_, row)| row.callback.kind() == ListenerKind::Token)
             .map(|(handle, row)| (handle.tag(), row))
     }
@@ -2137,8 +2152,7 @@ impl<F: RowCallbacks, P: Storage> OwnMatching<F, P> {
     /// Every listener standing, in the table's order.
     pub fn iter(&self) -> impl Iterator<Item = (MatchingListenerHandle, &Matching<F>)> + '_ {
         self.0
-            .subscribers()
-            .iter()
+            .entity_rows()
             .filter_map(|(handle, row)| Some((handle.tag(), listener_of::<F, P>(row)?)))
     }
 
@@ -2187,8 +2201,7 @@ impl<F: RowCallbacks, P: Storage> OwnQueryables<F, P> {
     /// Every queryable standing, in the table's order.
     pub fn iter(&self) -> impl Iterator<Item = (QueryableHandle, &Subscriber<F, P>)> + '_ {
         self.0
-            .subscribers()
-            .iter()
+            .entity_rows()
             .filter(|(_, row)| Self::KEPT && row.callback.queries().is_some())
             .map(|(handle, row)| (handle.tag(), row))
     }
@@ -2236,7 +2249,9 @@ impl<F: RowCallbacks, P: Storage> LivelinessSubscribers<F, P> {
             LivelinessSubscriberRow<'_, P::Key, F::LivelinessSubscriber>,
         ),
     > + '_ {
-        liveliness_rows::<F, P>(self.0.subscribers())
+        self.0
+            .entity_rows()
+            .filter_map(|(handle, row)| Some((handle.tag(), row.liveliness()?)))
     }
 
     /// Whether the table still holds the row `handle` names in a slot, live or retired while a
@@ -2266,6 +2281,9 @@ fn liveliness_rows<'a, F: RowCallbacks, P: Storage>(
 }
 
 /// The liveliness subscriber of `rows` whose Interest is `interest_id`.
+// Out of line: the subscribers' lend and the tables' view each find a row by its Interest, and each
+// would carry a copy of the walk.
+#[inline(never)]
 fn liveliness_row_of<'a, F: RowCallbacks, P: Storage>(
     rows: SubscribersRef<'a, F, P>,
     interest_id: u64,
@@ -2437,7 +2455,7 @@ impl PlaneBounds {
     fn of_filter(self, plane: Plane, owner: FilterOwner) -> usize {
         match (owner, plane) {
             #[cfg(feature = "key-matching-listener")]
-            (FilterOwner::KeyListener, _) => !self.inverted_listeners,
+            (FilterOwner::KeyListener { .. }, _) => !self.inverted_listeners,
             (FilterOwner::Entity, Plane::Subscribers) => !self.inverted_publishers,
             (FilterOwner::Entity, Plane::Queryables { .. }) => !self.inverted_queriers,
         }
@@ -3366,7 +3384,10 @@ type FoundKeyexpr<'a, P> = Option<(
 /// The declaration the wire names by `id` and its row: the one search of the declarations by id,
 /// which every lookup that knows only the id reads.
 #[inline(never)]
-fn keyexpr_row_by_id<P: Storage>(keyexprs: KeyexprsRef<'_, P>, id: ExprId) -> FoundKeyexpr<'_, P> {
+pub(crate) fn keyexpr_row_by_id<P: Storage>(
+    keyexprs: KeyexprsRef<'_, P>,
+    id: ExprId,
+) -> FoundKeyexpr<'_, P> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
@@ -4104,8 +4125,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return self.queryables_have_room(bound, cache);
         }
         let held = self
-            .subscribers()
-            .iter()
+            .entity_rows()
             .filter(|(_, row)| row.callback.kind() == kind)
             .count();
         held < bound
@@ -4128,8 +4148,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The queryables the one table of entities holds: the history caches', and the
     /// applications'.
     fn queryables_held(&self) -> (usize, usize) {
-        self.subscribers()
-            .iter()
+        self.entity_rows()
             .filter(|(_, row)| row.callback.kind() == ListenerKind::Queries)
             .fold(
                 (0, 0),
@@ -4270,8 +4289,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let found = if apart {
             None
         } else {
-            self.keyexprs()
-                .iter()
+            self.keyexpr_rows()
                 .find(|(_, row)| text(&row.key) == key && row.links() == links)
                 .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
         };
@@ -4367,7 +4385,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// kept past the close is judged by its row's word alone, with no reach of the session. The
     /// rows are not removed: a holder past the close still reads its count where it was.
     pub fn close_keyexpr_counts(&self) {
-        for (handle, row) in self.keyexprs().iter() {
+        for (handle, row) in self.keyexpr_rows() {
             row.head.count().retract(handle);
         }
     }
@@ -4443,7 +4461,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
-            if usable(id) && !self.keyexprs().iter().any(|(_, row)| row.id() == id) {
+            if usable(id) && !self.keyexpr_rows().any(|(_, row)| row.id() == id) {
                 return Some(id);
             }
         }
@@ -5064,19 +5082,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a write filter of `plane` declared for `owner` finds room under its own bound in
-    /// `filters`, the table they all share: the filters of its owner it holds are fewer than the
-    /// bound. An entity's are counted by their plane's kind, a key listener's all together.
-    fn plane_has_room(
-        &self,
-        filters: WriteFiltersRef<'_, P>,
-        plane: Plane,
-        owner: FilterOwner,
-    ) -> bool {
+    /// the table they all share: the filters of its owner it holds are fewer than the bound. An
+    /// entity's are counted by their plane's kind, a key listener's all together.
+    fn plane_has_room(&self, plane: Plane, owner: FilterOwner) -> bool {
         let kind = plane.interest_kind();
-        let held = filters
-            .iter()
+        let held = self
+            .kept_write_filter_rows()
             .filter(|(_, row)| {
-                row.owner == owner
+                row.owner.bound_with(owner)
                     && (owner != FilterOwner::Entity || row.plane.interest_kind() == kind)
             })
             .count();
@@ -5156,9 +5169,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } = ask;
         // Tables that keep no write filter have no room for one, nor has an owner at its own
         // bound, whatever room the table they share has left.
-        match (self.write_filters_table(), self.kept_write_filters()) {
-            (Some(table), Some(filters))
-                if !table.is_full() && self.plane_has_room(filters, plane, owner) => {}
+        match self.write_filters_table() {
+            Some(table) if !table.is_full() && self.plane_has_room(plane, owner) => {}
             _ => return Err(RegisterError::TableFull),
         }
         // A filter that asks nothing spends an id all the same unless it is quiet, and its row
@@ -5353,6 +5365,39 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
+        self.declare_key_listener(plane, key, count_local, true, callback)
+    }
+
+    /// Declare a matching listener of what `plane` counts on `key` among the session's own
+    /// entities alone, whatever their origin ([`Self::local_matches`]), with `count_local`, and of
+    /// nothing without it: it owns a filter of its own that holds no Interest and counts no peer's
+    /// declaration, as zenoh's status of an entity
+    /// that sends to its own session alone reads that session's subscribers and queryables
+    /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`). It starts as not matching, as
+    /// [`Self::declare_matching_listener_on`]'s does, and is refused as that one is, but for an id,
+    /// which it takes none of.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn declare_local_matching_listener_on(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        callback: F::Matching,
+    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
+        self.declare_key_listener(plane, key, count_local, false, callback)
+    }
+
+    /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an
+    /// Interest of its own; one that does not asks nothing.
+    #[cfg(feature = "key-matching-listener")]
+    fn declare_key_listener(
+        &mut self,
+        plane: Plane,
+        key: &str,
+        count_local: bool,
+        peers: bool,
+        callback: F::Matching,
+    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
         if !self.subscriber_kind_has_room(ListenerKind::Matching, false)
             || self.subscribers.is_full()
         {
@@ -5362,9 +5407,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             plane,
             key,
             count_local,
-            Some(InterestName::whole(key)),
+            peers.then(|| InterestName::whole(key)),
             None,
-            FilterOwner::KeyListener,
+            FilterOwner::KeyListener { peers },
         ) {
             Ok(filter) => filter,
             Err(why) => return Err(Refused::new(why, callback)),
@@ -5464,7 +5509,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[inline(never)]
     pub fn local_declares(&self, plane: Plane, key: &str) -> bool {
         match plane {
-            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
+            Plane::Subscribers => self.entity_rows().any(|(_, row)| {
                 row.callback.samples().is_some()
                     && row.origin.allows_local()
                     && keyexpr_intersects(text(&row.key.key), key)
@@ -5475,6 +5520,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     && self.queryables().iter().any(|(_, row)| {
                         row.origin.allows_local()
                             && answers(text(&row.key.key), row.complete, key, complete_required)
+                    })
+            }
+        }
+    }
+
+    /// Whether the session's own entities of `plane` reach `key`, whatever their origin, as
+    /// zenoh's matching status counts its own session's (`zenoh/src/api/session.rs` @
+    /// `fn matching_status_local(`): a subscriber whose key meets `key`, a queryable as
+    /// [`answers`] reads it. [`Self::local_declares`] counts only those that hear what the
+    /// session itself sends, which is what a write reads to know whether it is delivered.
+    #[cfg(feature = "key-matching-listener")]
+    pub fn local_matches(&self, plane: Plane, key: &str) -> bool {
+        match plane {
+            Plane::Subscribers => self.subscribers().iter().any(|(_, row)| {
+                row.callback.samples().is_some() && keyexpr_intersects(text(&row.key.key), key)
+            }),
+            // Tables that keep no queryable walk none.
+            Plane::Queryables { complete_required } => {
+                Self::QUERYABLE_ROWS
+                    && self.queryables().iter().any(|(_, row)| {
+                        answers(text(&row.key.key), row.complete, key, complete_required)
                     })
             }
         }
@@ -5518,8 +5584,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key = text(&row.key);
         let node = row.node();
         // A write addressed to one node reaches none of the session's own subscribers.
-        if node.is_none() && row.count_local && self.local_declares(row.plane, key) {
+        let entity_local = |tables: &Self| {
+            node.is_none() && row.count_local && tables.local_declares(row.plane, key)
+        };
+        // A listener on a key reads what zenoh's matching status reads: the session's own
+        // entities whatever their origin, and the peers' only where it counts them.
+        #[cfg(feature = "key-matching-listener")]
+        let (local, asks_peers) = match row.owner {
+            FilterOwner::KeyListener { peers: counted } => (
+                row.count_local && self.local_matches(row.plane, key),
+                counted,
+            ),
+            FilterOwner::Entity => (entity_local(self), true),
+        };
+        #[cfg(not(feature = "key-matching-listener"))]
+        let (local, asks_peers) = (entity_local(self), true);
+        if local {
             return true;
+        }
+        if !asks_peers {
+            return false;
         }
         let written = peers.written();
         match row.verdict.get() {
@@ -5619,8 +5703,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         cursor: &mut usize,
         peers: &impl PeerDeclarations,
     ) -> Option<(WriteFilterHandle, bool)> {
-        let filters = self.kept_write_filters()?;
-        while let Some((handle, row)) = filters.next_from(cursor) {
+        while let Some((handle, row)) = self.next_kept_write_filter(cursor) {
             if row.listeners == 0 {
                 continue;
             }
@@ -5652,15 +5735,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         const {
             assert!(row_may_lie_in::<F::Matching, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
         }
-        let filters = self.kept_write_filters()?;
-        let entities = self.subscribers();
+        // Tables that keep no write filter keep no matching listener.
+        self.write_filters_table()?;
         loop {
-            let (handle, row) = entities.next_from(cursor)?;
+            let (handle, row) = self.next_entity(cursor)?;
             let Some(listener) = listener_of::<F, P>(row) else {
                 continue;
             };
-            let now = filters
-                .get(listener.filter)
+            let now = self
+                .kept_write_filter(listener.filter)
                 .is_some_and(|filter| filter.matching.get());
             if listener.told.get() == now || listener.callback.running() {
                 continue;
@@ -5680,23 +5763,24 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// callback, so a get refused for want of a row makes none.
     pub fn has_room_for_get(&self, kind: GetKind) -> bool {
         // Tables that keep no pending get have no room for one.
-        self.kept_pending_gets().is_some_and(|gets| {
-            self.pending_gets_table()
-                .is_some_and(|table| !table.is_full())
-                && self.kind_has_room(gets, kind)
-        })
+        self.pending_gets_table()
+            .is_some_and(|table| !table.is_full())
+            && self.kind_has_room(kind)
     }
 
     /// Whether a get of `kind` is under its own bound in `gets`, the table every kind shares.
     #[cfg(feature = "liveliness-get")]
-    fn kind_has_room(&self, gets: PendingGetsRef<'_, F, P>, kind: GetKind) -> bool {
-        let held = gets.iter().filter(|(_, row)| row.kind == kind).count();
+    fn kind_has_room(&self, kind: GetKind) -> bool {
+        let held = self
+            .kept_pending_get_rows()
+            .filter(|(_, row)| row.kind == kind)
+            .count();
         held < self.get_bounds.of_kind(kind)
     }
 
     /// A build that asks for no snapshot holds queries alone, under the table's own rows.
     #[cfg(not(feature = "liveliness-get"))]
-    fn kind_has_room(&self, _gets: PendingGetsRef<'_, F, P>, kind: GetKind) -> bool {
+    fn kind_has_room(&self, kind: GetKind) -> bool {
         kind == GetKind::Query
     }
 
@@ -5919,7 +6003,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         picks: impl Fn(&F::Reply) -> bool,
     ) -> Option<PendingGetHandle> {
         loop {
-            let (handle, row) = self.kept_pending_gets()?.next_from(cursor)?;
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
             if picks(&row.callback) {
                 return Some(handle);
             }
@@ -6096,10 +6180,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn lose_face_legs(&mut self, at: usize) {
         use crate::get_legs::LegColumn;
         let mut cursor = 0;
-        while let Some((handle, _)) = self
-            .kept_pending_gets()
-            .and_then(|gets| gets.next_from(&mut cursor))
-        {
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
             let Some(row) = self.kept_pending_get_mut(handle) else {
                 continue;
             };
@@ -6114,8 +6195,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// bit, so the face that takes the place next is owed nothing of them.
     pub fn forget_face_legs(&mut self, at: usize) {
         use crate::get_legs::LegColumn;
-        if let Some(gets) = self.kept_pending_gets_mut() {
-            for (_, row) in gets.into_iter_mut() {
+        let mut cursor = 0;
+        while let Some((handle, _)) = self.next_kept_pending_get(&mut cursor) {
+            if let Some(row) = self.kept_pending_get_mut(handle) {
                 let _ = row.owed.take(at);
             }
         }
@@ -6139,8 +6221,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let place = slot.checked_sub(1).ok_or(NotPending::Stale)?;
         let mut cursor = place;
         let (handle, row) = self
-            .kept_pending_gets()
-            .and_then(|gets| gets.next_from(&mut cursor))
+            .next_kept_pending_get(&mut cursor)
             .ok_or(NotPending::Stale)?;
         let named = handle.place() == place
             && snapshot_generation_bits(handle) == generation
@@ -6198,7 +6279,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// such get, each once.
     pub fn next_ended_get(&self, cursor: &mut usize) -> Option<(PendingGetHandle, GetEnd)> {
         loop {
-            let (handle, row) = self.kept_pending_gets()?.next_from(cursor)?;
+            let (handle, row) = self.next_kept_pending_get(cursor)?;
             if row.end != GetEnd::Standing {
                 return Some((handle, row.end));
             }
@@ -6237,8 +6318,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn next_expired_get(&mut self, now: u64, cursor: &mut usize) -> Option<PendingGetHandle> {
         loop {
             let next = self
-                .kept_pending_gets()
-                .and_then(|gets| gets.next_from(cursor))
+                .next_kept_pending_get(cursor)
                 .map(|(handle, row)| (handle, row.end == GetEnd::Standing && row.deadline <= now));
             match next {
                 Some((handle, true)) => return Some(handle),
@@ -6276,11 +6356,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return;
         }
         self.get_due = 0;
-        let Some(gets) = self.kept_pending_gets() else {
-            return;
-        };
-        let earliest = gets
-            .iter()
+        let earliest = self
+            .kept_pending_get_rows()
             .filter(|(_, row)| row.end == GetEnd::Standing)
             .map(|(_, row)| row.deadline)
             .min();
@@ -6297,7 +6374,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         key: &'a str,
         local: bool,
     ) -> impl Iterator<Item = (SubscriberHandle, &'a Subscriber<F, P>)> + 'a {
-        self.subscribers().iter().filter(move |(_, row)| {
+        self.entity_rows().filter(move |(_, row)| {
             row.callback.samples().is_some()
                 && admits(row.origin, local)
                 && keyexpr_intersects(text(&row.key.key), key)
@@ -6371,7 +6448,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = fan.next;
         loop {
             let place = cursor;
-            let Some((_, row)) = self.subscribers().next_from(&mut cursor) else {
+            let Some((_, row)) = self.next_entity(&mut cursor) else {
                 fan.next = cursor;
                 return true;
             };
@@ -6433,7 +6510,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut cursor = query.reached_from();
         loop {
             let place = cursor;
-            let Some((_, row)) = self.subscribers().next_from(&mut cursor) else {
+            let Some((_, row)) = self.next_entity(&mut cursor) else {
                 query.resume_at(cursor);
                 return true;
             };
@@ -6651,6 +6728,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.subscribers.get_in(self.subscribers_lend(), handle)
     }
 
+    /// Every row of the one table of entities, in the table's order, each step one call
+    /// ([`SlotMap::iter_in`]).
+    pub fn entity_rows(&self) -> impl Iterator<Item = (SubscriberHandle, &Subscriber<F, P>)> + '_ {
+        self.subscribers.iter_in(self.subscribers_lend())
+    }
+
+    /// The next row of the one table of entities at or after `cursor`, the cursor moved past it,
+    /// in one call ([`SlotMap::next_from_in`]).
+    fn next_entity(&self, cursor: &mut usize) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
+        self.subscribers
+            .next_from_in(self.subscribers_lend(), cursor)
+    }
+
+    /// Every key expression declaration, in the table's order, each step one call
+    /// ([`SlotMap::iter_in`]).
+    fn keyexpr_rows(
+        &self,
+    ) -> impl Iterator<Item = (KeyexprHandle, &KeyexprRow<P::Key, P::KeyLen>)> + '_ {
+        self.keyexprs.iter_in(self.keyexprs_lend())
+    }
+
     /// The subscribers, to change.
     fn subscribers_mut(&mut self) -> SubscribersMut<'_, F, P> {
         let lend = self.subscribers_lend();
@@ -6814,6 +6912,44 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn kept_pending_get(&self, handle: PendingGetHandle) -> Option<&PendingGet<F, P>> {
         self.pending_gets_table()?
             .get_in(self.pending_gets_lend(), handle)
+    }
+
+    /// The next write filter at or after `cursor`, the cursor moved past it, in one call
+    /// ([`SlotMap::next_from_in`]): none where the tables keep no write filter.
+    fn next_kept_write_filter(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
+        self.write_filters_table()?
+            .next_from_in(self.write_filters_lend(), cursor)
+    }
+
+    /// Every write filter, in the table's order, each step one call: none where the tables keep
+    /// no write filter.
+    pub fn kept_write_filter_rows(
+        &self,
+    ) -> impl Iterator<Item = (WriteFilterHandle, &WriteFilterRow<P::Key>)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_kept_write_filter(&mut cursor))
+    }
+
+    /// The next pending get at or after `cursor`, the cursor moved past it, in one call
+    /// ([`SlotMap::next_from_in`]): none where the tables keep no pending get.
+    fn next_kept_pending_get(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(PendingGetHandle, &PendingGet<F, P>)> {
+        self.pending_gets_table()?
+            .next_from_in(self.pending_gets_lend(), cursor)
+    }
+
+    /// Every pending get, in the table's order, each step one call: none where the tables keep
+    /// no pending get.
+    fn kept_pending_get_rows(
+        &self,
+    ) -> impl Iterator<Item = (PendingGetHandle, &PendingGet<F, P>)> + '_ {
+        let mut cursor = 0;
+        core::iter::from_fn(move || self.next_kept_pending_get(&mut cursor))
     }
 
     /// The pending get `handle` names, to change, where the tables keep them
@@ -7205,7 +7341,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
 
     /// A row is told to a face its links admit.
     fn for_each_subscription(&self, to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
-        for (_, row) in self.subscribers().iter() {
+        for (_, row) in self.entity_rows() {
             if row.callback.samples().is_some() && row.links.admits(to) {
                 f(u64::from(row.id), text(&row.key.key), row.origin);
             }
@@ -7217,7 +7353,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         to: FaceLink,
         f: &mut dyn FnMut(u64, &str, Locality) -> bool,
     ) -> bool {
-        self.subscribers().iter().any(|(_, row)| {
+        self.entity_rows().any(|(_, row)| {
             row.callback.samples().is_some()
                 && row.links.admits(to)
                 && f(u64::from(row.id), text(&row.key.key), row.origin)
@@ -7225,8 +7361,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     }
 
     fn pattern_of(&self, id: u64) -> Option<&str> {
-        self.subscribers()
-            .iter()
+        self.entity_rows()
             .find(|(_, row)| row.callback.samples().is_some() && u64::from(row.id) == id)
             .map(|(_, row)| text(&row.key.key))
     }
@@ -7331,7 +7466,7 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         cx: &mut X,
     ) {
         if <SubscriberCallback<F> as RowCallback>::READS_ROW_IN_PLACE {
-            for (handle, row) in self.subscribers().iter() {
+            for (handle, row) in self.entity_rows() {
                 if let Some(callback) = row.callback.samples() {
                     cx.end_plain_frame(handle, RowAccess::InPlace(callback));
                 }

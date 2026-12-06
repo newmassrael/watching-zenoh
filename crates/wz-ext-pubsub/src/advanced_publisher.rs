@@ -29,7 +29,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 
-use wz_node_time::node_clock::{DataStamp, NodeHlc, NodeHlcRef};
+use wz_node_time::node_clock::{DataStamp, NodeHlcRef};
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
@@ -362,8 +362,8 @@ pub enum AdvancedPublisherError {
     /// Upstream refuses the same construction rather than degrading it:
     /// `zenoh-ext/src/advanced_publisher.rs` @ `if conf.session.hlc().is_none() {`
     /// guards a `bail!` naming the `timestamping` setting. wz models the same
-    /// absence — [`NodeHlc`] holds an `Option` and answers
-    /// [`is_stamping`](NodeHlc::is_stamping) `false` for a
+    /// absence — [`NodeHlc`](wz_node_time::node_clock::NodeHlc) holds an `Option` and answers
+    /// [`is_stamping`](wz_node_time::node_clock::NodeHlc::is_stamping) `false` for a
     /// role whose `timestamping.enabled` entry is off — so the state upstream
     /// refuses to build on is reachable here and gets the same answer.
     ///
@@ -857,7 +857,7 @@ impl PublisherBlock {
     /// (`vendor/zenoh-pico/src/api/advanced_publisher.c:402-407`).
     pub fn put_with(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: &[u8],
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -877,7 +877,7 @@ impl PublisherBlock {
     #[cfg(feature = "transport-shm")]
     pub fn put_shm_with(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: &Arc<dyn ShmChunk>,
         options: AdvancedPutOptions<'_>,
         send: impl FnOnce(PublishOptions<'_>) -> Result<usize, PublishError>,
@@ -896,7 +896,7 @@ impl PublisherBlock {
     /// attachment (`message.c:263,269-276`).
     pub fn delete(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         send: impl FnOnce(&[u8], PublishOptions<'_>) -> Result<usize, PublishError>,
     ) -> Result<usize, PublishError> {
         self.put_sample(
@@ -912,7 +912,7 @@ impl PublisherBlock {
     /// ([`publish_sample`]).
     fn put_sample(
         &self,
-        hlc: &NodeHlc,
+        hlc: NodeHlcRef<'_>,
         payload: SamplePayload<'_>,
         options: AdvancedPutOptions<'_>,
         kind: SampleKind,
@@ -932,7 +932,7 @@ impl PublisherBlock {
                 order: NumberOrder::AfterTime,
             },
             self.cache.as_ref(),
-            || proposed_stamp(hlc.view()),
+            || proposed_stamp(hlc),
             self.qos.apply(PublishOptions::put()),
             // A host's publish takes its options whole, and the cache keeps the stamps of the
             // options the put wrote, which the copy carries unchanged.

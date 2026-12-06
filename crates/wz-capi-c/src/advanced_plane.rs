@@ -10,45 +10,64 @@
 //! a node, and sends each sample through it.
 //!
 //! zenoh-c names every entity by its literal key, so each declaration on a session is the engine's
-//! plain one with the literal wire form. The engine fans a declaration out to every face the
-//! session has and replays it onto each face that comes up, the session's own plane included, so
-//! ONE publisher (one cache ring, one token) serves every peer.
+//! plain one with the literal wire form, made through the port whichever engine holds the session.
+//! The engine fans a declaration out to every face the session has and replays it onto each face
+//! that comes up, the session's own plane included, so ONE publisher (one cache ring, one token)
+//! serves every peer.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 #[cfg(feature = "router-node")]
 use wz_capi_core::drive::PeriodicJob;
+#[cfg(feature = "engine-tokio")]
 use wz_capi_core::faces::SharedSession;
-#[cfg(feature = "router-node")]
+// The cooperative engine is its own type and answers the port's calls by the trait; the tokio
+// engine is reached as the trait's object, whose calls need no import, but by a node.
+#[cfg(any(feature = "router-node", feature = "os-host"))]
 use wz_capi_port::SessionApi;
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
+    EngineHolder, EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, Tick, Ticker, WireKey,
 };
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::{
     heartbeat_publish_options, AdvancedPublisherError, AdvancedPublisherOptions,
     AdvancedPutOptions, PublisherBlock, PublisherPlan,
 };
+#[cfg(feature = "router-node")]
 use wz_node_time::node_clock::NodeHlc;
-use wz_runtime_tokio::session::{PublishError, PublishOptions};
+use wz_node_time::node_clock::NodeHlcRef;
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
+use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::session_zid::SessionZid;
 
-/// One zenoh-c session, as its advanced publishers declare and send on it.
+use crate::session::EngineHold;
+
+/// One zenoh-c session, as its advanced publishers declare and send on it: every declaration and
+/// every sample goes through the session's engine, the tokio engine's registry or the cooperative
+/// engine, by the port.
 pub(crate) struct CPlane {
+    engine: EngineHold,
+    /// The registry, whose node clock stamps the samples and whose own counter numbers the
+    /// entities, and which sends a chunk of shared memory as its descriptor.
+    #[cfg(feature = "engine-tokio")]
     shared: Arc<SharedSession>,
-    engine: Arc<wz_capi_port::PortEngine>,
 }
 
 impl CPlane {
     /// The host of `shared`.
-    fn new(shared: &Arc<SharedSession>) -> Self {
+    #[cfg(feature = "engine-tokio")]
+    pub(crate) fn new(shared: &Arc<SharedSession>) -> Self {
         Self {
             shared: Arc::clone(shared),
             engine: shared.as_engine(),
         }
+    }
+
+    /// The host of the session `engine` holds.
+    #[cfg(feature = "os-host")]
+    pub(crate) fn new(engine: EngineHold) -> Self {
+        Self { engine }
     }
 
     /// What the session names a declaration the engine refused: the entity, under this ABI's
@@ -60,9 +79,31 @@ impl CPlane {
         }
     }
 
-    /// The session's node clock, which stamps every sample.
-    fn node_hlc(&self) -> &NodeHlc {
-        self.shared.local_session().node_hlc()
+    /// The session's node clock, which stamps every sample, lent for one use.
+    #[cfg(feature = "engine-tokio")]
+    fn clock(&self) -> NodeHlcRef<'_> {
+        self.shared.local_session().node_hlc().view()
+    }
+
+    /// The session's node clock, which stamps every sample, lent for one use: the one the engine's
+    /// place holds, which stamps the session's own publications too.
+    #[cfg(feature = "os-host")]
+    fn clock(&self) -> NodeHlcRef<'_> {
+        self.engine.node_clock().view()
+    }
+
+    /// The entity id of the `SourceInfo.eid` id space, one for the publisher and not one for each
+    /// face: the token and every sample name this publisher with it. `None` once they are spent.
+    #[cfg(feature = "engine-tokio")]
+    fn next_entity_id(&self) -> Option<u32> {
+        self.shared.local_session().actions().alloc_next_entity_id()
+    }
+
+    /// The entity id of the `SourceInfo.eid` id space: the engine's own, which its program's
+    /// declarations take. `None` once they are spent.
+    #[cfg(feature = "os-host")]
+    fn next_entity_id(&self) -> Option<u32> {
+        SessionApi::next_entity_id(&*self.engine)
     }
 
     /// The plain publisher on `keyexpr`, declared with `options`, and its entity id.
@@ -71,13 +112,8 @@ impl CPlane {
         keyexpr: &str,
         options: &PublishOptions<'_>,
     ) -> Result<(PublisherInterest, u32), AdvancedPublisherError> {
-        // The entity id of the `SourceInfo.eid` id space, one for the publisher and not one for
-        // each face: the token and every sample name this publisher with it.
         let eid = self
-            .shared
-            .local_session()
-            .actions()
-            .alloc_next_entity_id()
+            .next_entity_id()
             .ok_or(AdvancedPublisherError::EntityIdsExhausted)?;
         // Upstream's advanced publisher sends through a publisher it declares on the session
         // (`zenoh-ext/src/advanced_publisher.rs` @ `.declare_publisher(`), and that declaration
@@ -105,7 +141,7 @@ impl CPlane {
         };
         Ok((
             PublisherInterest {
-                engine: Arc::clone(&self.engine),
+                engine: self.engine.clone(),
                 id,
             },
             eid,
@@ -123,11 +159,11 @@ impl CPlane {
         // queryable lives in it, and a strong hold would keep it standing through its own
         // declaration.
         let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
-        let engine = Arc::downgrade(&self.engine);
+        let engine = EngineHolder::downgrade(&self.engine);
         let sink = QueryableSink::shared(
             move |query: &wz_session_core::query_sink::QueryRef<'_>, row: QueryRow| {
                 // A session that is gone answers nothing.
-                if let Some(engine) = engine.upgrade() {
+                if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&engine) {
                     let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
                 }
             },
@@ -151,7 +187,7 @@ impl CPlane {
             .map_err(|_| Self::refusal("cache queryable"))?
             .id;
         Ok(CacheQueryable {
-            engine: Arc::clone(&self.engine),
+            engine: self.engine.clone(),
             id,
         })
     }
@@ -169,7 +205,7 @@ impl CPlane {
             .map(|declared| declared.id)
             .map_err(|_| Self::refusal("liveliness token"))?;
         Ok(Token {
-            engine: Arc::clone(&self.engine),
+            engine: self.engine.clone(),
             id,
         })
     }
@@ -178,23 +214,23 @@ impl CPlane {
     /// whose publisher sends no beacon.
     fn start_beacon(
         &self,
-        period: Duration,
+        period: std::time::Duration,
         tick: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Option<Ticker> {
+    ) -> Option<Ticker<EngineHold>> {
         let period_ms = u64::try_from(period.as_millis()).unwrap_or(u64::MAX);
-        Ticker::start(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
+        Ticker::start_on(self.engine.clone(), period_ms, Tick::Shared(tick)).ok()
     }
 
     /// Send one sample to every face and the session's own plane, so it reaches a subscriber of
-    /// this very session as well as every peer.
+    /// this very session as well as every peer: the publication `z_put` makes on a literal key.
     fn publish(
         &self,
         keyexpr: &str,
         payload: &[u8],
         options: &PublishOptions<'_>,
     ) -> Result<usize, PublishError> {
-        self.shared
-            .publish_all(keyexpr, payload, options)
+        self.engine
+            .publish_on_wire_all(keyexpr, &WireKey::literal(), payload, options)
             .map_err(|_| PublishError::ExceedsCapacity)
     }
 
@@ -222,15 +258,13 @@ impl CPlane {
     /// Send one beacon on the session's literal key, with no publisher of its own. A failure is
     /// not fatal: the next period sends it again.
     fn send_beacon(&self, keyexpr: &str, payload: &[u8], sporadic: bool) {
-        let _ = self
-            .shared
-            .publish_all(keyexpr, payload, &heartbeat_publish_options(sporadic));
+        let _ = self.publish(keyexpr, payload, &heartbeat_publish_options(sporadic));
     }
 }
 
 /// A cache queryable the engine holds, retracted when this is dropped.
 pub(crate) struct CacheQueryable {
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: EngineHold,
     id: EntityRow,
 }
 
@@ -242,7 +276,7 @@ impl Drop for CacheQueryable {
 
 /// A liveliness token the engine holds, retracted when this is dropped.
 pub(crate) struct Token {
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: EngineHold,
     id: EntityRow,
 }
 
@@ -256,7 +290,7 @@ impl Drop for Token {
 /// its life and retracted when this is dropped; `None` for one that writes to its own session
 /// alone and asks nobody.
 pub(crate) struct PublisherInterest {
-    engine: Arc<wz_capi_port::PortEngine>,
+    engine: EngineHold,
     id: Option<FilterId>,
 }
 
@@ -270,11 +304,11 @@ impl Drop for PublisherInterest {
 
 /// An advanced publisher of a zenoh-c session: the question its plain publisher asks, its `@adv`
 /// entities, the beacon's job, and the block its samples are stamped and kept by.
-pub(crate) struct RegistryPublisher {
+pub(crate) struct SessionPublisher {
     /// The plain publisher, retracted first; `Some` until the drop.
     publisher: Option<PublisherInterest>,
     token: Option<Token>,
-    beacon: Option<Ticker>,
+    beacon: Option<Ticker<EngineHold>>,
     queryable: Option<CacheQueryable>,
     block: PublisherBlock,
     /// The session, which the beacon's job reaches weakly, so a run under way as the publisher
@@ -282,17 +316,18 @@ pub(crate) struct RegistryPublisher {
     plane: Arc<CPlane>,
 }
 
-impl RegistryPublisher {
-    /// Declare an advanced publisher on `keyexpr` of `shared`, whose zid `zid` is the publisher's
-    /// source identity, in the reference library's order; a refusal retracts what stood.
+impl SessionPublisher {
+    /// Declare an advanced publisher on `keyexpr` of the session `plane` hosts, whose zid `zid`
+    /// is the publisher's source identity, in the reference library's order; a refusal retracts
+    /// what stood.
     pub(crate) fn declare(
-        shared: &Arc<SharedSession>,
+        plane: CPlane,
         keyexpr: String,
         options: AdvancedPublisherOptions,
         zid: SessionZid,
     ) -> Result<Self, AdvancedPublisherError> {
-        let plane = Arc::new(CPlane::new(shared));
-        let plan = PublisherPlan::check(keyexpr, options, zid, plane.node_hlc().is_stamping())?;
+        let plane = Arc::new(plane);
+        let plan = PublisherPlan::check(keyexpr, options, zid, plane.clock().is_stamping())?;
         let cache = plan.cache().map(CacheStore::new);
         let (publisher, eid) =
             plane.declare_publisher(plan.keyexpr(), &plan.publisher_options())?;
@@ -338,10 +373,30 @@ impl RegistryPublisher {
         self.block.eid()
     }
 
+    /// What the publisher's matching is read from: the registry's sessions on the tokio engine.
+    #[cfg(feature = "engine-tokio")]
+    pub(crate) fn match_host(&self) -> crate::advanced::AdvMatchHost {
+        crate::advanced::AdvMatchHost::Registry {
+            shared: Arc::clone(&self.plane.shared),
+            keyexpr: self.block.keyexpr().to_owned(),
+        }
+    }
+
+    /// What the publisher's matching is read from: the write filter of the plain publisher it
+    /// sends through, on the session's engine.
+    #[cfg(feature = "os-host")]
+    pub(crate) fn match_host(&self) -> crate::advanced::AdvMatchHost {
+        crate::advanced::AdvMatchHost::Session {
+            engine: self.plane.engine.clone(),
+            keyexpr: self.block.keyexpr().to_owned(),
+            filter: self.publisher.as_ref().and_then(|publisher| publisher.id),
+        }
+    }
+
     /// Publish `payload`; what the session answered.
     pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
         self.block.put_with(
-            self.plane.node_hlc(),
+            self.plane.clock(),
             payload,
             AdvancedPutOptions::default(),
             |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
@@ -356,7 +411,7 @@ impl RegistryPublisher {
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
         self.block
-            .put_shm_with(self.plane.node_hlc(), chunk, options, |publish| {
+            .put_shm_with(self.plane.clock(), chunk, options, |publish| {
                 self.plane
                     .publish_shm(self.block.keyexpr(), chunk, &publish)
             })
@@ -364,14 +419,13 @@ impl RegistryPublisher {
 
     /// Publish a Del on the publisher's key.
     pub(crate) fn delete(&self) -> Result<usize, PublishError> {
-        self.block
-            .delete(self.plane.node_hlc(), |payload, options| {
-                self.plane.publish(self.block.keyexpr(), payload, &options)
-            })
+        self.block.delete(self.plane.clock(), |payload, options| {
+            self.plane.publish(self.block.keyexpr(), payload, &options)
+        })
     }
 
     /// The cache's samples, if the publisher keeps a cache.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "engine-tokio"))]
     fn cache(&self) -> Option<&CacheStore> {
         self.block.cache()
     }
@@ -382,7 +436,7 @@ impl RegistryPublisher {
 /// `z_result_t _ze_undeclare_advanced_publisher_clear(_ze_advanced_publisher_t *pub) {`): the
 /// publisher, the token, the beacon's job, the cache's queryable, and then the block, whose cache
 /// holds the samples.
-impl Drop for RegistryPublisher {
+impl Drop for SessionPublisher {
     fn drop(&mut self) {
         drop(self.publisher.take());
         drop(self.token.take());
@@ -563,7 +617,7 @@ impl NodePublisher {
     /// Publish `payload`; what the node answered.
     pub(crate) fn put(&self, payload: &[u8]) -> Result<usize, PublishError> {
         self.block.put_with(
-            &self.plane.hlc,
+            self.plane.hlc.view(),
             payload,
             AdvancedPutOptions::default(),
             |payload, options| self.plane.publish(self.block.keyexpr(), payload, &options),
@@ -578,7 +632,7 @@ impl NodePublisher {
         options: AdvancedPutOptions<'_>,
     ) -> Result<usize, PublishError> {
         self.block
-            .put_shm_with(&self.plane.hlc, chunk, options, |publish| {
+            .put_shm_with(self.plane.hlc.view(), chunk, options, |publish| {
                 self.plane
                     .publish_shm(self.block.keyexpr(), chunk, &publish)
             })
@@ -586,9 +640,10 @@ impl NodePublisher {
 
     /// Publish a Del on the publisher's key.
     pub(crate) fn delete(&self) -> Result<usize, PublishError> {
-        self.block.delete(&self.plane.hlc, |payload, options| {
-            self.plane.publish(self.block.keyexpr(), payload, &options)
-        })
+        self.block
+            .delete(self.plane.hlc.view(), |payload, options| {
+                self.plane.publish(self.block.keyexpr(), payload, &options)
+            })
     }
 }
 
@@ -609,19 +664,19 @@ impl Drop for NodePublisher {
 /// real library; these are the cases that need no oracle. They stood on the registry's own advanced
 /// publisher and subscriber until those were retired, and are the same cases on the hosts that
 /// replaced them.
-#[cfg(test)]
+#[cfg(all(test, feature = "engine-tokio"))]
 mod tests {
     use super::*;
 
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use wz_ext_pubsub::advanced_cache::CacheConfig;
     use wz_ext_pubsub::advanced_publisher::{MissDetectionConfig, Sequencing};
     use wz_ext_pubsub::advanced_subscriber::{
         AdvancedSubscriberOptions, EngineSubscriber, HistoryConfig, RecoveryConfig,
     };
-    use wz_node_time::node_clock::TimestampingEnabled;
+    use wz_node_time::node_clock::{NodeHlc, TimestampingEnabled};
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::session_glue::WhatAmI;
 
@@ -653,8 +708,8 @@ mod tests {
         shared: &Arc<SharedSession>,
         keyexpr: &str,
         options: AdvancedPublisherOptions,
-    ) -> Result<RegistryPublisher, AdvancedPublisherError> {
-        RegistryPublisher::declare(shared, keyexpr.to_owned(), options, test_zid())
+    ) -> Result<SessionPublisher, AdvancedPublisherError> {
+        SessionPublisher::declare(CPlane::new(shared), keyexpr.to_owned(), options, test_zid())
     }
 
     /// A cache with no miss detection: it sequences by timestamp, so it needs a node clock.
