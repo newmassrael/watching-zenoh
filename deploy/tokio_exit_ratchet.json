@@ -53,7 +53,6 @@
       "activate": [
         "advanced",
         "advanced-periodic-at-declare",
-        "auth_pubkey",
         "default",
         "engine-tokio",
         "gossip",
@@ -76,6 +75,7 @@
         "transport_ws"
       ],
       "forward": [
+        "auth_pubkey",
         "auth_usrpwd",
         "clock-source",
         "config-verdict",

@@ -103,7 +103,6 @@ tokio_only!(
     "transport_ws",
     "transport_unixsock-stream",
     "transport_multilink",
-    "auth_pubkey",
     "transport_serial",
     "transport_unixpipe",
     "transport_vsock"
