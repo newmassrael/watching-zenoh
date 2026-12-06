@@ -929,6 +929,9 @@ files::decl_watch_doors::"
     "wz-session-core|hook|held-tick|held_tick::tests::"
     # A node's book of its links where two to one node both ran the multilink extension.
     "wz-session-core|hook|link-admission,transport-multilink|link_admission::book_tests::links_that_both_ran"
+    # The scheme of the link of QUIC datagrams alone (`link-quic-datagram`): `quic-datagram/` read
+    # to its tag and written back by its name, which a build without it reads as no link's.
+    "wz-session-core|hook|link-quic-datagram|endpoint::tests::a_scheme_is_read_to_its_tag"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -977,6 +980,13 @@ files::decl_watch_doors::"
 session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
+    # The public-key handshake on the cooperative engine: a config's RSA identity is asked and
+    # presented on the session's links through `z_open` (`auth_pubkey`), and a build without it
+    # refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,auth_pubkey|\
+session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1171,6 +1181,10 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
     # The `quic/` link on a host (`quic`, which takes `tls-rustls`): a config's material makes a
     # dial and a listener that meet, and a role it gives no material for is refused.
     "wz-capi-coop|hook|quic|quic::tests::"
+    # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
+    # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
+    # streamed link, the CONTROL, the same.
+    "wz-capi-coop|hook|quic-datagram,listen|tests::host_quic::"
     # The unicast transport a session's links offer (`tests::transport_mode`): the QoS one alone,
     # the lean one alone, and the two with the batch compression, each over the world's streams;
     # the modes a build does not carry are refused at the open in each.
@@ -2051,6 +2065,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
     "wz-runtime-coop|hook|quic|stream_link::tests::"
     "wz-runtime-coop|hook|quic|quic_link::"
+    # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
+    # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
+    # apart; the streamed rows above as well, one row per module as above.
+    "wz-runtime-coop|hook|quic-datagram|locator_text::tests::"
+    "wz-runtime-coop|hook|quic-datagram|session_drive::locator_kind_tests::"
+    "wz-runtime-coop|hook|quic-datagram|stream_link::tests::"
+    "wz-runtime-coop|hook|quic-datagram|quic_link::"
     # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"

@@ -7,6 +7,10 @@
 /// The cooperative engine's metadata saying whether it keeps the process's table of engines.
 const ENGINE_ROWS: &str = "DEP_WZ_CAPI_COOP_ENGINE_ROWS";
 
+/// The session core's metadata saying whether the scheme of the link of QUIC datagrams is a tag
+/// of its grammar (`link-quic-datagram`).
+const QUIC_DATAGRAM: &str = "DEP_WZ_SESSION_CORE_QUIC_DATAGRAM";
+
 fn main() {
     // The conformance digest of this build, read from the configuration it was built with, which
     // `zext_conformance_digest` hands out (`src/conformance.rs`).
@@ -34,6 +38,15 @@ fn main() {
     println!("cargo:rerun-if-env-changed={ENGINE_ROWS}");
     if std::env::var(ENGINE_ROWS).is_ok_and(|kept| kept == "1") {
         println!("cargo:rustc-cfg=wz_engine_rows");
+    }
+    // Whether the session core names the scheme of the link of QUIC datagrams, which a crate of
+    // the build that carries that link turns on: Cargo unifies the core's features across the
+    // graph, so no feature of this crate can say it, and a match of the tags names it exactly
+    // where it is one.
+    println!("cargo:rustc-check-cfg=cfg(wz_core_quic_datagram)");
+    println!("cargo:rerun-if-env-changed={QUIC_DATAGRAM}");
+    if std::env::var(QUIC_DATAGRAM).is_ok_and(|named| named == "1") {
+        println!("cargo:rustc-cfg=wz_core_quic_datagram");
     }
     refuse_discarded_unwind_tables_with_std();
 }

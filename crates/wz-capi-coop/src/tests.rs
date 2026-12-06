@@ -5569,6 +5569,9 @@ mod group_stack;
 mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
+// Two sessions over a QUIC connection of the host's loopback, streamed and of datagrams alone.
+#[cfg(all(feature = "quic", feature = "listen"))]
+mod host_quic;
 // Two sessions over a serial wire of two pty pairs, the line's links composed as every ABI's are.
 #[cfg(all(feature = "serial-host", feature = "listen", target_os = "linux"))]
 mod host_serial;

@@ -4009,6 +4009,115 @@ mod tests {
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
     }
 
+    /// The two entries that state an RSA identity inline, made fresh; `{:?}` writes each PEM as a
+    /// JSON5 string with its line breaks escaped.
+    #[cfg(feature = "auth_pubkey")]
+    fn pubkey_identity() -> Vec<(&'static str, String)> {
+        use wz_auth::pubkey::generate_keypair;
+        use wz_auth::pubkey::rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
+        use wz_auth::pubkey::rsa::RsaPublicKey;
+
+        let key = generate_keypair(512).expect("a 512-bit test key");
+        let public = RsaPublicKey::from(&key)
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("public PEM");
+        let private = key
+            .to_pkcs1_pem(LineEnding::LF)
+            .expect("private PEM")
+            .to_string();
+        vec![
+            (
+                "transport/auth/pubkey/public_key_pem",
+                format!("{public:?}"),
+            ),
+            (
+                "transport/auth/pubkey/private_key_pem",
+                format!("{private:?}"),
+            ),
+        ]
+    }
+
+    /// A config's RSA identity is the session's on both sides of its links, as upstream's is: a
+    /// peer that states one asks a key of the clients that dial it and admits none, since the set
+    /// of peer keys a config builds is empty, whether the client presents a key or none; and a
+    /// client that states one presents it, so a peer that asks none is not reached. The CONTROL,
+    /// neither stating one, opens. Turned red by an open that leaves the document's identity out
+    /// of the engine's config (every pair opens), or that admits every key it is shown.
+    #[cfg(feature = "auth_pubkey")]
+    #[test]
+    fn a_pubkey_identity_is_asked_and_presented_on_the_sessions_links() {
+        use crate::abi::z_moved_session_t;
+
+        // SAFETY: every session is a local of the test's, dropped by move.
+        unsafe {
+            for (listens, dials, expected, what) in [
+                (false, false, Z_OK, "CONTROL: neither states an identity"),
+                (true, false, Z_ENETWORK, "a client that presents no key"),
+                (
+                    true,
+                    true,
+                    Z_ENETWORK,
+                    "a key the peer's empty set does not hold",
+                ),
+                (false, true, Z_ENETWORK, "a peer that asks no key"),
+            ] {
+                let endpoint = format!(
+                    "[\"tcp/127.0.0.1:{}\"]",
+                    wz_runtime_tokio_test_support::free_port()
+                );
+                let mut entries = vec![
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ];
+                if listens {
+                    entries.extend(pubkey_identity());
+                }
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "{what}: the peer listens");
+                let mut entries = vec![
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", endpoint),
+                ];
+                if dials {
+                    entries.extend(pubkey_identity());
+                }
+                let (code, mut client) = open_stating(&entries);
+                assert_eq!(code, expected, "{what}");
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A build without `auth_pubkey` refuses a config that states an RSA identity, by the key,
+    /// `Z_EINVAL`, rather than dial without presenting it. Turned red by a build whose engine says
+    /// it carries the method without carrying it.
+    #[cfg(not(feature = "auth_pubkey"))]
+    #[test]
+    fn a_build_without_pubkey_refuses_a_config_that_states_an_identity() {
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                (
+                    "transport/auth/pubkey/public_key_file",
+                    "\"/nonexistent/wz-pub.pem\"",
+                ),
+                (
+                    "transport/auth/pubkey/private_key_file",
+                    "\"/nonexistent/wz-priv.pem\"",
+                ),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::Read(OpenRefusal::Security))),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
     /// The access control of a config that denies the puts on `wz/coop/denied/**` in the
     /// direction `flow` and allows everything else.
     fn denying_puts(flow: &str) -> Vec<(&'static str, String)> {

@@ -98,6 +98,10 @@ fn link_built(scheme: Scheme) -> bool {
         Scheme::Unnamed | Scheme::Other | Scheme::UnixsockStream | Scheme::Vsock | Scheme::Reth => {
             false
         }
+        // wz's own name of the link of QUIC datagrams, a tag where another crate of the build
+        // carries that link (`wz_core_quic_datagram`), which no switch of this library carries.
+        #[cfg(wz_core_quic_datagram)]
+        Scheme::QuicDatagram => false,
     }
 }
 

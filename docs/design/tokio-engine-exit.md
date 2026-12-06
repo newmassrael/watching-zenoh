@@ -701,10 +701,152 @@ back with `Probed::NoRoom` and a later offer of the same message passes it in in
 
 After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`: the
 feature names each engine's chains by the weak form, the cooperative one's with its four kinds, and
-`wz_capi_c_config_acl_verdicts` reads the router core's access control. To read
-at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of
-`interceptors_egress`) gives a downsampling rule one instant per face, as upstream's per-transport
-factory does, or one per session; the cooperative engine takes upstream's either way.
+`wz_capi_c_config_acl_verdicts` reads the router core's access control. Read at g3: a downsampling
+rule keeps one instant per transport and flow upstream (`downsampling.rs`, a
+`DownsamplingInterceptor` from `new_transport_unicast`). The tokio session's chain is one link's,
+and a peer node installs one on each face's session, so it agrees; the cooperative engine keeps
+one per face on the way in and per link on the way out. The tokio router forwarder held one chain
+for every face, so faces shared an instant; its downsamplers are now each face's
+(`router_forward/face_rates.rs`).
+
+The ratchet's `auth_pubkey` moves to `forward` the same way: each engine runs the method from what
+the open plan read, and a cooperative session asks and presents the config's RSA identity.
+
+### 3.5 T4q, QUIC on the cooperative engine for `wz-capi-c`
+
+`wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
+`transport_multilink`. Each still selects the tokio engine. They leave in three steps, in this order:
+
+1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
+2. D3-8, which lets a second link to a held peer join its transport (3.3, e2);
+3. `transport_multilink` moves to `forward`.
+
+The wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below) waits on the
+cooperative `tls/` link of another lane, whose plan reads the certificate material
+(`CoopBuild::CARRIES.tls`, the plan's `tls`). It is written after that lane lands, and not on top
+of it. `transport_multilink` does not move before e2. With only e1, a second link to a held peer
+would be a face of its own, where the tokio engine joins it to the transport.
+
+**What upstream does (1.10.2).**
+
+- **Two links, one scheme.** The streamed link and the link of datagrams alone are two crates,
+  and both take the `quic` scheme
+  (`io/zenoh-links/zenoh-link-quic_datagram/src/lib.rs` @
+  `pub const QUIC_DATAGRAM_LOCATOR_PREFIX: &str = "quic";`).
+  - With both features, a `quic/` locator whose `rel` reads `0` is the datagram link, and any
+    other is the streamed one (`io/zenoh-link/src/lib.rs` @
+    `#[cfg(all(feature = "transport_quic", feature = "transport_quic_datagram"))]`, the arm of
+    `TryFrom<&Locator> for LinkKind`).
+  - With `transport_quic` alone, `rel=0` is refused
+    ("Cannot use unreliable QUIC without enabling the transport_quic_datagram feature").
+- **Its dial and listener open no stream.** They are built with `.streamed(false)` and offer the
+  legacy protocol `hq-29` alone (`io/zenoh-link-commons/src/quic/unicast.rs` @
+  `client_crypto.client_config.alpn_protocols = vec![PROTOCOL_LEGACY.into()];`, the `else` arm
+  under `// No streams: QUIC DATAGRAM`).
+  - Each write is one datagram (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @
+    `.send_datagram(Bytes::copy_from_slice(buffer))?;`), and each read is one.
+  - A datagram longer than the read buffer is an error of the read.
+  - The link is neither streamed nor reliable (`fn is_streamed` answers `false`, as does
+    `IS_RELIABLE`), and its own locator is written with `rel=0`.
+- **Its MTU is read once, when the link is made.** It is the connection's `max_datagram_size()`
+  at that moment, or `QUIC_DATAGRAM_DEFAULT_MTU` when the connection has none
+  (`LinkUnicastQuicDatagram::new`, "Zenoh Transport assumes calls to
+  `LinkUnicastTrait::get_mtu` always yield the same value"). A later path discovery does not
+  change it.
+- **The TLS is the streamed link's.** It is the same `transport/link/tls` block and the same
+  configurator.
+
+**What wz has.**
+
+- **The tokio engine** carries the datagram link (`wz-runtime-tokio`'s
+  `transport-link-quic-datagram`). It reads `quic/...?rel=0` and wz's own `quic-datagram/` as it,
+  through the session core's `Proto::QuicDatagram` (`wz-session-core/src/locator.rs` @
+  `fn reliability_adjusted_proto(`).
+- **The cooperative engine** carries the streamed `quic/` link (`wz-link-quic`, quinn-proto;
+  `wz-runtime-coop`'s `quic_link`; `wz-capi-coop`'s `quic`), with the datagram companion of
+  `mixed_rel` (`8d17f7f5e5`). Its reader refuses `rel=0` as a link it does not carry
+  (`wz-runtime-coop/src/locator_text.rs` @ `Some(Ok(0)) => return Err(DialRefused::Unsupported),`).
+- **What the companion already gives the datagram link.** A frame sent apart is sent whole on a
+  datagram, with no length before it (`StreamSocket::send_apart`). A datagram read is handed to
+  the link as a frame behind the length it came without (`wz-link-quic`'s `Cursor::Datagram`).
+  The link keeps that carriage alive by its own clock (`StreamSocket::ms_since_apart`).
+
+**q1, the datagram link: a QUIC connection whose every frame goes apart.**
+
+The link stays a stream link of the stack it wraps (`StreamFlow`, placed by `PlacesStream`), as
+the streamed `quic/` link is. What changes is which frames go apart: every class, not only
+best-effort.
+
+- **The carriage.** The session core gets a `QuicCarriage` (`wz-session-core/src/locator.rs`):
+  either `Streams(QuicStreams)` or `Datagrams`. Its `offer()` is the streams' offer, or
+  `[QuicAlpn::Legacy]` alone for `Datagrams`, as upstream's dial offers.
+  - `wz-runtime-coop`'s `QuicLocator` holds a carriage where it holds streams now.
+  - `QuicOpen::dial` and `listen` take one.
+  - Its text is written `quic/addr:port?rel=0` for datagrams, as upstream writes the link's own
+    locator.
+- **The reader.** With the new feature `quic-datagram` of `wz-runtime-coop` (it implies `quic`),
+  `quic/...?rel=0` and `quic-datagram/...` read as `Datagrams`.
+  - `multistream` and `mixed_rel` beside `rel=0` are not read, as upstream's link of datagrams
+    does not read them; a key no QUIC link honours is still refused.
+  - Without the feature, `rel=0` stays `Unsupported`, as upstream refuses it without
+    `transport_quic_datagram`.
+- **The connection** (`wz-link-quic`). A connection of `Datagrams` offers `hq-29` alone and lets
+  its peer open no stream, as upstream sets both counts to `0`
+  (`io/zenoh-link-commons/src/quic/utils.rs` @ `self.0.max_concurrent_bidi_streams(0u8.into());`). Once its
+  handshake is done:
+  - its dialer opens no bidirectional stream;
+  - it reads its MTU once, quinn-proto's `datagrams().max_size()`, and keeps it, as upstream
+    caches `max_datagram_size()`; a connection whose peer takes no datagram ends the dial
+    (`UnsupportedByPeer`), since none of its frames could leave;
+  - `apart_mtu` answers that MTU, and every frame is sent by `send_apart`;
+  - a read gives each datagram as a frame, the path the companion reads already.
+- **The link** (`wz-runtime-coop/src/stream_link.rs`). `StreamSocket` gets `fn apart_only(&self)
+  -> bool`, whose provided form answers `false`. A connection that answers `true` has every class
+  carried apart:
+  - `StreamFlow::apart_mtu(class)` answers the socket's MTU for `Reliable` too;
+  - `link_mtu_for(Reliable)` answers that MTU, so the batch the open announces fits a datagram;
+  - no batch of either class is length-prefixed;
+  - both classes report the carriage's last word.
+  
+  The handshake's frames leave the same way, as upstream's link writes every frame on a datagram.
+  `StreamEnds::Quic` names whether the connection is of datagrams, so the link reports
+  `LinkKind::QuicDatagram` (neither streamed nor reliable) and its locators carry `rel=0`.
+- **The cooperative crate.** `wz-capi-coop` gets `quic-datagram = ["quic",
+  "wz-runtime-coop/quic-datagram"]`. Its `quic_tls` is the datagram link's TLS as well, one block
+  for both, as upstream feeds them.
+
+**Tests of q1.**
+
+- `wz-link-quic`: a dial of `Datagrams` to a listener of `Datagrams` reaches Established.
+  - Each frame crosses as one datagram, and the negotiated protocol is `hq-29`.
+  - The MTU read at the handshake is the one `apart_mtu` answers afterwards.
+  - A dial of `Datagrams` to a streamed listener whose offer has no `hq-29` is refused by ALPN.
+  - CONTROL: the same pair of streams.
+- `wz-runtime-coop`, the link over a socket that answers `apart_only`: both classes are
+  carried apart, at its MTU, with no length prefix. The reader reads `rel=0` and `quic-datagram/`
+  as `Datagrams` and writes them back with `rel=0`. A build without `quic-datagram` refuses
+  `rel=0` (`Unsupported`), and `rel=0` beside a key no link honours is refused.
+- `wz-capi-coop`, over the host's sockets: two sessions joined by a `quic/...?rel=0` link
+  exchange puts both ways, and the listener's endpoint is answered with `rel=0`. A put longer than
+  the MTU arrives in fragments. CONTROL: the same pair over the streamed `quic/` link.
+
+**q2, `wz-capi-c`, after the `tls/` lane lands.**
+
+- `transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic"]`.
+- `transport_quic_datagram` = the same, with `"wz-capi-coop?/quic-datagram"`.
+- `coop_engine.rs`'s host links are wrapped in the `quic/` links beside the `tls/` channel, as
+  `wz-capi-pico`'s `coop_host::with_quic` wraps its own. They are made of the TLS material the
+  plan read, through `quic::quic_tls`, and a material that cannot make the QUIC TLS refuses the
+  open as `TlsMaterial`.
+- The two leave `tokio_only` and move to `forward` in the ratchet.
+
+Tests of q2, through `z_open`:
+
+- a client that trusts the peer's certificate reaches it over `quic/` and over
+  `quic/...?rel=0`, and its put arrives;
+- a client that trusts another root is refused;
+- a build without `transport_quic_datagram` refuses a `rel=0` endpoint by its key, and one
+  without `transport_quic` refuses `quic/`.
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

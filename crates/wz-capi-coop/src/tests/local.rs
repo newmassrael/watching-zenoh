@@ -10,9 +10,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{
-    EntityRow, FanoutError, FilterPlane, FilteredPut, SessionApi, SubscriberSink, WireKey,
-};
+use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;

@@ -418,8 +418,9 @@ transport_multilink = ["engine-tokio", "wz-capi-core/transport_multilink"]
 # presents it to the peers the node dials and asks it of the peers the node accepts. As
 # upstream's, the set of peer keys a node built from its config admits is empty, so such a node
 # reaches the peers it dials and admits no peer that dials it. A build without the feature
-# refuses a config that states any of the four keys.
-auth_pubkey = ["engine-tokio", "wz-runtime-tokio/access-extauth-pubkey", "wz-capi-core/auth_pubkey"]
+# refuses a config that states any of the four keys. Each engine runs the method on its links
+# from what the open plan read, so `auth_pubkey` selects neither.
+auth_pubkey = ["wz-capi-core?/auth_pubkey", "wz-capi-coop?/auth-pubkey"]
 # The links zenoh-c leaves out of its default set, and so does this crate: `serial/`, the
 # `unixpipe/` named pipe (Unix), and `vsock/` (Linux).
 transport_serial = ["engine-tokio", "wz-capi-core/transport-link-serial"]

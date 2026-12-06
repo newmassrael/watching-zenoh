@@ -51,7 +51,6 @@
     },
     "wz-capi-c": {
       "activate": [
-        "auth_pubkey",
         "default",
         "engine-tokio",
         "gossip",
@@ -73,6 +72,7 @@
       "forward": [
         "advanced",
         "advanced-periodic-at-declare",
+        "auth_pubkey",
         "auth_usrpwd",
         "clock-source",
         "config-verdict",
