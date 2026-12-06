@@ -15,17 +15,6 @@ fn main() {
     // carries (`wz-capi-pico-ext`): set by the build of that form on this crate's own compile
     // (`cargo rustc -- --cfg wz_additional_apart`), never by a feature, since it takes doors out.
     println!("cargo:rustc-check-cfg=cfg(wz_additional_apart)");
-    // The objects a program holds that no session holds for it lie in the process pools
-    // (`src/process_pool.rs`) in every library without the tokio engine, the form with no heap
-    // after its first object, and in one with it that has the doors which reserve them
-    // (`object-pool`). A library of the tokio engine without the doors keeps them on the heap, as
-    // the engine's own sessions allocate.
-    println!("cargo:rustc-check-cfg=cfg(wz_process_pools)");
-    if std::env::var_os("CARGO_FEATURE_OBJECT_POOL").is_some()
-        || std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_none()
-    {
-        println!("cargo:rustc-cfg=wz_process_pools");
-    }
     // Whether the cooperative engine of this build keeps the process's table of engines, through
     // which a holder's `downgrade` reaches its engine: stated by that crate's build script
     // (`links = "wz_capi_coop"`), since Cargo unifies its `engine-rows` across the graph and no
@@ -36,8 +25,7 @@ fn main() {
     // session out from its config at the open, one config making one plan by one path, and its
     // library holds no region.
     println!("cargo:rustc-check-cfg=cfg(wz_preset_regions)");
-    if std::env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_none()
-        && std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
+    if std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
         && std::env::var_os("CARGO_FEATURE_CONFIG_DOCUMENT").is_none()
     {
         println!("cargo:rustc-cfg=wz_preset_regions");
@@ -54,9 +42,8 @@ fn main() {
 /// `.cargo/capi-discard-unwind-tables.toml`).
 const DISCARD_SCRIPT: &str = "discard-unwind-tables.ld";
 
-/// A library with `std` (the tokio engine's) unwinds a panic through the tables the script
-/// discards. Only the library without `std` (`os-host`), which never unwinds, may be linked with
-/// the script.
+/// Only the host's library (`os-host`), which never unwinds, may be linked with the script that
+/// discards the unwind tables; any other build keeps them.
 fn refuse_discarded_unwind_tables_with_std() {
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let discards = std::env::var("CARGO_ENCODED_RUSTFLAGS")

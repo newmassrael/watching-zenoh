@@ -309,7 +309,6 @@ fn erase_event_call(
 
 /// The entity code of the kind a listener of `plane` is of, which [`plane_of`] reads back. The
 /// tokio engine's form names it in its marshal (`marshal_of`).
-#[cfg(not(feature = "engine-tokio"))]
 fn entity_of(plane: DeclPlane) -> zext_entity_kind_t {
     match plane {
         DeclPlane::Subscribers => ZEXT_ENTITY_SUBSCRIBER,
@@ -352,35 +351,9 @@ pub(crate) unsafe fn marshal_event(
     });
 }
 
-/// [`marshal_event`] of a listener of the entity kind `ENTITY`, as the port's sink holds it.
-///
-/// # Safety
-/// As [`marshal_event`]'s.
-#[cfg(feature = "engine-tokio")]
-unsafe fn marshal_planed<const ENTITY: zext_entity_kind_t>(
-    call: CCall,
-    context: *mut c_void,
-    event: &DeclWatchEvent<'_>,
-) {
-    // SAFETY: the caller's.
-    unsafe { marshal_event(call, context, ENTITY, event) }
-}
-
-/// The marshal of a listener of `plane` as the port's sink holds it: each event told with the
-/// entity code of the plane's kind.
-#[cfg(feature = "engine-tokio")]
-fn marshal_of(plane: DeclPlane) -> wz_capi_port::DeclWatchMarshal {
-    match plane {
-        DeclPlane::Subscribers => marshal_planed::<ZEXT_ENTITY_SUBSCRIBER>,
-        DeclPlane::Queryables => marshal_planed::<ZEXT_ENTITY_QUERYABLE>,
-        DeclPlane::Tokens => marshal_planed::<ZEXT_ENTITY_LIVELINESS_TOKEN>,
-    }
-}
-
 /// The engine's callback of the program's closure `closure` for a listener of `plane`: the row
 /// holds its parts and the entity code of the plane's kind, calls it through [`marshal_event`]
 /// and runs its `drop(context)` once, after its last call. Nothing is allocated.
-#[cfg(not(feature = "engine-tokio"))]
 fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWatch {
     let (context, call, drop) = closure.into_c_parts();
     // SAFETY: the program's closure may be called from any thread the session hands its callbacks
@@ -388,23 +361,6 @@ fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWa
     // row runs its drop once, after the last call.
     unsafe {
         crate::callbacks::PicoWatch::c(call.map(erase_event_call), context, drop, entity_of(plane))
-    }
-}
-
-/// See the cooperative engine's form: the port's sink, called through [`marshal_of`].
-#[cfg(feature = "engine-tokio")]
-fn watch_sink(closure: WatchClosure, plane: DeclPlane) -> crate::session::DeclWatch {
-    let (context, call, drop) = closure.into_c_parts();
-    // SAFETY: as the cooperative engine's form; the port's row runs the drop once, after the
-    // last call.
-    unsafe {
-        wz_capi_port::DeclWatchSink::c(
-            marshal_of(plane),
-            call.map(erase_event_call),
-            context,
-            drop,
-            None,
-        )
     }
 }
 
@@ -988,7 +944,7 @@ mod tests {
     /// count. The CONTROL is the session's count of its engine before the declarations. Turned red
     /// by a handle that keeps no count or one too many, a row that names no watch, an
     /// undeclaration that leaves the closure held, or a refusal that keeps the closure.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_watchs_handle_holds_its_engine_and_its_row() {
         use crate::session::{

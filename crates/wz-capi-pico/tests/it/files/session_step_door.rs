@@ -8,12 +8,7 @@
 //! the port's refusal of a step, which `wz-capi-port`'s own tests hold. The report of a step is
 //! sized by the program, and written no further than its `struct_size`.
 
-#![cfg(all(
-    feature = "session-step",
-    feature = "peer",
-    feature = "multi-thread",
-    not(feature = "engine-tokio")
-))]
+#![cfg(all(feature = "session-step", feature = "peer", feature = "multi-thread"))]
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};

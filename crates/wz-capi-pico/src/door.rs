@@ -702,11 +702,7 @@ mod tests {
     /// the entity's record, so a hold the program takes of the same key is the second. Turned red
     /// by a body that reads the prefix rule from another kind's facts (the program's hold would
     /// declare the key anew, a count of one).
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
@@ -887,12 +883,7 @@ mod tests {
     /// here: the cooperative engine answers a token's declaration with no key, so the token lends
     /// none whatever rule is read; `each_declaring_door_reads_its_own_kinds_rules` holds the
     /// token's row to its own facts.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness",
-        feature = "queryable"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{

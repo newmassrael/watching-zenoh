@@ -152,6 +152,18 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
             return outcome;
         }
     }
+    // An Init that passed the judgement with no step awaiting it (outside the establishment: one
+    // that reaches an established session under `handshake-stray-message = fail`) is no
+    // negotiation. It is handed to the machine as before, which takes it in no step, and nothing
+    // below reads it: none of its facts is recorded and none of its extensions merged (the patch
+    // level, the region, lowlatency, QoS, compression, shared memory, authentication, multilink),
+    // so a session past its establishment keeps what it negotiated. Every Init that goes on is the
+    // one its step awaits (`handshake_stray::judge` passes another only where none is awaited).
+    #[cfg(feature = "codec-init-body")]
+    if matches!(facts, crate::inbound::ControlFacts::Init(_)) && awaited.is_none() {
+        *to_engine = Some(event);
+        return DriverLoopOutcome::AdvancedFsm;
+    }
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
     // lies answers what the walk of its read found), and, for the readers of a slice of owned
@@ -349,15 +361,42 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
     }
     // The Init the step takes, admitted, is recorded here and nowhere else: the peer's zid, role
-    // and sizing caps the checks and the effects below read. An Init outside the step the machine
-    // is in (a repeat under `handshake-stray-message = ignore`, one that reaches a session past
-    // its establishment) records nothing, as the machine takes nothing from it.
+    // and sizing caps the checks and the effects below read, with its region and its patch level.
+    // An Init outside the step the machine is in returned above, so this is the step's own.
+    //
+    // R311y578 — take the `min(local, peer)` protocol PATCH
+    // level off every admitted Init frame (zenoh-pico
+    // `transport.c:237-241` runs the same cap on both sides).
+    // wz has emitted its own patch ext since R121f1 and never
+    // read the peer's; the negotiated level is the sole gate
+    // on the Fragment chain-boundary markers, so a session
+    // that never took it can only ever leave them off.
+    // R2539 — admit the peer's `0x8` REGION-NAME identity off
+    // every admitted Init, and REFUSE a present-but-malformed
+    // one. Upstream validates on receipt in both roles
+    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
+    // @ `fn recv_init_syn`,
+    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
+    // .transpose()?`), so an empty, over-long or non-UTF-8 value
+    // propagates an error out of the FSM rather than reading as
+    // "no region". It is an EXTENSION failure, so it leaves
+    // through `establishment.ext_rejected` (GENERIC) like the
+    // patch above rather than `framing.error` (INVALID).
+    //
+    // Placed before the patch `min()` for the same reason that
+    // one sits after its own reject: a refused Init must not have
+    // its other extensions merged into the session first.
+    //
+    // The region is judged before anything of the Init is recorded, and what is recorded is
+    // recorded in one hold of the facts (`SessionLinkActions::admit_init_with`).
     #[cfg(feature = "codec-init-body")]
-    if matches!(facts, crate::inbound::ControlFacts::Init(_))
-        && awaited.is_some()
-        && facts.handshake_message() == awaited
+    if let (crate::inbound::ControlFacts::Init(init), Some(region), Some(patch)) =
+        (facts, peer_region, peer_patch)
     {
-        actions.admit_init(facts);
+        if !actions.admit_init_with(init, region, patch) {
+            *to_engine = Some(E::EstablishmentExtRejected);
+            return DriverLoopOutcome::InitRegionRejected;
+        }
     }
     // R2772 — REBUILD the acceptor's negotiated state from the
     // cookie the peer just echoed. This is the half that makes the
@@ -449,35 +488,6 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }) = facts
     {
         actions.admit_open_syn(*lease, *initial_sn);
-    }
-    // R311y578 — take the `min(local, peer)` protocol PATCH
-    // level off every admitted Init frame (zenoh-pico
-    // `transport.c:237-241` runs the same cap on both sides).
-    // wz has emitted its own patch ext since R121f1 and never
-    // read the peer's; the negotiated level is the sole gate
-    // on the Fragment chain-boundary markers, so a session
-    // that never took it can only ever leave them off.
-    // R2539 — admit the peer's `0x8` REGION-NAME identity off
-    // every admitted Init, and REFUSE a present-but-malformed
-    // one. Upstream validates on receipt in both roles
-    // (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
-    // @ `fn recv_init_syn`,
-    // @ `fn recv_init_ack`, each `ext.map(ext_to_name)
-    // .transpose()?`), so an empty, over-long or non-UTF-8 value
-    // propagates an error out of the FSM rather than reading as
-    // "no region". It is an EXTENSION failure, so it leaves
-    // through `establishment.ext_rejected` (GENERIC) like the
-    // patch above rather than `framing.error` (INVALID).
-    //
-    // Placed before the patch `min()` for the same reason that
-    // one sits after its own reject: a refused Init must not have
-    // its other extensions merged into the session first.
-    #[cfg(feature = "codec-init-body")]
-    if let (Some(region), Some(patch)) = (peer_region, peer_patch) {
-        if !actions.admit_init_region_and_patch(region, patch) {
-            *to_engine = Some(E::EstablishmentExtRejected);
-            return DriverLoopOutcome::InitRegionRejected;
-        }
     }
     // transport-lowlatency — AND the peer's lowlatency offer into
     // the session capability on every admitted Init frame (zenoh

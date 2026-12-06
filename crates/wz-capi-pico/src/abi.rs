@@ -261,12 +261,13 @@ impl z_owned_slice_t {
 /// |------|-------------------------|--------------------|
 /// | 0/1  | `{ start, len }` into the caller's storage | `{ start, len }` into the OWNED copy |
 /// | 2    | 0                       | the address of the declaration's count in the session's tables (`KeyexprCount`), 0 for none |
-/// | 3    | null                    | the `DeclaredKeyexpr` for an owned key; for an entity's, the words of its row past the loan, tagged (`crate::keyexpr::write_row_loan`) |
+/// | 3    | null                    | for an owned key, the engine its text lies in, null for a key of no session, which is lent as a view; for an entity's, the words of its row past the loan, tagged (`crate::keyexpr::write_row_loan`) |
 ///
 /// Slot 2 is where the declaration's count and id lie: a copy of the key takes its hold of the
 /// declaration there, and a publish reads the id there, neither with a lock of the session. Slot 3
-/// is what keeps the key's text and names its session, by which the session is known to stand
-/// before the row is read.
+/// names the session that keeps the key's text, by which the session is known to stand before the
+/// row is read. An owned key's loan is the owned key itself, whose two words past the loan hold
+/// the rest of its declaration (`crate::keyexpr::DeclaredKeyexpr`).
 ///
 /// Keeping `{ start, len }` at slots 0/1 for BOTH is what lets
 /// `crate::keyexpr::keyexpr_str` stay a single branchless read: the literal
@@ -319,9 +320,11 @@ pub struct z_view_keyexpr_t {
 /// compiler against pico's headers, same size as the view because pico wraps
 /// the same `_z_declared_keyexpr_t`).
 ///
-/// Produced only by [`crate::keyexpr::z_declare_keyexpr`]. Its first four slots
-/// are laid out exactly as [`z_loaned_keyexpr_t`], so `z_keyexpr_loan` is a
-/// pointer reinterpretation, matching every other type in this module.
+/// Its six words are the key itself (`crate::keyexpr::DeclaredKeyexpr`): its text,
+/// its declaration and the engine its text lies in, with nothing on the heap or in a
+/// pool. Its first four slots are laid out exactly as [`z_loaned_keyexpr_t`], so
+/// `z_keyexpr_loan` is a pointer reinterpretation, matching every other type in this
+/// module.
 #[repr(C)]
 pub struct z_owned_keyexpr_t {
     pub(crate) _start: *const u8,
@@ -1916,35 +1919,32 @@ mod tests {
         }
     }
 
-    /// A key's null and take cover all its words, its handle in the fourth among them; its check
-    /// reads that handle, not the first word. Turned red by facts short of the key, or a key check
-    /// moved onto the shared one, which reads the first word.
+    /// A key's null and take cover all six of its words, and its check reads the first, its
+    /// text, which a live key never leaves null, whatever its engine is: a key of no session
+    /// holds none. Turned red by facts short of the key, or a check that reads the engine.
     #[test]
-    fn a_keys_null_and_take_cover_its_handle_in_the_fourth_word() {
+    fn a_keys_null_and_take_cover_its_six_words_and_its_check_reads_its_text() {
         use crate::keyexpr::{
             z_internal_keyexpr_check, z_internal_keyexpr_null, z_keyexpr_move, z_keyexpr_take,
         };
         let mut src = z_owned_keyexpr_t {
-            _start: core::ptr::null(),
-            _len: 0,
+            _start: 0x40 as *const u8,
+            _len: 3,
             _handle: 0,
-            _state: 0x40 as Handle,
+            _state: core::ptr::null_mut(),
             _pad: [5, 6],
         };
         let mut dst = z_owned_keyexpr_t::null_value();
-        // SAFETY: two owned key blocks; the handle is never read through.
+        // SAFETY: two owned key blocks; nothing they hold is read through or let go of.
         unsafe {
-            assert!(
-                z_internal_keyexpr_check(&src),
-                "a null first word, a live handle"
-            );
+            assert!(z_internal_keyexpr_check(&src), "a live text, no engine");
             z_keyexpr_take(&mut dst, z_keyexpr_move(&mut src));
             assert!(!z_internal_keyexpr_check(&src));
-            assert_eq!(dst._state as usize, 0x40);
+            assert_eq!((dst._start as usize, dst._len), (0x40, 3));
             assert_eq!(dst._pad, [5, 6]);
             assert_eq!(src._pad, [0, 0]);
             z_internal_keyexpr_null(&mut dst);
-            assert!(dst._state.is_null() && dst._pad == [0, 0]);
+            assert!(dst._start.is_null() && dst._len == 0 && dst._pad == [0, 0]);
         }
     }
 

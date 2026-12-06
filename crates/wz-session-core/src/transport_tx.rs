@@ -1101,7 +1101,21 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
         Self { slot: W::new(0) }
     }
 
-    /// The word that names `slot` as held.
+    /// The word that names `slot` as held: written where a data send records its slot, read where
+    /// a send of open batches asks for it.
+    #[cfg(any(
+        feature = "transport-batching",
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
     fn word_of(slot: crate::link::TxSlot) -> u64 {
         u64::from(slot.0) + 1
     }
@@ -1174,7 +1188,7 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
 
     /// Clear the record, with the slot it held.
     pub(crate) fn take(&self) -> Option<crate::link::TxSlot> {
-        // The word is a `u32` name plus one (`Self::word_of`), so the name fits.
+        // The word is a `u32` name plus one, so the name fits.
         let held = self
             .slot
             .load(core::sync::atomic::Ordering::Relaxed)
