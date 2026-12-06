@@ -86,6 +86,15 @@ Throughput: the fan-in of `coop-fanin-cost.md` section 1 on a build with `transp
 before M1 (one lock) and after, `max_links` 1; after M1 it is to read as the build without the
 feature does.
 
+**Measured (2026-12-07).** Release, `listen,query,queryable,transport-multilink`, the two-peer
+fan-in of `src/tests/listen_host.rs` at 200,000 puts, fifteen runs a form in three alternating
+sittings on one host. Before M1 (the one lock): median 0.87 M msgs/s, range 0.59 to 0.99 M.
+After M1 (the face's locks): median 0.91 M msgs/s, range 0.48 to 1.21 M. A rank-sum test reads
+U = 119 of 225: within this host's noise. In the same sittings, the same fan-in without
+`transport-multilink`, before and after section 4.1 of the fan-in note: median 0.93 M against
+0.94 M (U = 131 of 225), and with `read-team` 0.80 M against 0.83 M (U = 138 of 225). The
+multilink build reads as the build without the feature does.
+
 ## 5. Not claimed here
 
 - That no other value of the session core is reached by two rows of one face: the table above is
