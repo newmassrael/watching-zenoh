@@ -57,6 +57,8 @@ use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::AtomicBool;
+#[cfg(wz_face_joins)]
+use core::sync::atomic::{AtomicPtr, AtomicUsize};
 
 use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
@@ -3153,7 +3155,12 @@ impl<V> RowRoom<V> {
 /// once it let the last link's parts go under its hold of the place.
 struct PlacedActions<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     actions: NonNull<RowActions<L, C, Abi>>,
+    #[cfg(not(wz_face_joins))]
     core: NonNull<RowCore<L, C, Abi>>,
+    /// The row the actions lie in, which names the row whose kernel they hold
+    /// (`DirectFace::kernel_row`): its own, or a face's its link joined.
+    #[cfg(wz_face_joins)]
+    row: NonNull<DirectFace<L, C, Abi>>,
     #[cfg(feature = "threads")]
     word: NonNull<AtomicBool>,
 }
@@ -3166,9 +3173,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn of(face: &DirectFace<L, C, Abi>) -> Self {
         #[cfg(feature = "threads")]
         face.actions_placed.store(true, Ordering::Release);
+        // The link holds the kernel the placing wrote in its own row, until it joins a face.
+        #[cfg(wz_face_joins)]
+        {
+            face.kernel_holds.store(1, Ordering::Release);
+            face.kernel_of
+                .store(core::ptr::null_mut(), Ordering::Release);
+        }
         Self {
             actions: face.actions.place(),
+            #[cfg(not(wz_face_joins))]
             core: face.core.place(),
+            #[cfg(wz_face_joins)]
+            row: NonNull::from(face),
             #[cfg(feature = "threads")]
             word: NonNull::from(&face.actions_placed),
         }
@@ -3185,9 +3202,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
         // left, went before this (`DirectParts`' fields), the pump and the records before the
         // parts (`DirectFace::drop_link`), and the record's count before the link was let go of.
         // The actions go before the kernel they hold a reference to.
+        #[cfg(not(wz_face_joins))]
         unsafe {
             core::ptr::drop_in_place(self.actions.as_ptr());
             core::ptr::drop_in_place(self.core.as_ptr());
+        }
+        // The kernel the actions hold is the face's they joined, held by every link of the face:
+        // the last link of it to go drops it.
+        #[cfg(wz_face_joins)]
+        {
+            // SAFETY: the row lies in the table for the engine's life (`DirectFace::init_at`).
+            let row = unsafe { self.row.as_ref() };
+            let holder = row.kernel_row();
+            // SAFETY: as above: the actions go first, and with them this link's hold of the
+            // kernel, the one this hold took or the join moved to the face's row.
+            unsafe {
+                core::ptr::drop_in_place(self.actions.as_ptr());
+                holder.release_kernel();
+            }
+            row.kernel_of
+                .store(core::ptr::null_mut(), Ordering::Release);
         }
         // SAFETY: the word lies in the same row, written through shared references alone.
         #[cfg(feature = "threads")]
@@ -3747,6 +3781,18 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// Where the session's kernel the actions hold lies, for as long as they do: the face's, apart
     /// from the cell of the link's actions, so a second link to the face can be bound to it.
     core: RowRoom<RowCore<L, C, Abi>>,
+    /// How many links' actions hold the kernel in `core`: the row's own, from its placing, and
+    /// each link of another row that joined this face. The last to let go of it drops it.
+    #[cfg(wz_face_joins)]
+    kernel_holds: AtomicUsize,
+    /// The row of the face whose kernel this row's link's actions hold once the link joined that
+    /// face, null while they hold the row's own.
+    #[cfg(wz_face_joins)]
+    kernel_of: AtomicPtr<Self>,
+    /// Whether this row's link, joined to another row's face, was taken off a port: what counts
+    /// it against the session's `max_links`.
+    #[cfg(wz_face_joins)]
+    joined_taken: AtomicBool,
     /// The number of the last take of a publish that found the face's link up
     /// (`CoopEngine::mark_faces_up`), and zero from the moment the face's place is given a link:
     /// a publish sends its leg to the face only while this is its own take's number or a later
@@ -3779,6 +3825,45 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// every part of the face whose drop may resolve a handle on it (the slot's, the send
     /// place's).
     gate: FaceGate,
+}
+
+/// The kernel a face's links share (`wz_face_joins`).
+#[cfg(wz_face_joins)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The row whose kernel the actions of this row's link hold: its own, or the row of the face
+    /// the link joined.
+    fn kernel_row(&self) -> &Self {
+        let joined = self.kernel_of.load(Ordering::Acquire);
+        // SAFETY: a row named here lies in the table for the engine's life
+        // (`DirectFace::init_at`).
+        unsafe { joined.as_ref() }.unwrap_or(self)
+    }
+
+    /// Whether this row's link joined the face of another row.
+    fn joined(&self) -> bool {
+        !self.kernel_of.load(Ordering::Acquire).is_null()
+    }
+
+    /// Let go of one hold of the kernel in this row: the last drops it.
+    ///
+    /// # Safety
+    /// The caller held one, and holds no handle on the kernel past this.
+    unsafe fn release_kernel(&self) {
+        if self.kernel_holds.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // SAFETY: the room holds the kernel its row's placing wrote, which no link holds any
+            // more (the caller's contract).
+            unsafe { core::ptr::drop_in_place(self.core.place().as_ptr()) };
+        }
+    }
+
+    /// The actions of the link placed in this row.
+    ///
+    /// # Safety
+    /// The row holds a placed link (`PlacedActions`), which stays placed while the borrow lives.
+    unsafe fn placed_actions(&self) -> &LinkActions<C, SinkOf<L>> {
+        // SAFETY: the caller's contract: the room holds the actions its placing wrote.
+        unsafe { self.actions.place().as_ref() }.actions()
+    }
 }
 
 /// A group's row as the group's replies reach its send place (`group::RowReplies`): the group's
@@ -4017,6 +4102,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
             addr_of_mut!((*at).actions).write(RowRoom::empty());
             addr_of_mut!((*at).core).write(RowRoom::empty());
+            #[cfg(wz_face_joins)]
+            {
+                addr_of_mut!((*at).kernel_holds).write(AtomicUsize::new(0));
+                addr_of_mut!((*at).kernel_of).write(AtomicPtr::new(core::ptr::null_mut()));
+                addr_of_mut!((*at).joined_taken).write(AtomicBool::new(false));
+            }
             // The dial role's row holds its face for the table's life; a row past it holds none
             // and rests from its making.
             addr_of_mut!((*at).read).write(ReadHalf {
@@ -4564,6 +4655,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         // The lost link's chains end with it.
         self.slot.rx_mut().end_link_chains();
+        // A link that joined another face leaves that face's links, and was no face of its own.
+        #[cfg(wz_face_joins)]
+        if self.face.joined() {
+            if let Some(records) = records_of(self.slot) {
+                records.actions.del_link(&records.actions.link);
+            }
+            self.half
+                .transport
+                .links
+                .put_link(&mut state.faces, at, Link::Idle);
+            self.face.drop_recorded_link(
+                state,
+                self.slot,
+                #[cfg(feature = "threads")]
+                self.placing.as_mut(),
+            );
+            return;
+        }
+        #[cfg(wz_face_joins)]
+        self.end_joined_links();
         if let Some(id) = self.face.face_id(state) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
@@ -4588,6 +4699,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         now_us: u64,
     ) {
+        // A link to a peer another face is up to joins that face, or is closed, and is no face of
+        // its own either way.
+        #[cfg(wz_face_joins)]
+        if self.join_held_face(state, at) {
+            return;
+        }
         if let Some(records) = records_of(self.slot) {
             // The program's open window is the link's too, before its replay is sent: read under
             // the session's lock, which the window's step reads the faces that are up under after
@@ -4651,6 +4768,169 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
     ) -> LinkInput {
         departure_of(state, at)
+    }
+}
+
+/// The join of a link to a face of the session up to its peer (`wz_face_joins`).
+#[cfg(wz_face_joins)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    DirectIo<'_, '_, L, C, Abi>
+{
+    /// What a link whose handshake completed at this end comes to, where the session runs the
+    /// multilink extension (`CoopConfig::max_links`) and another face is up to the link's peer:
+    /// it joins that face, as upstream's transport adds a link to the transport it holds to the
+    /// peer (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `async fn init_existing_transport_unicast(`), or it is closed with why. Either way it is no
+    /// face of its own: `true`. `false` where the session runs no extension or no other face is
+    /// up to the link's peer: the link is brought up as its own face.
+    fn join_held_face(
+        &mut self,
+        state: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
+        at: usize,
+    ) -> bool {
+        use wz_session_core::extmultilink::{CLOSE_REASON_INVALID, CLOSE_REASON_MAX_LINKS};
+
+        let Some(max_links) = self
+            .half
+            .transport
+            .peer_links
+            .as_ref()
+            .map(|links| links.max_links().get())
+        else {
+            return false;
+        };
+        let joined = {
+            let Some(records) = records_of(self.slot) else {
+                return false;
+            };
+            let actions = &*records.actions;
+            let Some(peer) = actions.peer_session_zid() else {
+                return false;
+            };
+            let Some(held) = state.faces.placed().find_map(|(other, place)| {
+                let up = place.face.facts(place.row).and_then(|facts| facts.peer);
+                (other != at && up == Some(peer)).then(|| HeldFace::new(other, place.row.id))
+            }) else {
+                return false;
+            };
+            let Some(face_row) = self.engine.direct.get(held.at()) else {
+                return false;
+            };
+            // SAFETY: the face is up, so its row holds the link its placing made, whose parts go
+            // only under the session's lock, held here: a build that joins faces takes the
+            // one-lock form (`wz_one_lock`).
+            let face_actions = unsafe { face_row.placed_actions() };
+            // The configuration compared is the one the session core compares, the peer's key
+            // on each link, as the tokio engine's join compares it. A face whose link ran
+            // without the extension holds no second link, as upstream's transport counts it
+            // (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+            // `if let TransportLinkUnicastDirection::Inbound = link.inner_config().direction {`),
+            // and the core adds a link only with the witness of the key, so a dialled one is
+            // refused too.
+            let verdict = match (face_actions.multilink_pubkey(), actions.multilink_pubkey()) {
+                (None, None) => Err(CLOSE_REASON_MAX_LINKS),
+                (Some(_), Some(key)) => match face_actions.authorize_link(&key) {
+                    None => Err(CLOSE_REASON_INVALID),
+                    // Only links taken off a port are counted against `max_links`.
+                    Some(_)
+                        if actions.link_accepted()
+                            && self.taken_links(face_row, face_actions) >= max_links =>
+                    {
+                        Err(CLOSE_REASON_MAX_LINKS)
+                    }
+                    Some(bound) => Ok(bound),
+                },
+                _ => Err(CLOSE_REASON_INVALID),
+            };
+            match verdict {
+                Err(reason) => {
+                    actions.send_link_close(reason);
+                    LinkEnd::abort(&self.face.end_handle());
+                    None
+                }
+                Ok(bound) => {
+                    // Read off the link's own kernel, before it goes.
+                    self.face
+                        .joined_taken
+                        .store(actions.link_accepted(), Ordering::Release);
+                    face_actions.register_first_link(face_actions.link.clone());
+                    // The link's actions hold the face's kernel from here, and the kernel its
+                    // handshake ran on goes.
+                    face_row.kernel_holds.fetch_add(1, Ordering::AcqRel);
+                    // SAFETY: the row's room holds the link's actions, reached under the
+                    // session's lock and the row's read slot, both held, and by no send, the link
+                    // being up at no face; the face's kernel stays while this link holds it.
+                    unsafe {
+                        wz_runtime_coop::transport::bind_kernel::<Face<C, L, Abi>>(
+                            self.face.actions.place(),
+                            face_row.core.place(),
+                        );
+                    }
+                    self.face
+                        .kernel_of
+                        .store(core::ptr::from_ref(face_row).cast_mut(), Ordering::Release);
+                    // SAFETY: the link held its row's kernel from its placing, and its actions
+                    // hold the face's now.
+                    unsafe { self.face.release_kernel() };
+                    face_actions.add_link(actions.link.clone(), bound);
+                    Some(held)
+                }
+            }
+        };
+        // What the link carries lands in the face's tables.
+        if let (Some(held), Some(records)) = (joined, self.slot.beside_mut().as_mut()) {
+            records.face = held;
+        }
+        true
+    }
+
+    /// Where the face's own link is lost while links of other rows joined the face: its link
+    /// leaves the kernel's links before its cell goes, and the joined links are closed, the face
+    /// going with the link it came up on.
+    fn end_joined_links(&mut self) {
+        if self.face.kernel_holds.load(Ordering::Acquire) <= 1 {
+            return;
+        }
+        if let Some(records) = records_of(self.slot) {
+            records.actions.del_link(&records.actions.link);
+        }
+        let face = self.face;
+        self.engine
+            .direct
+            .walked()
+            .filter(|row| !core::ptr::eq(*row, face) && core::ptr::eq(row.kernel_row(), face))
+            .for_each(|row| LinkEnd::abort(&row.end_handle()));
+    }
+
+    /// How many links of the face whose row is `face_row` and whose actions are `face_actions`
+    /// were taken off a port: its own and those of the rows that joined it. Each joined row says
+    /// it apart, as what the establishment of its link noted lies in the kernel it let go of.
+    fn taken_links(
+        &self,
+        face_row: &DirectFace<L, C, Abi>,
+        face_actions: &LinkActions<C, SinkOf<L>>,
+    ) -> usize {
+        let joined = self
+            .engine
+            .direct
+            .walked()
+            .filter(|row| {
+                !core::ptr::eq(*row, face_row)
+                    && core::ptr::eq(row.kernel_row(), face_row)
+                    && row.joined_taken.load(Ordering::Acquire)
+            })
+            .count();
+        joined.saturating_add(usize::from(face_actions.link_accepted()))
+    }
+}
+
+/// How many rows hold a link that joined the face of another row: what a test of the join reads.
+#[cfg(all(test, feature = "std", wz_face_joins))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    CoopEngine<L, C, Abi>
+{
+    pub(crate) fn joined_links(&self) -> usize {
+        self.direct.walked().filter(|row| row.joined()).count()
     }
 }
 
@@ -8552,6 +8832,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             !face.actions_placed.load(Ordering::Acquire),
             "a link is placed only once the last one's actions went"
         );
+        // A row whose kernel links of other rows still hold, which joined the face it held and are
+        // being closed with it (`DirectIo::end_joined_links`), takes no link until they went: the
+        // room its link's kernel is written in is still theirs.
+        #[cfg(wz_face_joins)]
+        if face.kernel_holds.load(Ordering::Acquire) != 0 {
+            return Err(TransportRefusal::NoTask(
+                wz_runtime_core::error::SpawnRefusal::NoTaskCell,
+            ));
+        }
         face.end.ready();
         let params = half.link_params()?;
         // The face's record at the slot's row names the face its link's session dispatches to.

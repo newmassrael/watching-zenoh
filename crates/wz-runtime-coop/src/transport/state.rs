@@ -526,6 +526,35 @@ unsafe fn write_actions<T: TransportFaces>(
     }
 }
 
+/// Bind the actions in the cell at `cell` to the session's kernel at `kernel`, in the place of
+/// the one they hold: the kernel of a face a second link to the face joins, so the link's receive
+/// is admitted against the face's sequence numbers and its sends are numbered and staged by them.
+///
+/// # Safety
+/// `cell` holds a whole [`ActionsCell`] and `kernel` a whole kernel, which stays where it lies
+/// until no actions bound to it are left. Nothing reads the actions' handle on their kernel while
+/// it is written: the caller holds every lock the actions are reached under. The kernel the
+/// actions held before is the caller's to drop after, with no handle on it left.
+#[cfg(feature = "transport-multilink")]
+pub unsafe fn bind_kernel<T: TransportFaces>(
+    cell: NonNull<ActionsCellOf<T>>,
+    kernel: NonNull<SessionCoreOf<T>>,
+) {
+    // SAFETY: the caller's contract: the cell is whole, so its actions' field is a place of its
+    // type, written with no reader of it.
+    unsafe {
+        core::ptr::addr_of_mut!((*cell.as_ptr()).actions.core).write(PlacedRef::of_place(kernel));
+    }
+}
+
+#[cfg(feature = "transport-multilink")]
+impl<R: SessionRuntime, T: TimeSource> ActionsCell<R, T> {
+    /// The actions the cell holds.
+    pub fn actions(&self) -> &SessionLinkActions<R, T> {
+        &self.actions
+    }
+}
+
 /// The actions and the session's kernel a link's making wrote in its owner's row
 /// (`RowLend::actions`, `RowLend::core`), dropped there if the making is refused after them, so
 /// the row's places hold nothing again. Declared before what the making builds, it goes after

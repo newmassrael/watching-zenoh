@@ -1546,6 +1546,8 @@ tests::arena::"
     "wz-capi-coop|hook|auth-pubkey,auth-usrpwd,connectivity,listen|tests::rsa_identity::"
     # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
+    # A second link to a peer a face is up to joins that face, or is refused with why.
+    "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_join::"
     # The access control of a session's faces (`interceptors`): a put the ingress rules deny is
     # handed nowhere, a rule naming a peer governs that peer's face alone, a put the egress rules
     # deny leaves nothing on the link, and a key declared before the link is up is read by its gate.

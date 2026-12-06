@@ -26,6 +26,8 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
+#[cfg(all(feature = "reassembly", feature = "transport-multilink"))]
+pub use state::bind_kernel;
 #[cfg(all(feature = "reassembly", feature = "group"))]
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
