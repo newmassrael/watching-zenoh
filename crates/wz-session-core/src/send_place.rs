@@ -1768,6 +1768,8 @@ impl PlaceState {
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
                     });
+                } else if !self.claim(io, lane, BatchKind::Fragment) {
+                    return io.unlent();
                 }
             } else {
                 let room = if !self.room(io, &mut deadline) {
@@ -1795,15 +1797,13 @@ impl PlaceState {
                     self.owe_stop(io, sns, lane, span.sn);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
-            }
-            // One claim for every fragment: a batch the first finds claimed is kept as it stands.
-            if !self.claim(io, lane, BatchKind::Fragment) {
-                // A chain cut past its first fragment owes the stop; one not begun owes none.
-                #[cfg(feature = "tx-fragment-credit")]
-                if !span.first && deadline.credits_fragments() {
-                    self.owe_stop(io, sns, lane, span.sn);
+                if !self.claim(io, lane, BatchKind::Fragment) {
+                    #[cfg(feature = "tx-fragment-credit")]
+                    if deadline.credits_fragments() {
+                        self.owe_stop(io, sns, lane, span.sn);
+                    }
+                    return io.unlent();
                 }
-                return io.unlent();
             }
             let written = self.write_at(io, 0, |buf| {
                 write_fragment(buf, &span, message, lane.reliable, ext_qos)
