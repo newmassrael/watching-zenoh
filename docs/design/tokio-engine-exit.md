@@ -961,6 +961,11 @@ folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
 `plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
 and the dev edge goes; that is (b).
 
+`wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
+`wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their
+sessions from. The zenoh crate runs the tokio engine where a build turns both on, so E7m holds what
+its build resolved (`zenoh::FEATURES`), not what the manifests say.
+
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
@@ -974,7 +979,7 @@ lands alone.
 | 9 | where the listeners are reached (`info().locators()`) and the transports (`info().transports()`, `links()`) | an empty list, so a port named 0 could not be told | this lane | done: `host-locators` lists each port as bound, a port named 0 by the port the stack chose and an unspecified address by the host's addresses without loopback, as upstream lists them after binding (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`); the faces come from the connectivity snapshots |
 | 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
 | 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
-| 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | |
+| 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | done: a document that enables it opens, read through the process's reader or the clients the application gave; a put, a publisher's put, a query value and a reply that are buffers go as their descriptors to a peer that negotiated it and as their bytes to any other, a put to all of its faces or none among them, and a large one is copied into the session's provider from the threshold for each message the document lists (`port_glue::put_buffer`, `query_glue::shm_buffer_of`, one reading for both engines); `coop_engine::tests::shared_memory` (7) and `wz-capi-coop`'s `tests::shared_memory` |
 | 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
 | 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |
 | 6 | admin space (`runtime_admin`) | tokio-only | this lane, split with the admin bridge lane where they overlap | done but for `plugins`, which is the admin bridge lane's: `engine-coop` turns on the engine's own space (`wz-capi-coop/admin-space`), which a session whose document enables `adminspace` declares on `@/<zid>/<whatami>/**` and answers, its `linkstate` leg among the rest, under the read permission, the metadata and the document its configuration holds at each query (`AdminSpace::answer_stated`, `runtime_admin::statement_of`), the `config` leg the whole document on both engines; the `config/**` writes are `runtime_admin`'s on either engine; the root's `plugins` is `null` on both engines, and the plugins a host supplies (`AdminStated::plugins`) follow with the bridge's record, 3.7 (b); `a_peer_answers_its_runtime_admin_space_under_its_own_role`, `a_peer_without_the_read_permission_answers_its_admin_space_nothing`, `the_config_of_a_peer_is_written_through_its_admin_space`, `a_peers_admin_space_answers_its_root_and_reads_its_config_at_each_query` |

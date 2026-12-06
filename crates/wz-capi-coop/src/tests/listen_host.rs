@@ -495,8 +495,41 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
 #[test]
 fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
-    const PUTS: usize = 40;
+    let (kept, takes) = kept_waits_over_puts("tcp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(
+        kept * 2 >= KEPT_PUTS,
+        "{kept} waits on the kept set for {KEPT_PUTS} batches"
+    );
+}
+
+/// A `udp/` listener's read task waits for its quiet face's batches on the set it kept: its port,
+/// with no source waiting in its book, is asked once a wait finds its socket ready, so it owes the
+/// session no look at each step. CONTROL: one take a put at least. Turned red by a datagram port
+/// asked at every step (`DatagramPort::asked_when_ready` false), which keeps every read off its
+/// kept set.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_listeners_quiet_face_is_waited_for_on_the_kept_set() {
+    let (kept, takes) = kept_waits_over_puts("udp/127.0.0.1:0");
+    assert!(
+        takes >= KEPT_PUTS,
+        "CONTROL: one take a put at least, {takes}"
+    );
+    assert!(kept > 0, "no wait on the kept set for {KEPT_PUTS} batches");
+}
+
+/// The puts of [`kept_waits_over_puts`].
+const KEPT_PUTS: usize = 40;
+
+/// The waits a listener on `listen` made on its kept set, and the takes of its pump, over
+/// [`KEPT_PUTS`] puts of one client, each its own batch and each heard before the next.
+fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.idle_wait_ms = 1_000;
         config.lease_ms = 60_000;
     });
@@ -529,17 +562,13 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
         listener.takes.kept_waits.load(Ordering::SeqCst),
         listener.takes.pump_reads.load(Ordering::SeqCst),
     );
-    for n in 1..=PUTS {
+    for n in 1..=KEPT_PUTS {
         put(&peer);
         until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
     }
     let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept;
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
-    assert!(
-        kept * 2 >= PUTS,
-        "{kept} waits on the kept set for {PUTS} batches"
-    );
+    (kept, takes)
 }
 
 /// A pass of the read task that its kept set serves steps the face it owns by that face's row,
@@ -677,7 +706,61 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// deadline.
 #[test]
 fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
+    let arrival = connection_arriving_during_a_quiet_read("tcp/127.0.0.1:0");
+    assert_eq!(
+        arrival.at_deadline, 0,
+        "a quiet read ran to its deadline before the connection was taken"
+    );
+    assert!(
+        arrival.ready > 0,
+        "the quiet read under way did not end at the port's readiness"
+    );
+}
+
+/// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
+/// port's own: its first datagram comes on the socket the quiet read waits on, which the port and
+/// the quiet face's link share; the face's read takes it into the port's book, and its link then
+/// waits for the port as for a buffer (`SessionDatagramLink::waits_for_buffer`), so the next pass
+/// gives way to one gathered anew, where the port names no wait and is asked. The second face
+/// stands in well under the read's wait bound of 10 s, and no wait spends that bound. A wait a
+/// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
+/// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
+/// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
+/// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
+/// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
+/// (`CoopEngine::pass_on_kept`): the port is then asked only once the bound is spent.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
+    let arrival = connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
+    assert!(
+        arrival.took < Duration::from_secs(2),
+        "the second face stood after {:?}, a quiet read's bound of 10 s near",
+        arrival.took
+    );
+    assert_eq!(arrival.bound_ends, 0, "a quiet read spent its bound");
+    assert!(
+        arrival.ready > 0,
+        "CONTROL: the quiet read under way ended at the socket's readiness"
+    );
+}
+
+/// What a listener's quiet reads did while a second client dialled it
+/// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
+/// with something, those that spent the read's bound, and the time the second face took to stand.
+struct Arrival {
+    at_deadline: usize,
+    ready: usize,
+    bound_ends: usize,
+    took: Duration,
+}
+
+/// A second client dialling a listener on `listen` whose one face is quiet, while the quiet read
+/// under way waits ([`a_connection_arriving_during_a_quiet_read_is_taken_at_once`]): what the
+/// listener's quiet reads did until the second face stood.
+fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.max_faces = 2;
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;
@@ -716,23 +799,23 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
         in_quiet_wait(&listener)
     });
     let ends = |count: &AtomicUsize| count.load(Ordering::SeqCst);
-    let (ready, at_deadline) = (
+    let (ready, at_deadline, bound_ends) = (
         ends(&listener.takes.quiet_ends_ready),
         ends(&listener.takes.quiet_ends_at_deadline),
+        ends(&listener.takes.bound_ends),
     );
+    let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
-    assert_eq!(
-        ends(&listener.takes.quiet_ends_at_deadline),
-        at_deadline,
-        "a quiet read ran to its deadline before the connection was taken"
-    );
-    assert!(
-        ends(&listener.takes.quiet_ends_ready) > ready,
-        "the quiet read under way did not end at the port's readiness"
-    );
+    let arrival = Arrival {
+        at_deadline: ends(&listener.takes.quiet_ends_at_deadline) - at_deadline,
+        ready: ends(&listener.takes.quiet_ends_ready) - ready,
+        bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
+        took: dialled.elapsed(),
+    };
     drop(second);
     drop(first);
+    arrival
 }
 
 /// The read task's stop ends a quiet read within one wait bound of the session: the read's

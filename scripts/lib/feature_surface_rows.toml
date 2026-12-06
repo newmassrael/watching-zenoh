@@ -166,6 +166,11 @@
 "axis_reachable wz-runtime-coop runtime" = ""
 "axis_reachable wz-runtime-coop scouting-static" = ""
 
+# `secure-stream` joins with its OFF_AXIS row: its public sites are methods of the stream
+# traits (`StreamListen::asked_when_ready`, `wake_on_progress`, `waits_for_room`) and their
+# impls, nested, which the second clause reads off the sites.
+"axis_reachable wz-runtime-coop secure-stream" = ""
+
 # `serial` joins with its OFF_AXIS row: its sites sit inside `pub mod session_drive`, nested,
 # which the second clause reads off the sites. `ws`, `unixpipe`, `unixsock-stream`, `vsock` and
 # `quic` join the same way;
@@ -867,6 +872,10 @@
 "off_axis wz-runtime-coop resource-snapshot" = ""
 "off_axis wz-runtime-coop runtime" = ""
 "off_axis wz-runtime-coop scouting-static" = ""
+
+# `secure-stream` joins: a listener's handshake under way and a stream's own unread input,
+# asked of the stream traits only in a build that links a secure channel.
+"off_axis wz-runtime-coop secure-stream" = ""
 
 # `serial` joins: the locator of a link over a serial line (`Locator::Serial`,
 # `SerialLocator`, `SerialLine`, `SerialPath`, `SERIAL_PATH_LEN` in `pub mod session_drive`),
