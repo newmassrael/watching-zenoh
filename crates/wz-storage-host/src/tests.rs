@@ -17,16 +17,35 @@ fn free_port() -> u16 {
 }
 
 /// A peer of this process that listens on the loopback and scouts nothing.
-fn open_peer() -> Session {
+pub(crate) fn open_peer() -> Session {
+    open_peer_on(free_port(), None)
+}
+
+/// Two peers of this process, the second connected to the first.
+#[cfg(feature = "storage-replication")]
+pub(crate) fn open_peer_pair() -> (Session, Session) {
+    let first_port = free_port();
+    let first = open_peer_on(first_port, None);
+    let second = open_peer_on(free_port(), Some(first_port));
+    (first, second)
+}
+
+/// A peer that listens on the loopback's `port`, connects to the loopback's `connect` if one is
+/// named, and scouts nothing.
+fn open_peer_on(port: u16, connect: Option<u16>) -> Session {
     let mut config = Config::default();
-    for (key, value) in [
+    let mut keys = vec![
         ("mode", "\"peer\"".to_string()),
-        (
-            "listen/endpoints",
-            format!("[\"tcp/127.0.0.1:{}\"]", free_port()),
-        ),
+        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
         ("scouting/multicast/enabled", "false".to_string()),
-    ] {
+    ];
+    if let Some(connect) = connect {
+        keys.push((
+            "connect/endpoints",
+            format!("[\"tcp/127.0.0.1:{connect}\"]"),
+        ));
+    }
+    for (key, value) in keys {
         config.insert_json5(key, &value).expect("a peer's key");
     }
     zenoh::open(config).wait().expect("the peer opens")

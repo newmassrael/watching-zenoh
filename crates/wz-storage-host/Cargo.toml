@@ -24,6 +24,27 @@ repository.workspace = true
 readme.workspace = true
 description = "A wz storage hosted on a session of wz's Rust API, over wz-storage's StorageHost seam."
 
+[features]
+# The drivers of a storage, each the wz-storage feature of its name and the thread or the declaration
+# that runs it on the session (the crate doc, "The drivers of a storage"). Each reads the wall clock
+# (`wz-node-time`) and logs what an operator reads of it (`log`), the line a sweep that removed
+# something writes and the warning of a digest cycle longer than its interval.
+#
+# The periodic sweep of the wildcard updates (`garbage_collector`).
+storage-mgr-garbage-collection = [
+    "wz-storage/storage-mgr-garbage-collection",
+    "dep:wz-node-time",
+    "dep:log",
+]
+# The digest a replica publishes and the reading of its peers' (`replication`).
+storage-replication = [
+    "wz-storage/storage-replication",
+    "dep:wz-node-time",
+    "dep:log",
+]
+# The alignment a replica answers and pulls (`aligner`), which a diverging digest starts.
+storage-aligner = ["storage-replication", "wz-storage/storage-aligner"]
+
 [dependencies]
 # The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The
 # host is handed a session and opens none, so it names no engine and no transport: the program that
@@ -41,6 +62,9 @@ wz-platform = { path = "../wz-platform" }
 # The record a capture is handed, the view of a query and the sink its replies go to. The default
 # features carry the wildcard matcher, which a storage answering `demo/**` needs.
 wz-session-core = { path = "../wz-session-core" }
+# The wall clock a driver reads the cutoff of a sweep and the boundaries of a digest cycle from.
+wz-node-time = { path = "../wz-node-time", optional = true }
+log = { version = "0.4", optional = true }
 
 [dev-dependencies]
 # The sessions a test opens run on the cooperative engine and listen on the loopback.

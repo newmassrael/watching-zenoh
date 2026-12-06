@@ -4847,6 +4847,8 @@ dependencies = [
 name = "wz-storage-host"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "wz-node-time",
  "wz-platform",
  "wz-session-core",
  "wz-storage",

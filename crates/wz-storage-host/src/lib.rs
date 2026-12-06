@@ -25,6 +25,17 @@
 //!
 //! So it sits above both, at the layer of `wz-rest`, and like `wz-rest` it is handed a session and
 //! names no engine.
+//!
+//! ## The drivers of a storage
+//!
+//! What a storage does on its own time is a driver beside it, each behind the feature of its name,
+//! as upstream's storage manager runs them beside each storage: the sweep of its wildcard updates
+//! (`garbage_collector`, `storage-mgr-garbage-collection`), the digest it publishes and reads
+//! (`replication`, `storage-replication`), and the alignment it answers and asks (`aligner`,
+//! `storage-aligner`). What each says and what the storage makes of it is wz-storage's
+//! (`wz_storage::replica_exchange`); here are the session's declarations and queries and the
+//! host's threads around it. A driver holds its storage weakly, so dropping the storage releases
+//! its backend whatever driver is still alive.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -41,6 +52,22 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_storage::storage_backend::MemoryStorage;
 use wz_storage::storage_service::{StorageHost, StorageService, StorageServiceError};
+
+// The thread a storage's periodic work runs on, which ends with its handle.
+#[cfg(any(
+    feature = "storage-replication",
+    feature = "storage-mgr-garbage-collection"
+))]
+mod periodic;
+
+#[cfg(feature = "storage-mgr-garbage-collection")]
+pub mod garbage_collector;
+
+#[cfg(feature = "storage-replication")]
+pub mod replication;
+
+#[cfg(feature = "storage-aligner")]
+pub mod aligner;
 
 /// A storage hosted on a [`Session`]: its data and the session's subscriber and queryable.
 /// Dropping it undeclares both.
@@ -100,21 +127,8 @@ impl StorageHost for SessionHost<'_> {
             .declare_queryable(keyexpr)
             .complete(complete)
             .callback(move |query: Query| {
-                let payload = query.payload().map(ZBytes::to_bytes);
-                let encoding = query.encoding().and_then(encoding_hint_of);
-                let attachment = query.attachment().map(ZBytes::to_bytes);
-                let parameters = query.parameters().as_str();
-                // The API lends no request id and no QoS of its query; the replies go through the
-                // query itself, which answers on its own id and with its own QoS.
-                let mut view = QueryRef::new(0, query.key_expr().as_str(), QosLevel::DEFAULT);
-                view.parameters = (!parameters.is_empty()).then_some(parameters.as_bytes());
-                view.payload = payload.as_deref();
-                view.encoding = encoding
-                    .as_ref()
-                    .map(|hint| (hint.packed_id, hint.schema.as_deref()));
-                view.attachment = attachment.as_deref();
                 let mut on_query = on_query.lock().unwrap_or_else(PoisonError::into_inner);
-                (*on_query)(&view, &mut QueryReplies { query: &query });
+                answer_through(&query, |view, out| (*on_query)(view, out));
             })
             .wait()
     }
@@ -138,6 +152,28 @@ impl StorageHost for SessionHost<'_> {
     fn answer_unreachable(_error: &zenoh::Error) -> bool {
         false
     }
+}
+
+/// Hand `query` to `on_query` as the session core's view of it, with the replies going through
+/// the query.
+pub(crate) fn answer_through(
+    query: &Query,
+    on_query: impl FnOnce(&QueryRef<'_>, &mut dyn ReplyOut),
+) {
+    let payload = query.payload().map(ZBytes::to_bytes);
+    let encoding = query.encoding().and_then(encoding_hint_of);
+    let attachment = query.attachment().map(ZBytes::to_bytes);
+    let parameters = query.parameters().as_str();
+    // The API lends no request id and no QoS of its query; the replies go through the query
+    // itself, which answers on its own id and with its own QoS.
+    let mut view = QueryRef::new(0, query.key_expr().as_str(), QosLevel::DEFAULT);
+    view.parameters = (!parameters.is_empty()).then_some(parameters.as_bytes());
+    view.payload = payload.as_deref();
+    view.encoding = encoding
+        .as_ref()
+        .map(|hint| (hint.packed_id, hint.schema.as_deref()));
+    view.attachment = attachment.as_deref();
+    on_query(&view, &mut QueryReplies { query });
 }
 
 /// The replies of a storage to `query`, made through the query.
@@ -232,7 +268,7 @@ fn record_of(sample: &Sample) -> wz_session_core::sample::Sample {
 
 /// The session core's hint for `encoding`, or `None` for the default one, which is the absence of
 /// an encoding on the wire.
-fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
+pub(crate) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
     let encoding: zenoh_protocol::core::Encoding = encoding.clone().into();
     if encoding == zenoh_protocol::core::Encoding::default() {
         return None;
