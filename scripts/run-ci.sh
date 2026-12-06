@@ -28866,8 +28866,9 @@ layer_c1cc_api_compat_c() {
     done
     # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
     # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
-    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
-    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    # `unstable` arm. This lane's oracle is the published archive, the `unstable-shm` arm, which
+    # declares `Z_FEATURE_UNSTABLE_API` too, so here the legs measure the library a
+    # Kconfig-derived zenoh-c build is.
     for leg in \
         the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
         the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
