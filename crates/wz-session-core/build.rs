@@ -149,4 +149,32 @@ fn main() {
     if group_frames {
         println!("cargo:rustc-cfg=wz_group_frames");
     }
+
+    // Whether the build compiles more than one send place: a group's, and a link's, which exists
+    // where a data send does. Only then is the places' one body compiled once over `dyn`
+    // adapters (`send_place::as_body`); a build with one place compiles it for that place, its
+    // adapter's calls inlined, as a copy shared with no other would gain nothing from the
+    // indirect calls.
+    println!("cargo:rustc-check-cfg=cfg(wz_place_one_body)");
+    let data_send = [
+        "CARGO_FEATURE_CODEC_PUSH",
+        "CARGO_FEATURE_CODEC_REQUEST",
+        "CARGO_FEATURE_CODEC_RESPONSE",
+        "CARGO_FEATURE_CODEC_RESPONSE_FINAL",
+        "CARGO_FEATURE_DECLARE_KEYEXPR",
+        "CARGO_FEATURE_DECLARE_SUBSCRIBER",
+        "CARGO_FEATURE_DECLARE_QUERYABLE",
+        "CARGO_FEATURE_DECLARE_TOKEN",
+        "CARGO_FEATURE_DECLARE_INTEREST",
+        "CARGO_FEATURE_LIVELINESS_TOKEN",
+    ]
+    .iter()
+    .any(|feature| on(feature));
+    if on("CARGO_FEATURE_SESSION_MULTICAST")
+        && session_unicast
+        && on("CARGO_FEATURE_STORAGE_PROFILE")
+        && data_send
+    {
+        println!("cargo:rustc-cfg=wz_place_one_body");
+    }
 }
