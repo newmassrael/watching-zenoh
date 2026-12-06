@@ -2108,6 +2108,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
     "wz-runtime-coop|hook|quic|stream_link::tests::"
     "wz-runtime-coop|hook|quic|quic_link::"
+    "wz-runtime-coop|hook|quic|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait"
     # The link of QUIC datagrams alone (`quic-datagram`): `rel=0` and `quic-datagram/` read as it
     # and written back with `rel=0`, and a link over a connection of datagrams carrying every frame
     # apart; the streamed rows above as well, one row per module as above.
