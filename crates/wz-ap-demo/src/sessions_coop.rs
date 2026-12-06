@@ -209,9 +209,7 @@ async fn serve_session(
             );
             Vec::new()
         }
-        Link::Listens { .. } => {
-            // Where the session is reached, as the engine lists its ports once bound: a port
-            // named 0 by the one the host chose.
+        Link::Listens { endpoint, .. } => {
             let locators: Vec<String> = session
                 .info()
                 .locators()
@@ -219,12 +217,9 @@ async fn serve_session(
                 .iter()
                 .map(ToString::to_string)
                 .collect();
-            if locators.is_empty() {
-                return failed("the engine lists no locator it listens on");
-            }
             eprintln!(
                 "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
-                locators.join(" ")
+                listening_on(&locators, endpoint)
             );
             locators
         }
