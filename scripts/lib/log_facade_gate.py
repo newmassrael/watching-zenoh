@@ -8,12 +8,12 @@ facade only through the session core's diagnostics (`wz_session_core::diag`).
 
 The C ABI's cooperative library installs no logger, as zenoh-pico built without a log level has
 no log call, and its size case refuses the facade (`LOG_FACADE` in `capability_cost_gate.py`).
-`diag_warn!` and `diag_debug!` are the one door: with `wz-session-core`'s `log` feature each is the
-facade's macro, without it each compiles to nothing, so the build that wants records turns one
-feature on and a build that does not links nothing of it. A `log::warn!` written past the door,
-or a crate that names `log` as a dependency of its own (an optional one a feature turns on too),
-puts the facade back in every build that compiles the line, and only a size reading of a build
-that enables it notices. This gate makes the rule a static verdict.
+`diag_error!`, `diag_warn!`, `diag_info!` and `diag_debug!` are the one door: with
+`wz-session-core`'s `log` feature each is the facade's macro, without it each compiles to
+nothing, so the build that wants records turns one feature on and a build that does not links
+nothing of it. A `log::warn!` written past the door, or a crate that names `log` as a dependency
+of its own (an optional one a feature turns on too), puts the facade back in every build that
+compiles the line, and only a size reading of a build that enables it notices. This gate makes the rule a static verdict.
 
 ## The population
 
@@ -101,7 +101,6 @@ EXEMPT: dict[str, str] = {
     "wz-e2e-zget": "an end-to-end test binary whose log lines are what its lane reads",
     "wz-host-net": "the host network layer of the tokio runtime",
     "wz-replay": "the capture replayer's live mode, a host tool",
-    "wz-routing-graph": "the link-state graph of the tokio runtime's router",
     "wz-runtime-tokio": "the tokio runtime, whose hosts install a logger",
     "wz-storage": "the storage plane of the tokio runtime's router",
 }
@@ -209,7 +208,7 @@ def grade(
             findings.append(
                 f"the exempt crate {name} is in the cooperative C ABI's graph, so a library "
                 f"without a logger compiles its facade calls; call `wz_session_core::diag_warn!` "
-                f"or `diag_debug!` and take it off EXEMPT"
+                f"or a sibling (`diag_error!`, `diag_info!`, `diag_debug!`) and take it off EXEMPT"
             )
         src = Path(crates[name]["manifest_path"]).parent / "src"
         if not places(root, src):
@@ -238,7 +237,8 @@ def grade(
             continue
         findings.append(
             f"{rel}:{line} names the `log` facade ({text}); write `wz_session_core::diag_warn!` "
-            f"or `diag_debug!`, which a build without `wz-session-core/log` compiles to nothing"
+            f"or a sibling (`diag_error!`, `diag_info!`, `diag_debug!`), which a build without "
+            f"`wz-session-core/log` compiles to nothing"
         )
     for rel, (want, _) in sorted(allowed.items()):
         have = counted.get(rel, 0)

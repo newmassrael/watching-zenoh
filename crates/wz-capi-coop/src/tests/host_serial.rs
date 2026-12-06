@@ -298,3 +298,80 @@ fn a_pin_pair_names_no_tty_of_the_host() {
     });
     assert!(refused.is_err(), "a session opened over a pin pair");
 }
+
+/// A `serial/` listener's read waits on the set it kept between the puts of the dialler: while
+/// the link holds the line its port gives no wait, and sleeps until the line comes back, so it
+/// owes the session no look at each step. Turned red by a serial port asked at every step while
+/// a link holds its line (`SerialListener::asked_when_ready` false then), or by a port that gives
+/// no wait and is not let sleep on the session's wake (`Listening::asleep`), either of which
+/// keeps every read off its kept set.
+#[test]
+fn a_serial_listener_s_read_waits_on_its_kept_set_between_puts() {
+    const KEY: &str = "demo/serial/kept";
+    let (_wire, listened, dialled) = Wire::join(Pty::open(), Pty::open());
+    let listener = Stepped::new(
+        open_on(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("serial/{listened}#baudrate=115200")],
+            idle_wait_ms: 2_000,
+            lease_ms: 60_000,
+            ..client_config()
+        })
+        .expect("the listener opens on its tty"),
+    );
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let dialler = Stepped::new(
+        open_on(CoopConfig {
+            endpoints: vec![format!("serial/{dialled}#baudrate=115200")],
+            zid: config_zid(0xc1),
+            lease_ms: 60_000,
+            ..client_config()
+        })
+        .expect("the dialler reaches the listener over the wire"),
+    );
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let stalled = Instant::now() + STALL;
+    while heard.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: no put reached the listener"
+        );
+        dialler
+            .publish_on_wire_all(KEY, &WireKey::literal(), b"first", &remote)
+            .expect("a put the link carries");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let kept_before = listener.takes.kept_waits.load(Ordering::SeqCst);
+    for _ in 0..20 {
+        let before = heard.load(Ordering::SeqCst);
+        dialler
+            .publish_on_wire_all(KEY, &WireKey::literal(), b"next", &remote)
+            .expect("a put the link carries");
+        let stalled = Instant::now() + STALL;
+        while heard.load(Ordering::SeqCst) == before {
+            assert!(Instant::now() < stalled, "STALL: a put was not heard");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let kept = listener.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(
+        kept > 0,
+        "the listener's read waited on its kept set between puts"
+    );
+}

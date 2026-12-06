@@ -18,8 +18,9 @@
 # `edition`, its workspace's `[workspace.package]` one where it says
 # `edition.workspace = true`, and 2015 where it states none.
 #
-# A tree is named by a spec: `:` reads the index (what a commit carries) and the
-# empty spec reads the checkout. Sourced, not run. The hooks run under stock
+# A tree is named by a spec: `:` reads the index (what a commit carries), the
+# empty spec reads the checkout, and `<commit>:` reads that commit's tree (what
+# a push lands, pre-push gate 1c). Sourced, not run. The hooks run under stock
 # macOS bash 3.2 (see pre-push on `mapfile`), so the sets are newline-separated
 # lists rather than associative arrays.
 
@@ -65,23 +66,40 @@ wz_fmt_manifest_of() {
 # <who>, where the listing fails or finds no workspace: a check that cannot read
 # its input must not report green.
 wz_fmt_scope_load() {
-    local spec="$1" who="$2" manifests workspaces rc=0
+    local spec="$1" who="$2" manifests workspaces rev="" tree_files path rc=0
     local -a cached=()
     case "$spec" in
         :) cached=(--cached) ;;
         "") ;;
+        ?*:) rev="${spec%:}" ;;
         *)
-            echo "${who}: wz_fmt_scope_load reads the index (:) or the checkout (''), not '${spec}'" >&2
+            echo "${who}: wz_fmt_scope_load reads the index (:), the checkout ('') or a commit (<commit>:), not '${spec}'" >&2
             return 1
             ;;
     esac
-    if ! manifests="$(git ls-files --cached -- 'Cargo.toml' '*/Cargo.toml')"; then
+    if [[ -n "$rev" ]]; then
+        if ! tree_files="$(git ls-tree -r --name-only "$rev")"; then
+            echo "${who}: \`git ls-tree ${rev}\` failed; cannot tell which package a .rs belongs to." >&2
+            return 1
+        fi
+        manifests=""
+        while IFS= read -r path; do
+            case "$path" in
+                Cargo.toml | */Cargo.toml) manifests="${manifests}${path}"$'\n' ;;
+            esac
+        done <<<"$tree_files"
+    elif ! manifests="$(git ls-files --cached -- 'Cargo.toml' '*/Cargo.toml')"; then
         echo "${who}: \`git ls-files\` failed; cannot tell which package a .rs belongs to." >&2
         return 1
     fi
+    # A commit's tree is grepped as `git grep <commit>`, which prefixes each path with
+    # `<commit>:`; the prefix is taken off so the dirs read as the other specs' do.
     workspaces="$(git grep ${cached[@]+"${cached[@]}"} -l -E \
         '^[[:space:]]*\[[[:space:]]*workspace[[:space:]]*\]' \
-        -- 'Cargo.toml' '*/Cargo.toml')" || rc=$?
+        ${rev:+"$rev"} -- 'Cargo.toml' '*/Cargo.toml')" || rc=$?
+    if [[ -n "$rev" ]]; then
+        workspaces="${workspaces//"${rev}:"/}"
+    fi
     if (( rc != 0 )) || [[ -z "$workspaces" ]]; then
         echo "${who}: \`git grep\` found no Cargo workspace (rc ${rc}), so no .rs can be placed in one." >&2
         return 1
@@ -152,4 +170,45 @@ wz_fmt_edition() {
             ;;
     esac
     printf '%s' "$ed"
+}
+
+# wz_fmt_landed <who> <base>..<tip>: rustfmt over each .rs the range adds or
+# changes, read from <tip>'s tree with that tree's population and editions: the
+# sources a landing carries, its merge included, which no commit hook formatted
+# (pre-push gate 1c). Prints each unformatted path, and fails on one or where the
+# range or the tree cannot be read. As pre-commit Check 2, the verdict is rustfmt's
+# OUTPUT: reading stdin, it exits 0 even when it prints a diff.
+wz_fmt_landed() {
+    local who="$1" range="$2" tip changed path place pkg ws edition out bad=""
+    tip="${range##*..}"
+    if ! changed="$(git diff --name-only --diff-filter=ACMR "$range" -- '*.rs')"; then
+        echo "${who}: \`git diff ${range}\` failed; the landing's Rust sources were not read." >&2
+        return 1
+    fi
+    [[ -n "$changed" ]] || return 0
+    if ! command -v rustfmt >/dev/null 2>&1; then
+        echo "${who}: rustfmt not on PATH; the landing's Rust sources were not read." >&2
+        return 1
+    fi
+    wz_fmt_scope_load "${tip}:" "$who" || return 1
+    while IFS= read -r path; do
+        [[ -n "$path" ]] || continue
+        place="$(wz_fmt_place "$path")"
+        [[ -n "$place" ]] || continue
+        IFS=$'\t' read -r pkg ws <<<"$place"
+        if ! edition="$(wz_fmt_edition "${tip}:" "$pkg" "$ws")"; then
+            echo "${who}: no edition resolves for ${path} in ${tip}." >&2
+            return 1
+        fi
+        [[ "$edition" != - ]] || continue
+        if ! out="$(git show "${tip}:${path}" | rustfmt --check --edition "$edition" 2>&1)" \
+            || [[ -n "$out" ]]; then
+            bad="${bad}    ${path} (edition ${edition})"$'\n'
+        fi
+    done <<<"$changed"
+    if [[ -n "$bad" ]]; then
+        echo "${who}: rustfmt FAIL on the sources the landing carries:" >&2
+        printf '%s' "$bad" >&2
+        return 1
+    fi
 }

@@ -21,16 +21,18 @@
 //! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
 //! (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`); a peer's hat
 //! without gossip answers `graph {}` (`zenoh/src/net/routing/hat/peer/mod.rs` @
-//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins and a router's routes are not answered:
-//! this engine runs no plugin and is no router. The members of a group are left out of the entity
-//! legs: what they declared is held by the group, which the legs do not read yet.
+//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins are the ones the session states it
+//! hosts at each query ([`AdminStated`]), listed where `wz-admin` is built with its plugin legs
+//! and `null` where it is not, as upstream's root is without its `plugins` feature; a router's
+//! routes are not answered: this engine is no router. The members of a group are left out of the
+//! entity legs: what they declared is held by the group, which the legs do not read yet.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_admin::adminspace::{
     admin_queryable_key, answer_admin_query, answer_router_admin_query, denied_read_diagnostic,
-    AdminAnswerCtx, AdminAnswerOutcome, AdminLink, AdminMulticastPeer, AdminRouterCtx,
+    AdminAnswerCtx, AdminAnswerOutcome, AdminLink, AdminMulticastPeer, AdminPlugin, AdminRouterCtx,
     AdminSession,
 };
 use wz_capi_port::{EngineCallbacks, QueryRow, SessionApi};
@@ -49,6 +51,25 @@ pub const COMPLETE: bool = wz_admin::adminspace::ADMIN_QUERYABLE_COMPLETE;
 /// The region a peer's hat holds its graph for, as upstream's `Region` displays it
 /// (`commons/zenoh-protocol/src/core/region.rs` @ `Region::North => write!(f, "north"),`).
 const NORTH: &str = "north";
+
+/// What a session's configuration states of its space when a query is answered: whether the space
+/// answers at all, the metadata and the document its answers report, and the plugins the session
+/// hosts, which the root lists and whose own legs are answered under `plugins/` and
+/// `status/plugins/`. The open states it once ([`AdminSpace::new`]); a host whose configuration
+/// the space's own `config/**` writes change states it at each query
+/// ([`AdminSpace::answer_stated`]), as upstream's runtime reads the configuration there
+/// (`zenoh/src/net/runtime/adminspace.rs` @ `if !query_handler.permissions.read`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdminStated<'a> {
+    /// `adminspace/permissions/read`: whether a query is answered with anything but the final.
+    pub read: bool,
+    /// The `metadata` the root document reports, as JSON.
+    pub metadata_json: &'a str,
+    /// The document the `config` leg reports, as JSON.
+    pub config_json: &'a str,
+    /// The plugins the session hosts, none for a session that hosts none.
+    pub plugins: &'a [AdminPlugin],
+}
 
 /// One session's admin space: who the session is and what its open stated of the space.
 #[derive(Clone, Debug)]
@@ -87,13 +108,41 @@ impl AdminSpace {
         admin_queryable_key(&self.zid_hex, self.whatami.to_str())
     }
 
+    /// What the open stated of the space, which [`AdminSpace::answer`] answers under.
+    pub fn stated(&self) -> AdminStated<'_> {
+        AdminStated {
+            read: self.read,
+            metadata_json: &self.metadata_json,
+            config_json: &self.config_json,
+            plugins: &[],
+        }
+    }
+
     /// Answer `query`, the call of the space's queryable on the row `row`, with every document
-    /// whose key it intersects, read off `engine`, the session the queryable is declared on.
+    /// whose key it intersects, read off `engine`, the session the queryable is declared on,
+    /// under what the open stated of the space.
     pub fn answer<L, C, Abi>(
         &self,
         engine: &CoopEngine<L, C, Abi>,
         query: &QueryRef<'_>,
         row: QueryRow,
+    ) -> Result<(), ReplyError>
+    where
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    {
+        self.answer_stated(engine, query, row, self.stated())
+    }
+
+    /// Answer `query` as [`AdminSpace::answer`] does, under what `stated` says of the space at
+    /// this query rather than what the open stated.
+    pub fn answer_stated<L, C, Abi>(
+        &self,
+        engine: &CoopEngine<L, C, Abi>,
+        query: &QueryRef<'_>,
+        row: QueryRow,
+        stated: AdminStated<'_>,
     ) -> Result<(), ReplyError>
     where
         L: CoopLinks + 'static,
@@ -110,8 +159,8 @@ impl AdminSpace {
             whatami,
             version: &self.version,
             locators: &locators,
-            metadata_json: &self.metadata_json,
-            read: self.read,
+            metadata_json: stated.metadata_json,
+            read: stated.read,
             stats: None,
             multicast_peers: &multicast_peers,
         };
@@ -120,7 +169,7 @@ impl AdminSpace {
             whatami,
             linkstate: &linkstate,
             successors: &[],
-            read: self.read,
+            read: stated.read,
         };
         engine.answer_query(row, query.keyexpr, &mut |out| {
             let outcome = answer_admin_query(
@@ -129,8 +178,8 @@ impl AdminSpace {
                 &ctx,
                 &sessions,
                 &declarations,
-                &[],
-                &self.config_json,
+                stated.plugins,
+                stated.config_json,
             );
             if outcome == AdminAnswerOutcome::DeniedRead {
                 wz_session_core::diag_warn!("{}", denied_read_diagnostic(query.keyexpr));
@@ -232,6 +281,22 @@ mod tests {
         assert_eq!(
             space(WhatAmI::Peer).linkstate(Vec::new()),
             alloc::vec![(String::from(NORTH), String::from("graph {}"))]
+        );
+    }
+
+    /// The space answers under what the open stated of it until a host states otherwise. Turned
+    /// red by a statement that drops the read permission or reports another document.
+    #[test]
+    fn the_space_answers_under_what_its_open_stated() {
+        let space = AdminSpace::new([0x11; 16], WhatAmI::Peer, "v", false, "{\"a\":1}", "{}");
+        assert_eq!(
+            space.stated(),
+            AdminStated {
+                read: false,
+                metadata_json: "{\"a\":1}",
+                config_json: "{}",
+                plugins: &[],
+            }
         );
     }
 

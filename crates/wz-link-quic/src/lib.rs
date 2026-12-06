@@ -38,6 +38,7 @@ pub use wz_tls_rustls::QuicTls;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
+use std::task::Waker;
 
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{ClientConfig, ServerConfig, TransportConfig, VarInt};
@@ -65,13 +66,20 @@ const UNI_STREAMS: u8 = Priority::Background as u8;
 pub struct QuicHost<U: DatagramSocket> {
     net: U::Net,
     tls: QuicTls,
+    /// What each connection dialled from now on wakes when a call other than its read takes its
+    /// input off its socket (`QuicOpen::wake_on_progress`).
+    dial_waker: Option<Waker>,
 }
 
 impl<U: DatagramSocket> QuicHost<U> {
     /// The stack that binds its sockets in `net` and makes its handshakes with `tls`: a dial's
     /// with its client config, a listener's with its server config.
     pub fn new(net: U::Net, tls: QuicTls) -> Self {
-        Self { net, tls }
+        Self {
+            net,
+            tls,
+            dial_waker: None,
+        }
     }
 }
 
@@ -91,7 +99,14 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
         let config = client_config(tls, carriage)?;
         let socket = U::bind(&self.net, unspecified(at)).map_err(bind_refused::<U>)?;
         let name = server_name(at, peer);
-        QuicConnection::dial(socket, config, at, &name, carriage.is_datagrams())
+        QuicConnection::dial(
+            socket,
+            config,
+            at,
+            &name,
+            carriage.is_datagrams(),
+            self.dial_waker.clone(),
+        )
     }
 
     fn listen(
@@ -103,6 +118,10 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
         let config = server_config(tls, carriage)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
         Ok(QuicListener::new(socket, config, carriage.is_datagrams()))
+    }
+
+    fn wake_on_progress(&mut self, waker: &Waker) {
+        self.dial_waker = Some(waker.clone());
     }
 }
 
