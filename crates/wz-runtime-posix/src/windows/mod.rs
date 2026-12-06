@@ -56,7 +56,11 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 pub mod completion;
 pub mod group;
+// The readiness set a thread of a session's read team waits on the links it owns by
+// (`LinkWaits::ready_set`).
 pub mod net;
+#[cfg(feature = "alloc")]
+mod ready;
 // The host's COM ports as the lines of the cooperative engine's serial links.
 #[cfg(feature = "serial")]
 pub mod serial;
@@ -948,6 +952,17 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
 
     fn wake(&self) -> Option<EventWake> {
         EventWake::made()
+    }
+
+    // The links' events, held once for as long as their owner keeps them (`ready`).
+    #[cfg(feature = "alloc")]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        ready::EventSet::made().map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+        })
     }
 }
 

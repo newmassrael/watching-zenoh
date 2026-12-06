@@ -14041,6 +14041,31 @@
       "carry_forward_bullets": [
         "Layer Vasan is red on main apart from this round, in four places: wz-capi-coop's slot_wakes is never read in the C library's features (threads without std), no_heap_after_open imports put where SocketPair is not built, session-core's chain_cut_without_a_stop_fragment first-fragment test keeps a slot, and coop_sends_overlap's ordering assertion failed once under AddressSanitizer. Each is repaid as its own round."
       ]
+    },
+    "Round 4972": {
+      "decision_summary": "- A gate written before its landing cannot cite the round it comes with, because the round's number is the store's on the candidate and is taken at landing (scripts/file-round.sh). Such a gate now cites R<landing> (<item>): gate_provenance_lint reads it as a citation, and the landing's file-round action, once it has filed the rounds, writes the first round's number in each such placeholder of the gate headers, in the same derived commit. Pre-push gate 1d judges the commit for main after that filing and refuses one that still holds a placeholder, so a gate whose landing filed no round cannot reach main. The lint cannot tell a branch from main by the tree it reads; the refusal sits at the one push that writes main.\n- row_table.py and derived_merge.py landed on 2026-12-06 with no round in the ledger and no round half in their headers. Each now cites R<landing> (no register item), and this round is the one their filing numbers: it is the ledger record of both. row_table keeps the leg and off-axis registries as row tables; derived_merge merges each Cargo.lock and generated file by deriving it.",
+      "changes_bullets": [
+        "scripts/lib/gate_provenance_lint.py: the R<landing> placeholder, --fill <round>, --landed <rev>:, --check, a --selftest; the failure message names the placeholder.",
+        "scripts/file-round.sh: after filing, gate_provenance_lint.py --fill with the first round filed.",
+        "bx.toml: the file-round action writes scripts/lib/** too, so abi-file runs after it.",
+        ".githooks/pre-push: gate 1d, the commit for main holds no placeholder.",
+        "scripts/lib/hook_default_region_gate.py and its Rust port: gate 1d is a required row.",
+        "scripts/run-ci.sh: the lint's selftest leg. docs/agent-reference.md: gate 1d in the gate lists.",
+        "scripts/lib/row_table.py, scripts/lib/derived_merge.py: R<landing> (no register item)."
+      ],
+      "verification_bullets": [
+        "gate_provenance_lint.py --selftest: OK, 13 cases (the fill, several items, three controls, a refused commit for main and its filled form, the blob reader), also under python3 -I.",
+        "gate_provenance_lint.py --check: the four tokio-exit gates without a citation remain; row_table and derived_merge pass as waiting for their round.",
+        "hook_default_region_gate.py --selftest: passed, the port's rows read as the same; bx cargo test -p wz-verify hook_default_region: 11 passed.",
+        "row_table.py and derived_merge.py --selftest: 45 and 49 cases pass.",
+        "Not run: --fill and --landed on a real tree, file-round.sh, pre-push gate 1d itself; this landing runs them."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "config_reader_source, engine_swap_perf_gate, tokio_exit_ratchet and tokio_share_gate still have no citation; the next landing of the C0 repay branch puts R<landing> in their headers, and its filing numbers them."
+      ]
     }
   },
   "inventory_entries": {

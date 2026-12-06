@@ -226,7 +226,7 @@
       "note": "release.yml runs on a v* tag, never on a main push, so --hosted-last reads no run of it; read a release run with --hosted <run-id>"
     },
     {
-      "workflow": ".github/workflows/ci.yml",
+      "workflow": ".github/workflows/nightly.yml",
       "job": "verify-tsan",
       "step": "Layer Vtsan — the units' tests and the C programs under ThreadSanitizer",
       "kind": "continue-on-error",

@@ -1678,14 +1678,14 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of ci.yml), the SC2317 directive is GONE -- measured at
+    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
     # the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
         pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/ci.yml" 2>/dev/null |
+            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
             head -1 | grep -oE '"[^"]+"' | tr -d '"')"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
@@ -1758,7 +1758,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/ci.yml)"
+        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2625,7 +2625,11 @@ layer_c0_test_discipline() {
     # only shrink. MEASURED three ways: an undeclared new gate reds by name, a
     # baselined gate that gains its citation reds asking for the baseline to
     # shrink, and a stale baseline entry reds — each revert returns OK.
-    _runci_leg gate_provenance_lint -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
+    # Its selftest holds the placeholder a gate cites before its landing: the filing numbers it,
+    # leaves a numbered header and a mention in prose alone, and the commit for main is refused
+    # while one is left (pre-push gate 1d).
+    _runci_leg gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py --selftest
+    _runci_leg gate_provenance_lint --after gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
     # R2642 (no register item) — the RUNTIME-MUTABLE config surface. wz carries
     # two config surfaces, honoured-at-startup and mutable-at-runtime, and the
     # second had no declaration: its size lived as an English ordinal inside
@@ -2956,7 +2960,9 @@ layer_c0_test_discipline() {
     # becomes a gate, the red streak it may show, an expiry), and `--check` holds
     # sites and entries to each other and each entry to its date, so this leg can
     # turn red on the calendar alone. The hosted half reads the runs
-    # (`--hosted-last`, docs/agent-reference.md).
+    # (`--hosted-last`, docs/agent-reference.md). `--check` also holds each
+    # workflow file under the 500 KB past which GitHub starts no run of it
+    # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it

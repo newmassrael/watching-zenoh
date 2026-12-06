@@ -24,10 +24,9 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str_list;
 
-const CI_YML: &str = ".github/workflows/ci.yml";
 const MATRIX_REF: &str = "${{ matrix.shard }}";
 
 static SHARDS: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(WZ_[A-Z0-9_]+)_SHARDS$", pyre::NONE));
@@ -140,21 +139,33 @@ fn check(cx: &Context) -> Report {
         Ok(corpus) => corpus,
         Err(e) => return Report::refused(e.to_string()),
     };
-    let text = match corpus.file(CI_YML).map(|f| f.text()) {
-        Some(Ok(text)) => py::universal_newlines(text),
-        Some(Err(e)) => return Report::refused(e.to_string()),
-        None => {
-            return Report::refused(format!(
-                "FileNotFoundError: [Errno 2] No such file or directory: {}",
-                py::py_repr_str(&format!("{}/{CI_YML}", cx.root().display()))
-            ))
-        }
-    };
-    let workflow = match yaml::safe_load(&text) {
-        Ok(workflow) => workflow,
-        Err(e) => return Report::refused(e),
-    };
-    let problems = findings(&workflow);
+    // Each hosted workflow by its file name, in `HOSTED_WORKFLOWS`' order.
+    let mut workflows: Vec<(&str, Y)> = Vec::new();
+    for rel in HOSTED_WORKFLOWS {
+        let text = match corpus.file(rel).map(|f| f.text()) {
+            Some(Ok(text)) => py::universal_newlines(text),
+            Some(Err(e)) => return Report::refused(e.to_string()),
+            None => {
+                return Report::refused(format!(
+                    "FileNotFoundError: [Errno 2] No such file or directory: {}",
+                    py::py_repr_str(&format!("{}/{rel}", cx.root().display()))
+                ))
+            }
+        };
+        let workflow = match yaml::safe_load(&text) {
+            Ok(workflow) => workflow,
+            Err(e) => return Report::refused(e),
+        };
+        workflows.push((rel.rsplit('/').next().unwrap_or(rel), workflow));
+    }
+    let problems: Vec<String> = workflows
+        .iter()
+        .flat_map(|(base, workflow)| {
+            findings(workflow)
+                .into_iter()
+                .map(move |problem| format!("{base}: {problem}"))
+        })
+        .collect();
     let mut report = Report::default();
     for problem in &problems {
         report.err(format!("shard-matrix-binding: FAIL -- {problem}"));
@@ -163,15 +174,19 @@ fn check(cx: &Context) -> Report {
         report.code = 1;
         return report;
     }
-    let mut sharded: Vec<String> = map_items(get(Some(&workflow), "jobs"))
+    let mut sharded: Vec<String> = workflows
         .iter()
-        .filter(|(_, job)| {
-            matches!(job, Y::Map(_))
-                && map_items(get(Some(job), "env"))
-                    .iter()
-                    .any(|(k, _)| k.as_str().is_some_and(|k| SHARDS.match_(k).is_some()))
+        .flat_map(|(base, workflow)| {
+            map_items(get(Some(workflow), "jobs"))
+                .iter()
+                .filter(|(_, job)| {
+                    matches!(job, Y::Map(_))
+                        && map_items(get(Some(job), "env"))
+                            .iter()
+                            .any(|(k, _)| k.as_str().is_some_and(|k| SHARDS.match_(k).is_some()))
+                })
+                .map(move |(name, _)| format!("{base}:{}", name.py_str()))
         })
-        .map(|(name, _)| name.py_str())
         .collect();
     sharded.sort();
     if sharded.is_empty() {
