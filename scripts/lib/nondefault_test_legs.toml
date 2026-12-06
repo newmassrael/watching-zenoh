@@ -1574,13 +1574,19 @@
 "wz-capi-coop:tests::shared_memory:::65ef5be8 listen" = ""
 "wz-capi-coop:tests::shared_memory:::65ef5be8 transport-shm" = ""
 
-# The same buffer put by passes of an admission retry, a get whose value is one, to a peer, to
-# the session's own queryable and on a group of shared memory.
+# The same buffer put by passes of an admission retry, put to all of its faces or none
+# (`atomic-tx`), and a get whose value is one, to a peer, to the session's own queryable and on a
+# group of shared memory.
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it|"
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc admission-retry" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc connectivity" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc listen" = ""
 "wz-capi-coop:tests::shared_memory::a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it:104f3bbc transport-shm" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3" = "wz-capi-coop|hook|tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it|"
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 atomic-tx" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 connectivity" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 listen" = ""
+"wz-capi-coop:tests::shared_memory::a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it:fd6d73a3 transport-shm" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28" = "wz-capi-coop|hook|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it|"
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 connectivity" = ""
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 listen" = ""
