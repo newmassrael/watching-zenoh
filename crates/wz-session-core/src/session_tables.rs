@@ -3815,18 +3815,18 @@ struct EntityPlace<'a, K, R, P: Storage> {
     holds: [Option<FoundDeclaration<'a>>; 2],
 }
 
-impl<'a, K, R: KeyedRow, P: Storage> EntityPlace<'a, K, R, P> {
+impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     /// Write the row `make` builds of the entity's id, its key and `carried`, what the caller
     /// handed it (its callback), in the slot taken for it: numbered, then holding the declarations
     /// its key names, each held once, here. Refused, with `carried` handed back, the id given back
     /// and nothing held but what [`Refused::kept`] names, where a count is full ([`take_holds`]).
     fn put<X>(
-        self,
+        mut self,
         carried: X,
         make: impl FnOnce(EntityId, EntityKey<P::Key>, X) -> R,
     ) -> Result<Declared<K>, Refused<X>> {
-        match self.numbered() {
-            Ok(numbered) => Ok(numbered.write(|id, key| make(id, key, carried))),
+        match self.number() {
+            Ok(id) => Ok(self.write(id, |id, key| make(id, key, carried))),
             Err((why, kept)) => Err(Refused {
                 why,
                 callback: carried,
@@ -3835,33 +3835,25 @@ impl<'a, K, R: KeyedRow, P: Storage> EntityPlace<'a, K, R, P> {
         }
     }
 
-    /// The entity numbered and holding the declarations its key names, its row yet to be written
-    /// ([`Numbered::write`]), which can no longer be refused; or why not, as [`Self::put`] is
-    /// refused, with nothing held but what the refusal kept and the slot free again.
-    fn numbered(self) -> Result<Numbered<'a, K, R, P>, (RegisterError, HeldKeyexprs)> {
-        let Self {
-            vacant,
-            ids,
-            key,
-            holds,
-        } = self;
-        let id = number_and_hold(ids, holds)?;
-        Ok(Numbered { vacant, id, key })
+    /// Number the entity and hold the declarations its key names, its row yet to be written
+    /// ([`Self::write`]), which can no longer be refused; or why not, as [`Self::put`] is refused,
+    /// with nothing held but what the refusal kept. The place stays where it is: a put that hands
+    /// it on hands a pointer to it, not its fields made again into a value of their own.
+    fn number(&mut self) -> Result<EntityId, (RegisterError, HeldKeyexprs)> {
+        number_and_hold(
+            self.ids.as_deref_mut(),
+            core::mem::replace(&mut self.holds, [None, None]),
+        )
     }
-}
 
-/// An entity numbered and holding what its key names ([`EntityPlace::numbered`]): only its row is
-/// left to write, in the slot taken for it. Dropped unwritten, the slot is free again.
-struct Numbered<'a, K, R, P: Storage> {
-    vacant: Vacant<'a, K, R>,
-    id: EntityId,
-    key: EntityKey<P::Key>,
-}
-
-impl<K, R: KeyedRow, P: Storage> Numbered<'_, K, R, P> {
-    /// Write the row `make` builds of the entity's id and its key.
-    fn write(self, make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R) -> Declared<K> {
-        let Self { vacant, id, key } = self;
+    /// Write the row `make` builds of the entity's id `id`, which [`Self::number`] gave it, and
+    /// its key.
+    fn write(
+        self,
+        id: EntityId,
+        make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R,
+    ) -> Declared<K> {
+        let Self { vacant, key, .. } = self;
         let (handle, row) = vacant.insert(make(id, key));
         Declared {
             handle,
@@ -3924,24 +3916,12 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     /// table's insert is one body. A subscriber's moves the epoch a sample's match cache is read
     /// under; no other kind's row is reached by a sample. A refusal hands `carried` back.
     fn put_listener<X>(
-        self,
+        mut self,
         carried: X,
         into: impl FnOnce(X) -> SubscriberCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<X>> {
-        let Self {
-            place,
-            facts,
-            epoch,
-            declared,
-        } = self;
-        match place.numbered() {
-            Ok(numbered) => Ok(Self::write_listener(
-                numbered,
-                facts,
-                into(carried),
-                epoch,
-                declared,
-            )),
+        match self.place.number() {
+            Ok(id) => Ok(self.write_listener(id, into(carried))),
             Err((why, kept)) => Err(Refused {
                 why,
                 callback: carried,
@@ -3950,18 +3930,23 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
         }
     }
 
-    /// Write the row of `facts` calling `callback` once the entity is numbered: what every kind's
-    /// put shares past its refusal, which alone hands back the callback as its caller handed it.
+    /// Write the row of the place's facts calling `callback` once the entity is numbered `id`:
+    /// what every kind's put shares past its refusal, which alone hands back the callback as its
+    /// caller handed it. The place is handed whole, where its caller holds it.
     // Out of line: the row's write and the table's insert are then one body for every kind's put,
     // each put keeping only its refusal, of its caller's type.
     #[inline(never)]
     fn write_listener(
-        numbered: Numbered<'_, kind::Subscriber, Subscriber<F, P>, P>,
-        facts: RowFacts,
+        self,
+        id: EntityId,
         callback: SubscriberCallback<F>,
-        epoch: &mut u64,
-        declared: &mut u64,
     ) -> Declared<kind::Subscriber> {
+        let Self {
+            place,
+            facts,
+            epoch,
+            declared,
+        } = self;
         let RowFacts {
             kind,
             origin,
@@ -3970,7 +3955,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             links,
         } = facts;
         debug_assert_eq!(callback.kind(), kind, "admitted as another kind");
-        let written = numbered.write(|id, key| SubscriberRow {
+        let written = place.write(id, |id, key| SubscriberRow {
             facts: KeyFacts::of(key.as_str()),
             id,
             key,
