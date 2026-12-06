@@ -468,6 +468,46 @@ where the cell was, and dropped where the face goes.
 - No branch alive changes `transport/state.rs` or `engine/direct.rs`. D4 changes the session
   core's send place, which e2c's `select_link` reads: e2c is written on D4's result.
 
+**e2b and e2c's seats, read on main `7f4d7144cd`.** A face's row is a link place already: each
+row holds one link's cell, pump, send place (`DirectFace::site`) and gate, and a link taken off a
+port is placed in a free row before its peer is known. So the face's set of links is a set of rows:
+the face's own row, which holds its place in the face table, its tables and the kernel, and the rows
+of the links that joined it. No link moves between rows, which its pinned cell and pump forbid.
+
+- **The decision** is made where the handshake of a row's link has completed at this end
+  (`RowLife::bring_up`, with the row's read slot and the session's lock held), as the tokio engine
+  makes it at its `Opened` step (`wz-runtime-tokio/src/accept_loop.rs` @
+  `fn join_held_session(`), not inside the handshake as upstream's acceptor does before its
+  OpenAck: a link refused there has carried nothing, since a link is replayed to only once it is
+  brought up. A session without `peer_links` brings the link up as today. With them, and another
+  face up to the link's peer, the link is judged: a configuration that differs closes it with
+  `INVALID`; a taken link past `max_links` taken links of the face, or past one where the face's
+  first link ran without the extension, closes with `MAX_LINKS`; else it joins. A dialled link is
+  not counted. With `link-admission` the admission lets a second link to a held node through to
+  this decision when the session runs the extension, and judges it by the zid rule otherwise.
+- **A join** binds the row's actions to the face's kernel and drops the row's own kernel
+  (`ActionsCell::bind_core` in `wz-runtime-coop`, under the row's slot and the session's lock,
+  the row not yet up so no send holds it); the face's kernel registers its first link and adds the
+  row's (`register_first_link`, `add_link` with `authorize_link`'s witness). The row's records
+  are dispatched to the face (`LinkRecords`' `HeldFace`), so what the link carries lands in the
+  face's set, and the row's own set, told of the link at its placing, is let go of. The face's
+  record lists the row among its links and the row's record names its face; the row is not
+  established, so it is told to no watcher, replays nothing and is no leg of a publish of its own.
+- **Sends** of the face go through the face's actions, whose kernel's set picks a link by
+  reliability and priority (`TxRoute::select_link`), each link's frames written through its own
+  row's gate. The set is `std::sync::Mutex` (`LinkSet`), which the build's `std` (needed by
+  `transport-multilink` already, for `wz-auth`'s method) gives; a lock of the session's kind is
+  not needed until a build without `std` runs the extension.
+- **A lost link** leaves the set (`del_link`). The kernel is held by every row of the face's set
+  (a count in the face's row) and dropped by the last; the face's row takes no new link while the
+  count is above zero, as a placing waits for `actions_placed` today. When the face's own link is
+  lost and a joined link lives, the face's record takes that link's wire as its link and the face
+  stays up; the face departs with its last link.
+- **e2b and e2c land together.** Between them, a face whose first link is lost would either keep a
+  kernel no send can reach or have to end its joined rows from another row's read, which takes
+  their slots out of order; the machinery for either is what e2c deletes. They are two commits on
+  one branch: e2b the decision and the join, e2c the sends' set, the lost link and the departure.
+
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
 `CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
