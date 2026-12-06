@@ -62,6 +62,8 @@ const ITER_CAP: usize = 64;
 const VERSION: &str = "0.4.2";
 /// The bridge's long version, which its build script handed this package's targets.
 const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
+/// The bridge's version, its crate's.
+const REST_VERSION: &str = env!("CARGO_PKG_VERSION");
 const NODE_ZID: &[u8] = &[0x02, 0x02, 0x02, 0x02];
 
 /// Send one raw HTTP request to `addr` and read the whole response (the bridge
@@ -160,8 +162,8 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
     let admin_for_get = admin.clone();
     let _adminspace = session_node
         .declare_adminspace_with_live_inputs(VERSION, Vec::new(), move || {
-            let mut plugins = wz_runtime_tokio::compiled_plugins(VERSION);
-            if let Some(live) = admin_for_get.plugin_record(VERSION) {
+            let mut plugins = wz_runtime_tokio::compiled_plugins();
+            if let Some(live) = admin_for_get.plugin_record() {
                 match plugins.iter_mut().find(|p| p.id == live.id) {
                     Some(slot) => *slot = live,
                     None => plugins.push(live),
@@ -180,12 +182,22 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
 
     // The registry and the bridge spell the plugin's id alike: the registry's
     // marker is on in this build, and it names the bridge by the bridge's id.
-    let compiled = wz_runtime_tokio::compiled_plugins(VERSION);
-    assert!(
-        compiled.iter().any(|p| p.id == PLUGIN_ID),
-        "the bridge is marked compiled in, so the registry must name it: {:?}",
-        compiled.iter().map(|p| &p.id).collect::<Vec<_>>()
-    );
+    let compiled = wz_runtime_tokio::compiled_plugins();
+    let loaded = compiled
+        .iter()
+        .find(|p| p.id == PLUGIN_ID)
+        .unwrap_or_else(|| {
+            panic!(
+                "the bridge is marked compiled in, so the registry must name it: {:?}",
+                compiled.iter().map(|p| &p.id).collect::<Vec<_>>()
+            )
+        });
+    // The registry's `Loaded` entry and the bridge's `Started` record state the same versions,
+    // the bridge's crate's, as upstream's static plugin states one pair in every state
+    // (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`
+    // and `Some(P::PLUGIN_LONG_VERSION)`): a fold never changes them.
+    assert_eq!(loaded.version.as_deref(), Some(REST_VERSION));
+    assert_eq!(loaded.long_version.as_deref(), Some(LONG_VERSION));
 
     let serve = tokio::spawn(wz_rest::serve_on_with_admin(
         http_listener,
@@ -224,8 +236,8 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
 
         // ⚠ EVERY assertion below pins a KEY AND ITS BODY TOGETHER, as the one
         // contiguous `"key":<K>,"value":<V>` pair the bridge's renderer emits.
-        // Asserting them apart does not check what it says: `"version":"0.4.2"`
-        // also occurs in `local_data` and in the registry record, so a version
+        // Asserting them apart does not check what it says: the long version the
+        // version leaf answers also occurs in the registry record, so a version
         // substring survives with the version leaf ABSENT.
         let root = format!("@/{zid_hex}/{whatami}/status/plugins/{PLUGIN_ID}");
         let pair = |key: &str, value: &str| format!("{{\"key\":\"{key}\",\"value\":{value}");
@@ -235,11 +247,14 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
             text.contains(&pair(&format!("{root}/__path__"), "\"__static_lib__\"")),
             "the plugin path leg is served with the static marker ({text})"
         );
-        // `version` -- the node build version a static wz subsystem reports,
-        // as a bare JSON string (upstream's `GIT_VERSION` shape).
+        // `version` -- the bridge's `GIT_VERSION`, its long version, as a bare JSON
+        // string (`plugins/zenoh-plugin-rest/src/lib.rs` @ `GIT_VERSION.into(),`).
         assert!(
-            text.contains(&pair(&format!("{root}/version"), &format!("\"{VERSION}\""))),
-            "the version leaf carries the node build version ({text})"
+            text.contains(&pair(
+                &format!("{root}/version"),
+                &format!("\"{LONG_VERSION}\"")
+            )),
+            "the version leaf carries the bridge's git version ({text})"
         );
         // `port` -- upstream's config object, carrying the address the listener
         // is REALLY on. The request asked for port 0, so a record rendering the
@@ -262,7 +277,7 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
                 &format!("@/{zid_hex}/{whatami}/plugins/{PLUGIN_ID}"),
                 &format!(
                     "{{\"name\":\"{PLUGIN_ID}\",\"id\":\"{PLUGIN_ID}\",\
-                     \"version\":\"{VERSION}\",\"long_version\":\"{LONG_VERSION}\",\
+                     \"version\":\"{REST_VERSION}\",\"long_version\":\"{LONG_VERSION}\",\
                      \"path\":\"__static_lib__\",\"state\":\"Started\""
                 )
             )),
@@ -276,11 +291,11 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
         //    when nothing is serving.
         let stale = RestAdmin::new();
         assert!(
-            stale.plugin_record(VERSION).is_none(),
+            stale.plugin_record().is_none(),
             "a bridge that is not accepting mints no Started record"
         );
         assert!(
-            stale.status_leaves(VERSION).is_none(),
+            stale.status_leaves().is_none(),
             "and no sub-tree either — the leaves and the state are minted together"
         );
     };

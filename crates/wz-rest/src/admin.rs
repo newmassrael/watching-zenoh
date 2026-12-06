@@ -39,11 +39,20 @@ use std::sync::{Arc, Mutex};
 /// and a host that spells it itself can spell it differently from the record.
 pub const PLUGIN_ID: &str = "rest";
 
+/// The bridge's version, its crate's, as upstream's REST plugin states its own
+/// (`plugins/zenoh-plugin-rest/src/lib.rs` @
+/// `const PLUGIN_VERSION: &'static str = plugin_version!();`, which is `env!("CARGO_PKG_VERSION")`).
+#[cfg(feature = "adminspace-plugins-handlers")]
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The bridge's long version, as upstream's REST plugin states its own
 /// (`plugins/zenoh-plugin-rest/src/lib.rs` @
 /// `const PLUGIN_LONG_VERSION: &'static str = plugin_long_version!();`): `v` and
 /// `git describe --always --dirty=-modified` of the crate's tree, or `v` and the crate's version
-/// when the build has no git, as the build script asks it.
+/// when the build has no git, as the build script asks it. It is also upstream's `GIT_VERSION`,
+/// which its `version` leaf answers: the same macro with the same arguments
+/// (`plugins/zenoh-plugin-rest/src/lib.rs` @
+/// `const GIT_VERSION: &str = git_version::git_version!(prefix = "v", cargo_prefix = "v");`).
 #[cfg(feature = "adminspace-plugins-handlers")]
 const LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 
@@ -117,9 +126,9 @@ impl RestAdmin {
     ///                                     "work_thread_num":2}
     /// ```
     ///
-    /// - `version` — the plugin's `GIT_VERSION`, a bare JSON string. A
-    ///   statically composed wz subsystem has no version of its own, so this is
-    ///   the node build version, the same substitution `storage_manager` makes.
+    /// - `version` — the plugin's `GIT_VERSION`, a bare JSON string
+    ///   (`plugins/zenoh-plugin-rest/src/lib.rs` @ `GIT_VERSION.into(),`): `v`
+    ///   and the git description of the bridge's build, its long version.
     /// - `port` — despite the key, the body is the plugin's whole CONFIG object
     ///   (`Response::new(port_key, (&self.0).into())`, where `self.0` is the
     ///   `Config` and `impl From<&Config> for serde_json::Value` serializes all
@@ -153,11 +162,9 @@ impl RestAdmin {
     /// which is the query's reply-collection order rather than the getter's
     /// push order. Only the keys and the bodies are pinned.
     #[cfg(feature = "adminspace-plugins-handlers")]
-    pub fn status_leaves(
-        &self,
-        version: &str,
-    ) -> Option<Vec<wz_admin::adminspace::AdminPluginStatusLeaf>> {
-        self.serving_addr().map(|addr| status_leaves(version, addr))
+    pub fn status_leaves(&self) -> Option<Vec<wz_admin::adminspace::AdminPluginStatusLeaf>> {
+        self.serving_addr()
+            .map(|addr| status_leaves(LONG_VERSION, addr))
     }
 
     /// This bridge as one entry of the node's plugin registry, `Started` with
@@ -168,8 +175,13 @@ impl RestAdmin {
     /// `Loaded` entry `compiled_plugins` contributes for the same id. A host
     /// that does not serve the bridge folds nothing and the registry keeps
     /// reporting `rest` as compiled-in-but-not-running, which is what it is.
+    ///
+    /// The record states the bridge's own version and long version, as upstream
+    /// reports a statically linked plugin's
+    /// (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @
+    /// `Some(P::PLUGIN_VERSION)` and `Some(P::PLUGIN_LONG_VERSION)`), not the node's.
     #[cfg(feature = "adminspace-plugins-handlers")]
-    pub fn plugin_record(&self, version: &str) -> Option<wz_admin::adminspace::AdminPlugin> {
+    pub fn plugin_record(&self) -> Option<wz_admin::adminspace::AdminPlugin> {
         use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
 
         let addr = self.serving_addr()?;
@@ -177,11 +189,11 @@ impl RestAdmin {
             AdminPlugin::wz_static(
                 PLUGIN_ID,
                 PLUGIN_ID,
-                Some(version),
+                Some(VERSION),
                 AdminPluginState::Started,
             )
             .with_long_version(LONG_VERSION)
-            .with_status_leaves(status_leaves(version, addr)),
+            .with_status_leaves(status_leaves(LONG_VERSION, addr)),
         )
     }
 }
@@ -260,16 +272,25 @@ mod tests {
 
         let admin = RestAdmin::new();
         assert!(
-            admin.plugin_record("9.9.9").is_none(),
+            admin.plugin_record().is_none(),
             "a bridge that is not accepting reports no Started record"
         );
         let _guard = admin.serving(addr());
-        let rec = admin.plugin_record("9.9.9").expect("serving -> a record");
+        let rec = admin.plugin_record().expect("serving -> a record");
         assert_eq!(rec.id, PLUGIN_ID);
         assert_eq!(rec.name, PLUGIN_ID);
-        assert_eq!(rec.version.as_deref(), Some("9.9.9"));
+        // Upstream's static plugin states its crate's version and long version
+        // (`static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`, `Some(P::PLUGIN_LONG_VERSION)`),
+        // and the REST plugin's `version` leaf answers its `GIT_VERSION`
+        // (`plugins/zenoh-plugin-rest/src/lib.rs` @ `GIT_VERSION.into(),`).
+        assert_eq!(rec.version.as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert_eq!(rec.long_version.as_deref(), Some(LONG_VERSION));
         assert!(LONG_VERSION.starts_with('v'), "{LONG_VERSION}");
+        assert_eq!(rec.status_leaves[0].suffix, "version");
+        assert_eq!(
+            rec.status_leaves[0].json_body,
+            format!("\"{LONG_VERSION}\"")
+        );
         assert_eq!(rec.state, AdminPluginState::Started);
         assert_eq!(
             rec.path,
@@ -300,7 +321,7 @@ mod tests {
     fn the_port_body_reports_the_resolved_address_not_the_requested_one() {
         let admin = RestAdmin::new();
         let _guard = admin.serving("127.0.0.1:47111".parse().expect("bound addr"));
-        let leaves = admin.status_leaves("0.1.0").expect("serving -> leaves");
+        let leaves = admin.status_leaves().expect("serving -> leaves");
         assert_eq!(leaves[1].json_body, "{\"http_port\":\"127.0.0.1:47111\"}");
     }
 }

@@ -8394,7 +8394,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // subsystem set this binary carries; `Loaded` state). Empty vec without
         // the feature so the answerer's `plugins` param is signature-stable.
         #[cfg(feature = "adminspace-plugins-handlers")]
-        let plugins = crate::compiled_plugins(&version);
+        let plugins = crate::compiled_plugins();
         #[cfg(not(feature = "adminspace-plugins-handlers"))]
         let plugins: Vec<wz_admin::adminspace::AdminPlugin> = Vec::new();
         // ⚠ GATED, not underscore-prefixed: this handle exists only for the build

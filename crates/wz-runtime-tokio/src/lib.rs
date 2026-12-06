@@ -731,18 +731,38 @@ pub use wz_admin::adminspace;
 /// is `Loaded` (compiled into the binary); a host that actually instantiates the
 /// subsystem at runtime would report `Started` (which additionally surfaces it in
 /// the local_data `plugins` field, faithful to zenoh's `started_plugins_iter`).
-/// `version` is the node build version. Reports `storage_manager` (the wz mirror of
-/// `zenoh-plugin-storage-manager`) under `storage-backend` and `rest` (the wz mirror
-/// of `zenoh-plugin-rest`) under `rest-http-bridge`.
+/// Reports `storage_manager` (the wz mirror of `zenoh-plugin-storage-manager`) under
+/// `storage-backend` and `rest` (the wz mirror of `zenoh-plugin-rest`) under
+/// `rest-http-bridge`.
+///
+/// Each states the version and the long version upstream reports of a statically linked
+/// plugin (`plugins/zenoh-plugin-trait/src/manager/static_plugin.rs` @
+/// `Some(P::PLUGIN_VERSION)` and `Some(P::PLUGIN_LONG_VERSION)`): its crate's version
+/// (`plugin_version!()`) and `v` with the tree's git description, or with that version where
+/// the build has no git (`plugin_long_version!()`). Every crate of this workspace takes the
+/// workspace's version and a git description is the tree's, so this crate's two are the ones
+/// the bridge's crate states as well (`wz_rest::RestAdmin::plugin_record`).
 #[cfg(feature = "adminspace-plugins-handlers")]
-pub fn compiled_plugins(version: &str) -> Vec<wz_admin::adminspace::AdminPlugin> {
+pub fn compiled_plugins() -> Vec<wz_admin::adminspace::AdminPlugin> {
     use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
 
     compiled_plugin_ids()
         .into_iter()
-        .map(|id| AdminPlugin::wz_static(id, id, Some(version), AdminPluginState::Loaded))
+        .map(|id| {
+            AdminPlugin::wz_static(id, id, Some(PLUGIN_VERSION), AdminPluginState::Loaded)
+                .with_long_version(PLUGIN_LONG_VERSION)
+        })
         .collect()
 }
+
+/// The version a compiled-in subsystem states, its crate's (`plugin_version!()`).
+#[cfg(feature = "adminspace-plugins-handlers")]
+const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The long version a compiled-in subsystem states, which the build script asks of git
+/// (`wz_codegen_build::emit_plugin_long_version`).
+#[cfg(feature = "adminspace-plugins-handlers")]
+const PLUGIN_LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 
 /// The ids of every compiled-in subsystem with a zenoh-plugin analogue, in registry
 /// order — the ONE place the registry's membership is decided, which both
@@ -794,10 +814,7 @@ fn compiled_plugin_ids() -> Vec<&'static str> {
 /// same host; a stale "not wired" note reopens finished work exactly as the
 /// `Volume::create_storage` one did.)
 #[cfg(feature = "adminspace-config-hotreload")]
-pub fn compiled_plugins_dyn(
-    version: &str,
-    storage_started: bool,
-) -> Vec<wz_admin::adminspace::AdminPlugin> {
+pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::AdminPlugin> {
     use wz_admin::adminspace::AdminPluginState;
 
     // The SAME membership [`compiled_plugins`] reports, with the one subsystem this
@@ -807,7 +824,7 @@ pub fn compiled_plugins_dyn(
     // to fold over this one. Adding a second bool here would ask the host to keep a
     // flag in step with something it does not own, which is the shape
     // `RestAdmin` exists to refuse.
-    let mut plugins = compiled_plugins(version);
+    let mut plugins = compiled_plugins();
     if storage_started {
         if let Some(sm) = plugins.iter_mut().find(|p| p.id == "storage_manager") {
             sm.state = AdminPluginState::Started;
@@ -844,7 +861,7 @@ mod compiled_plugins_tests {
 
     #[test]
     fn compiled_plugins_reflects_the_compiled_subsystem_cfgs() {
-        let plugins = compiled_plugins("9.9.9");
+        let plugins = compiled_plugins();
         let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -853,7 +870,26 @@ mod compiled_plugins_tests {
         );
         for p in &plugins {
             assert_eq!(p.name, p.id, "wz uses one string for id and name");
-            assert_eq!(p.version.as_deref(), Some("9.9.9"), "{}", p.id);
+            // Upstream's static plugin states its crate's version and long version
+            // (`static_plugin.rs` @ `Some(P::PLUGIN_VERSION)`, `Some(P::PLUGIN_LONG_VERSION)`),
+            // not the node's.
+            assert_eq!(
+                p.version.as_deref(),
+                Some(env!("CARGO_PKG_VERSION")),
+                "{}",
+                p.id
+            );
+            assert_eq!(
+                p.long_version.as_deref(),
+                Some(env!("WZ_PLUGIN_LONG_VERSION")),
+                "{}",
+                p.id
+            );
+            assert!(
+                env!("WZ_PLUGIN_LONG_VERSION").starts_with('v'),
+                "{}",
+                env!("WZ_PLUGIN_LONG_VERSION")
+            );
             assert_eq!(
                 p.path, WZ_STATIC_PLUGIN_PATH,
                 "{} is compiled in, not a dlopen .so",
@@ -880,7 +916,7 @@ mod compiled_plugins_tests {
     #[cfg(feature = "adminspace-config-hotreload")]
     #[test]
     fn compiled_plugins_dyn_promotes_only_the_storage_manager() {
-        let plugins = super::compiled_plugins_dyn("9.9.9", true);
+        let plugins = super::compiled_plugins_dyn(true);
         let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, expected_ids(), "promotion does not change membership");
         for p in &plugins {

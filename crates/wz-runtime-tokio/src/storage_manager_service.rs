@@ -1978,7 +1978,7 @@ mod tests {
         // Before any storage: registry reports storage_manager Loaded (compiled, not running).
         assert!(mgr.is_empty());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Loaded
         );
 
@@ -2011,7 +2011,7 @@ mod tests {
         assert_eq!(mgr.len(), 1);
         assert!(mgr.storage("demo").is_some());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Started,
             "a live storage -> the builder reports storage_manager Started (the state a \
              storage-hosting host would surface via the plugins admin reply)"
@@ -2031,7 +2031,7 @@ mod tests {
         assert!(mgr.remove_storage(&name), "despawn the named storage");
         assert!(mgr.is_empty());
         assert_eq!(
-            compiled_plugins_dyn("0.1.0", !mgr.is_empty())[0].state,
+            compiled_plugins_dyn(!mgr.is_empty())[0].state,
             AdminPluginState::Loaded,
             "despawn -> storage_manager Loaded"
         );
