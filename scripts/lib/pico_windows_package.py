@@ -5602,7 +5602,6 @@ def selftest() -> int:
     # The path budget: the model is no shorter than the log the hosted runner could not create, it
     # refuses the target directory that log was under, it holds the package action's target directory
     # to a margin below the limit, and it refuses one character past the limit and no sooner.
-    import tomllib
     nostd_dirs = [profile_dir(args) for _, args in NOSTD_BUILDS]
     expect(f"a build names the profile directories cargo writes it in ({nostd_dirs})",
            nostd_dirs == [NOSTD_PROFILE, "debug"] and profile_dir(["--profile", "dev"]) == "debug"
@@ -5646,13 +5645,11 @@ def selftest() -> int:
     builds_at = action.find("python scripts/lib/pico_windows_package.py --build")
     expect("the package action names the job's cargo target directory among its temporary files before it builds",
            exported is not None and 0 <= builds_at and exported.start() < builds_at)
-    builders = []
-    for manifest in sorted(CRATES.glob("*/Cargo.toml")):
-        crate_toml = tomllib.loads(manifest.read_text(encoding="utf-8"))
-        tables = [crate_toml.get("build-dependencies", {})] + [
-            spec.get("build-dependencies", {}) for spec in crate_toml.get("target", {}).values()]
-        if any("cmake" in table for table in tables) and "package" in crate_toml:
-            builders.append(crate_toml["package"]["name"])
+    # The workspace's own crates, read by cargo as a build reads them (a target's build
+    # dependencies included), and judged by the rule the build's own graph is.
+    members = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
+                              "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    builders = cmake_builders({(p["name"], p["version"]) for p in members["packages"]}, members)
     expect(f"the crates of the workspace whose build scripts drive CMake are found ({builders})",
            "wz-tls-mbedtls" in builders)
     if exported is not None:
