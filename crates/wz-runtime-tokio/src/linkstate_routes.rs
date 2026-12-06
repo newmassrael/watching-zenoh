@@ -35,7 +35,7 @@ use wz_routing_graph::LinkstateNetwork;
         feature = "transport-unicast"
     )
 ))]
-pub use wz_router_core::net_handle::NetHandle;
+pub(crate) use wz_router_core::net_handle::NetHandle;
 
 #[cfg(any(
     feature = "adminspace-router-linkstate",
