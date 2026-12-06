@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
+#[cfg(any(feature = "internal", feature = "unstable"))]
+use wz_capi_coop::{EngineHandle, EngineHold};
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
 use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
@@ -457,10 +459,62 @@ impl CoopSession {
             .and_then(port_glue::timestamp_from)
     }
 
+    /// The node's clock, reached without keeping the engine standing ([`CoopClock`]).
+    #[cfg(any(feature = "internal", feature = "unstable"))]
+    pub(super) fn clock(&self) -> CoopClock {
+        CoopClock(EngineHold::downgrade(self.drive.engine_hold()))
+    }
+
+    /// The node's clock as the session lends it (`Session::hlc`): the reach of it, the identity
+    /// its stamps carry and how far ahead of it a timestamp it is updated with may be; `None` for
+    /// a node whose role does not stamp (`timestamping/enabled`), whose engine holds no clock.
+    #[cfg(feature = "internal")]
+    pub(super) fn lent_clock(&self) -> Option<(CoopClock, uhlc::ID, uhlc::NTP64)> {
+        let view = self.drive.engine_ref().node_clock().view();
+        let id = uhlc::ID::try_from(view.stamp_zid()?).ok()?;
+        let delta = uhlc::NTP64(view.max_delta_word()?);
+        Some((self.clock(), id, delta))
+    }
+
     /// The locators the session listens on, as the engine lists them.
     #[cfg(any(feature = "unstable", feature = "internal"))]
     pub(super) fn listen_locators(&self) -> Vec<String> {
         SessionApi::listen_locators(self.drive.engine_ref())
+    }
+}
+
+/// The node's clock of a session of this engine, which the engine keeps in its own place and lends
+/// by a borrow of the engine: a reach of the engine that does not keep it standing, so a clock this
+/// crate hands out (`NodeHlc`, the timestamp source's) reads it for the length of each use and
+/// reads nothing once the engine is gone.
+#[cfg(any(feature = "internal", feature = "unstable"))]
+#[derive(Clone)]
+pub(super) struct CoopClock(EngineHandle<CoopEngine<host::Links, host::Clock>>);
+
+#[cfg(any(feature = "internal", feature = "unstable"))]
+impl CoopClock {
+    /// The next timestamp of the node's clock, with no stamping policy applied, as upstream's
+    /// `Session::new_timestamp` reads its runtime's: `None` for a node whose role does not stamp
+    /// and once the engine is gone.
+    #[cfg(feature = "unstable")]
+    pub(super) fn timestamp(&self) -> Option<uhlc::Timestamp> {
+        let engine = self.0.upgrade()?;
+        SessionApi::node_timestamp(&*engine)
+            .as_ref()
+            .and_then(port_glue::timestamp_from)
+    }
+
+    /// The next time word of the node's clock: `uhlc::HLC::new_timestamp`'s time.
+    #[cfg(feature = "internal")]
+    pub(super) fn next_word(&self) -> Option<u64> {
+        self.0.upgrade()?.node_clock().view().next_word()
+    }
+
+    /// Update the node's clock with `remote`, a time word another clock made: `Some(false)` for
+    /// one too far ahead of it, as `uhlc::HLC::update_with_timestamp` refuses it.
+    #[cfg(feature = "internal")]
+    pub(super) fn absorb_word(&self, remote: u64) -> Option<bool> {
+        self.0.upgrade()?.node_clock().view().absorb_word(remote)
     }
 }
 
@@ -1020,5 +1074,75 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// A peer whose role stamps (`timestamping/enabled`), opened on this engine.
+    #[cfg(any(feature = "internal", feature = "unstable"))]
+    fn stamping_peer() -> crate::Session {
+        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+        config
+            .insert_json5("timestamping/enabled", "{ peer: true }")
+            .expect("a key zenoh reads");
+        crate::open(config)
+            .wait()
+            .expect("a peer that stamps opens")
+    }
+
+    /// The node's clock of a session whose role stamps is lent as the session's (`Session::hlc`):
+    /// its identity is the session's, each timestamp is above the one before and above one it was
+    /// updated with, the session's own timestamps come from it, and one too far ahead is refused
+    /// with the clock unchanged. A session whose role does not stamp lends none, as upstream's
+    /// runtime holds none. Turned red by a session of this engine that lends no clock
+    /// (`NodeHlc::over_coop`), or a lent clock that is not the one the engine stamps with.
+    #[cfg(feature = "internal")]
+    #[test]
+    fn a_session_whose_role_stamps_lends_the_engines_clock() {
+        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens");
+        assert!(
+            plain.hlc().is_none(),
+            "a peer whose role does not stamp lends no clock"
+        );
+        let session = stamping_peer();
+        let hlc = session.hlc().expect("the session lends its node's clock");
+        let id: uhlc::ID = session.zid().into();
+        assert_eq!(*hlc.get_id(), id);
+        let first = hlc.new_timestamp();
+        let second = hlc.new_timestamp();
+        assert!(second > first, "{second} after {first}");
+        let own = session.new_timestamp();
+        assert!(own > second, "the session's own {own} after {second}");
+        assert_eq!(*own.get_id(), id);
+        let delta = hlc.get_delta().as_u64();
+        let other = uhlc::ID::try_from([7u8; 16].as_slice()).expect("an id");
+        let ahead = uhlc::Timestamp::new(uhlc::NTP64(own.get_time().as_u64() + delta / 2), other);
+        hlc.update_with_timestamp(&ahead)
+            .expect("a time within the bound is taken");
+        let after = hlc.new_timestamp();
+        assert!(after > ahead, "{after} after the time taken, {ahead}");
+        let far = uhlc::Timestamp::new(uhlc::NTP64(after.get_time().as_u64() + delta * 4), other);
+        assert!(hlc.update_with_timestamp(&far).is_err());
+        assert!(hlc.new_timestamp() < far, "a refused time moved the clock");
+    }
+
+    /// The clock a session's timestamp source reads (`Engine::node_clock`) is the engine's for a
+    /// session whose role stamps, each read above the one before and carrying the session's id,
+    /// and gives nothing for one whose role does not stamp. Turned red by a session of this engine
+    /// whose source reads no clock.
+    #[cfg(feature = "unstable")]
+    #[test]
+    fn the_clock_a_session_stamps_with_is_the_engines() {
+        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
+            .wait()
+            .expect("a peer opens");
+        assert_eq!((plain.0.engine.node_clock())(), None);
+        let session = stamping_peer();
+        let clock = session.0.engine.node_clock();
+        let first = clock().expect("a stamping node's clock reads");
+        let second = clock().expect("a stamping node's clock reads");
+        assert!(second > first, "{second} after {first}");
+        let id: uhlc::ID = session.zid().into();
+        assert_eq!(*second.get_id(), id);
     }
 }

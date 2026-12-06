@@ -2108,22 +2108,32 @@ impl Engine {
         self.coop().node_timestamp()
     }
 
+    /// The engine's node clock, lent while the engine stands ([`NodeHlc::over_coop`]); `None`
+    /// for a session whose role does not stamp, as upstream's runtime holds none.
     #[cfg(feature = "internal")]
     fn node_hlc(&self) -> Option<NodeHlc> {
-        None
+        NodeHlc::over_coop(self.coop())
     }
 
+    /// The engine runs one session and routes for it alone, so the session records the routing
+    /// of what it sends on its own stack, as the tokio engine's single session does.
     #[cfg(feature = "unstable")]
     fn records_routing(&self) -> bool {
         false
     }
 
+    /// No node beside the session records an interception: the session records its own with
+    /// its callback where it has one.
     #[cfg(feature = "unstable")]
     fn install_interception_source(&self, _timestamps: &Arc<TimestampSource>) {}
 
+    /// The engine's node clock as a function, which reaches the engine for each read and keeps
+    /// it standing no longer than its session does: `None` from a node whose role does not stamp
+    /// and once the engine is gone.
     #[cfg(feature = "unstable")]
     fn node_clock(&self) -> Box<dyn Fn() -> Option<uhlc::Timestamp> + Send + Sync> {
-        Box::new(|| None)
+        let clock = self.coop().clock();
+        Box::new(move || clock.timestamp())
     }
 
     #[cfg(any(feature = "unstable", feature = "internal"))]
@@ -4699,8 +4709,34 @@ impl EngineClock for wz_capi_core::runtime::node_clock::NodeHlc {
     }
 }
 
+#[cfg(all(feature = "internal", wz_engine_coop))]
+impl EngineClock for coop_engine::CoopClock {
+    fn stamp_word(&self) -> u64 {
+        // The lent clock is made only over a node that holds a clock (`NodeHlc::over_coop`); a
+        // read once the engine is gone reads the word of no time.
+        self.next_word().unwrap_or_default()
+    }
+
+    fn absorb(&self, remote: u64) -> bool {
+        self.absorb_word(remote).unwrap_or(false)
+    }
+}
+
 #[cfg(feature = "internal")]
 impl NodeHlc {
+    /// The lent clock over the cooperative engine's, which the engine keeps in its own place and
+    /// the lent clock reaches for each use (`coop_engine::CoopClock`), or `None` for a node
+    /// whose role does not stamp, as upstream's runtime holds `None` for it.
+    #[cfg(wz_engine_coop)]
+    fn over_coop(session: &coop_engine::CoopSession) -> Option<Self> {
+        let (clock, id, delta) = session.lent_clock()?;
+        Some(Self {
+            clock: Box::new(clock),
+            id,
+            delta,
+        })
+    }
+
     /// The lent clock over the engine's, or `None` for a node that holds none, as upstream's runtime
     /// holds `None` for a role that does not timestamp.
     #[cfg(feature = "engine-tokio")]

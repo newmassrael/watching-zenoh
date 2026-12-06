@@ -80,6 +80,9 @@ engine-coop = [
     "wz-capi-coop/query",
     "wz-capi-coop/queryable",
     "wz-capi-coop/local-queryable",
+    # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
+    # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
+    "wz-capi-coop/timestamping",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
