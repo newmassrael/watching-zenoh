@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the router's own tests run it on: an engine of the standard library's locks, threads and
-//! channels ([`TestLocks`]), so that what a test sees is what the router does over any engine and
-//! not what one engine's locks add, and the calls an engine makes with a session's actions
-//! ([`SessionFaces`]), which the router takes as its faces.
+//! What the router's own tests run it on: an engine of the standard library's mutex, threads and
+//! channels and a plain reader-writer lock ([`TestLocks`]), so that what a test sees is what the
+//! router does over any engine and not what one engine's locks add, and the calls an engine makes
+//! with a session's actions ([`SessionFaces`]), which the router takes as its faces.
 
 use std::io;
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
-use std::sync::{
-    mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
-    TryLockError,
-};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+
+use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
 use wz_router_core::router_engine::RouterEngine;
@@ -29,9 +28,14 @@ use wz_session_core::session_actions::SessionLinkActions;
 
 use super::{FaceId, FaceRouter, Tables};
 
-/// The standard library's locks, threads and channels as a router's engine. A lock a panic left is
+/// The standard library's mutex, threads and channels as a router's engine. A lock a panic left is
 /// taken as it was left, as the engines' own locks are: the router's tests panic inside the tables
 /// on purpose and then read what the next holder sees.
+///
+/// The reader-writer lock is not the standard library's: a reader of that one may wait behind a
+/// writer that waits, which [`RouterLocks::read_guard`] rules out (a thread that holds a read
+/// takes it again, and a step that keeps the writers out lets the readers in). A read here is
+/// recursive, so it never queues behind a waiting writer.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TestLocks {}
 
@@ -63,11 +67,11 @@ impl RwLockFamily for TestLocks {
     }
 
     fn read<T, R>(lock: &RwLock<T>, f: impl FnOnce(&T) -> R) -> R {
-        f(&lock.read().unwrap_or_else(PoisonError::into_inner))
+        f(&lock.read_recursive())
     }
 
     fn write<T, R>(lock: &RwLock<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.write().unwrap_or_else(PoisonError::into_inner))
+        f(&mut lock.write())
     }
 }
 
@@ -102,18 +106,19 @@ impl RouterLocks for TestLocks {
     }
 
     fn read_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockReadGuard<'a, T> {
-        lock.read().unwrap_or_else(PoisonError::into_inner)
+        lock.read_recursive()
     }
 
     fn write_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
-        lock.write().unwrap_or_else(PoisonError::into_inner)
+        lock.write()
     }
 
+    // No writer's wait is timed here, so none has waited too long: the read is the plain one.
     fn read_behind_a_writer_waiting<'a, T: 'a>(
         lock: &'a RwLock<T>,
         _longer_than: Duration,
     ) -> RwLockReadGuard<'a, T> {
-        lock.read().unwrap_or_else(PoisonError::into_inner)
+        lock.read_recursive()
     }
 
     fn contention<T>(_lock: &RwLock<T>) -> &'static str {
