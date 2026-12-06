@@ -518,10 +518,6 @@ mod tables;
 mod tables_cell;
 use crate::counter::Counter;
 use crate::sync::PlainLocks;
-#[cfg(test)]
-use crate::sync::PlainMutex;
-#[cfg(test)]
-use crate::sync::{PlainCell, PlainRwLock};
 pub use egress::{EgressBudget, EgressView};
 pub use shed::{ShedBatch, ShedRegistry};
 use tables_cell::TablesCell;
@@ -16484,14 +16480,23 @@ mod tests {
     #[test]
     fn the_state_outside_the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
-        shared::<PlainMutex<PendingQueries>>();
+        shared::<<TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<PendingQueries>>();
         shared::<Arc<QueryFan>>();
-        shared::<PlainRwLock<InterceptorChain>>();
-        shared::<PlainCell<AutoConnect>>();
-        shared::<PlainCell<Duration>>();
-        shared::<PlainMutex<Option<crate::accept_loop::DialIntentSender>>>();
+        shared::<<TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<InterceptorChain>>(
+        );
+        shared::<LockCell<TestLocks, AutoConnect>>();
+        shared::<LockCell<TestLocks, Duration>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<
+                Option<<TestLocks as RouterEngine>::DialQueue>,
+            >,
+        >();
         shared::<Box<dyn Fn() -> Instant + Send + Sync>>();
-        shared::<PlainRwLock<wz_session_core::link::LinkSubject>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
+                wz_session_core::link::LinkSubject,
+            >,
+        >();
     }
 
     /// The tables, with the hosts' handlers in them, can be shared between the threads that drive
@@ -16500,7 +16505,11 @@ mod tests {
     fn the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<Tables<TestFace, TestLocks>>();
-        shared::<PlainRwLock<Tables<TestFace, TestLocks>>>();
+        shared::<
+            <TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<
+                Tables<TestFace, TestLocks>,
+            >,
+        >();
         shared::<TablesCell<TestFace, TestLocks>>();
         shared::<RouterForwarder>();
         shared::<Hosted<HostedQueryHandler, TestLocks>>();
@@ -19178,8 +19187,8 @@ mod tests {
             "a router with no host subscriber must not advertise interest"
         );
 
-        let hits = Arc::new(PlainCell::new(0usize));
-        let seen = Arc::new(PlainMutex::new(Vec::<u8>::new()));
+        let hits = Arc::new(LockCell::<TestLocks, _>::new(0usize));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
         {
             let hits = Arc::clone(&hits);
             let seen = Arc::clone(&seen);
@@ -19187,7 +19196,7 @@ mod tests {
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
-                    *seen.guard() = s.payload.to_vec();
+                    *seen.lock().unwrap() = s.payload.to_vec();
                 }),
             );
         }
@@ -19218,7 +19227,7 @@ mod tests {
             "the router-hosted subscriber must receive it"
         );
         assert_eq!(
-            seen.guard().as_slice(),
+            seen.lock().unwrap().as_slice(),
             b"payload",
             "and receive the Put's payload, not an empty or stale body"
         );
@@ -19261,13 +19270,13 @@ mod tests {
         advertise_link_back(&fwd, FaceId(0), 0x01, 0xAA, 5);
         fwd.tick();
 
-        let seen = Arc::new(PlainMutex::new(Vec::<(SampleKind, Vec<u8>)>::new()));
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(SampleKind, Vec<u8>)>::new()));
         {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
-                    seen.guard().push((s.kind, s.payload.to_vec()));
+                    seen.lock().unwrap().push((s.kind, s.payload.to_vec()));
                 }),
             );
         }
@@ -19279,7 +19288,7 @@ mod tests {
             .expect("build del push");
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(del)));
 
-        let seen = seen.guard();
+        let seen = seen.lock().unwrap();
         assert_eq!(
             seen.len(),
             2,
@@ -32116,7 +32125,7 @@ mod tests {
     #[test]
     fn a_local_query_kept_past_its_deadline_is_told_the_timeout_then_its_end() {
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd = Arc::new(RouterForwarder::with_clock(
             zid(0x01),
@@ -32744,7 +32753,7 @@ mod tests {
     #[test]
     fn the_tables_count_ticks_from_the_routers_build() {
         let base = Instant::now() + Duration::from_secs(1);
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let router =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
@@ -32798,7 +32807,7 @@ mod tests {
         // ResponseFinal back to the querier (rid rewritten), freeing the entry.
         // Deterministic via the injected clock (base + controllable offset).
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));
@@ -33042,7 +33051,7 @@ mod tests {
         // dispatcher/queries.rs:514) — the router must honor it, not its 10s
         // knob: a 5ms ext on an un-answered query is reaped at 5ms.
         let base = Instant::now();
-        let offset = Arc::new(PlainCell::new(Duration::ZERO));
+        let offset = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let offset_clock = offset.clone();
         let fwd =
             RouterForwarder::with_clock(zid(0x01), Box::new(move || base + offset_clock.get()));

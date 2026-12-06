@@ -1433,7 +1433,7 @@ mod lane_queue_tests {
     /// past what its destination holds.
     #[test]
     fn the_count_of_a_lanes_messages_follows_its_queue_each_time_it_is_let_go() {
-        let lane = LaneQueue::<crate::sync::PlainLocks>::default();
+        let lane = LaneQueue::<super::super::test_engine::TestLocks>::default();
         assert!(lane.holds_nothing(), "nothing held");
         lane.guard().push_back(held_put(10));
         assert!(!lane.holds_nothing(), "one held");
@@ -1460,7 +1460,7 @@ mod gated_faces_tests {
     /// every way the gates are written: an entry, a removal and a retain.
     #[test]
     fn the_count_of_gated_faces_follows_the_map_each_time_it_is_let_go() {
-        let gated = GatedFaces::<crate::sync::PlainLocks>::default();
+        let gated = GatedFaces::<super::super::test_engine::TestLocks>::default();
         assert!(gated.none(), "no face gated");
         gated
             .guard()

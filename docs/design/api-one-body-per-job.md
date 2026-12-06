@@ -319,6 +319,27 @@ ended get's call made one (`c81377dc4c`, withdrawn) read the twin +33 B and `pic
 the one begin's result is carried past the held reply's branch, where each of the two stood in the
 branch that makes its call. The rest of the row's range is U6-4's get row.
 
+H7, closed (2026-12-06). `z_open` was 7,006 B on the twin (`guarded` with `open_on_coop` inlined
+6,510 B of it), read by line on `peerit-1206`'s debug image. Three steps landed, each measured:
+the connect list read in one walk where four walks were inlined (`stated_dials` counts what it
+writes, `Counted::and` adds the scout's; `2d220623f6`: nostd -930, `pico-default` -473, twin
+-990), the scout's answers judged out of line (`36772e0432`: -287, twin -91: still unrolled for
+the array's 8 rows) and then over rows of data length (`bounded::rows_of_mut`, `19a4a093a0`:
+-260, twin -288). Together: nostd -930, `pico-default` -1,020, twin -1,369, short of the row's
+-1,500 to -2,500. What is left in `z_open` is one diet each, none a body to delete, read by line on
+the image before the three steps:
+
+| residue | B |
+|---|---:|
+| the engine's config and the open's input written field by field (`CoopConfig`, `OpenInput`) | about 1,000 |
+| the open's refusals and `open_assembled_until` | about 250 |
+| the host's links and their receive capacity (`coop_host::links`, `with_rx_capacity`) | 251 |
+| the storage over the host's links (`PRESET_OPEN.over_host`) | 224 |
+| the transport's endpoint kept as a string for the admin space (`admin-space`) | about 155 |
+| the joined group's `Vec` and its one entry (`multicast-transport`) | about 150 |
+
+The engine's drop and its zid, the row's other two names, were not read apart from the open.
+
 Two readings move earlier rows. C1: every lock take and release is already a call (289 takes, 332
 releases), and merging the repeated takes saves at most about 2,700 B (`docs/c-abi-migration/twin-areas.md`
 6.5); its -8,000 to -12,000 was the in-line copies of reading A, which a later landing already made

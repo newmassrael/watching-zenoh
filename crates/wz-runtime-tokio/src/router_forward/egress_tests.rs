@@ -16,7 +16,6 @@ use super::test_session::fixture_session_init_params;
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
 use super::*;
-use crate::sync::PlainCell;
 use crate::Reliability;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
@@ -251,7 +250,7 @@ struct Rig {
     fwd: RouterForwarder,
     link: Arc<RoomLink>,
     dest: Arc<SessionLinkActions>,
-    now: Arc<PlainCell<Duration>>,
+    now: Arc<LockCell<TestLocks, Duration>>,
     /// Frames the destination's link had been given once the subscription was in place.
     baseline: usize,
 }
@@ -268,7 +267,7 @@ impl Rig {
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
         let base = Instant::now();
-        let now = Arc::new(PlainCell::new(Duration::ZERO));
+        let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
         let clock = {
             let now = Arc::clone(&now);
             Box::new(move || base + now.get())
@@ -1511,8 +1510,10 @@ fn a_gate_asserted_after_its_destination_was_drained_is_released_at_once() {
 fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<super::egress::Credit<TestLocks>>();
-    shared::<EgressView>();
-    shared::<crate::sync::PlainMutex<super::egress::EgressQueue>>();
+    shared::<EgressView<TestLocks>>();
+    shared::<
+        <TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<super::egress::EgressQueue>,
+    >();
 }
 
 /// A put of the node's own session that may not be dropped waits for room without the tables.
