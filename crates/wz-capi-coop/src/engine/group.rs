@@ -503,6 +503,10 @@ impl<
     /// The group and port each of the session's groups was joined on, in the config's order,
     /// leaving out a group not joined and one no `udp/` locator names: what the session lists
     /// among its locators, as upstream lists each multicast transport's.
+    #[cfg(any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    ))]
     pub(super) fn joined(&self) -> impl Iterator<Item = SocketAddr> + '_ {
         self.rows.iter().filter_map(|slot| slot.joined.get())
     }
