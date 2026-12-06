@@ -445,7 +445,15 @@ impl CoopSession {
     /// other, and the buffer to a subscriber of the session.
     pub(super) fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
         let attachment = port_glue::attachment_bytes(publication);
-        let options = port_glue::publish_options(publication, attachment.as_deref());
+        let mut options = port_glue::publish_options(publication, attachment.as_deref());
+        // A publication the caller gave no time takes the node's where the role stamps, before it
+        // is routed, as upstream's session gives a put or a delete its time
+        // (`zenoh/src/api/session.rs` @ `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`).
+        if options.timestamp.is_none() {
+            if let Some(timestamp) = self.drive.engine_ref().node_clock().view().stamp() {
+                options.set_timestamp(timestamp);
+            }
+        }
         let wire = port_glue::wire_key(publication);
         #[cfg(feature = "shared-memory")]
         if publication.kind == crate::api::sample::SampleKind::Put {
