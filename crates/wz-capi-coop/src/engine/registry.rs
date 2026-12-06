@@ -1911,15 +1911,18 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, the face's peer and `room` (`SubscriberPeer::lend_in_place`), for
-    /// a walk that hands it to one subscriber at a time with the session let go of (`pinned`).
-    /// A face the face table no longer holds lends nothing.
-    pub(super) fn lend_push<'s, 'a: 's>(
-        &'s mut self,
+    /// handed, over the frame, `room` and `key`, the key written into `key` wherever it does
+    /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
+    /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
+    /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
+    /// table no longer holds lends nothing.
+    pub(super) fn lend_push<'r, 'a: 'r>(
+        &mut self,
         face: HeldFace,
         record: &InPlaceRecord<'a, '_>,
-        room: &'s mut PeerRoom,
-    ) -> LentPush<'s> {
+        room: &'r mut PeerRoom,
+        key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
+    ) -> LentPush<'r> {
         match face_set(
             #[cfg(all(test, feature = "std"))]
             &mut self.state.delivery.counts,
@@ -1930,8 +1933,12 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         ) {
             Some(set) => {
                 let peer = &mut set.peer;
-                peer.subscribers_mut()
-                    .lend_in_place(&self.state.app.tables, record, room)
+                peer.subscribers_mut().lend_in_place_apart(
+                    &self.state.app.tables,
+                    record,
+                    room,
+                    key,
+                )
             }
             None => Ok(None),
         }

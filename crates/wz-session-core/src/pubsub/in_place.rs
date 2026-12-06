@@ -53,7 +53,8 @@ use crate::sample::{QosLevel, SourceInfo};
 use crate::sample_kind::SampleKind;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
-    resolve_viewed_parts_held_over, ComposeRoom, KeyexprPastBound, ViewedParts,
+    resolve_viewed_parts_copied, resolve_viewed_parts_held_over, ComposeRoom, KeyAt,
+    KeyexprPastBound, KeyexprRow, ViewedParts,
 };
 
 /// The body-level fields of a Put or a Del read in place, before the keyexpr is
@@ -194,6 +195,109 @@ fn lent_body<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>,
     }
 }
 
+/// [`lent_body`], and the fallback for a Push that carries a timestamp stack, which the
+/// delivering node adds to: what every lend of a Push reads before its key. The Push's own chain
+/// is not walked: what is read of it the reader kept as it decoded it.
+fn lent_body_of<'s, 'f>(push: &'s PushRead<'f>) -> Result<Option<LentBody<'s, 'f>>, Fallback> {
+    let body = lent_body(push)?;
+    #[cfg(feature = "pubsub-ts-stack")]
+    if body.is_some() && push.exts.ts_stack {
+        return Err(Fallback::Instrumented);
+    }
+    Ok(body)
+}
+
+/// The sample of the Push `push` whose body is `body` and whose key is `keyexpr`, the key's
+/// row of the key arena `held` where the key is one, the source info written into
+/// `source_info`; `None` for the session's own sample echoed back, `own` being its zid.
+fn sample_of<'s>(
+    body: LentBody<'s, '_>,
+    keyexpr: &'s str,
+    held: Option<&'s crate::key_arena::KeyRef>,
+    origin: PushOrigin,
+    push: &'s PushRead<'_>,
+    source_info: &'s mut Option<SourceInfo>,
+    own: Option<&[u8]>,
+) -> Option<SampleRef<'s>> {
+    let PushOrigin {
+        reliability,
+        sender: _,
+        #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+            qos: effective_qos,
+    } = origin;
+    // The QoS the host's ingress gave the record, else the one its chain carries.
+    #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+    let qos: Option<QosLevel> =
+        effective_qos.or_else(|| crate::sample::extract_qos_in(push.exts.qos.as_ref()));
+    #[cfg(all(not(feature = "alloc"), feature = "pubsub-qos"))]
+    let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.exts.qos.as_ref());
+    #[cfg(not(feature = "pubsub-qos"))]
+    let qos: Option<QosLevel> = {
+        let _ = push;
+        None
+    };
+    *source_info = body.source_info;
+    let source_info: &'s Option<SourceInfo> = source_info;
+    // Every field a range of the frame or a value read off it, valid for the delivery call. The
+    // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
+    // attachment and the payload are the link's, lent for the call: a subscriber
+    // that keeps them copies them, as it does loose bytes.
+    let sample = SampleRef {
+        keyexpr,
+        held,
+        payload: body.payload,
+        // The session's engine names the receive buffer the payload lies in, which the
+        // session's tables do not know.
+        payload_cell: None,
+        kind: body.kind,
+        reliability,
+        qos,
+        attachment: body.attachment,
+        encoding: body.encoding.map(|encoding| {
+            (
+                encoding.packed_id,
+                encoding
+                    .schema
+                    .as_option()
+                    .map(|schema| schema.into_inner().as_slice()),
+            )
+        }),
+        timestamp: body
+            .timestamp
+            .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
+        source_info: source_info.as_ref(),
+        // A message is read in place only off a link, so it was routed to this node.
+        #[cfg(feature = "pubsub-ts-stack")]
+        routed: true,
+        // The session's tables do not know the face's peer: its engine states it.
+        #[cfg(feature = "link-peer")]
+        link_peer: None,
+        // The payload and the attachment are the link's, lent for the call: none is a shared
+        // value a keeper could take a reference to.
+        #[cfg(feature = "alloc")]
+        payload_shared: None,
+        #[cfg(feature = "alloc")]
+        attachment_shared: None,
+        #[cfg(feature = "alloc")]
+        frame: None,
+        #[cfg(feature = "alloc")]
+        key_unchanged: false,
+        #[cfg(feature = "alloc")]
+        plain: false,
+        #[cfg(feature = "pubsub-ts-stack")]
+        ts_stack: None,
+    };
+    // The self-echo rule of `dispatch_push`, on the same fields: a
+    // wire-arrived sample whose source names this session is not fired.
+    if let (Some(own), Some(info)) = (own, sample.source_info) {
+        let prefix = info.zid_prefix();
+        if !prefix.is_empty() && prefix == own {
+            return None;
+        }
+    }
+    Some(sample)
+}
+
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
 /// set's key handle.
 impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
@@ -216,6 +320,23 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
         table.lend_in_place(keys, subs, record, room)
+    }
+
+    /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
+    /// the frame: the sample borrows the frame, `room` and `key` alone, so whoever hands it out
+    /// with the tables let go holds nothing of this side, which a holder of the tables may reach
+    /// exclusively meanwhile. A key read out of a row of the key arena is copied too: the sample
+    /// names no such key ([`SampleRef::held`]).
+    pub fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
+        self,
+        subs: &L,
+        record: &InPlaceRecord<'a, '_>,
+        room: &'r mut LentRoom<Q>,
+        key: &'r mut KeyexprRow,
+    ) -> LentPush<'r> {
+        let (table, lent) = self.into_lent();
+        let keys = lent.keys();
+        table.lend_in_place_apart(keys, subs, record, room, key)
     }
 
     /// The owned projection of the Push `record` lends, which the lent form does not represent
@@ -324,6 +445,37 @@ impl<Q: Storage> SubscriberPeer<Q> {
             room,
         )
         .map_err(|why| {
+            why.count_in(in_place_fallbacks);
+            OwedToProjection
+        })
+    }
+
+    /// [`Self::lend_in_place`], the sample's key written into `key` wherever it does not lie in
+    /// the frame (`TableViewMut::lend_in_place_apart`): the sample borrows nothing of this side.
+    pub(crate) fn lend_in_place_apart<'r, 'a: 'r, L: LocalSubscribers>(
+        &mut self,
+        keys: &Q::Keys,
+        subs: &L,
+        record: &InPlaceRecord<'a, '_>,
+        room: &'r mut LentRoom<Q>,
+        key: &'r mut KeyexprRow,
+    ) -> LentPush<'r> {
+        // A lent Request or Response is the queryables' or the pending gets'.
+        let Some(push) = record.push_read() else {
+            return Ok(None);
+        };
+        let origin = PushOrigin {
+            reliability: Reliability::from_reliable_bool(record.reliable()),
+            sender: record.sender(),
+            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
+            qos: record.effective_qos(),
+        };
+        let SubscriberPeer {
+            naming,
+            in_place_fallbacks,
+            ..
+        } = self;
+        Self::lend_sample_apart(naming, keys, subs, push, origin, room, key).map_err(|why| {
             why.count_in(in_place_fallbacks);
             OwedToProjection
         })
@@ -445,21 +597,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         room: &'s mut LentRoom<Q>,
     ) -> Result<Option<SampleRef<'s>>, Fallback> {
         let (naming, keys) = naming.parts();
-        let PushOrigin {
-            reliability,
-            sender,
-            #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
-                qos: effective_qos,
-        } = origin;
-        let Some(body) = lent_body(push)? else {
+        let Some(body) = lent_body_of(push)? else {
             return Ok(None);
         };
-        // The Push's own chain is not walked: what is read of it the reader kept as it decoded it.
-        // A message the nodes record on is delivered with a stack of its own to add to.
-        #[cfg(feature = "pubsub-ts-stack")]
-        if push.exts.ts_stack {
-            return Err(Fallback::Instrumented);
-        }
         // The keyexpr may be the peer table's own literal, so the table stays borrowed through
         // the delivery; the subscriptions are another value (`subs`). A composed keyexpr lies in
         // the side's room, a field apart from the table, or in `room` where the policy composes
@@ -469,7 +609,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // of it into the room before the delivery writes it.
         let (keyexpr, held) = match resolve_viewed_parts_held_over(
             parts,
-            naming.spaces(keys).from_sender(sender),
+            naming.spaces(keys).from_sender(origin.sender),
             subs.own_space(),
             ComposeRoom::buffer(compose, frame),
         ) {
@@ -480,74 +620,57 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Ok(None) => return Ok(None),
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
-        // The QoS the host's ingress gave the record, else the one its chain carries.
-        #[cfg(all(feature = "alloc", feature = "pubsub-qos"))]
-        let qos: Option<QosLevel> =
-            effective_qos.or_else(|| crate::sample::extract_qos_in(push.exts.qos.as_ref()));
-        #[cfg(all(not(feature = "alloc"), feature = "pubsub-qos"))]
-        let qos: Option<QosLevel> = crate::sample::extract_qos_in(push.exts.qos.as_ref());
-        #[cfg(not(feature = "pubsub-qos"))]
-        let qos: Option<QosLevel> = None;
-        *source_info = body.source_info;
-        let source_info: &'s Option<SourceInfo> = source_info;
-        // Every field a range of the frame or a value read off it, valid for the delivery call. The
-        // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
-        // attachment and the payload are the link's, lent for the call: a subscriber
-        // that keeps them copies them, as it does loose bytes.
-        let sample = SampleRef {
+        Ok(sample_of(
+            body,
             keyexpr,
             held,
-            payload: body.payload,
-            // The session's engine names the receive buffer the payload lies in, which the
-            // session's tables do not know.
-            payload_cell: None,
-            kind: body.kind,
-            reliability,
-            qos,
-            attachment: body.attachment,
-            encoding: body.encoding.map(|encoding| {
-                (
-                    encoding.packed_id,
-                    encoding
-                        .schema
-                        .as_option()
-                        .map(|schema| schema.into_inner().as_slice()),
-                )
-            }),
-            timestamp: body
-                .timestamp
-                .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
-            source_info: source_info.as_ref(),
-            // A message is read in place only off a link, so it was routed to this node.
-            #[cfg(feature = "pubsub-ts-stack")]
-            routed: true,
-            // The session's tables do not know the face's peer: its engine states it.
-            #[cfg(feature = "link-peer")]
-            link_peer: None,
-            // The payload and the attachment are the link's, lent for the call: none is a shared
-            // value a keeper could take a reference to.
-            #[cfg(feature = "alloc")]
-            payload_shared: None,
-            #[cfg(feature = "alloc")]
-            attachment_shared: None,
-            #[cfg(feature = "alloc")]
-            frame: None,
-            #[cfg(feature = "alloc")]
-            key_unchanged: false,
-            #[cfg(feature = "alloc")]
-            plain: false,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
+            origin,
+            push,
+            source_info,
+            naming.own_zid.held(),
+        ))
+    }
+
+    /// [`Self::lend_sample`], its key written into `key` wherever it does not lie in the frame
+    /// ([`resolve_viewed_parts_copied`]): the sample borrows the frame, `room` and `key` and
+    /// nothing of the peer's table, and names no key of the key arena ([`SampleRef::held`]).
+    fn lend_sample_apart<'r, L: LocalSubscribers>(
+        naming: &PeerNaming<Q>,
+        keys: &Q::Keys,
+        subs: &L,
+        push: &'r PushRead<'_>,
+        origin: PushOrigin,
+        room: &'r mut LentRoom<Q>,
+        key: &'r mut KeyexprRow,
+    ) -> Result<Option<SampleRef<'r>>, Fallback> {
+        let Some(body) = lent_body_of(push)? else {
+            return Ok(None);
         };
-        // R231 -- the self-echo rule of `dispatch_push`, on the same fields: a
-        // wire-arrived sample whose source names this session is not fired.
-        if let (Some(own), Some(info)) = (naming.own_zid.held(), sample.source_info) {
-            let prefix = info.zid_prefix();
-            if !prefix.is_empty() && prefix == own {
-                return Ok(None);
+        let parts = ViewedParts::of(&push.view.keyexpr.body);
+        let keyexpr: &'r str = match resolve_viewed_parts_copied(
+            &parts,
+            naming.spaces(keys).from_sender(origin.sender),
+            subs.own_space(),
+            &mut *key,
+        ) {
+            Ok(Some(KeyAt::Frame(text))) => text,
+            Ok(Some(KeyAt::Out)) => {
+                let key: &'r KeyexprRow = key;
+                key.as_str()
             }
-        }
-        Ok(Some(sample))
+            // Dropped, as `Self::lend_sample` drops it.
+            Ok(None) => return Ok(None),
+            Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
+        };
+        Ok(sample_of(
+            body,
+            keyexpr,
+            None,
+            origin,
+            push,
+            &mut room.source_info,
+            naming.own_zid.held(),
+        ))
     }
 
     /// The fallback: the owned projection of `push`, the Push `record` lends, delivered by the
@@ -1408,6 +1531,75 @@ mod tests {
         assert_eq!(projected, Some(alloc::format!("{literal}x")));
         #[cfg(feature = "rx-lent-only")]
         assert_eq!(projected, None, "a build that lends only projects nothing");
+    }
+
+    /// A Push lent apart holds its key in the frame or in the caller's buffer and never in the
+    /// peer's side: the frame's literal is lent where it lies, and a peer's alias with and without
+    /// a suffix and our own space's are each written whole into the buffer, the key the lend over
+    /// the side resolves, naming no key of the arena. Red on a lend that hands an alias as the
+    /// peer's table keeps it (`resolve_viewed_parts_copied`'s `Resolved::Lent` arm), or that
+    /// resolves a key other than the lend over the side.
+    #[test]
+    fn a_push_lent_apart_holds_its_key_in_the_frame_or_the_callers_buffer() {
+        let literal = crate::push_build::build_push_literal("demo/a", b"v").expect("build");
+        let alias = crate::push_build::build_push_aliased(5, None, b"v").expect("build");
+        let suffixed = crate::push_build::build_push_aliased(5, Some("/b"), b"v").expect("build");
+        let cases = [
+            (wire_of(&literal), "demo/a", true),
+            (wire_of(&alias), "demo/a", false),
+            (wire_of(&suffixed), "demo/a/b", false),
+            (own_space_wire(), "mine/x", false),
+        ];
+        for (wire, expected, in_frame) in cases {
+            let push = view_of(&wire);
+            let record = InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Push(&push),
+                false,
+                7,
+                crate::qos::Priority::DEFAULT,
+            );
+            let (mut registry, _) = recording("**");
+            let text = crate::id_map::key_text("demo/a").expect("fits");
+            let _ = crate::id_map::IdMap::bind(
+                &mut registry.peer.naming.aliases_mut(&registry.keys),
+                5,
+                text,
+            );
+            with_own_space(&mut registry);
+            let over_side = {
+                let (table, side) = registry.split_mut();
+                let mut room = LentRoom::default();
+                match side.lend_in_place(&*table, &record, &mut room) {
+                    Ok(Some(sample)) => sample.keyexpr.to_string(),
+                    _ => panic!("{expected}: the lend over the side lent nothing"),
+                }
+            };
+            let (table, side) = registry.split_mut();
+            let mut room = LentRoom::default();
+            let mut key = KeyexprRow::new_static();
+            let (lent_at, held) =
+                match side.lend_in_place_apart(&*table, &record, &mut room, &mut key) {
+                    Ok(Some(sample)) => {
+                        assert_eq!(sample.keyexpr, expected);
+                        assert_eq!(sample.keyexpr, over_side, "{expected}: another key");
+                        (sample.keyexpr.as_ptr(), sample.held.is_some())
+                    }
+                    _ => panic!("{expected}: the lend apart lent nothing"),
+                };
+            assert!(!held, "{expected}: the sample names a key of the arena");
+            assert_eq!(
+                wire.as_ptr_range().contains(&lent_at),
+                in_frame,
+                "{expected}: where the key lies"
+            );
+            if !in_frame {
+                assert_eq!(
+                    lent_at,
+                    key.as_str().as_ptr(),
+                    "{expected}: not in the buffer"
+                );
+            }
+        }
     }
 
     /// Each change of a side's aliases is counted, and an answer its memory kept under one count

@@ -15,12 +15,11 @@
 //! subscriber a callback declares is handed the next sample, not this one. The calls and the key
 //! lie in this frame; the tables keep nothing of a delivery under way.
 //!
-//! The key is not copied: it is the frame's, the face's peer's literal, or a buffer of the face's
-//! peer or of this frame. The peer and its buffer are written only by the dispatch of the face's
-//! records, which the read makes one at a time and which waits for this walk; a read from a
-//! callback reads nothing; and the face's tables are given back only when the face is taken out,
-//! which a session of its dial face alone never does, a close from a callback included. The frame
-//! is the pump's, which a close leaves to the read that steps it.
+//! The key is the frame's own literal, or written whole into a buffer of this frame: nothing the
+//! sample borrows lies in the face's peer, whose row any hold of the session may reach
+//! exclusively while the calls run (an answer to a peer's Interest from another thread, or from a
+//! callback that declares). The frame is the pump's, which a close leaves to the read that steps
+//! it.
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
@@ -35,6 +34,7 @@ use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
+use wz_session_core::wireexpr_resolve::KeyexprRow;
 
 use super::registry::PeerRoom;
 
@@ -55,20 +55,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         record: &InPlaceRecord<'_, '_>,
     ) {
         let mut room = PeerRoom::default();
+        let mut key = KeyexprRow::new_static();
         let owned: Option<Sample>;
         #[cfg(all(test, feature = "std"))]
         let lookups = held.0.session.delivery.counts.lookups();
-        let mut hand = held.0.hand();
-        let push = hand.lend_push(face, record, &mut room);
+        let push = held.0.hand().lend_push(face, record, &mut room, &mut key);
         #[cfg(test)]
         let lent = matches!(push, Ok(Some(_)));
         let sample = match push {
             Ok(Some(sample)) => {
-                // SAFETY: what the sample borrows outlives the walk below, which holds it no
-                // longer than this call: the frame is lent by the pump the read holds through it,
-                // `room` stays in this frame, and the face's peer and its buffer are neither
-                // written nor let go of while it runs (see the module's docs).
-                let sample = unsafe { past_the_lock(sample, record) };
                 // The payload lies in the buffer the link lent it from: a subscriber that keeps it
                 // takes a share of that buffer.
                 #[cfg(not(wz_on_use))]
@@ -551,18 +546,4 @@ pub(super) struct QueryFrom {
     pub(super) generation: u64,
     #[cfg(feature = "link-peer")]
     pub(super) link_peer: Option<SessionZid>,
-}
-
-/// `sample`, read under the session's lock, held past it for as long as the read lends `_frame`.
-///
-/// # Safety
-///
-/// Nothing the sample borrows is written or let go of while the result is held.
-unsafe fn past_the_lock<'r>(
-    sample: SampleRef<'_>,
-    _frame: &'r InPlaceRecord<'_, '_>,
-) -> SampleRef<'r> {
-    // SAFETY: the two types differ in their lifetime alone, so they are laid out alike; what the
-    // result borrows is the caller's to keep where it lies.
-    unsafe { core::mem::transmute::<SampleRef<'_>, SampleRef<'r>>(sample) }
 }
