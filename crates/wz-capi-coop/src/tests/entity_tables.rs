@@ -352,6 +352,27 @@ fn the_plan_lends_each_declaration_table_its_limit() {
     assert_eq!(count("interests"), None);
 }
 
+/// A matching listener is a row of the one table of entities that widens none of its rows: the
+/// callback a row holds is as wide as it is with no listener among its kinds, so the listeners
+/// cost the table their own rows and nothing on every other. Turned red by a listener's row (its
+/// sink, its filter and its verdict) wider than the widest of the other kinds'.
+#[test]
+fn a_listener_widens_no_row_of_the_one_table() {
+    use wz_session_core::row_callback::Listener;
+    use wz_session_core::session_tables::{Presence, RowCallbacks, SubscriberCallback};
+    type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
+    type Without = Listener<
+        <Rows as RowCallbacks>::Subscriber,
+        <Rows as RowCallbacks>::LivelinessSubscriber,
+        <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+        <Rows as RowCallbacks>::Queryable,
+    >;
+    assert_eq!(
+        core::mem::size_of::<SubscriberCallback<Rows>>(),
+        core::mem::size_of::<Without>()
+    );
+}
+
 /// The subscribers' table at its limit refuses one more: no id, its callback let go of with the
 /// refusal, nothing sent. Undeclaring one gives its row back, and the next declaration takes it.
 #[test]

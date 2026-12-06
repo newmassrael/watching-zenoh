@@ -5026,7 +5026,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     // and no arm of it is compiled.
     #[cfg(not(feature = "liveliness"))]
     type LivelinessSubscriber = core::convert::Infallible;
-    type Matching = MatchingCall<Abi::Matching>;
+    type Matching = ListenerRow<Abi::Matching>;
     #[cfg(feature = "query")]
     type Reply = ReplyRow<Abi>;
     #[cfg(not(feature = "query"))]
@@ -5052,42 +5052,16 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     type GetLegs = registry::GetColumn;
 }
 
-/// A matching listener's callback as its row holds it. A change of the listener's status is found
-/// under the session's lock and owed in the row; the delivery after the
-/// lock takes the callback out of the row, calls it and puts it back, so no call reads the row and
-/// the row is let go of as soon as it is undeclared, its callback by the thread that called it when
-/// it was out. `None` while it is out for a call.
-pub(crate) struct MatchingCall<M> {
-    sink: Option<M>,
-}
+/// A matching listener's callback as its row of the one table of entities holds it: called where
+/// the row lies, on its latch, as every entity's callback is. A change of the listener's status is
+/// found under the session's lock and owed in the row; the delivery after the lock begins a call
+/// of the callback while none runs (`SessionTables::take_owed_matching`), and the last call of a
+/// row undeclared meanwhile lets it go (`CoopEngine::entity_call_ended`).
+pub(crate) type ListenerRow<M> = LatchedRow<M, (), ()>;
 
 /// What the tables answer a matching listener's declaration: the row and the Interest it opened,
 /// or the refusal, which hands its callback back.
-type MatchingDeclared<M> = Result<Watching<kind::MatchingListener>, Refused<MatchingCall<M>>>;
-
-impl<M> RowCallback for MatchingCall<M> {
-    type Call = core::convert::Infallible;
-
-    const READS_ROW_IN_PLACE: bool = false;
-
-    fn begin(&self) -> Option<core::convert::Infallible> {
-        None
-    }
-
-    unsafe fn end(call: core::convert::Infallible) -> bool {
-        match call {}
-    }
-
-    // A row whose callback is out for a call is kept retired until the call returns and lets it
-    // go (`owed_matching`), so its undeclaration can wait for that, as an entity's does.
-    fn retire(&self) -> bool {
-        self.sink.is_some()
-    }
-
-    fn drained(&self) -> bool {
-        self.sink.is_some()
-    }
-}
+type MatchingDeclared<M> = Result<Watching<kind::MatchingListener>, Refused<ListenerRow<M>>>;
 
 /// The row `id` names, as its handle's word (`Handle::to_word`) or [`row_id_of`] made it;
 /// `None` for an id no handle is made of. The handle's generation tells the id of an undeclared
@@ -6651,6 +6625,30 @@ impl<S, A, K> RowCall<S, A, K> {
     }
 }
 
+impl<M: MatchingCallback> ListenerRow<M> {
+    /// A matching listener calling `sink`: its row keeps nothing of a key, as it has none.
+    fn listening(sink: M) -> Self {
+        Self {
+            _anchor: (),
+            sink,
+            shown: (),
+            latch: Latch::new(),
+        }
+    }
+}
+
+impl<M: MatchingCallback> RowCall<M, (), ()> {
+    /// Tell the listener's callback `matching`, then end the call: what its ender does of the row
+    /// ([`CallEnd`]).
+    fn tell(self, matching: bool) -> CallEnd {
+        // SAFETY: the row lies where the call began until its last call ended, and this one has
+        // not; nothing writes a row's sink after it is declared.
+        MatchingCallback::tell(&unsafe { self.0.as_ref() }.sink, matching);
+        // SAFETY: as above; the call ends with no lock held.
+        unsafe { self.finish() }
+    }
+}
+
 /// What a row's callback is shown, told as the row is retired, where it still lies: the tables
 /// move a retired row out of its slot to let it go, so what the shown part is listed by where it
 /// lies is taken off that list here (a get's token link, `get::GetShown`). Nothing, for the rest.
@@ -6696,6 +6694,11 @@ impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
     #[inline]
     fn join(&self) -> Option<&wz_session_core::row_callback::CallLatch> {
         RowLatch::join(&self.latch)
+    }
+
+    #[inline]
+    fn running(&self) -> bool {
+        RowLatch::running(&self.latch)
     }
 }
 
@@ -13124,20 +13127,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.deliveries.within(|_| self.hand_out_ended_gets());
     }
 
-    /// Each listener owed its verdict, one at a time: its callback is taken out of its row under
-    /// the session's lock and called after it, and put back under the lock that looks for the
-    /// next. A callback out for a call is not taken again, so two calls of one never overlap, and
-    /// the thread that put it back finds the verdict it is owed since. A listener undeclared since
-    /// its verdict changed is handed nothing. Whether any was called.
+    /// Each listener owed its verdict, one at a time: a call of its callback is begun on its row
+    /// under the session's lock and made after it. A row whose call runs begins none, so two
+    /// calls of one never overlap, and the walk after a call ends finds the verdict owed since. A
+    /// listener undeclared since its verdict changed is handed nothing. Whether any was called.
     fn hand_matching(&self) -> bool {
-        // Each callback is moved into the walk that puts it back, so this walk itself lets none
-        // go: `Self::owed_matching` is where one is.
         let mut handed = false;
-        let mut called = None;
-        while let Some((handle, matching, sink)) = self.owed_matching(called) {
+        while let Some((matching, call)) = self.owed_matching() {
             handed = true;
-            MatchingCallback::tell(&sink, matching);
-            called = Some((handle, sink));
+            self.entity_call_ended(call.tell(matching));
         }
         handed
     }
@@ -13198,45 +13196,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// Put `called`'s callback back in its row and take the next one owed its verdict out of its
-    /// row, under the session's lock, with the verdict it is owed. A callback with no row to go
-    /// back to, its row gone during the call or the session closed, is let go of here, after the
-    /// lock: the one place a pass lets one go.
-    fn owed_matching(
-        &self,
-        called: Option<(MatchingListenerHandle, Abi::Matching)>,
-    ) -> Option<(MatchingListenerHandle, bool, Abi::Matching)> {
-        let (gone, next) = match self.live() {
-            Some(mut core) => {
-                let tables = tables_mut(&mut core.0.session.app);
-                // Put back in its row, or let go of below, with no lock held, when the row went
-                // during the call (an undeclare from inside it): the handle's generation tells a
-                // row that took the slot since from the listener's. A row holds no callback while
-                // its own is out, so what the put back replaces is none.
-                let gone = called.and_then(|(handle, sink)| {
-                    match tables.matching_listener_callback_mut(handle) {
-                        Some(call) => call.sink.replace(sink).map(|sink| (sink, None)),
-                        // Undeclared during the call, its row was kept retired for it: let go of
-                        // with the callback, which tells the undeclaration waiting on it.
-                        None => Some((sink, tables.release_matching_listener(handle))),
-                    }
-                });
-                let next = tables.take_owed_matching(&mut 0, |call| call.sink.take());
-                (gone, next)
-            }
-            // The session closed during the call: the callback goes with no row to go to.
-            None => (called.map(|(_, sink)| (sink, None)), None),
-        };
-        // Read before the drop: an undeclaration waiting on the row is told once it is let go of,
-        // with no lock held. With one thread no undeclaration waits on another's call.
-        #[cfg(feature = "threads")]
-        let released = gone.as_ref().is_some_and(|(_, row)| row.is_some());
-        drop(gone);
-        #[cfg(feature = "threads")]
-        if released {
-            self.deliveries.tell_let_go();
-        }
-        next
+    /// The next listener owed its verdict whose call runs none, under the session's lock: a call
+    /// begun on its row, and the verdict it is owed.
+    fn owed_matching(&self) -> Option<(bool, RowCall<Abi::Matching, (), ()>)> {
+        let core = self.live()?;
+        tables(&core.0.session.app)
+            .take_owed_matching(&mut 0)
+            .map(|(_, matching, call)| (matching, call))
     }
 
     /// Undeclare the matching listener `handle`, then return once its callback is let go of: a
@@ -15703,19 +15669,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        loop {
-            let row = {
-                let mut guard = self.core.lock_called();
-                let tables = tables_mut(&mut guard.0.session.app);
-                let Some((handle, _)) = tables.matching_listeners().iter().next() else {
-                    break;
-                };
-                tables
-                    .undeclare_matching_listener(handle)
-                    .and_then(|unwatched| unwatched.row)
-            };
-            drop(row);
-        }
     }
 
     /// Walk the column of `row` with `entry` under the session's lock, and hand on what the
@@ -17817,7 +17770,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plane_of(plane),
                     keyexpr,
                     counts_own(plane, count_local, &core.engine.policy),
-                    MatchingCall { sink: Some(sink) },
+                    ListenerRow::listening(sink),
                 )
             })
         }
@@ -17837,7 +17790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // entity retracts it.
         self.matching_declared(|core| {
             tables_mut(&mut core.session.app)
-                .declare_matching_listener(handle, MatchingCall { sink: Some(sink) })
+                .declare_matching_listener(handle, ListenerRow::listening(sink))
                 .map(|handle| Watching {
                     handle,
                     interest: None,

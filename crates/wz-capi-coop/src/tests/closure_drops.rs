@@ -150,12 +150,16 @@ fn the_close_lets_go_of_every_rows_callback() {
         );
         alive
     };
-    assert_eq!(engine.subscriber_rows(), 1);
+    // A listener is a row of the one table of entities beside the subscriber's.
+    assert_eq!(
+        engine.subscriber_rows(),
+        1 + usize::from(cfg!(feature = "key-matching-listener"))
+    );
     SessionDrive::close(&*engine);
     assert_eq!(
         engine.subscriber_rows(),
         0,
-        "the close emptied the subscribers' rows"
+        "the close emptied the one table of entities"
     );
     assert_eq!(counts.callbacks_dropped(), 1);
     #[cfg(feature = "key-matching-listener")]
