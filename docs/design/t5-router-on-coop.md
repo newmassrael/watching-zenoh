@@ -240,24 +240,22 @@ asks the session it is declared on (`zenoh/src/api/session.rs` @ `let known_toke
 and a key its faces told it alive then is counted and not told again (`RoutedLiveliness::heard`).
 
 The duplication is for a time. What goes when the cooperative node takes `capic-router-node`'s
-place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`,
-`router_node/local_face.rs`, and the tokio half of `router_node/engine/port_tests.rs`. Of
-`wz-capi-core`'s `column.rs`, `deliveries.rs`, `fan_undo.rs`, `held_job.rs` and
-the sinks of `faces.rs`, what the tokio router node is the last user of goes with it; each is read
-again then against its other users (at this tip `engine_port.rs` and `wz-zenoh`'s session reach some
-of them).
+place (decision 5): `crates/wz-capi-core/src/drive/router_node.rs`, `router_node/engine.rs`
+and `router_node/local_face.rs`. Of `wz-capi-core`'s `column.rs`, `deliveries.rs`,
+`fan_undo.rs`, `held_job.rs` and the sinks of `faces.rs`, what the tokio router node is the
+last user of goes with it; each is read again then against its other users (at this tip
+`engine_port.rs` and `wz-zenoh`'s session reach some of them).
 
 ### R8d: the tokio node's port tests on the coop node
 
 Each test of `wz-capi-core`'s `router_node/engine/port_tests.rs`, and where the coop node's
 routing session is held to the same: **ported** (the test of `wz-capi-coop`'s
 `tests/router_role.rs` that takes it), **covered by R8a-c** or **by a shared test** (the coop
-session's own test, where the router role changes nothing of the path), **not upstream's** (a limit
-or a policy of the tokio node alone), or **open** (the routing session does not do it yet). The
-tokio tests of every row but the open ones are retired; the open rows (the six of shared memory)
-stay in `port_tests.rs`, built under `session-extshm` alone, until the routing session carries
-a chunk to its router as a chunk. The ported tests run in the router-role row of
-`scripts/lib/nondefault-tests-gate.sh`, built with the planes each module needs
+session's own test, where the router role changes nothing of the path), or **not upstream's** (a
+limit or a policy of the tokio node alone). The tokio tests are retired, and the file with them:
+the six of shared memory went last, once the routing session routed its own buffer and a face's
+as the buffer (`tests::router_role::routed_shared_memory::`). The ported tests run in the
+router-role rows of `scripts/lib/nondefault-tests-gate.sh`, built with the planes each module needs
 (`local-queryable` for a get of the routing session's own queryables, which answers them under
 the session's `local-queryable` policy as without the router).
 
@@ -285,12 +283,12 @@ the session's `local-queryable` policy as without the router).
 | `a_query_the_registry_keeps_is_answered_and_ended_through_its_port` | ported | `routed_queries::a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it`. |
 | `a_latest_query_of_the_node_the_registry_keeps_is_answered_at_its_end` | ported | `routed_queries::the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end`. |
 | `a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed` | covered by a shared test | `queryable::a_keep_outside_its_callback_is_refused`, `queryable::a_query_kept_past_its_session_holds_none_of_it`. |
-| `a_chunk_published_through_the_port_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | open | The routing session's writes go to its router as bytes: a chunk is not carried to the router as a chunk. |
-| `a_get_of_the_node_sends_its_chunk_as_a_descriptor_to_a_shm_peer_and_as_bytes_to_another` | open | As above, for a get's value. |
-| `a_get_with_a_chunk_is_ended_by_its_owner` | open | As above. |
-| `a_queryable_and_a_subscriber_of_the_node_read_the_chunks_a_shm_peer_sends` | open | What the router hands the session of a chunk a face sent. |
-| `a_get_of_the_node_reads_the_chunk_a_shm_peer_replies_with` | open | As above, for a reply. |
-| `a_reply_of_the_nodes_queryable_in_a_chunk_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | open | As the first row, for a reply. |
+| `a_chunk_published_through_the_port_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | ported | `routed_shared_memory::the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated`. |
+| `a_get_of_the_node_sends_its_chunk_as_a_descriptor_to_a_shm_peer_and_as_bytes_to_another` | ported | `routed_shared_memory::the_routing_sessions_get_with_a_buffer_goes_to_each_face_as_that_face_negotiated`; a get addressed to one node is `the_routing_sessions_get_with_a_buffer_addressed_to_one_node_goes_as_its_face_negotiated`. |
+| `a_get_with_a_chunk_is_ended_by_its_owner` | ported | `routed_shared_memory::a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks` (the routing session asking, and a face asking the routing session's own queryable). |
+| `a_queryable_and_a_subscriber_of_the_node_read_the_chunks_a_shm_peer_sends` | ported | `routed_shared_memory::a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer`, `a_faces_get_with_a_buffer_reaches_the_routing_sessions_queryable_as_the_buffer`. |
+| `a_get_of_the_node_reads_the_chunk_a_shm_peer_replies_with` | ported | `routed_shared_memory::a_faces_reply_with_a_buffer_reaches_the_routing_sessions_get_as_the_buffer`. |
+| `a_reply_of_the_nodes_queryable_in_a_chunk_reaches_a_shm_peer_as_the_chunk_and_another_as_bytes` | ported | `routed_shared_memory::the_routing_sessions_reply_with_a_buffer_goes_to_each_face_as_that_face_negotiated`. |
 | `a_nodes_undeclare_returns_with_the_callback_let_go_of` | covered by a shared test | `local::an_undeclare_returns_after_its_call_on_another_thread_and_the_drop`. |
 | `an_undeclare_inside_a_delivery_of_the_node_returns_at_once` | ported | `routed_entities::an_undeclare_inside_a_routed_delivery_returns_at_once`; a delivery of the session's own is `closure_drops::an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_go`. |
 | `an_undeclare_inside_another_sessions_callback_waits_for_the_call` | covered by a shared test | `local::an_undeclare_inside_another_sessions_callback_waits_for_the_call`. |

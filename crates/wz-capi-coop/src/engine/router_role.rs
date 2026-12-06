@@ -460,7 +460,12 @@ struct RoutedQuery {
     rid: wz_session_core::wire_id::RequestId,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
-    payload: Option<Vec<u8>>,
+    /// The value: the buffer the router lent where it went through shared memory, which the
+    /// queryable is handed as such (`QueryRef::payload_shared`), and a copy of the bytes the
+    /// query carried otherwise.
+    payload: Option<wz_session_core::link::RxBytes>,
+    /// Whether `payload` is the buffer the router lent.
+    payload_lent: bool,
     encoding: Option<(u32, Option<Vec<u8>>)>,
     attachment: Option<Vec<u8>>,
     source_info: Option<wz_session_core::sample::SourceInfo>,
@@ -479,12 +484,24 @@ impl RoutedQuery {
         query: &QueryRef<'_>,
         reply: RoutedReply,
     ) -> Self {
+        // Kept as the router lent it, a reference of its own, so the queryable reads the buffer
+        // and not a copy, as a link's query in shared memory is handed.
+        let (payload, payload_lent) = match query.payload_shared {
+            Some(lent) => (Some(lent.clone()), true),
+            None => (
+                query
+                    .payload
+                    .map(|bytes| wz_session_core::link::RxBytes::from(bytes.to_vec())),
+                false,
+            ),
+        };
         Self {
             row,
             rid,
             keyexpr: query.keyexpr.to_owned(),
             parameters: query.parameters.map(<[u8]>::to_vec),
-            payload: query.payload.map(<[u8]>::to_vec),
+            payload,
+            payload_lent,
             encoding: query
                 .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
@@ -500,7 +517,11 @@ impl RoutedQuery {
     fn record(&self) -> QueryRef<'_> {
         QueryRef {
             parameters: self.parameters.as_deref(),
-            payload: self.payload.as_deref(),
+            payload: self
+                .payload
+                .as_ref()
+                .map(wz_session_core::link::RxBytes::as_slice),
+            payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
             encoding: self
                 .encoding
                 .as_ref()
@@ -1066,7 +1087,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> CoopRouter<L, C, Abi> {
         let clock = router_clock(engine.clock.clone());
         let Some(node) = engine.config.node.as_ref() else {
-            return CoopRouter::with_clock(zid, clock);
+            return Self::reading_shared_memory(engine, CoopRouter::with_clock(zid, clock));
         };
         let router = CoopRouter::for_node_with_clock(
             engine.config.whatami,
@@ -1092,6 +1113,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(policy) = &engine.config.traffic_policy {
             router.set_interceptors(policy.clone());
         }
+        Self::reading_shared_memory(engine, router)
+    }
+
+    /// `router` handing the session's own subscribers and queryables what a face sends in
+    /// shared memory as the buffer, read through the session's reader (`SessionShm::reader`),
+    /// the one each face of the session reads through, as the tokio engine's node gives its
+    /// forwarder its program's reader. A router given none hands them nothing of such a message.
+    fn reading_shared_memory(
+        engine: &EngineHalf<L, C, Abi>,
+        router: CoopRouter<L, C, Abi>,
+    ) -> CoopRouter<L, C, Abi> {
+        #[cfg(feature = "transport-shm")]
+        if let Some(shm) = &engine.config.shared_memory {
+            router.set_host_shm_resolver(shm.reader());
+        }
+        #[cfg(not(feature = "transport-shm"))]
+        let _ = engine;
         router
     }
 

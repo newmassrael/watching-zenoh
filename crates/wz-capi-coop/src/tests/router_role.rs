@@ -2224,35 +2224,35 @@ mod routed_shared_memory {
             }
         }
 
-        /// Send `buffer` from `hub` on [`SENT`], to the other nodes alone.
-        fn send(self, hub: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        /// Send `buffer` from `from` on [`SENT`], to the other nodes alone.
+        fn send(self, from: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
             match self {
                 Self::Put => {
                     let remote = PublishOptions::put().with_locality(Locality::Remote);
-                    hub.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
-                        .expect("the hub puts the buffer");
+                    from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
+                        .expect("the node puts the buffer");
                 }
                 #[cfg(all(feature = "query", feature = "queryable"))]
-                Self::Get => Self::ask(hub, QueryOptions::get(), buffer),
+                Self::Get => Self::ask(from, QueryOptions::get(), buffer),
                 #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
                 Self::GetToB => {
-                    Self::ask(hub, QueryOptions::get().with_target_peer([B; 4]), buffer)
+                    Self::ask(from, QueryOptions::get().with_target_peer([B; 4]), buffer)
                 }
             }
         }
 
-        /// Ask from `hub` on [`SENT`] with `opts`, of the other nodes alone, with `buffer` for
+        /// Ask from `from` on [`SENT`] with `opts`, of the other nodes alone, with `buffer` for
         /// the value; its replies are not read.
         #[cfg(all(feature = "query", feature = "queryable"))]
         fn ask(
-            hub: &HandedSession,
+            from: &HandedSession,
             opts: QueryOptions,
             buffer: wz_session_core::extshm::ShmSendHandle,
         ) {
             let opts = opts
                 .with_allowed_destination(Locality::Remote)
                 .with_timeout_ms(60_000);
-            hub.get_shm_on_wire(
+            from.get_shm_on_wire(
                 SENT,
                 &WireKey::literal(),
                 &opts,
@@ -2262,37 +2262,37 @@ mod routed_shared_memory {
                     |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
                 ),
             )
-            .expect("the hub asks with the buffer");
+            .expect("the node asks with the buffer");
         }
     }
 
-    /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
-    /// does not, in the world of `seed`; the hub then sends a buffer holding [`IN_BUFFER`] once as
-    /// `sends` says, until B was handed it and the world rests.
-    fn route_buffer(seed: u64, b_offers: bool, sends: Sends) -> Routed {
-        let sim = Sim::new(seed);
-        let (hub, hub_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), offering(hub_config())));
+    /// The hub, offering shared memory, and B, which offers it when `b_offers`, and C, which does
+    /// not, each dialling it in the world `sim`, once the router holds both faces.
+    fn hub_with_b_and_c(sim: &Sim, b_offers: bool) -> [HandedSession; 3] {
+        let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), offering(hub_config())));
         let at_b = CoopConfig {
             zid: config_zid(B),
             endpoints: vec![hub_at.clone()],
             ..client_config()
         };
         let b = sim.open_handed(host(3), if b_offers { offering(at_b) } else { at_b });
-        let c = client(&sim, 4, 0xc3, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
         assert_eq!(hub.route_faces(), 2, "the router holds both faces");
-        let kept: [Kept; 2] = Default::default();
-        sends.receive(&b, &kept[0]);
-        sends.receive(&c, &kept[1]);
+        [hub, b, c]
+    }
+
+    /// A buffer of the host's holding [`IN_BUFFER`].
+    fn in_buffer() -> Arc<IssuedBuffer> {
         let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
         issued.write(IN_BUFFER);
-        let issued = Arc::new(issued);
-        // The router holds what each client declared before the buffer is sent.
-        sim.turns_to_rest();
-        sends.send(&hub, issued.send_handle());
-        sim.turns_until("B to be handed the buffer", || {
-            !kept[0].lock().unwrap().is_empty()
-        });
+        Arc::new(issued)
+    }
+
+    /// What B and C kept into `kept` once the world of `sim` rests, and whether the owner of
+    /// `issued` held it alone meanwhile; `kept` is emptied after, which lets go of what they
+    /// kept.
+    fn read_routed(sim: &Sim, kept: &[Kept; 2], issued: &IssuedBuffer) -> Routed {
         sim.turns_to_rest();
         let heard = |kept: &Kept| -> Vec<Vec<u8>> {
             kept.lock()
@@ -2305,76 +2305,410 @@ mod routed_shared_memory {
             heard: [heard(&kept[0]), heard(&kept[1])],
             alone: issued.is_unique(),
         };
-        for kept in &kept {
+        for kept in kept {
             kept.lock().unwrap().clear();
         }
         routed
     }
 
+    /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
+    /// does not, in the world of `seed`; the hub then sends a buffer holding [`IN_BUFFER`] once as
+    /// `sends` says, until B was handed it and the world rests.
+    fn route_buffer(seed: u64, b_offers: bool, sends: Sends) -> Routed {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_with_b_and_c(&sim, b_offers);
+        let kept: [Kept; 2] = Default::default();
+        sends.receive(&b, &kept[0]);
+        sends.receive(&c, &kept[1]);
+        let issued = in_buffer();
+        // The router holds what each client declared before the buffer is sent.
+        sim.turns_to_rest();
+        sends.send(&hub, issued.send_handle());
+        sim.turns_until("B to be handed the buffer", || {
+            !kept[0].lock().unwrap().is_empty()
+        });
+        read_routed(&sim, &kept, &issued)
+    }
+
+    /// A queryable of `session` on [`KEPT`] answering each query with `buffer` under [`SENT`].
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answering_with(session: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        use wz_session_core::query_sink::{AnswerParts, ReplyMeta};
+
+        session
+            .declare_entity_on_wire(
+                KEPT,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: crate::tests::answering(session.holder(), move |_query, out| {
+                        let meta = ReplyMeta::new().with_shared(Some(&buffer));
+                        out.send(AnswerParts::keyed_meta(SENT, IN_BUFFER, meta))
+                            .expect("a reply under the query's key");
+                    }),
+                },
+            )
+            .expect("the session declares");
+    }
+
+    /// A get of `asker` on [`SENT`], of the other nodes alone, keeping each Put reply's payload
+    /// and the storage it lies in into `kept`.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn asking_into(asker: &HandedSession, kept: &Kept) {
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        let into = kept.clone();
+        asker
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: SENT,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_allowed_destination(Locality::Remote)
+                            .with_timeout_ms(60_000),
+                    ),
+                },
+                None,
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
+                        into.lock()
+                            .unwrap()
+                            .push((reply.payload.to_vec(), reply.payload_shared.cloned()));
+                    }
+                }),
+            )
+            .expect("the session asks");
+    }
+
+    /// The hub, offering shared memory, holding B, which offers it when `b_offers`, and C, which
+    /// does not, in the world of `seed`, the hub's queryable on [`KEPT`] answering each query with
+    /// a buffer holding [`IN_BUFFER`]; B and C each ask on [`SENT`] once, until each was handed
+    /// its reply and the world rests.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    fn answer_with_buffer(seed: u64, b_offers: bool) -> Routed {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_with_b_and_c(&sim, b_offers);
+        let issued = in_buffer();
+        answering_with(&hub, issued.send_handle());
+        // The router hosts the queryable and each client holds it before they ask.
+        sim.turns_to_rest();
+        let kept: [Kept; 2] = Default::default();
+        asking_into(&b, &kept[0]);
+        asking_into(&c, &kept[1]);
+        sim.turns_until("B and C to be handed the reply", || {
+            kept.iter().all(|kept| !kept.lock().unwrap().is_empty())
+        });
+        read_routed(&sim, &kept, &issued)
+    }
+
     /// The routing session's put of a buffer of shared memory reaches B, whose face negotiated
     /// shared memory, as the buffer's descriptor (while B keeps what it was handed the owner does
-    /// not hold the buffer alone), and C, whose face did not, as its bytes. The CONTROL is the same
-    /// put while B offers none, which leaves the owner holding the buffer alone. Turned red by a
-    /// put routed as its bytes (`FaceRouter::publish_shm_with` not taken in
+    /// not hold the buffer alone), and C, whose face did not, as its bytes. The CONTROL, run first,
+    /// is the same put while B offers none, which leaves the owner holding the buffer alone.
+    /// Turned red by a put routed as its bytes (`FaceRouter::publish_shm_with` not taken in
     /// `CoopEngine::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
     /// handed nothing).
     #[test]
     fn the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::Put),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
         each_seed(|seed| {
             assert_eq!(
                 route_buffer(seed, true, Sends::Put),
                 Routed::handed(true, false)
             );
         });
-        assert_eq!(
-            route_buffer(SEEDS[0], false, Sends::Put),
-            Routed::handed(true, true),
-            "CONTROL: B offers no shared memory"
-        );
     }
 
     /// The routing session's get whose value is a buffer of shared memory reaches a queryable of
     /// B, whose face negotiated shared memory, with the buffer's descriptor for its value, and one
-    /// of C, whose face did not, with its bytes. The CONTROL is the same get while B offers none.
-    /// Turned red by a value routed as its bytes (`FaceRouter::local_get_shm` not taken in
-    /// `CoopEngine::route_get`: the owner holds the buffer alone), or a query that carries the
-    /// value twice (the chain refuses it: nobody is asked).
+    /// of C, whose face did not, with its bytes. The CONTROL, run first, is the same get while B
+    /// offers none. Turned red by a value routed as its bytes (`FaceRouter::local_get_shm` not
+    /// taken in `CoopEngine::route_get`: the owner holds the buffer alone), or a query that
+    /// carries the value twice (the chain refuses it: nobody is asked).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn the_routing_sessions_get_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::Get),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
         each_seed(|seed| {
             assert_eq!(
                 route_buffer(seed, true, Sends::Get),
                 Routed::handed(true, false)
             );
         });
-        assert_eq!(
-            route_buffer(SEEDS[0], false, Sends::Get),
-            Routed::handed(true, true),
-            "CONTROL: B offers no shared memory"
-        );
     }
 
     /// The routing session's get whose value is a buffer of shared memory, addressed to B alone,
     /// reaches B's queryable with the buffer's descriptor for its value, and C's not at all. The
-    /// CONTROL is the same get while B offers none, which B is handed as the bytes. Turned red by
-    /// an addressed get routed as its bytes (`FaceRouter::local_get_to_shm` not taken in
-    /// `CoopEngine::route_get`: the owner holds the buffer alone), or routed as any other get with
-    /// a buffer (C is handed it too).
+    /// CONTROL, run first, is the same get while B offers none, which B is handed as the bytes.
+    /// Turned red by an addressed get routed as its bytes (`FaceRouter::local_get_to_shm` not
+    /// taken in `CoopEngine::route_get`: the owner holds the buffer alone), or routed as any other
+    /// get with a buffer (C is handed it too).
     #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
     #[test]
     fn the_routing_sessions_get_with_a_buffer_addressed_to_one_node_goes_as_its_face_negotiated() {
+        assert_eq!(
+            route_buffer(SEEDS[0], false, Sends::GetToB),
+            Routed::handed(false, true),
+            "CONTROL: B offers no shared memory"
+        );
         each_seed(|seed| {
             assert_eq!(
                 route_buffer(seed, true, Sends::GetToB),
                 Routed::handed(false, false)
             );
         });
+    }
+
+    /// The hub, offering shared memory, and B, which offers it when `b_offers`, in the world of
+    /// `seed`; B then sends the hub a buffer holding [`IN_BUFFER`] once as `sends` says, which the
+    /// hub's own subscriber or queryable on [`KEPT`], hosted by its router, keeps. What the hub
+    /// was handed once the world rests, and whether B held its buffer alone meanwhile.
+    fn hub_handed(seed: u64, b_offers: bool, sends: Sends) -> (Vec<Vec<u8>>, bool) {
+        let sim = Sim::new(seed);
+        let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+        let kept: [Kept; 2] = Default::default();
+        sends.receive(&hub, &kept[0]);
+        let issued = in_buffer();
+        // B holds what the hub declared before the buffer is sent.
+        sim.turns_to_rest();
+        sends.send(&b, issued.send_handle());
+        sim.turns_until("the hub to be handed the buffer", || {
+            !kept[0].lock().unwrap().is_empty()
+        });
+        let Routed {
+            heard: [at_hub, _],
+            alone,
+        } = read_routed(&sim, &kept, &issued);
+        (at_hub, alone)
+    }
+
+    /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,
+    /// which the router hosts, as the buffer: read through the session's reader where the face
+    /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold
+    /// its buffer alone. The CONTROL, run first, is the same put while B offers none, which the
+    /// hub is handed as the bytes, B holding its buffer alone. Turned red by a router given no
+    /// reader for the session (`CoopEngine::reading_shared_memory`: the subscriber is handed
+    /// nothing).
+    #[test]
+    fn a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer() {
         assert_eq!(
-            route_buffer(SEEDS[0], false, Sends::GetToB),
-            Routed::handed(false, true),
+            hub_handed(SEEDS[0], false, Sends::Put),
+            (vec![IN_BUFFER.to_vec()], true),
             "CONTROL: B offers no shared memory"
         );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Put),
+                (vec![IN_BUFFER.to_vec()], false)
+            );
+        });
+    }
+
+    /// A face's get whose value is a buffer of shared memory reaches the routing session's own
+    /// queryable, which the router hosts, with the buffer for its value: while the queryable
+    /// keeps what it was handed B does not hold its buffer alone. The CONTROL, run first, is the
+    /// same get while B offers none, whose value the hub is handed as the bytes. Turned red by a
+    /// router given no reader for the session (the query is handed to nobody), or a routed query
+    /// that copies the buffer the router lent (`RoutedQuery::of` passing over
+    /// `QueryRef::payload_shared`: B holds its buffer alone).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_get_with_a_buffer_reaches_the_routing_sessions_queryable_as_the_buffer() {
+        assert_eq!(
+            hub_handed(SEEDS[0], false, Sends::Get),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Get),
+                (vec![IN_BUFFER.to_vec()], false)
+            );
+        });
+    }
+
+    /// The routing session's queryable answering with a buffer of shared memory: the router sends
+    /// the reply to the face that asked, to B, whose face negotiated shared memory, as the
+    /// buffer's descriptor (while B keeps what it was handed the owner does not hold the buffer
+    /// alone), and to C, whose face did not, as its bytes. The CONTROL, run first, is the same
+    /// answer while B offers none, which leaves the owner holding the buffer alone. Turned red by
+    /// a routed reply staged as its bytes (`QueryResponder` copying `PartsBody::Shared`), or a
+    /// descriptor sent to a face that reads none (C is handed nothing).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn the_routing_sessions_reply_with_a_buffer_goes_to_each_face_as_that_face_negotiated() {
+        assert_eq!(
+            answer_with_buffer(SEEDS[0], false),
+            Routed::handed(true, true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(answer_with_buffer(seed, true), Routed::handed(true, false));
+        });
+    }
+
+    /// A reply B's queryable makes with a buffer of shared memory to the routing session's get is
+    /// handed to the get as the buffer: read through the session's reader where B's face
+    /// negotiated shared memory, so while the get's callback keeps what it was handed B does not
+    /// hold its buffer alone. The CONTROL, run first, is the same reply while B offers none, which
+    /// the get is handed as the bytes, B holding its buffer alone. Turned red by a routed reply
+    /// the router hands the session's local face as its bytes (the get keeps a copy: B holds its
+    /// buffer alone), or one it hands nobody (the get is handed nothing).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_reply_with_a_buffer_reaches_the_routing_sessions_get_as_the_buffer() {
+        /// The hub's get of B's queryable answering with a buffer, in the world of `seed`: what
+        /// the get was handed once the world rests, and whether B held its buffer alone meanwhile.
+        fn hub_asks(seed: u64, b_offers: bool) -> (Vec<Vec<u8>>, bool) {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+            let issued = in_buffer();
+            answering_with(&b, issued.send_handle());
+            // The router holds B's queryable before the hub asks.
+            sim.turns_to_rest();
+            let kept: [Kept; 2] = Default::default();
+            asking_into(&hub, &kept[0]);
+            sim.turns_until("the hub's get to be handed the reply", || {
+                !kept[0].lock().unwrap().is_empty()
+            });
+            let Routed {
+                heard: [at_hub, _],
+                alone,
+            } = read_routed(&sim, &kept, &issued);
+            (at_hub, alone)
+        }
+
+        assert_eq!(
+            hub_asks(SEEDS[0], false),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(hub_asks(seed, true), (vec![IN_BUFFER.to_vec()], false));
+        });
+    }
+
+    /// A get whose value is a buffer of shared memory, asked for an owner
+    /// (`ReplyCallback::asked_for`) of a queryable that keeps the query, is ended by the owner's
+    /// `cancel_gets_of` while the query is still kept, whether the routing session asks B's
+    /// queryable through its router or B asks the routing session's own, which the router hosts:
+    /// the get's callback is let go of by the time the cancel returns. The CONTROL is the get
+    /// standing while its query is kept. Turned red by a get with a buffer whose row keeps no
+    /// owner of its callback, which the cancel does not find: the get stands until its timeout.
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_with_a_buffer_is_ended_by_its_owner_whichever_side_asks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wz_capi_port::QueryRow;
+
+        /// The get's callback, counted while it lives.
+        struct Live(Arc<AtomicUsize>);
+
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        /// A queryable of `session` on [`KEPT`] that keeps each query it is handed past its call
+        /// and answers nothing: the rows of the queries it kept.
+        fn keeping(session: &HandedSession) -> Arc<Mutex<Vec<QueryRow>>> {
+            let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let reach = crate::EngineHold::downgrade(session.holder());
+            session
+                .declare_entity_on_wire(
+                    KEPT,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        history: false,
+                        allowed_origin: Locality::Any,
+                        sink: wz_capi_port::QueryableSink::shared(move |_query, row| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            if let Some(row) =
+                                engine.keep_query(row).expect("room to keep the query")
+                            {
+                                slot.lock().unwrap().push(row);
+                            }
+                        }),
+                    },
+                )
+                .expect("the session declares");
+            kept
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let [hub, b, _c] = hub_with_b_and_c(&sim, true);
+            let at_hub = keeping(&hub);
+            let at_b = keeping(&b);
+            // Each side holds the other's queryable before either asks.
+            sim.turns_to_rest();
+            let issued = in_buffer();
+            for (asker, keeper, kept, who) in [
+                (&hub, &b, &at_b, "the routing session"),
+                (&b, &hub, &at_hub, "B"),
+            ] {
+                let place = Box::new(0_u8);
+                let owner = wz_capi_port::GetsOwner::of_place(&*place);
+                let live = Arc::new(AtomicUsize::new(1));
+                let alive = Live(Arc::clone(&live));
+                let opts = QueryOptions::get()
+                    .with_allowed_destination(Locality::Remote)
+                    .with_timeout_ms(60_000);
+                asker
+                    .get_shm_on_wire(
+                        SENT,
+                        &WireKey::literal(),
+                        &opts,
+                        issued.send_handle(),
+                        None,
+                        wz_capi_port::ReplyCallback::shared(
+                            move |_: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                                let _ = &alive;
+                            },
+                        )
+                        .asked_for(owner),
+                    )
+                    .unwrap_or_else(|refused| panic!("{who} asks with the buffer: {refused:?}"));
+                sim.turns_until("the query to be kept", || !kept.lock().unwrap().is_empty());
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    1,
+                    "CONTROL: {who}: the kept query holds the get open"
+                );
+                wz_capi_port::SessionApi::cancel_gets_of(&**asker, owner, true);
+                assert_eq!(
+                    live.load(Ordering::SeqCst),
+                    0,
+                    "{who}: the cancel returns once the get's callback was let go of"
+                );
+                assert!(
+                    !kept.lock().unwrap().is_empty(),
+                    "{who}: the query is still kept"
+                );
+                let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+                for row in rows {
+                    keeper.release_query(row);
+                }
+                sim.turns_to_rest();
+            }
+        });
     }
 }
 
