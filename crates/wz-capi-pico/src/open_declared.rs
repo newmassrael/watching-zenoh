@@ -25,7 +25,6 @@ use crate::pubsub::{
     z_moved_closure_sample_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_options_t,
 };
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
-#[cfg(not(feature = "engine-tokio"))]
 use crate::session::{open_before_links, requested, BeforeLinks};
 use crate::session::{
     z_close, z_close_options_t, z_internal_session_null, z_loaned_session_t, z_open,
@@ -304,7 +303,6 @@ struct Parts {
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut c_void,
     // Read only by the declare doors, which the tokio engine never reaches.
-    #[cfg_attr(feature = "engine-tokio", allow(dead_code))]
     options: *const c_void,
     entity: *mut c_void,
 }
@@ -490,7 +488,6 @@ unsafe fn drop_closure(kind: Kind, callback: *mut c_void) {
 ///
 /// # Safety
 /// `session` is a live loan; `element` was judged ([`Elements::judged`]).
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn declare_one(session: *const z_loaned_session_t, element: Parts) -> ZResult {
     match element.kind {
         Kind::Subscriber => crate::pubsub::z_declare_subscriber(
@@ -551,7 +548,6 @@ unsafe fn undeclare_one(kind: Kind, entity: *mut c_void) -> ZResult {
 /// The declarations an open makes into its session before the links open
 /// ([`crate::session::BeforeLinks`]): how many were handed to their doors, so a failure undoes
 /// those and forgoes the rest.
-#[cfg(not(feature = "engine-tokio"))]
 struct Declaring<'a> {
     elements: &'a Elements,
     /// The elements handed to their doors, from the first: each consumed its closure.
@@ -560,7 +556,6 @@ struct Declaring<'a> {
     declared: usize,
 }
 
-#[cfg(not(feature = "engine-tokio"))]
 impl BeforeLinks for Declaring<'_> {
     unsafe fn declare(&mut self, session: *const z_loaned_session_t) -> ZResult {
         for at in 0..self.elements.count {
@@ -666,7 +661,6 @@ pub unsafe extern "C" fn zext_open(
 ///
 /// # Safety
 /// As [`zext_open`]'s; `elements` was judged and `session` is not null.
-#[cfg(not(feature = "engine-tokio"))]
 unsafe fn open_judged(
     session: *mut z_owned_session_t,
     config: *mut z_moved_config_t,
@@ -690,23 +684,6 @@ unsafe fn open_judged(
         elements.forgo(declaring.handed);
     }
     code
-}
-
-/// The tokio engine opens no session held back (`docs/c-abi-engine-and-memory.md`, P5: its path
-/// of the C library goes): every element forgone, the config consumed, and the door unsupported.
-///
-/// # Safety
-/// As [`zext_open`]'s; `elements` was judged.
-#[cfg(feature = "engine-tokio")]
-unsafe fn open_judged(
-    _session: *mut z_owned_session_t,
-    config: *mut z_moved_config_t,
-    _options: *const z_open_options_t,
-    elements: &Elements,
-) -> ZResult {
-    elements.forgo(0);
-    consume_config(config);
-    crate::result::ZEXT_ERR_UNSUPPORTED
 }
 
 /// Consume the config the program moved to a door that opens nothing, as `z_open` consumes one it
@@ -1206,45 +1183,9 @@ mod tests {
             }
         }
     }
-
-    /// The tokio engine opens no session held back: the door answers `ZEXT_ERR_UNSUPPORTED`,
-    /// every closure dropped once and the config consumed. Turned red by a tokio open that
-    /// declares after its links came up, or one that keeps a closure.
-    #[cfg(feature = "engine-tokio")]
-    #[test]
-    fn the_tokio_engine_refuses_a_session_held_back() {
-        let key = z_loaned_keyexpr_t::borrowed("demo/od".as_ptr(), "demo/od".len());
-        let drops = AtomicUsize::new(0);
-        // SAFETY: every pointer is to a live value of this frame, of the kind its element names.
-        unsafe {
-            let mut closure = counted_closure(&drops);
-            let mut sub: z_owned_subscriber_t = core::mem::zeroed();
-            let mut declarations = [subscriber(
-                ZEXT_DECLARE_SUBSCRIBER,
-                &key,
-                z_closure_sample_move(&mut closure),
-                &mut sub,
-            )];
-            let mut config: z_owned_config_t = core::mem::zeroed();
-            assert_eq!(crate::config::z_config_default(&mut config), Z_OK);
-            let mut session: z_owned_session_t = core::mem::zeroed();
-            assert_eq!(
-                open_with(
-                    &mut session,
-                    crate::config::z_config_move(&mut config),
-                    declarations.as_mut_ptr(),
-                    1,
-                ),
-                crate::result::ZEXT_ERR_UNSUPPORTED
-            );
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert!(!crate::config::z_internal_config_check(&config));
-            assert!(!z_internal_subscriber_check(&sub));
-        }
-    }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod open_tests {
     use super::tests::{close_with, open_with, publisher, subscriber};
     use super::*;

@@ -14,7 +14,6 @@
 //! after it does.
 
 #![cfg(all(
-    feature = "engine-tokio",
     feature = "peer",
     feature = "config-policy",
     feature = "outbound-key-canon"

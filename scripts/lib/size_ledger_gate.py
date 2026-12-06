@@ -4946,9 +4946,8 @@ def cmd_explain_dll(case_id: str, dll: pathlib.Path, pdb: pathlib.Path | None,
 #: `compile_error!`s): a step whose feature turns one on drops each feature of the chain its row
 #: names, so the chain from a base of one arm reaches a case of the other.
 EXCLUSIVE_SELECTORS: dict[str, frozenset[str]] = {
-    "single-thread": frozenset({"multi-thread", "engine-tokio"}),
+    "single-thread": frozenset({"multi-thread"}),
     "multi-thread": frozenset({"single-thread"}),
-    "engine-tokio": frozenset({"single-thread"}),
 }
 
 

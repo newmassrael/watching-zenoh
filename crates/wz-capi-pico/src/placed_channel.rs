@@ -1673,7 +1673,6 @@ mod tests {
 
         /// A reply whose copy finds no room leaves the channel as it was and is counted. Turned
         /// red by a refused copy put in a place, or lost unseen.
-        #[cfg(wz_process_pools)]
         #[test]
         fn a_reply_with_no_room_for_its_copy_is_counted() {
             let channel = Channel::new(2, ZEXT_CHANNEL_FULL_REFUSE);
