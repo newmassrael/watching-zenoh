@@ -808,8 +808,9 @@ pub enum SelectError {
 pub struct PolicyEntry {
     /// The policy's id and each value's after a NUL ([`PolicyValue::NAMES`]).
     names: &'static str,
-    select: fn(&mut SessionPolicy, usize) -> bool,
-    held: fn(&SessionPolicy) -> usize,
+    /// The field's one door, which selects or reads (`Access`): one pointer a row rather than
+    /// one for each, as the table is linked whole into every build that names a policy by its id.
+    access: fn(Access<'_>) -> usize,
     domain: u32,
     binding: Binding,
     /// How long the policy's id is: where the NUL before its first value lies in `names`.
@@ -831,8 +832,7 @@ impl PolicyEntry {
         );
         Self {
             names: P::NAMES,
-            select: select_at::<P>,
-            held: held_at::<P>,
+            access: access_at::<P>,
             domain: P::DOMAIN.bits,
             binding: P::BINDING,
             id_len: P::POLICY.len() as u8,
@@ -886,7 +886,7 @@ impl PolicyEntry {
         let Some(index) = self.values().position(value) else {
             return Err(SelectError::NoSuchValue);
         };
-        if (self.select)(policy, index) {
+        if (self.access)(Access::Select(policy, index)) != 0 {
             Ok(())
         } else {
             Err(SelectError::OutsideDomain(self.domain()))
@@ -896,23 +896,32 @@ impl PolicyEntry {
     /// The id of the value `policy` holds.
     pub fn value_in(&self, policy: &SessionPolicy) -> &'static str {
         // The place of the held value among the policy's values, which the entry was made from.
-        self.values().get((self.held)(policy)).unwrap_or_default()
+        self.values()
+            .get((self.access)(Access::Held(policy)))
+            .unwrap_or_default()
     }
 }
 
-/// The selection behind [`PolicyEntry::select`]: the value at `index` of [`PolicyValue::ALL`],
-/// through [`PolicyField::select_in`]; false where the build's domain refuses it or `index` is
-/// past the last value.
-fn select_at<P: PolicyField>(policy: &mut SessionPolicy, index: usize) -> bool {
-    match P::ALL.get(index) {
-        Some(&value) => P::select_in(policy, value).is_ok(),
-        None => false,
-    }
+/// What a row's door (`PolicyEntry::access`) is asked to do with the field of its policy.
+enum Access<'a> {
+    /// Select the value at the index of [`PolicyValue::ALL`]; answered 1 where it was selected.
+    Select(&'a mut SessionPolicy, usize),
+    /// Read the position in [`PolicyValue::ALL`] of the value held.
+    Held(&'a SessionPolicy),
 }
 
-/// The position in [`PolicyValue::ALL`] of the value `policy` holds of `P`.
-fn held_at<P: PolicyField>(policy: &SessionPolicy) -> usize {
-    P::held_in(policy).index()
+/// The door behind [`PolicyEntry::select`] and [`PolicyEntry::value_in`] for `P`'s field: a
+/// selection of the value at `index` of [`PolicyValue::ALL`] through
+/// [`PolicyField::select_in`], 0 where the build's domain refuses it or `index` is past the last
+/// value, and the position of the value held.
+fn access_at<P: PolicyField>(access: Access<'_>) -> usize {
+    match access {
+        Access::Select(policy, index) => match P::ALL.get(index) {
+            Some(&value) => usize::from(P::select_in(policy, value).is_ok()),
+            None => 0,
+        },
+        Access::Held(policy) => P::held_in(policy).index(),
+    }
 }
 
 #[cfg(test)]
@@ -1223,10 +1232,19 @@ mod tests {
             assert_eq!(values.get(values.len()), None, "{id}");
             assert_eq!(values.position(id), None, "{id}");
             assert_eq!(values.place_of("no-such-value"), None, "{id}");
-            assert_eq!(entry.value_in(&SessionPolicy::defaults()), {
-                let held = (entry.held)(&SessionPolicy::defaults());
-                values.get(held).unwrap()
-            });
+            let defaults = SessionPolicy::defaults();
+            let held = (entry.access)(Access::Held(&defaults));
+            assert_eq!(entry.value_in(&defaults), values.get(held).unwrap());
+            // The row's one door selects the value held back and refuses a place past the last,
+            // each leaving the snapshot as it was.
+            let mut policy = defaults;
+            assert_eq!((entry.access)(Access::Select(&mut policy, held)), 1, "{id}");
+            assert_eq!(
+                (entry.access)(Access::Select(&mut policy, values.len())),
+                0,
+                "{id}"
+            );
+            assert_eq!((entry.access)(Access::Held(&policy)), held, "{id}");
         }
     }
 
