@@ -27,6 +27,10 @@ pub enum ReadInput<'b> {
     /// rest of what the link holds, as `Resume` reads it, so the lease is judged after what the
     /// peer sent last.
     Due,
+    /// The face's own time came while its input is held back (a router that does not read the
+    /// face until what it fed is sent): the session's bookkeeping alone, no unit of what the link
+    /// holds taken.
+    Serve,
 }
 
 /// How a walk of a face's read ended.
@@ -295,6 +299,13 @@ fn walk_rx<R: FaceRx, H: EventSink>(
         }
         ReadInput::Due => true,
         ReadInput::Resume => false,
+        ReadInput::Serve => {
+            return if rx.serve(now_ms, hand) {
+                Walked::Ended
+            } else {
+                Walked::Done
+            };
+        }
     };
     // Where the face's time came, its bookkeeping is served after the first unit of what the
     // link holds and before the rest, as a turn of the transport serves it
@@ -523,6 +534,24 @@ mod tests {
         assert_eq!(read.walk(ReadInput::Due, 0, &mut hand), Walked::Done);
         assert_eq!(read.taken(), 2, "the rest of the run after the bookkeeping");
         assert_eq!(rx.served, 2, "one serve a due walk, none after its run");
+    }
+
+    /// Turned red by a serving walk that takes a unit the link holds, serves nothing, or reads
+    /// an ended session as done.
+    #[test]
+    fn a_serving_walk_takes_no_unit_and_serves_the_session() {
+        let mut rx = Rx::holding(3, true);
+        let mut hand = Hand::default();
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.walk(ReadInput::Serve, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), 0, "no unit of what the link holds");
+        assert_eq!((rx.held, rx.served), (3, 1));
+        rx.ends = true;
+        assert_eq!(
+            FaceRead::over(&mut rx).walk(ReadInput::Serve, 0, &mut hand),
+            Walked::Ended
+        );
+        assert_eq!(rx.held, 3, "the link still holds what it held");
     }
 
     /// A face's receive whose session holds its peer to a lease, as the session's timers judge it
