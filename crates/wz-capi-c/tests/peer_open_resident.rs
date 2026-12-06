@@ -130,7 +130,7 @@ fn print_mappings() {
         std::println!("  {wanted:<10} {count:>4} mapping(s), {rss:>8} KiB resident");
     }
     mappings.retain(|(head, _, rss)| kind(head) != "file" && *rss >= 64);
-    mappings.sort_by(|a, b| b.2.cmp(&a.2));
+    mappings.sort_by_key(|(_, _, rss)| std::cmp::Reverse(*rss));
     for (head, size, rss) in mappings {
         std::println!("  {rss:>8} KiB resident of {size:>8} KiB  {head}");
     }
