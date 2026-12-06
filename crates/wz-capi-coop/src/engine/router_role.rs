@@ -572,14 +572,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The router's tick, which writes its tables; `false` while no router is made.
-    #[cfg(test)]
+    #[cfg(all(test, wz_router_resource_snapshot))]
     pub(crate) fn router_tick(&self) -> bool {
         self.router().map(RouterInbound::tick).is_some()
     }
 
     /// Run `f` holding the send place of the face whose link's peer is `zid`; `false` where no face
     /// holds a link to that peer.
-    #[cfg(test)]
+    #[cfg(all(test, wz_router_resource_snapshot))]
     pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
         let peer = wz_routing_graph::Zid::from_slice(zid);
         let Some(face) = self.turned().find(|face| {
