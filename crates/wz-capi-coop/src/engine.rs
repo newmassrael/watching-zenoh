@@ -19925,8 +19925,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    /// The session's [`SessionDrive::read`].
+    /// The session's [`SessionDrive::read`]. Beside a driven read it reads nothing, as a read that
+    /// finds the reader's seat taken does: the driven read is the session's only one, so no link
+    /// goes between two of its turns while its driver waits on the link's handle
+    /// (`wz_capi_port::DrivenSession::turn`).
     pub fn read(&self, _single: bool) -> Result<(), SessionClosed> {
+        #[cfg(feature = "driven-reader")]
+        if self.driven_read_armed() {
+            return if CoopEngine::is_closed(self) {
+                Err(SessionClosed)
+            } else {
+                Ok(())
+            };
+        }
         self.read_within(NO_STEP_BOUND_MS)
     }
 

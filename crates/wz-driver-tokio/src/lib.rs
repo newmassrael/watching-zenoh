@@ -17,9 +17,9 @@
 //! The runtime the futures run on has its IO and its time enabled (`enable_io`, `enable_time`),
 //! as the reactor's readiness and the bounds need them. Each wait registers the descriptors it
 //! waits on with the reactor and deregisters them when it ends, before the next turn: a session
-//! holds each descriptor a turn named open until its next turn or the run's end, while the
-//! turns are its only read ([`DrivenSession::turn`]), so a descriptor waited on is never one
-//! closed, or one whose number names another file by then.
+//! holds each descriptor a turn named open until its next turn or the run's end, its turns being
+//! its only read ([`DrivenSession::turn`]), so a descriptor waited on is never one closed, or one
+//! whose number names another file by then.
 
 #![cfg(unix)]
 

@@ -238,7 +238,8 @@ pub trait DrivenSession: Send + Sync + 'static {
     /// Each handle written stays open and names the same socket or wake until the next turn of
     /// `run` or its end, so a driver may register a handle with a reactor for the wait between:
     /// the session lets a link go in a read or once the run is over, and its turns are its only
-    /// read while the program makes none of its own beside them (`SessionDrive::read`).
+    /// read: a read of the program's beside them (`SessionDrive::read`) reads nothing, as one
+    /// that finds the reader's seat taken does, and a step is refused as beside a read task.
     fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn;
 
     /// Send the keep-alives owed now beside the turns, for a session whose config sends them apart

@@ -55,18 +55,31 @@ struct Seen {
     turns: AtomicUsize,
     sockets: AtomicUsize,
     ending: AtomicBool,
+    /// Set by the test: the driver makes no turn until it is let go of, the run still armed.
+    paused: AtomicBool,
+    /// Set by the driver while it rests on `paused`.
+    resting: AtomicBool,
 }
 
 /// A driver of `session`'s run `run` on a thread of its own: each turn, then a poll of the
 /// handles it named for at most its bound (a millisecond beside a handle the host cannot name),
-/// until a turn says the run is over, which the driver then ends.
+/// until a turn says the run is over, which the driver then ends. While the test pauses it, it
+/// makes no turn and the run stays armed.
 fn driver(session: EngineHold<Engine>, run: DrivenRun, seen: Arc<Seen>) -> JoinHandle<()> {
     std::thread::spawn(move || {
         let mut waits = Vec::new();
         let mut polled: Vec<libc::pollfd> = Vec::new();
-        while let DrivenTurn::Wait { ms } =
-            DrivenSession::turn(&session, run, TURN_MOST_MS, &mut waits)
-        {
+        loop {
+            while seen.paused.load(Ordering::SeqCst) {
+                seen.resting.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            seen.resting.store(false, Ordering::SeqCst);
+            let DrivenTurn::Wait { ms } =
+                DrivenSession::turn(&session, run, TURN_MOST_MS, &mut waits)
+            else {
+                break;
+            };
             seen.turns.fetch_add(1, Ordering::SeqCst);
             polled.clear();
             let mut ms = ms;
@@ -307,6 +320,50 @@ fn a_put_is_heard_through_the_turns_and_a_close_waits_for_the_driver() {
         seen.ending.load(Ordering::SeqCst),
         "the close returned before the driver came to end its run"
     );
+    driving.join().expect("the driver ran to its end");
+}
+
+/// A read of the program's beside the driven read reads nothing: a put that arrives while the
+/// driver makes no turn is heard by none of the program's reads, and is heard at the driver's
+/// next turn. Turned red by a read beside the driven one (`CoopEngine::read`'s
+/// `driven_read_armed`), which could let a link go under the handle the driver waits on.
+#[test]
+fn a_read_of_the_programs_beside_the_driven_read_reads_nothing() {
+    let (listener, endpoint) = listening();
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    subscribe(&listener, move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    let run = listener.arm_driven_reader().expect("armed");
+    let seen = Arc::new(Seen::default());
+    let driving = driver(listener.clone(), run, seen.clone());
+    let peer = client(&endpoint, 0xc9);
+    put_once_known(&peer);
+    until("the first put heard through the turns", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    seen.paused.store(true, Ordering::SeqCst);
+    until("the driver to rest", || seen.resting.load(Ordering::SeqCst));
+    put_once_known(&peer);
+    let quiet = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < quiet {
+        assert!(
+            SessionDrive::read(&*listener, false).is_ok(),
+            "a read of an open session beside the driven read"
+        );
+    }
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        1,
+        "a read of the program's read beside the driven read"
+    );
+    seen.paused.store(false, Ordering::SeqCst);
+    until("the put heard at the driver's next turn", || {
+        heard.load(Ordering::SeqCst) == 2
+    });
+    SessionDrive::close(&*peer);
+    SessionDrive::close(&*listener);
     driving.join().expect("the driver ran to its end");
 }
 

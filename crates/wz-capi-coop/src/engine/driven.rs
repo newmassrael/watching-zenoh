@@ -103,6 +103,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.reader_ended.notify_all();
     }
 
+    /// Whether a driven read is armed: a read of the program's beside it reads nothing
+    /// ([`CoopEngine::read`]).
+    pub(super) fn driven_read_armed(&self) -> bool {
+        matches!(lock(&self.reader).as_ref(), Some(ReadTask::Driven { .. }))
+    }
+
     /// Mark the thread a turn of `run` runs on (`Some`), or that none runs (`None`): whether
     /// `run` is the driven read armed now, the run a stop has moved past or not.
     fn driven_on(&self, run: DrivenRun, on: Option<os::ThreadId>) -> bool {
