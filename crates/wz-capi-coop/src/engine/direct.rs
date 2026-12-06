@@ -8304,7 +8304,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let now_us = turn.now_us;
         if self.replay_face(at, now_us) == Some(TurnEnd::EndsLink) {
             self.arm_life(face, now_us);
-            turn.brought_up = false;
+            // The router lets go of a link the replay's turn ended, as of one the look lost.
             #[cfg(feature = "router")]
             {
                 turn.up = false;
