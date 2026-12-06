@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows_sys::Win32::System::Threading::{
-    CreateThread, GetCurrentThreadId, Sleep, WaitForSingleObject, WaitOnAddress, WakeByAddressAll,
-    WakeByAddressSingle, INFINITE,
+    CreateThread, GetCurrentProcess, GetCurrentThreadId, GetProcessAffinityMask, Sleep,
+    WaitForSingleObject, WaitOnAddress, WakeByAddressAll, WakeByAddressSingle, INFINITE,
 };
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
@@ -181,6 +181,21 @@ pub(crate) unsafe fn join(thread: Thread) {
 /// As [`join`].
 pub(crate) unsafe fn detach(thread: Thread) {
     CloseHandle(thread);
+}
+
+/// The CPUs of the process's affinity mask (`crate::cpus_allowed`), within the processor group
+/// the process runs in; `None` where the mask is not read.
+pub(crate) fn cpus_allowed() -> Option<usize> {
+    let (mut process, mut system) = (0usize, 0usize);
+    // SAFETY: the pseudo-handle of the calling process, which is never closed, and two live words
+    // the call writes.
+    let read = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) };
+    if read == 0 {
+        return None;
+    }
+    usize::try_from(process.count_ones())
+        .ok()
+        .filter(|&count| count > 0)
 }
 
 /// `Sleep` takes a 32-bit count whose largest value is `INFINITE`, so a longer sleep is taken in

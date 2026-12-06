@@ -6214,15 +6214,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The readiness sets of the read team's threads that own faces, one for each of the
-    /// [`super::READ_TEAM`] threads that read faces, as many as the stack makes: none where it has
-    /// none (`LinkWaits::ready_set`). The team's first thread, which sits in the seat and serves
-    /// the ports and the session's own entry and timers, owns none, as upstream's acceptor and
-    /// timers run beside the workers its links' receive tasks run on.
+    /// The readiness sets of the read team's threads that own faces, one for each thread the
+    /// team's width asks (`Owners::width`: the CPUs the starting thread may run on, at most one a
+    /// place of the face table), as many as the stack makes: none where it has none
+    /// (`LinkWaits::ready_set`). The team's first thread, which sits in the seat and serves the
+    /// ports and the session's own entry and timers, owns none, as upstream's acceptor and timers
+    /// run beside the workers its links' receive tasks run on.
     #[cfg(wz_owners)]
     pub(super) fn owner_sets(&self) -> super::OwnerSets {
         let mut sets: super::OwnerSets = [const { None }; super::owners::MOST_OWNERS];
-        for place in sets.iter_mut().take(super::READ_TEAM) {
+        let width = self
+            .owners
+            .width(super::os::cpus(), self.direct.len(), super::READ_TEAM);
+        for place in sets.iter_mut().take(width) {
             let Some(set) =
                 wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
             else {
@@ -6231,6 +6235,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *place = Some(alloc::sync::Arc::from(set));
         }
         sets
+    }
+
+    /// Name how many threads of the read team own faces from the next start of the read task on,
+    /// `None` to leave it to the CPUs the starting thread may run on: what a configuration that
+    /// names a worker count asks, as upstream's `ZENOH_RUNTIME` names its runtime's
+    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). A task running now
+    /// keeps its team until it is stopped. Held to one thread a place of the face table and to
+    /// the most a team has.
+    #[cfg(wz_owners)]
+    pub fn name_read_team(&self, owners: Option<core::num::NonZeroUsize>) {
+        self.owners.name(owners);
+    }
+
+    /// How many threads of the running read task own faces: none where no task of the library's
+    /// runs or its stack made no set.
+    #[cfg(all(test, wz_owners))]
+    pub(crate) fn owners_now(&self) -> usize {
+        match super::lock(&self.reader).as_ref() {
+            Some(super::ReadTask::Own { sets, .. }) => sets.iter().flatten().count(),
+            _ => 0,
+        }
     }
 
     /// The turns of the faces a thread of the read team owns (`owners`), `member` its place among

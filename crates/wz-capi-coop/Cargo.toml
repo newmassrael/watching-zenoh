@@ -251,15 +251,15 @@ reassembly-router = []
 grow-with-peers = ["std", "wz-runtime-coop/growing-chains"]
 # `growing-chains`: `grow-with-peers`, by the name of the chains it grows.
 growing-chains = ["grow-with-peers"]
-# `read-team`: the library's read task is `READ_TEAM` threads (`src/engine.rs`), each a read that
-# leads and follows the others on the reader's seat (`concurrent-reads`), and a pass that claimed a
-# face leaves the next face it owes a turn to the read that leads the next pass, so the faces of
-# two peers are stepped, their callbacks run, at once, however late a thread of the team comes to
-# the seat: upstream's receive tasks, one a link, on a runtime of two threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), which the
-# zenoh-c preset on a host keeps. A thread that stepped a quiet face while another read sits in the
-# seat watches that face alone until a read needs it back (`src/engine/watch.rs`), so a message to
-# it costs that thread one wait and wakes no other. Off, which is zenoh-pico's one read task, a pass claims every face
-# it owes a turn and one thread steps them in turn.
+# `read-team`: the library's read task is a team of threads (`src/engine.rs`), so the faces of
+# two peers are stepped, their callbacks run, at once: upstream's receive tasks, one a link, on a
+# runtime of worker threads (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
+# Where the session takes faces and its stack makes readiness sets, one thread sits in the
+# reader's seat for the ports and the session's own entry, and each of the others owns a share of
+# the faces and waits on them alone in a set of its own (`src/engine/owners.rs`), as many as the
+# CPUs the starting thread may run on or as a program names; elsewhere `READ_TEAM` threads lead
+# and follow each other on the seat (`concurrent-reads`). Off, which is zenoh-pico's one read
+# task, a pass claims every face it owes a turn and one thread steps them in turn.
 read-team = ["concurrent-reads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and

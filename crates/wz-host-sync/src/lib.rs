@@ -1090,6 +1090,16 @@ pub fn sleep_ms(ms: u64) {
     sys::sleep_ms(ms);
 }
 
+/// How many CPUs the calling thread may run on, which the threads it starts inherit: its affinity
+/// mask on Linux and Android (`sched_getaffinity`), the process's on Windows
+/// (`GetProcessAffinityMask`), and the CPUs online on another POSIX host that tells them; `None`
+/// for a host that tells neither. As many threads as this run at once, so a team made as wide
+/// runs no two of its threads on one CPU by its own choice.
+#[cfg(any(unix, windows))]
+pub fn cpus_allowed() -> Option<usize> {
+    sys::cpus_allowed()
+}
+
 /// Sleep the calling thread for at least `us` microseconds, the finest a C program's sleep asks
 /// for, so a library's sleeps of every unit are this one body. Windows sleeps whole milliseconds,
 /// a part of one rounded up.

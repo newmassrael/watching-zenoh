@@ -1360,7 +1360,7 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
     until("the read task waiting", || in_quiet_wait(&listener));
     #[cfg(wz_owners)]
     until("the face's owner waiting", || {
-        owning(&listener) && owners_waiting(&listener) == crate::engine::READ_TEAM
+        owning(&listener) && owners_waiting(&listener) == listener.owners_now()
     });
     assert_ne!(
         listener.quiet_due_word(),
@@ -1749,6 +1749,62 @@ fn two_faces_are_processed_in_parallel() {
     );
 }
 
+/// A start of the read task makes as many threads that own faces as the program named, held to
+/// one a place of the face table, and with none named one for each CPU the starting thread may run
+/// on. CONTROL: unnamed, the team has an owner and no more than the CPUs the host tells. Turned
+/// red by a start that reads no named count (`CoopEngine::owner_sets`), a team wider than its
+/// face table's places, or one that a name let go of keeps.
+#[cfg(wz_owners)]
+#[test]
+fn a_read_team_is_as_wide_as_named_or_as_its_cpus() {
+    let (listener, _endpoint) = listening(|config| {
+        config.max_faces = 3;
+        config.lease_ms = 60_000;
+    });
+    let restart = |named: Option<core::num::NonZeroUsize>| {
+        SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+        listener.name_read_team(named);
+        SessionDrive::start_read_task(&*listener).expect("the read task starts");
+        listener.owners_now()
+    };
+    let unnamed = listener.owners_now();
+    assert!(unnamed >= 1, "CONTROL: an owner");
+    if let Some(cpus) = wz_platform::os::cpus() {
+        assert!(unnamed <= cpus, "CONTROL: {unnamed} owners on {cpus} CPUs");
+    }
+    assert_eq!(
+        restart(core::num::NonZeroUsize::new(1)),
+        1,
+        "one owner named"
+    );
+    assert_eq!(
+        restart(core::num::NonZeroUsize::new(2)),
+        2,
+        "two owners named"
+    );
+    let wide = restart(core::num::NonZeroUsize::new(64));
+    assert!(
+        (3..=4).contains(&wide),
+        "{wide} owners for the dial role's place and three faces"
+    );
+    assert_eq!(
+        restart(None),
+        unnamed,
+        "the CPUs' width once the name is let go"
+    );
+}
+
+/// The read task of `session` started again with two threads that own faces, where the team's
+/// threads own them (`owners`): two faces are then stepped at once however few CPUs the host
+/// lets the team run on, as the team of two that leads and follows steps them elsewhere.
+#[cfg(wz_owners)]
+fn two_owners(session: &Engine) {
+    SessionDrive::stop_read_task(session).expect("the read task stops");
+    session.name_read_team(core::num::NonZeroUsize::new(2));
+    SessionDrive::start_read_task(session).expect("the read task starts");
+    assert_eq!(session.owners_now(), 2, "CONTROL: two owners");
+}
+
 /// With `read-team` the read task is threads that read the faces at once, so the callbacks of two
 /// peers run at once with no read of the program's: each put's callback waits for the other's to
 /// begin, and the two puts are sent back to back. Where the team's threads own the faces
@@ -1764,6 +1820,8 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
     let inside = Arc::new(AtomicUsize::new(0));
     let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
@@ -1878,7 +1936,7 @@ fn two_peers_puts_heard_a_second() {
 /// gate the first callback opens; where the team's threads own the faces (`owners`), a face given
 /// to an owner before its thread began is taken by that thread as it begins, the gate opened by
 /// the test once the team started. CONTROL: both puts heard, a team of two threads that lead and
-/// follow or of one thread in the seat and [`READ_TEAM`](crate::engine::READ_TEAM) owners, and in
+/// follow or of one thread in the seat and two owners named, and in
 /// a build of one read thread (no `read-team`) the two faces stepped in turn, the first callback
 /// waiting out its bound before the second begins. Turned red by a pass that claims both faces
 /// when no read waits for the seat yet, or an owner that looks for no face given before it began
@@ -1923,6 +1981,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
         until_known(peer);
     }
     SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    #[cfg(wz_owners)]
+    listener.name_read_team(core::num::NonZeroUsize::new(2));
     put(&peers[0]);
     put(&peers[1]);
     let mut members = 0usize;
@@ -1950,9 +2010,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
     #[cfg(wz_owners)]
     assert_eq!(
-        members,
-        crate::engine::READ_TEAM + 1,
-        "CONTROL: the team is a thread in the seat and its owners"
+        members, 3,
+        "CONTROL: the team is a thread in the seat and the two owners named"
     );
     #[cfg(all(feature = "read-team", not(wz_owners)))]
     assert_eq!(members, 2, "CONTROL: the team is two threads");
@@ -2286,8 +2345,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         pong.faces_up() == 1 && ping.faces_up() == 1
     });
     until_known_on(&ping, PING);
-    let owners = crate::engine::READ_TEAM;
-    let at_rest = |side: &Engine| owning(side) && owners_waiting(side) == owners;
+    let at_rest = |side: &Engine| owning(side) && owners_waiting(side) == side.owners_now();
     let trip = || {
         let (asked, answered) = (OwnedWork::of(&ping), OwnedWork::of(&pong));
         let answers = heard.load(Ordering::SeqCst);
@@ -2447,6 +2505,8 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     let (listener, endpoint) = listening(|config| {
         config.lease_ms = 60_000;
     });
+    #[cfg(wz_owners)]
+    two_owners(&listener);
     // The engine outlives every callback: the close joins the team before the engine goes.
     let at = &*listener as *const Engine as usize;
     let seen = Arc::new(std::sync::Mutex::new(Vec::<(usize, bool)>::new()));

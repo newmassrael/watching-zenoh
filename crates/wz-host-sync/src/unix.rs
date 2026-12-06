@@ -524,6 +524,112 @@ pub(crate) fn sleep_ms(ms: u64) {
     sleep_us(ms.saturating_mul(1_000));
 }
 
+/// The CPUs of the calling thread's affinity mask on Linux and Android, those online elsewhere and
+/// where the mask is not read; `None` where neither is told (`crate::cpus_allowed`).
+pub(crate) fn cpus_allowed() -> Option<usize> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // SAFETY: a zeroed set is an empty one, live for the call that writes the calling thread's
+        // mask into it, and the count reads only that set.
+        let count = unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            if libc::sched_getaffinity(0, core::mem::size_of::<libc::cpu_set_t>(), &mut set) == 0 {
+                libc::CPU_COUNT(&set)
+            } else {
+                0
+            }
+        };
+        if let Some(count) = usize::try_from(count).ok().filter(|&count| count > 0) {
+            return Some(count);
+        }
+    }
+    cpus_online()
+}
+
+/// The CPUs online, on a host whose C library names the query.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "illumos",
+    target_os = "solaris"
+))]
+fn cpus_online() -> Option<usize> {
+    // SAFETY: a query of the system's configuration; no memory is handed over.
+    let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    usize::try_from(online).ok().filter(|&online| online > 0)
+}
+
+/// A host whose C library names no query of the CPUs online tells none.
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "netbsd",
+    target_os = "openbsd",
+    target_os = "illumos",
+    target_os = "solaris"
+)))]
+fn cpus_online() -> Option<usize> {
+    None
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod cpus_tests {
+    /// A thread held to one CPU of those it may run on is told one CPU, and the count it was told
+    /// before is the count of its mask. CONTROL: the thread may run on at least one CPU before it
+    /// is held, and the mask the count is read against is the one the call reads. Turned red by a
+    /// count read off the CPUs online (`_SC_NPROCESSORS_ONLN`), which a mask does not move.
+    #[test]
+    fn a_thread_held_to_one_cpu_is_told_one() {
+        std::thread::spawn(|| {
+            let size = core::mem::size_of::<libc::cpu_set_t>();
+            // SAFETY: a zeroed set is an empty one, live for the call that writes the calling
+            // thread's mask into it; the macros read only that set.
+            let (mask, first) = unsafe {
+                let mut set: libc::cpu_set_t = core::mem::zeroed();
+                assert_eq!(
+                    libc::sched_getaffinity(0, size, &mut set),
+                    0,
+                    "CONTROL: a mask"
+                );
+                let first = (0..usize::try_from(libc::CPU_SETSIZE).expect("a size"))
+                    .find(|&cpu| libc::CPU_ISSET(cpu, &set))
+                    .expect("CONTROL: a CPU the thread may run on");
+                (
+                    usize::try_from(libc::CPU_COUNT(&set)).expect("a count"),
+                    first,
+                )
+            };
+            assert_eq!(
+                super::cpus_allowed(),
+                Some(mask),
+                "CONTROL: the mask's count"
+            );
+            // SAFETY: as above, a set of the one CPU the thread already may run on.
+            let held = unsafe {
+                let mut set: libc::cpu_set_t = core::mem::zeroed();
+                libc::CPU_SET(first, &mut set);
+                libc::sched_setaffinity(0, size, &set)
+            };
+            assert_eq!(held, 0, "the thread was held to one CPU");
+            assert_eq!(
+                super::cpus_allowed(),
+                Some(1),
+                "one CPU told once held to one"
+            );
+        })
+        .join()
+        .expect("the thread ran");
+    }
+}
+
 /// `nanosleep`, slept again for what is left when a signal cuts it short, as the standard
 /// library's sleep does. Out of line: the millisecond sleep is this body too.
 #[inline(never)]

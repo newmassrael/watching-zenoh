@@ -19,6 +19,7 @@
 //! written with the run of read tasks it was given in, so what a run that is over still owns is
 //! told from a later run's faces, which a start beside the stop may give out already.
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::arena::MAX_FACE_SETS;
@@ -63,6 +64,9 @@ pub(crate) struct Owners {
     /// The faces given to each owner, counted: an owner that finds the count moved looks for its
     /// new faces.
     given: [AtomicUsize; MOST_OWNERS],
+    /// The owners a start of the read task makes where the program named them, 0 where it named
+    /// none (`Self::width`).
+    named: AtomicUsize,
 }
 
 impl Owners {
@@ -72,7 +76,30 @@ impl Owners {
             of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
             faces: core::array::from_fn(|_| AtomicUsize::new(0)),
             given: core::array::from_fn(|_| AtomicUsize::new(0)),
+            named: AtomicUsize::new(0),
         }
+    }
+
+    /// Name how many threads own faces from the next start of the read task on, `None` to leave
+    /// it to the CPUs (`Self::width`).
+    pub(crate) fn name(&self, owners: Option<NonZeroUsize>) {
+        self.named
+            .store(owners.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    }
+
+    /// How many threads a start of the read task makes to own faces: as many as the program
+    /// named, else one for each of the `cpus` CPUs the starting thread may run on, else, where the
+    /// host tells none, the preset's `preset`, as upstream's runtime takes the worker count its
+    /// configuration names and otherwise its default
+    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); at most one for each
+    /// of the `faces` places of the face table, as a thread with no face to own waits for nothing,
+    /// and at most [`MOST_OWNERS`]; at least one.
+    pub(crate) fn width(&self, cpus: Option<usize>, faces: usize, preset: usize) -> usize {
+        let wide = match self.named.load(Ordering::Relaxed) {
+            0 => cpus.unwrap_or(preset),
+            named => named,
+        };
+        wide.min(faces).min(MOST_OWNERS).max(1)
     }
 
     /// Of the owners `0..width`, the one holding the fewest faces, the first of those that hold
@@ -150,6 +177,8 @@ mod tests {
     extern crate std;
 
     use std::vec::Vec;
+
+    use core::num::NonZeroUsize;
 
     use super::{Owners, MOST_OWNERS};
     use crate::arena::MAX_FACE_SETS;
@@ -246,5 +275,47 @@ mod tests {
         owners.give(7, 1, wrapped);
         assert_eq!(owners.owner_of(7), Some(1), "a run past the bits wraps");
         assert!(owners.release(7, RUN));
+    }
+
+    /// A team is as wide as the CPUs its starting thread may run on, the preset's count where the
+    /// host tells none, and a named count wherever one is named; at most one thread for each place
+    /// of the face table and [`MOST_OWNERS`], at least one. CONTROL: nothing named, a host of
+    /// four CPUs and room for eight faces makes four. Turned red by a width read off the preset
+    /// alone, a named count the start does not read, or a bound left out.
+    #[test]
+    fn a_team_is_as_wide_as_its_cpus_one_thread_a_face_at_most() {
+        let owners = Owners::new();
+        assert_eq!(owners.width(Some(4), 8, 2), 4, "CONTROL: one thread a CPU");
+        assert_eq!(
+            owners.width(None, 8, 2),
+            2,
+            "the preset's count where no CPU is told"
+        );
+        assert_eq!(
+            owners.width(Some(64), 64, 2),
+            MOST_OWNERS,
+            "at most the bound"
+        );
+        assert_eq!(owners.width(Some(4), 3, 2), 3, "at most one a face");
+        assert_eq!(owners.width(Some(4), 0, 2), 1, "at least one");
+        owners.name(NonZeroUsize::new(2));
+        assert_eq!(owners.width(Some(4), 8, 2), 2, "the named count");
+        owners.name(NonZeroUsize::new(40));
+        assert_eq!(
+            owners.width(Some(4), 64, 2),
+            MOST_OWNERS,
+            "a named count past the bound"
+        );
+        assert_eq!(
+            owners.width(Some(4), 5, 2),
+            5,
+            "a named count past the faces"
+        );
+        owners.name(None);
+        assert_eq!(
+            owners.width(Some(4), 8, 2),
+            4,
+            "the CPUs again once the name is let go"
+        );
     }
 }
