@@ -2779,6 +2779,14 @@ pub(crate) struct Takes {
     /// under a take of the session's lock.
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) session_turns: core::sync::atomic::AtomicUsize,
+    /// Set by a test: each take through `CoopEngine::live` is counted in `live_sites` by the
+    /// place in the source that made it.
+    #[cfg(feature = "std")]
+    pub(crate) track_sites: core::sync::atomic::AtomicBool,
+    /// The takes through `CoopEngine::live` while `track_sites` is set, by the file and line of
+    /// the call: what a test of what a message costs reads site by site.
+    #[cfg(feature = "std")]
+    pub(crate) live_sites: std::sync::Mutex<std::collections::BTreeMap<(&'static str, u32), usize>>,
     /// The sends on a face marked as the session's holder's while they were made (`SendingOn`):
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(feature = "std")]
@@ -13455,6 +13463,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: every entry point of the engine takes the session through it, each a copy
     // inlined.
     #[inline(never)]
+    #[cfg_attr(all(test, feature = "std"), track_caller)]
     fn live(&self) -> Option<LiveCore<'_, L, C, Abi>> {
         if self.closed.load(Ordering::Acquire) {
             return None;
@@ -13462,6 +13471,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let guard = self.core.lock();
         #[cfg(test)]
         self.takes.core.fetch_add(1, Ordering::Relaxed);
+        #[cfg(all(test, feature = "std"))]
+        if self.takes.track_sites.load(Ordering::Relaxed) {
+            let at = core::panic::Location::caller();
+            if let Ok(mut sites) = self.takes.live_sites.lock() {
+                *sites.entry((at.file(), at.line())).or_insert(0) += 1;
+            }
+        }
         if self.closed.load(Ordering::Acquire) {
             return None;
         }

@@ -699,16 +699,17 @@ impl OwnerPool {
     }
 
     /// The faces of `entry` that `which` names, held by the owner `me`, are its no longer: each
-    /// let go of by its set and its row's owner released, then given back to the session's seat.
+    /// let go of by its set and its row's owner released, then given back to the session's seat,
+    /// and only then counted off the session's run, so a stop that waits for its run to hold no
+    /// face (`Self::reclaim`) returns with every face back in the seat.
     fn leave(&'static self, me: usize, entry: &mut Entry, which: impl Fn(usize) -> bool) {
         let mut back = LentSet::new();
         let mut any = false;
-        let unheld;
+        let mut left = 0usize;
         {
             let mut state = self.state.get().lock();
-            let State { slots, register } = &mut *state;
+            let State { slots, .. } = &mut *state;
             let owners = entry.reach.owners();
-            let mut left = 0usize;
             if let Some(slot) = slots.get_mut(me) {
                 slot.faces.retain(|face| {
                     if face.place != entry.place || !which(face.at) {
@@ -725,16 +726,22 @@ impl OwnerPool {
                     false
                 });
             }
-            unheld = let_go_of(register, entry.place, left);
-            if left > 0 {
-                self.changed.get().notify_all();
-            }
         }
         entry.mine.faces.retain(|owned| !which(owned.at));
-        drop(unheld);
         if any {
             entry.reach.give_back(back);
         }
+        if left == 0 {
+            return;
+        }
+        let unheld = {
+            let mut state = self.state.get().lock();
+            let unheld = let_go_of(&mut state.register, entry.place, left);
+            self.changed.get().notify_all();
+            unheld
+        };
+        // A session's hold is let go of with no lock held: the last one drops the engine.
+        drop(unheld);
     }
 
     /// Where the owner `me` begins a turn while every other owner running is in one and the width
@@ -910,7 +917,10 @@ impl OwnerPool {
             let holding: Vec<usize> = (0..MOST_OWNERS)
                 .filter(|&member| holds_of(&state, member, of))
                 .collect();
-            if holding.is_empty() {
+            // A face its owner let go of is counted off its run once the seat has it back
+            // (`Self::leave`): the run registered still is a give-back under way.
+            let giving_back = state.register.iter().flatten().any(of);
+            if holding.is_empty() && !giving_back {
                 break;
             }
             for member in holding {
