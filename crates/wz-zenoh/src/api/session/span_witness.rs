@@ -137,6 +137,17 @@ pub(super) fn recorded_within(recorded: &Recorded, what: &str, zid: &str, span: 
         .collect()
 }
 
+/// The `zid` of each thing recorded, in the order it was recorded: what a test that found nothing of
+/// its node says it found instead.
+pub(super) fn recorded_nodes(recorded: &Recorded) -> Vec<String> {
+    recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|seen| seen.zid.clone())
+        .collect()
+}
+
 /// `tracing-instrument` carries the span an open is called in onto the threads the session's
 /// engine runs it on, whichever engine the build selects, and the span a close is called in onto
 /// the thread the facade closes it on. A peer opened inside `opener` dials a peer opened outside
@@ -195,9 +206,10 @@ fn a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_featu
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    let nodes = recorded_nodes(&recorded);
     assert!(
         !called.is_empty(),
-        "the dialler's subscriber was called on no sample of the listener's"
+        "the dialler's subscriber was called on no sample of the listener's; nodes seen: {nodes:?}"
     );
     let carried = cfg!(feature = "tracing-instrument");
     assert!(

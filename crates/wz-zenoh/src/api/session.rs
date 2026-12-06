@@ -7552,7 +7552,9 @@ mod tests {
     /// feature is on.
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
-        use super::span_witness::{installed_recorder, recorded_within, CLOSE_SESSION};
+        use super::span_witness::{
+            installed_recorder, recorded_nodes, recorded_within, CLOSE_SESSION,
+        };
 
         let recorded = installed_recorder();
         let port = unautoselected_port();
@@ -7594,12 +7596,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let nodes: Vec<String> = recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|seen| seen.zid.clone())
-            .collect();
+        let nodes = recorded_nodes(&recorded);
         assert!(
             !of_dialler.is_empty(),
             "the dialler's node opened no `demux` span; nodes seen: {nodes:?}"
