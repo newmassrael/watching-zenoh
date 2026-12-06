@@ -16,6 +16,7 @@
 
 #![cfg(feature = "peer")]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_moved_string_t, z_owned_bytes_t, z_owned_closure_sample_t,
-    z_owned_config_t, z_owned_session_t, z_owned_string_t, z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_string_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
+    z_owned_session_t, z_owned_string_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::{z_bytes_copy_from_str, z_bytes_to_string};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -33,7 +34,7 @@ use wz_capi_c::publisher::Z_CONGESTION_CONTROL_BLOCK;
 use wz_capi_c::put::{z_put, z_put_options_default, z_put_options_t};
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::sample::z_sample_payload;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_drop, z_string_len, z_string_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_runtime_tokio_test_support::free_port;
@@ -124,7 +125,7 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_voi
     ctx.shared.in_callback.fetch_sub(1, Ordering::SeqCst);
 }
 
-unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open_with(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -142,7 +143,7 @@ unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
         std::ptr::null(),
     );
     assert_eq!(rc, Z_OK, "z_open");
-    session
+    Opened::new(session)
 }
 
 fn stated(listen: Option<u16>, connect: Option<u16>) -> Vec<(&'static str, String)> {
@@ -159,9 +160,9 @@ fn stated(listen: Option<u16>, connect: Option<u16>) -> Vec<(&'static str, Strin
     entries
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 unsafe fn subscribe(session: &z_owned_session_t, key: &str, ctx: *mut Ctx) -> z_owned_subscriber_t {
@@ -221,8 +222,8 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 /// One subscriber session with a subscriber per peer, and one session per peer dialling it. A
 /// peer is ready once a probe it put on its own key has arrived: the subscription has reached it.
 struct Rig {
-    listener: Option<z_owned_session_t>,
-    peers: Vec<z_owned_session_t>,
+    listener: Option<Opened>,
+    peers: Vec<Opened>,
     ctxs: Vec<*mut Ctx>,
     _subs: Vec<z_owned_subscriber_t>,
 }
@@ -344,7 +345,7 @@ fn each_peer_keeps_the_order_it_put_in_while_the_others_are_busy() {
 }
 
 /// A raw pointer the flooding thread may hold. The sessions it names outlive the thread.
-struct Sessions(Vec<*const z_owned_session_t>);
+struct Sessions(Vec<*const Opened>);
 // SAFETY: a session handle is used through `&` by every door, as a C program shares one.
 unsafe impl Send for Sessions {}
 

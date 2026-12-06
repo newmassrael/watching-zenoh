@@ -328,13 +328,46 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T6** | `wz-capi-c`'s client and peer builds onto the cooperative engine: every capic case without `router-node` built there, C1cc graded there (A3); its default follows with the router's swap (T5, or T8 if a router cell loses), and C1cc's router legs with it | at T6, `wz-capi-c`'s tokio arm for every build without `router-node`, the tokio multicast form's remaining rows (section 4) and `rx-callback-offload`'s tokio body; at the router's swap, the rest of the arm and its dependencies at `Cargo.toml:451` and `:502`, and `TOKIO_ENGINE` leaves `capic-client`'s require list (`capability_cost_gate.py:1671`) for every capic case's forbid list | C1cc whole (24 programs and the drop-in legs); every `wz-capi-c` test; the Windows legs (A7); the zenoh-c performance cells (A5) | T3, T4; not the router (decision 5) | 0 at T6 (it holds `router-node`); -10% to -30% at the router's swap | 0 at T6; at its swap | 0 |
 | **T7** | `wz-zenoh` onto the cooperative engine with driver C (2.3); its `engine-tokio` feature and the 13 others that reach the tokio crates move to the cooperative engine | `wz-zenoh`'s tokio arm; **`wz-capi-core`, whole**, since this was its last consumer (pico left at T2, zenoh-c with the router's swap) | E18 `zenoh_api_session` (25) and the router-ordering legs; Z8 tests and examples (A3); the D4 rule's test (a blocking get inside a callback) | T4 (namespace, shared memory, QoS); the router's swap (T5, or T8), since `wz-zenoh`'s default holds `router-node`; D3-8 helps but does not block | 0 | 0 | 0 |
 | **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
-| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
+| **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself. Residual with an end: `wz-rest`'s dev edge to `wz-runtime-tokio` and its test support, for the admin-space test alone, until the Rust API's admin space folds plugin records (section 3.7) | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
 T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
-**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to `SwitchboardRegistry::dispatch` (`wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read; `wz-ap-demo-app` names the session core alone.
+**The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to the switchboard (`SwitchboardRegistry::dispatch_pattern`, `wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read. `wz-ap-demo-app`'s `session::attach` declares one subscriber for each pattern of the sidecar's rows, so a row fires once for a sample two patterns meet; the demo calls it once it opens its session on the cooperative engine.
+
+**The demo's single-session run at T9** stands twice for a bounded time. In a build with `engine-coop`, `--coop-engine` runs the `--listen` / `--connect` session on the zenoh API over the cooperative engine (`wz-ap-demo/src/coop_demo.rs`, through the facade's `zenoh-engine-coop`), beside the tokio run (`runner::run_demo`). The run reads `zenoh::FEATURES` before it opens and refuses a build whose zenoh crate turns the tokio engine on, so it cannot run on the tokio engine while it says it runs here; it refuses the flag beside another run-mode (`--peer`, `--client-node`, `--router`, `--router-hat`, `--storage-host`), which runs on the tokio engine. `--reconnect` keeps the session open across the loss of its node, and the engine dials its endpoints again, as upstream's client does when its session closes (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+
+The tokio run, and what only it reads in `runner.rs`, `tasks.rs` and `teardown.rs`, is deleted when both hold: the demo's E-layer legs that run the single-session run against zenoh-pico and zenohd give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
+
+What the cooperative run refuses by its flag, each a debt of T9 until the run carries it:
+
+| Refused | Why |
+|---|---|
+| `--namespace` | the zenoh crate refuses a namespace on the cooperative engine by name |
+| `--declare-id`, `--batch`, `--matching-log`, `--matching-poll` | options of a declared publisher, which the zenoh crate refuses on the cooperative engine by name |
+| `--querier-matching-log` | the querier, refused there by name too |
+| `--tls-cert`/`--tls-key`, `--tls-ca`, `--tls-connect-cert`/`--tls-connect-key`, `--quic-cert`/`--quic-key`, `--quic-ca`, `--shm`, `--qos`, `--lowlatency`, `--compression` | link and transport options the run does not write into the configuration yet |
+| transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
+| `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
+| `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
+| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
+| `--config-queryable` | the admin space the tokio run hosts |
+
+**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
+
+The tokio sessions run (`sessions_run.rs` but the loop the two share, `sessions_scouting.rs`, `sessions_access.rs`) and the tokio play of each role are deleted when both hold: the demo's E-layer legs that run `--sessions` give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
+
+What the cooperative sessions run refuses, by key path before anything opens (`BuildCapabilities` in `sessions.rs`), each a debt of T9 until the run carries it:
+
+| Refused at | Why | The row goes when |
+|---|---|---|
+| `sessions[i].driver[j].role`: `query`, `pull`, `scout`, `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `advanced_publish`, `advanced_subscribe`, `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a querier, a buffered subscriber, scouting, liveliness, the extensions) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm |
+| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group |
+| `sessions[i].scouting.multicast.listen` | answering Scouts | the cooperative arm answers Scouts |
+| `sessions[i].listen.endpoints[0]` with port 0 | the engine lists no locator it bound (`SessionApi::listen_locators` of `wz-capi-coop` is the port's empty default), so the port the host chose cannot be printed on the `READY` line | the engine lists the locators it bound (T7) and the run prints them through `Session::info().locators()`, which is upstream's `unstable` |
+| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme |
 
 ### 3.1 The basis of the size ranges
 
@@ -527,6 +560,12 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **Not done here:** a send pinned to a priority goes on the link whose band holds it only where
   an endpoint states a band (`?prio=`), which every reader of an endpoint in the coop engine
   refuses today; the test of it waits on that reading.
+- **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
+  build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
+  `router` off), and its open refuses a `max_links` above one by name
+  (`OpenError::RouterMultiLink`): a join's sends are made under the session's one lock, while the
+  router writes a face's legs through the other faces' own send places with nothing of the session
+  held (`docs/design/t5-router-on-coop.md` section 2), which the one-lock form has none of.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
@@ -909,6 +948,17 @@ The order:
 - (b) once the admin space is the engine's, the bridge's `rest` plugin record moves onto it;
 - (c) once T5 and the storage binding stand, the storage host and the hot reload
   (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
+
+Where (a) stands: `wz-rest` serves a `wz-zenoh` session (`serve(session, addr)`), its get, put,
+delete and event stream are the API's, and its manifest names the engine under that session; the
+`wz` facade's `rest-http-bridge` carries the marker that has the tokio engine's plugin registry
+report `rest` while a build carries that engine. One residual, with the condition that ends it:
+`wz-rest` keeps a dev-dependency on `wz-runtime-tokio` and its test support for
+`rest_admin_plugin_e2e` alone, whose node is a tokio session because the Rust API's admin space
+folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
+`let plugins: Vec<AdminPlugin> = Vec::new();`). When that admin space answers upstream's
+`plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
+and the dev edge goes; that is (b).
 
 ## 4. Interlocks: rows of other lanes that close by deletion
 

@@ -71,6 +71,7 @@
 //! waits on `READY`. Nothing is routed between sessions: a sample one session's
 //! driver publishes reaches another session only through whatever the links carry.
 
+pub(crate) mod port;
 pub(crate) mod roles;
 pub(crate) mod stream;
 
@@ -81,14 +82,16 @@ use std::time::Duration;
 
 use wz::runtime_tokio::json5::{number_as_u64, Json5Value};
 use wz::runtime_tokio::sample::SampleKind;
-use wz::runtime_tokio::session::{PublishOptions, TokioSession};
-use wz::runtime_tokio::Reliability;
+use wz::runtime_tokio::session::TokioSession;
 
 use wz_workload::arrivals::Decimal;
 use wz_workload::payload::parse_hex;
 
 use crate::sessions::{as_str, field, has, key_set, positive_int, Refusal};
 
+#[cfg(feature = "engine-coop")]
+pub(crate) use port::CoopSession;
+pub(crate) use port::DriverSession;
 use roles::ROLES;
 
 /// How long a role waits for its session to be Established before it gives up.
@@ -343,6 +346,26 @@ fn no_check(_: &Args) -> Vec<(&'static str, String)> {
     Vec::new()
 }
 
+/// The functions that play a role, one for each engine the build carries; `None` for an engine
+/// that does not carry the role.
+#[derive(Clone, Copy)]
+pub(crate) struct Plays {
+    pub(crate) tokio: fn(Ctx) -> Play,
+    #[cfg(feature = "engine-coop")]
+    pub(crate) coop: Option<fn(Ctx<CoopSession>) -> Play>,
+}
+
+impl Plays {
+    /// A role that reaches past [`DriverSession`] into the tokio session's own surface.
+    pub(crate) const fn tokio_only(play: fn(Ctx) -> Play) -> Self {
+        Plays {
+            tokio: play,
+            #[cfg(feature = "engine-coop")]
+            coop: None,
+        }
+    }
+}
+
 /// One role the driver can play.
 pub(crate) struct RoleDef {
     /// The word the document names the role by, and a line names it by.
@@ -355,16 +378,25 @@ pub(crate) struct RoleDef {
     pub(crate) available: bool,
     /// Its rule across keys.
     pub(crate) check: Check,
-    /// It, played.
-    pub(crate) play: fn(Ctx) -> Play,
+    /// It, played, on each engine that carries it.
+    pub(crate) plays: Plays,
 }
 
 impl RoleDef {
-    /// A role every build plays.
+    /// A role every build plays, on the tokio engine only.
     pub(crate) const fn played(
         word: &'static str,
         keys: &'static [KeyDef],
         play: fn(Ctx) -> Play,
+    ) -> Self {
+        Self::played_by(word, keys, Plays::tokio_only(play))
+    }
+
+    /// A role every build plays, on each engine `plays` names (`both_engines!`).
+    pub(crate) const fn played_by(
+        word: &'static str,
+        keys: &'static [KeyDef],
+        plays: Plays,
     ) -> Self {
         RoleDef {
             word,
@@ -372,7 +404,7 @@ impl RoleDef {
             feature: None,
             available: true,
             check: no_check,
-            play,
+            plays,
         }
     }
 
@@ -392,7 +424,7 @@ impl RoleDef {
             feature: Some(feature),
             available,
             check: no_check,
-            play,
+            plays: Plays::tokio_only(play),
         }
     }
 
@@ -489,6 +521,16 @@ pub(crate) fn available_words() -> Vec<&'static str> {
     ROLES
         .iter()
         .filter(|r| r.available)
+        .map(|r| r.word)
+        .collect()
+}
+
+/// The role words THIS build plays on the cooperative engine.
+#[cfg(feature = "engine-coop")]
+pub(crate) fn coop_words() -> Vec<&'static str> {
+    ROLES
+        .iter()
+        .filter(|r| r.available && r.plays.coop.is_some())
         .map(|r| r.word)
         .collect()
 }
@@ -732,9 +774,9 @@ pub(crate) fn roles_of(session: &[(String, Json5Value)]) -> Vec<DriverEntry> {
 /// The caller MUST end them (abort, then await) before it drops the session's
 /// last clone: a role holds a clone, and the writer's last-sender invariant
 /// (`crate::teardown`) is that the session outlives nothing that sends on it.
-pub(crate) fn start(
+pub(crate) fn start<S: DriverSession>(
     name: &str,
-    session: &TokioSession,
+    session: &S,
     roles: &[DriverEntry],
 ) -> Vec<tokio::task::JoinHandle<()>> {
     roles
@@ -765,14 +807,15 @@ impl Say {
 }
 
 /// What a role's function is handed: where to say things, the session it runs on
-/// and the keys its entry carried.
-pub(crate) struct Ctx {
+/// and the keys its entry carried. A role written over [`DriverSession`] takes it for any engine;
+/// one that reaches into the tokio session's own surface takes the default.
+pub(crate) struct Ctx<S = TokioSession> {
     pub(crate) say: Say,
-    pub(crate) session: TokioSession,
+    pub(crate) session: S,
     args: Args,
 }
 
-impl Ctx {
+impl<S> Ctx<S> {
     /// The keys as read, for a role that builds one value out of several (a
     /// publisher's arrivals and payload, a replay's plan, a group's member).
     pub(crate) fn args(&self) -> &Args {
@@ -792,18 +835,6 @@ impl Ctx {
         self.args.flag(name)
     }
 
-    /// One put or delete on `key`, said in a line.
-    pub(crate) fn emit(&self, key: &str, kind: SampleKind, bytes: &[u8]) {
-        let mut options = PublishOptions::default().with_reliability(Reliability::Reliable);
-        options.kind = kind;
-        match self.session.publish(key, bytes, options) {
-            Ok(_) => self
-                .say
-                .line(&format!("sent key={key} bytes={}", bytes.len())),
-            Err(e) => self.say.line(&format!("refused key={key}: {e}")),
-        }
-    }
-
     /// The role holds what it declared until its task is aborted at the session's
     /// end: it never returns.
     pub(crate) async fn hold(&self) {
@@ -811,10 +842,22 @@ impl Ctx {
     }
 }
 
+impl<S: DriverSession> Ctx<S> {
+    /// One put or delete on `key`, said in a line.
+    pub(crate) fn emit(&self, key: &str, kind: SampleKind, bytes: &[u8]) {
+        match self.session.emit(key, kind, bytes) {
+            Ok(()) => self
+                .say
+                .line(&format!("sent key={key} bytes={}", bytes.len())),
+            Err(e) => self.say.line(&format!("refused key={key}: {e}")),
+        }
+    }
+}
+
 /// Wait until the session is Established, or say why the role never ran.
-async fn established(say: &Say, session: &TokioSession) -> bool {
+async fn established<S: DriverSession>(say: &Say, session: &S) -> bool {
     let waited = tokio::time::timeout(ESTABLISHED_WAIT, async {
-        while !session.actions().is_established() {
+        while !session.is_established() {
             tokio::time::sleep(ESTABLISHED_POLL).await;
         }
     })
@@ -830,8 +873,12 @@ async fn established(say: &Say, session: &TokioSession) -> bool {
 
 /// Play one role to its end. A role that holds something (a subscriber, a
 /// queryable) holds it until the task is aborted at the session's end.
-async fn play(name: String, session: TokioSession, entry: DriverEntry) {
+async fn play<S: DriverSession>(name: String, session: S, entry: DriverEntry) {
     let Some(def) = find(entry.word) else {
+        return;
+    };
+    // A document whose roles this engine does not carry was refused before it started.
+    let Some(play) = S::play_of(def) else {
         return;
     };
     let say = Say {
@@ -845,7 +892,7 @@ async fn play(name: String, session: TokioSession, entry: DriverEntry) {
     if entry.after_ms > 0 {
         tokio::time::sleep(Duration::from_millis(entry.after_ms)).await;
     }
-    (def.play)(Ctx {
+    play(Ctx {
         say,
         session,
         args: entry.args,
@@ -1081,5 +1128,26 @@ mod tests {
         for word in available_words() {
             assert!(find(word).is_some_and(|r| r.available));
         }
+    }
+
+    /// The cooperative engine plays exactly the roles written over the session port, in the
+    /// table's order. Turned red by a role given a cooperative play that reaches past the port,
+    /// or one written over the port and left to the tokio engine alone.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn the_cooperative_engine_plays_the_roles_written_over_the_port() {
+        assert_eq!(
+            coop_words(),
+            vec![
+                "publish",
+                "put",
+                "delete",
+                "subscribe",
+                "get",
+                "answer",
+                "forward",
+                "replay"
+            ]
+        );
     }
 }

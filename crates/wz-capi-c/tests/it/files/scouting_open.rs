@@ -28,6 +28,7 @@
 
 #![cfg(all(feature = "peer", feature = "scout"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,9 +37,9 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_hello_t, z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_hello_t,
-    z_moved_closure_sample_t, z_moved_config_t, z_moved_session_t, z_owned_bytes_t,
-    z_owned_closure_hello_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_closure_sample_t, z_moved_config_t, z_owned_bytes_t, z_owned_closure_hello_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t, z_owned_subscriber_t,
+    z_view_keyexpr_t,
 };
 use wz_capi_c::bytes::z_bytes_copy_from_str;
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
@@ -46,7 +47,7 @@ use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::put::z_put;
 use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 use wz_capi_c::scout::{z_closure_hello, z_scout, z_scout_options_t, Z_WHATAMI_PEER};
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber};
 use wz_capi_c::zid::z_info_zid;
 use wz_runtime_tokio::scouting_responder::{serve, ResponderIdentity, ScoutingResponder};
@@ -66,7 +67,7 @@ fn group(n: u16) -> (Ipv4Addr, u16, String) {
 }
 
 /// Open with `entries` inserted as json5 values, returning the result code and the session.
-unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
+unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -83,12 +84,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> (i8, z_owned_session_t) {
         (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
         std::ptr::null(),
     );
-    (rc, session)
+    (rc, Opened::new(session))
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 struct CountCtx {
@@ -222,7 +223,7 @@ fn a_peer_that_scouts_connects_to_the_node_that_answers() {
     assert_eq!(rc, Z_OK);
     // The zid the INIT carries is the one with its trailing zeros trimmed, which is what a
     // Hello names and what the dial checks the link it opened against.
-    let padded = unsafe { z_info_zid(z_session_loan(&found)) }.id;
+    let padded = unsafe { z_info_zid(z_session_loan(&*found)) }.id;
     let wire_len = padded.iter().rposition(|b| *b != 0).map_or(1, |at| at + 1);
     let _responder = Responder::start(
         group_ip,
@@ -317,7 +318,7 @@ fn a_client_that_scouts_connects_to_the_node_that_answers() {
         ])
     };
     assert_eq!(rc, Z_OK);
-    let padded = unsafe { z_info_zid(z_session_loan(&found)) }.id;
+    let padded = unsafe { z_info_zid(z_session_loan(&*found)) }.id;
     let wire_len = padded.iter().rposition(|b| *b != 0).map_or(1, |at| at + 1);
     let _responder = Responder::start(
         group_ip,

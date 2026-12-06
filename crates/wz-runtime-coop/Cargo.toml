@@ -349,6 +349,12 @@ link-loss-count = []
 # completed message read in that slot, in place of chains grown on the heap. A
 # selector for the fixed-memory MCU profile, off by default.
 reassembly-slots = ["session-unicast"]
+# `growing-chains`: the session's reassembly chains bounded by its `transport/link/rx/max_message_size`
+# alone and staged in the allocator's buffers, each grown as its chain is written
+# (`reassembly_rx::SESSION_CHAIN_CAP`, `HeapChains::try_growing`), with no deadline on a chain:
+# upstream's defragmentation, the zenoh-c preset's. A build without it, the zenoh-pico preset's
+# and every image without a heap, bounds a chain by the build's `PICO_FRAG_MAX_BYTES`.
+growing-chains = ["alloc", "reassembly", "wz-session-core/growing-chains"]
 
 # Stage 5 — the session handshake codec + role gates on the MCU profile.
 # These are the MCU mirror of wz-runtime-tokio's same-named forwarders: the
@@ -500,6 +506,13 @@ app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
 # session core's feature of the same name is the lease each link carries and the dispatch's
 # questions of it, which a build without it does not compile.
 listen = ["session-unicast-accept"]
+# `listen-in-background`: a port the open could not listen on is kept apart from the ports that
+# listen, with no listener of its own, and listened on again at the pace its refusals left, as
+# zenoh binds a listener that need not hold its open back on a task of its own
+# (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_add_listener(endpoint, retry_config).await`).
+# The engine's feature of the same name keeps such a port; without it the open retries a port in
+# the call, as zenoh-pico's open does.
+listen-in-background = ["listen"]
 link-admission = ["listen", "dep:wz-session-core", "wz-session-core/link-admission"]
 group = []
 shared-key-ids = ["dep:wz-session-core", "wz-session-core/shared-key-ids"]

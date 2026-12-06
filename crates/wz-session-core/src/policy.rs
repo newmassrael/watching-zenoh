@@ -517,11 +517,13 @@ mod tests {
     /// A policy that turns on what a capability's code does admits `on` only in a build that
     /// carries that code (the session core's `carries-<capability>`), and there exactly where the
     /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
-    /// upstream's, is the whole domain of a build without it. A policy the tokio engine runs one
-    /// way is that value alone in a build of that engine, whatever it carries. Turned red by a
-    /// domain that reads no carrier (the default build, which states every value and carries none),
-    /// that leaves `on` out of a build that carries it (the build with every `carries-*`), or that
-    /// reads no engine (the build with every feature).
+    /// upstream's, is the whole domain of a build without it, which has no row of the policy in
+    /// `POLICIES` either. A policy the tokio engine runs one way is that value alone in a build of
+    /// that engine, whatever it carries. Turned red by a row kept where the build does not carry the
+    /// policy (a `POLICIES` row without its `cfg`), by a domain that reads no carrier (the default
+    /// build, which states every value and carries none), that leaves `on` out of a build that
+    /// carries it (the build with every `carries-*`), or that reads no engine (the build with every
+    /// feature).
     #[test]
     fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
         macro_rules! carried {
@@ -537,6 +539,15 @@ mod tests {
                     $policy::DOMAIN.contains($policy::Off),
                     !carried || $policy::STATED_DOMAIN.contains($policy::Off),
                     "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    $feature
+                );
+                assert_eq!(
+                    POLICIES
+                        .iter()
+                        .any(|entry| entry.id() == <$policy as PolicyValue>::POLICY),
+                    carried,
+                    "{}: a reader that names the policy by its id finds it exactly where the \
+                     build carries it",
                     $feature
                 );
             }};
@@ -559,6 +570,8 @@ mod tests {
         carried!(TxHeldWait, "carries-tx-held-wait");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(ListenInBackground, "carries-listen-in-background");
+        carried!(AcceptPendingClose, "carries-accept-pending-close");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
@@ -652,6 +665,12 @@ mod tests {
             build
                 .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
                 .expect("inside the domain");
+            build
+                .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
+                .expect("inside the domain");
+            build
+                .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -671,6 +690,8 @@ mod tests {
                     "scout-wildcard-ask",
                     "interest-future",
                     "interest-answer",
+                    "listen-in-background",
+                    "accept-pending-close",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",

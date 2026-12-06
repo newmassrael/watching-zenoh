@@ -271,6 +271,38 @@ pub(crate) type StatePolicy = wz_session_core::bounded::Lent;
 /// See the form of a build whose tables take their memory at the open.
 #[cfg(wz_on_use)]
 pub(crate) type StatePolicy = wz_session_core::bounded::OnUse;
+/// How what a remote peer adds to the session is held: the chains of the messages it fragments,
+/// and a group's members with their fragments' buffers and their rows among the faces' peers. One
+/// choice for all of them, as the peers add them all: the rows the build fixes alone, a peer past
+/// them refused; or, with `grow-with-peers`, rows grown on the allocator past them up to the bound
+/// the session states, whatever policy the tables are of.
+#[cfg(not(feature = "grow-with-peers"))]
+pub(crate) type PeerGrowth = wz_session_core::table_growth::FixedTable;
+/// See the form of a build that holds what the peers add to the build's rows.
+#[cfg(feature = "grow-with-peers")]
+pub(crate) type PeerGrowth = wz_session_core::table_growth::GrowingTable;
+
+/// Where the session's reassembly chains take their buffers
+/// (`wz_runtime_coop::reassembly_rx::ChainStore`), as [`PeerGrowth`] holds them.
+pub(crate) type ChainPolicy = <PeerGrowth as ChainGrowth>::Policy;
+
+/// The storage policy of the session's reassembly chains under a growth of what the peers add.
+pub(crate) trait ChainGrowth {
+    /// Where the chains take their buffers.
+    type Policy;
+}
+
+/// The chains held to the build's rows take their buffers as the tables take their memory.
+impl ChainGrowth for wz_session_core::table_growth::FixedTable {
+    type Policy = StatePolicy;
+}
+
+/// Chains that grow take their buffers of the allocator, each as its chain starts and grown as it
+/// is written, whatever policy the tables are of.
+#[cfg(feature = "grow-with-peers")]
+impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
+    type Policy = wz_session_core::bounded::OnUse;
+}
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
@@ -306,6 +338,15 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
+// Where the session's ports are reached, which a Hello and the admin space name.
+#[cfg(any(
+    feature = "scout-answer",
+    all(feature = "admin-space", feature = "listen")
+))]
+mod advertised;
+// The runtime admin space a session of this engine answers.
+#[cfg(feature = "admin-space")]
+pub mod admin_space;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;

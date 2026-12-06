@@ -18,12 +18,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "arc-swap"
-version = "1.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69f7f8c3906b62b754cd5326047894316021dcfe5a194c8ea52bdd94934a3457"
-
-[[package]]
 name = "bare-metal"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -661,6 +655,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
 
 [[package]]
+name = "sce-contract-observer"
+version = "0.1.0"
+
+[[package]]
 name = "sce-decimal"
 version = "0.1.0"
 
@@ -694,6 +692,7 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+ "sce-contract-observer",
  "sce-json-text",
  "sce-portable-bytes",
  "thiserror",
@@ -1032,8 +1031,6 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
- "wz-host-sync",
- "wz-node-time",
  "wz-platform",
  "wz-session-core",
 ]
@@ -1044,6 +1041,14 @@ version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+]
+
+[[package]]
+name = "wz-dgram-dest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -1071,6 +1076,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys",
+ "wz-dgram-dest",
 ]
 
 [[package]]
@@ -1095,6 +1101,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "lwip-sys",
+ "sce-portable-bytes",
  "wz-runtime-core",
 ]
 
@@ -1126,6 +1133,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "wz-codecs",
+ "wz-node-time",
+ "wz-router-core",
+ "wz-session-core",
+]
+
+[[package]]
 name = "wz-platform"
 version = "0.1.0"
 dependencies = [
@@ -1136,6 +1153,9 @@ dependencies = [
 [[package]]
 name = "wz-router-core"
 version = "0.1.0"
+dependencies = [
+ "wz-session-core",
+]
 
 [[package]]
 name = "wz-runtime-coop"
@@ -1144,6 +1164,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "sce-portable-bytes",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -1159,7 +1180,6 @@ name = "wz-runtime-tokio"
 version = "0.1.0"
 dependencies = [
  "allocator-api2",
- "arc-swap",
  "getrandom",
  "hashbrown",
  "libc",
@@ -1167,6 +1187,7 @@ dependencies = [
  "parking_lot",
  "portable-atomic",
  "sce-forge-runtime",
+ "sce-portable-bytes",
  "sce-rust-runtime",
  "socket2",
  "tokio",
@@ -1176,6 +1197,7 @@ dependencies = [
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
+ "wz-open-plan",
  "wz-router-core",
  "wz-runtime-core",
  "wz-session-core",

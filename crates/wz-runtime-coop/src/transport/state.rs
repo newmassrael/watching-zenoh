@@ -55,7 +55,9 @@ use crate::group_transport::SplitGroup;
 use crate::link_cells::{CellOwner, CellRef, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
 use crate::locator_text::parse_listen_locator;
-use crate::reassembly_rx::{ChainStore, SessionReassembly, SESSION_REASSEMBLY_SLOTS};
+use crate::reassembly_rx::{
+    ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
+};
 use crate::session_drive::{
     place_session_with_router, LinkWait, OpenedLink, PumpFields, SessionDatagramLink,
     SessionDriveConfig, SessionLinks, SessionPump, SessionRole, SharedPump, WaitOn,
@@ -65,7 +67,6 @@ use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
-use wz_session_core::caps;
 use wz_session_core::chain_staging::ChainStaging;
 use wz_session_core::due_word::DueLend;
 use wz_session_core::link_life::{Effects, LinkRole};
@@ -252,7 +253,7 @@ pub trait TransportRouter {
 impl<P, S> TransportRouter for SessionReassembly<P, S>
 where
     P: ChainPeers,
-    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>,
+    S: ChainStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>,
 {
     fn abort_peer_chains(&mut self, zid: &[u8]) {
         // The count of the chains ended is the Router's own record, read by no caller here.

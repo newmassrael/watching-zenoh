@@ -36,6 +36,12 @@ name = "wz_host_sync"
 path = "src/lib.rs"
 
 [features]
+# `limits-zenoh`: the build is a zenoh preset's, so the limits this crate sizes storage by take a
+# zenoh preset's default (`src/limits_generated.rs`): the pool of threads starts as many as the
+# preset's sessions need, as zenoh bounds no sessions of a process. The session core's own
+# `limits-zenoh` turns it on, so the two read one value. Off, every limit keeps the declared default.
+limits-zenoh = []
+
 # A build with `std`. Where `std`'s lock, condition variable and reader-writer lock lie in their own
 # bytes (a futex on Linux, Android and the BSDs that have one, Windows' slim lock and address wait)
 # the typed forms are `std`'s; elsewhere `std`'s are pthread objects it boxes the first time each

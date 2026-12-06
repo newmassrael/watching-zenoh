@@ -264,6 +264,11 @@ pub enum LinkOpenError {
     /// The local address the link binds is held by another socket (a port
     /// listened on that another holds). Worth trying again once it is let go.
     AddressInUse,
+    /// A group on the port another group the session joined is on, over links
+    /// that do not keep each datagram by the address it was sent to: each
+    /// group's link would be handed the other's datagrams. Permanent for the
+    /// session: the other group is the session's for as long as it is open.
+    GroupPortShared,
 }
 
 #[cfg(test)]

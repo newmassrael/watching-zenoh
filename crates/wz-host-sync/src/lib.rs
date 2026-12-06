@@ -682,19 +682,72 @@ impl Instant {
     }
 }
 
+// The limits this crate sizes its pool by, generated from the one declaration
+// (`deploy/wz-config.toml`) the session core reads them from too.
+#[cfg(any(unix, windows))]
+#[path = "limits_generated.rs"]
+mod limits;
+
+/// A limit: `stated` is the text of the build's `WZ_LIMIT_<NAME>`, if it set one; the session
+/// core's own reading of the same text.
+#[cfg(any(unix, windows))]
+const fn limit(stated: Option<&str>, default: usize) -> usize {
+    let Some(text) = stated else {
+        return default;
+    };
+    let digits = text.as_bytes();
+    assert!(!digits.is_empty(), "a WZ_LIMIT_* value is empty");
+    let mut value = 0usize;
+    let mut rest = digits;
+    while let [digit, tail @ ..] = rest {
+        assert!(
+            digit.is_ascii_digit(),
+            "a WZ_LIMIT_* value is not a decimal number"
+        );
+        let next = match value.checked_mul(10) {
+            Some(tens) => tens.checked_add(digit.saturating_sub(b'0') as usize),
+            None => None,
+        };
+        assert!(
+            next.is_some(),
+            "a WZ_LIMIT_* value is past the address space"
+        );
+        value = match next {
+            Some(next) => next,
+            None => 0,
+        };
+        rest = tail;
+    }
+    value
+}
+
 /// How many threads [`spawn_fn`] runs at once in the process: the records of its pool, each the
 /// place of one thread's body until it runs it and of the word that says it has ended. The
-/// engine's read task is one for each session that started it, and a reception supervisor's
-/// polling task one for each that polls on a task; a spawn past them is refused as a system that
-/// gives no thread is, which the C ABI answers with the code zenoh-pico's start of a task has for
-/// it. A Zephyr image sizes the same pool by `CONFIG_WZ_OS_THREADS`
-/// (`deploy/zephyr-common/Kconfig.wz`); a host's records are a few kilobytes of static memory
-/// whatever it runs, so the bound is a host's and not a program's statement. The stack is the
-/// system's, reserved by the thread's own creation as zenoh-pico's tasks' are
-/// (`vendor/zenoh-pico/src/system/windows/system.c` @
+/// engine's read task is one for each session that started it (two where it is a team), and a
+/// reception supervisor's polling task one for each that polls on a task; a spawn past them is
+/// refused as a system that gives no thread is, which the C ABI answers with the code
+/// zenoh-pico's start of a task has for it. The build states it as the limit `HOST_THREADS`
+/// (`WZ_LIMIT_HOST_THREADS`): 64 by default, one word of taken bits, and in a zenoh preset's build
+/// (`limits-zenoh`) as many as its sessions need, as zenoh bounds no sessions of a process. A
+/// Zephyr image sizes its kernel's threads by `CONFIG_WZ_OS_THREADS`
+/// (`deploy/zephyr-common/Kconfig.wz`). The stack is the system's, reserved by the thread's own
+/// creation as zenoh-pico's tasks' are (`vendor/zenoh-pico/src/system/windows/system.c` @
 /// `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`).
 #[cfg(any(unix, windows))]
-pub const THREADS: usize = 64;
+pub const THREADS: usize = limits::HOST_THREADS;
+
+/// The records one word of taken bits names ([`ThreadPool::taken`]).
+#[cfg(any(unix, windows))]
+const WORD_RECORDS: usize = u64::BITS as usize;
+
+/// The pools [`THREADS`] records lie in: one where they fit one word of taken bits, else one for
+/// each word's worth of them.
+#[cfg(any(unix, windows))]
+const POOLS: usize = THREADS.div_ceil(WORD_RECORDS);
+
+/// The records of each pool of the process: all of [`THREADS`] in one, or a word's worth in each.
+#[cfg(any(unix, windows))]
+const POOL_RECORDS: usize = if POOLS > 1 { WORD_RECORDS } else { THREADS };
 
 /// The bytes a thread's body may take: a body is moved into its record whole, so one that does
 /// not fit is refused when it is compiled ([`spawn_fn`]). A multiple of eight.
@@ -787,40 +840,62 @@ struct ThreadPool<R: ?Sized = [ThreadRecord]> {
 #[cfg(any(unix, windows))]
 const PROCESS_HEAD_BYTES: usize = 128;
 
-/// The words of the process every thread of a session writes: its pool of thread records, which a
-/// spawn takes from the first. The pool's word and its first record lie inside the head's
-/// [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page of the library's
-/// zeroed data and not two.
+/// The words of the process every thread of a session writes: its pools of thread records, which
+/// a spawn takes from the first with a record free. The first pool's word and its first record lie
+/// inside the head's [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page
+/// of the library's zeroed data and not two.
 #[repr(C, align(128))]
 #[cfg(any(unix, windows))]
 struct ProcessWords {
-    pool: ThreadPool<[ThreadRecord; THREADS]>,
+    pools: [ThreadPool<[ThreadRecord; POOL_RECORDS]>; POOLS],
 }
 
 #[cfg(any(unix, windows))]
 const _: () = {
     assert!(core::mem::align_of::<ProcessWords>() == PROCESS_HEAD_BYTES);
     assert!(
-        core::mem::offset_of!(ProcessWords, pool)
-            + core::mem::offset_of!(ThreadPool<[ThreadRecord; THREADS]>, records)
+        core::mem::offset_of!(ProcessWords, pools)
+            + core::mem::offset_of!(ThreadPool<[ThreadRecord; POOL_RECORDS]>, records)
             + core::mem::size_of::<ThreadRecord>()
             <= PROCESS_HEAD_BYTES,
         "the pool's word and the first thread record lie in the head"
     );
     assert!(
-        THREADS <= u64::BITS as usize,
-        "every record of the pool has a bit of its word"
+        POOL_RECORDS <= WORD_RECORDS,
+        "every record of a pool has a bit of its word"
+    );
+    assert!(
+        POOLS * POOL_RECORDS == THREADS,
+        "a pool past one word's records is whole words of them"
     );
 };
 
-/// The process's pool of thread records.
+/// The process's pools of thread records.
 #[cfg(any(unix, windows))]
 static PROCESS: ProcessWords = ProcessWords {
-    pool: ThreadPool {
-        taken: AtomicU64::new(0),
-        records: [const { ThreadRecord::new() }; THREADS],
-    },
+    pools: [const {
+        ThreadPool {
+            taken: AtomicU64::new(0),
+            records: [const { ThreadRecord::new() }; POOL_RECORDS],
+        }
+    }; POOLS],
 };
+
+/// A record of the process's pools no end holds, now held by both ([`take_from`]).
+#[cfg(any(unix, windows))]
+fn take_process_record() -> Option<&'static ThreadRecord> {
+    take_from(&PROCESS.pools)
+}
+
+/// A record of `pools` no end holds, now held by both: the first pool's lowest free one, else the
+/// next pool's, so a process that runs no more threads than one word holds reads one word, as a
+/// pool of one word does; `None` when every record of every pool is held.
+#[cfg(any(unix, windows))]
+fn take_from<const N: usize>(
+    pools: &'static [ThreadPool<[ThreadRecord; N]>],
+) -> Option<&'static ThreadRecord> {
+    pools.iter().find_map(|pool| take_record(pool))
+}
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
@@ -958,14 +1033,18 @@ pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Option<Thread> {
         drop(body);
         return None;
     }
-    spawn_in(&PROCESS.pool, body)
+    spawn_in(take_process_record(), body)
 }
 
-/// [`spawn_fn`] on the records of `pool`. The part that depends on the body's type is the move
-/// into the room and the pointer to its run; taking a record and starting the thread are one
-/// function for every body.
+/// [`spawn_fn`] on `taken`, a record a take of a pool answered: `None`, the body then dropped
+/// here, where it found none. The part that depends on the body's type is the move into the room
+/// and the pointer to its run; taking a record and starting the thread are one function for every
+/// body.
 #[cfg(any(unix, windows))]
-fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) -> Option<Thread> {
+fn spawn_in<F: FnOnce() + Send + 'static>(
+    taken: Option<&'static ThreadRecord>,
+    body: F,
+) -> Option<Thread> {
     const {
         assert!(
             core::mem::size_of::<F>() <= BODY_BYTES
@@ -973,7 +1052,7 @@ fn spawn_in<F: FnOnce() + Send + 'static>(pool: &'static ThreadPool, body: F) ->
             "a thread's body fits the room of its record"
         );
     }
-    let record = take_record(pool)?;
+    let record = taken?;
     // SAFETY: the record was just taken, so nothing else reads or writes its room or its run; the
     // room holds an `F` (asserted above), which the thread moves out once, or which is moved out
     // here when no thread was started, before the record is let go.
@@ -1700,13 +1779,13 @@ mod tests {
         static POOL: ThreadPool<[ThreadRecord; 2]> = pool();
         assert_eq!(free_records(&POOL), 2, "CONTROL: no record is held");
         let go = Arc::new(AtomicBool::new(false));
-        let joined = spawn_in(&POOL, held_until(&go)).expect("a free record");
-        let detached = spawn_in(&POOL, held_until(&go)).expect("a free record");
+        let joined = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
+        let detached = spawn_in(take_record(&POOL), held_until(&go)).expect("a free record");
         assert_eq!(free_records(&POOL), 0);
         let witness = Arc::new(());
         let refused = {
             let witness = witness.clone();
-            spawn_in(&POOL, move || drop(witness))
+            spawn_in(take_record(&POOL), move || drop(witness))
         };
         assert!(
             refused.is_none(),
@@ -1731,7 +1810,7 @@ mod tests {
         let seen = Arc::new(AtomicUsize::new(0));
         let again = {
             let seen = seen.clone();
-            spawn_in(&POOL, move || {
+            spawn_in(take_record(&POOL), move || {
                 seen.store(current_thread(), Ordering::SeqCst)
             })
         }
@@ -1779,6 +1858,41 @@ mod tests {
             record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
         }
         assert_eq!(free_records(&POOL), 3);
+    }
+
+    /// A take past the first pool's records is answered from the next pool's lowest free one, a
+    /// record given back clears its own pool's bit, and the first pool's record is taken first
+    /// again; a take of pools whose every record is held answers none. CONTROL: the first take is
+    /// the first pool's first record. Turned red by a walk that stops at the first pool, or by a
+    /// let go that clears the bit of a pool other than the record's own.
+    #[test]
+    fn a_take_past_one_pool_is_answered_from_the_next_and_gives_back_to_its_own() {
+        static POOLS: [ThreadPool<[ThreadRecord; 2]>; 2] = [pool(), pool()];
+        let in_pool = |record: &ThreadRecord| {
+            POOLS
+                .iter()
+                .position(|pool| pool.records.iter().any(|r| core::ptr::eq(r, record)))
+        };
+        let first = take_from(&POOLS).expect("a free record");
+        assert_eq!(in_pool(first), Some(0), "CONTROL: the first pool first");
+        let second = take_from(&POOLS).expect("a free record");
+        let third = take_from(&POOLS).expect("the next pool's record");
+        let fourth = take_from(&POOLS).expect("the next pool's last record");
+        assert_eq!(
+            (in_pool(second), in_pool(third), in_pool(fourth)),
+            (Some(0), Some(1), Some(1))
+        );
+        assert!(take_from(&POOLS).is_none(), "every record is held");
+        third.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        assert_eq!(POOLS[1].taken.load(Ordering::SeqCst), 0b10);
+        assert_eq!(POOLS[0].taken.load(Ordering::SeqCst), 0b11);
+        first.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        let again = take_from(&POOLS).expect("a record given back");
+        assert!(core::ptr::eq(again, first), "the first pool's record first");
+        for record in [again, second, fourth] {
+            record.let_go(HELD_BY_HANDLE | HELD_BY_THREAD);
+        }
+        assert_eq!(free_records(&POOLS[0]) + free_records(&POOLS[1]), 4);
     }
 
     /// A body as large as the room reaches its thread whole: every byte it was made with. Turned

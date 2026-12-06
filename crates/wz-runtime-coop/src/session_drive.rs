@@ -2078,6 +2078,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = carrier;
         self.open_group(endpoint, group)
     }
+
+    /// Whether the groups these links join keep each datagram by the address it was sent to
+    /// ([`GroupJoiner::tells_groups_apart`](crate::group_transport::GroupJoiner::tells_groups_apart)):
+    /// what lets a session join groups that share a port. The provided form does not.
+    #[cfg(feature = "alloc")]
+    fn tells_groups_apart(&self) -> bool {
+        false
+    }
 }
 
 /// The accepting end of a stream protocol: a port a node listens on, and the links of the

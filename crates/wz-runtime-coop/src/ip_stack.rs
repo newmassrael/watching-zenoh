@@ -1042,6 +1042,10 @@ where
         let rx = self.group_rx.buffer()?;
         self.groups.join(group, rx)
     }
+
+    fn tells_groups_apart(&self) -> bool {
+        self.groups.tells_groups_apart()
+    }
 }
 
 /// A stack places a wrapping stack's stream link as its body's stream variant, in a cell of its

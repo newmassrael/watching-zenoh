@@ -90,10 +90,14 @@ use std::process::ExitCode;
 use wz::runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
 mod args;
+#[cfg(feature = "engine-coop")]
+mod coop_demo;
 mod flags;
 mod runner;
 mod sessions;
 mod sessions_access;
+#[cfg(feature = "engine-coop")]
+mod sessions_coop;
 mod sessions_driver;
 mod sessions_facilities;
 mod sessions_run;
@@ -188,7 +192,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return run_sessions_mode(&path),
+        Some(Ok(document)) => return run_sessions_mode(&document),
     }
     // `--check-sessions <file>`: the same document judged for this build and not
     // started. Read after `--sessions`, so a command line carrying both is refused
@@ -199,7 +203,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return check_sessions_mode(&path),
+        Some(Ok(document)) => return check_sessions_mode(&document),
     }
     // `--device-requires <file>`: the same document judged, answered with what a
     // `--sessions` run of it asks of the operating system. Read after
@@ -210,7 +214,7 @@ fn demo_main() -> ExitCode {
             eprintln!("wz-ap-demo: {message}");
             return ExitCode::from(2);
         }
-        Some(Ok(path)) => return device_requires_mode(&path),
+        Some(Ok(document)) => return device_requires_mode(&document),
     }
 
     // The whole command line against the flag table, before any other reader looks a flag up:
@@ -569,6 +573,16 @@ fn demo_main() -> ExitCode {
     // `--client-node <listen>` is the same mesh announcing the client role: a client that binds
     // its listen endpoints and dials its router, as upstream's client does
     // (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_client(&self) -> ZResult<()> {`).
+    // `--coop-engine` runs the single-session run alone; the run-modes below would take the
+    // flag and run on the tokio engine regardless.
+    #[cfg(feature = "engine-coop")]
+    let coop_engine = match crate::coop_demo::coop_engine_flag(rest) {
+        Ok(asked) => asked,
+        Err(message) => {
+            eprintln!("wz-ap-demo: {message}");
+            return ExitCode::from(2);
+        }
+    };
     let mesh_arm = match (
         parse_pair(rest, "--peer"),
         parse_pair(rest, "--client-node"),
@@ -2933,6 +2947,29 @@ fn demo_main() -> ExitCode {
         }),
     };
     let outcome = runtime.block_on(async move {
+        // `--coop-engine`: the single-session run on the zenoh API over the cooperative engine,
+        // beside the tokio one until a lane's verdict on it is the same
+        // (docs/design/tokio-engine-exit.md, T9).
+        #[cfg(feature = "engine-coop")]
+        if coop_engine {
+            return crate::coop_demo::run(crate::coop_demo::CoopRun {
+                role,
+                key: key_opt,
+                publisher: publisher_spec,
+                query_role: query_role_spec,
+                declare: declare_spec,
+                remote_log: remote_log_spec,
+                reply_log: reply_log_spec,
+                zid: node_zid,
+                tuning,
+                timestamping,
+                connect_retry_stated: connect_retry.is_some(),
+                connect_timeout_stated: connect_timeout.is_some(),
+                scout_listen: scout_listen_requested,
+                admin_host: admin_host.is_some(),
+            })
+            .await;
+        }
         run_demo(
             role,
             key_opt,
@@ -3130,7 +3167,8 @@ fn run_peer_mode(
 /// 2), then run every session until each has ended or the process is
 /// signalled ([`sessions_run::run_sessions`]). Exit 0, or 1 when a session
 /// failed to serve.
-fn run_sessions_mode(path: &str) -> ExitCode {
+fn run_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3138,7 +3176,7 @@ fn run_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info"))
@@ -3150,7 +3188,18 @@ fn run_sessions_mode(path: &str) -> ExitCode {
                     return ExitCode::from(1);
                 }
             };
-            match runtime.block_on(crate::sessions_run::run_sessions(plan)) {
+            #[cfg(feature = "engine-coop")]
+            let ran = if document.coop_engine {
+                runtime.block_on(crate::sessions_run::run_sessions_with(
+                    plan,
+                    crate::sessions_coop::run_session,
+                ))
+            } else {
+                runtime.block_on(crate::sessions_run::run_sessions(plan))
+            };
+            #[cfg(not(feature = "engine-coop"))]
+            let ran = runtime.block_on(crate::sessions_run::run_sessions(plan));
+            match ran {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::from(1),
                 Err(e) => {
@@ -3177,7 +3226,8 @@ fn run_sessions_mode(path: &str) -> ExitCode {
 /// property of the document and of the features this binary was built with, so a
 /// caller that asks the binary it is about to start gets the answer that start
 /// would give.
-fn check_sessions_mode(path: &str) -> ExitCode {
+fn check_sessions_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3185,7 +3235,7 @@ fn check_sessions_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             eprintln!(
@@ -3207,7 +3257,8 @@ fn check_sessions_mode(path: &str) -> ExitCode {
 /// it, and for a document it accepts, what a `--sessions` run of it asks of the
 /// operating system as one JSON line on stdout
 /// ([`crate::sessions_facilities`]). The exit status is `--check-sessions`'.
-fn device_requires_mode(path: &str) -> ExitCode {
+fn device_requires_mode(document: &crate::sessions::DocumentArgs) -> ExitCode {
+    let path = document.path.as_str();
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => {
@@ -3215,7 +3266,7 @@ fn device_requires_mode(path: &str) -> ExitCode {
             return ExitCode::from(3);
         }
     };
-    let caps = crate::sessions::BuildCapabilities::of_this_build();
+    let caps = crate::sessions::BuildCapabilities::of_this_build_on(document.coop_engine);
     match crate::sessions::judge_sessions_document(&text, &caps) {
         Ok(plan) => {
             println!(

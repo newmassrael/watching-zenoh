@@ -8,30 +8,22 @@
 //! A `GET` with `Accept: text/event-stream` becomes a `declare_subscriber` on
 //! the request keyexpr; each received sample is streamed to the HTTP client as
 //! an SSE event (`event: <PUT|DELETE>\ndata: <json-sample>\n\n`) until the
-//! client disconnects, at which point the [`Subscriber`] handle drops and
-//! undeclares. The subscriber callback fires on the session drive loop and
-//! hands each sample to this task through a BOUNDED queue ([`CHANNEL_CAP`]
-//! — R311y501 corrects this line, which said "unbounded" and contradicted the
-//! code it documents ever since the bound was added); a periodic SSE
-//! comment (`:\n\n`) keeps an idle stream alive AND detects a vanished client
-//! (the write errors) so the subscriber is torn down promptly.
-//!
-//! R2703 — that queue is the SESSION's now, not this file's, and a full one
-//! makes the drive loop WAIT rather than dropping the newest sample. This file
-//! no longer builds a channel of its own; see [`CHANNEL_CAP`] for what the bound
-//! came to mean.
-//!
-//! [`Subscriber`]: wz_runtime_tokio::session::TokioSession::declare_subscriber
+//! client disconnects, at which point the subscriber drops and undeclares. The
+//! subscriber hands each sample to this task through a bounded FIFO
+//! ([`CHANNEL_CAP`]); a periodic SSE comment (`:\n\n`) keeps an idle stream
+//! alive AND detects a vanished client (the write errors) so the subscriber is
+//! torn down promptly.
 
 use std::io;
 
 use tokio::io::AsyncWriteExt;
 use tokio::time::{interval, timeout, Duration};
 
-use wz_runtime_tokio::sample::SampleKind;
-use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_session_core::sample::TimestampHint;
-use wz_session_core::sink::SampleRef;
+use zenoh::bytes::Encoding;
+use zenoh::handlers::FifoChannel;
+use zenoh::sample::{Sample, SampleKind};
+use zenoh::time::Timestamp;
+use zenoh::Session;
 
 use crate::http::Response;
 use crate::{json, WRITE_TIMEOUT};
@@ -40,21 +32,11 @@ use crate::{json, WRITE_TIMEOUT};
 /// intermediaries from closing an idle stream and probes for a vanished client.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 
-/// Bound on the buffered-sample queue between the subscriber callback and this
-/// socket-writing task, passed to
-/// [`declare_subscriber_buffered`](wz_runtime_tokio::session::TokioSession::declare_subscriber_buffered)
-/// as the capacity it sizes its queue by. It caps the server memory a slow
-/// reader can pin.
-///
-/// R2703 — WHAT IT NO LONGER MEANS. This bound used to be the point at which
-/// the newest sample was DROPPED, because the callback runs on the drive loop
-/// and could not wait there. It is now the point at which the drive loop WAITS:
-/// a full queue suspends the session's own progress until this task reads,
-/// which is the behaviour upstream's REST plugin gets from its blocking FIFO
-/// handler, and the behaviour `writer_queue` had already chosen for the TX side
-/// on the grounds that cutting a write short is "the same data loss in a
-/// different place". A slow SSE client now slows its source instead of silently
-/// losing events.
+/// Bound on the queue between the subscriber and this socket-writing task. It
+/// caps the server memory a slow reader can pin. A full queue makes the
+/// subscriber WAIT rather than drop the newest sample, which is what upstream's
+/// REST plugin gets from its FIFO handler: a slow SSE client slows its source
+/// instead of silently losing events.
 const CHANNEL_CAP: usize = 1024;
 
 /// The SSE response head: `200`, `text/event-stream`, no `Content-Length` (the
@@ -65,71 +47,42 @@ Cache-Control: no-cache\r\n\
 Access-Control-Allow-Origin: *\r\n\
 Connection: close\r\n\r\n";
 
-/// One received sample, copied out of the borrowed `&SampleRef<'_>` inside the
-/// subscriber callback (the view does not outlive the call).
+/// One received sample, as an event is made of it.
 struct SseSample {
     kind: SampleKind,
     key: String,
     payload: Vec<u8>,
-    encoding: String,
-    /// The decoded encoding as `(id, has_schema)` — what selects zenoh's
-    /// `value` rendering branch. Carried ALONGSIDE the MIME string rather than
-    /// re-derived from it: `encoding_to_mime` is lossy for the base-vs-schema
-    /// split (`"application/json;charset=utf-8"` and a custom-id encoding whose
-    /// whole MIME is the schema both render as one string), and that split is
-    /// exactly what decides embed-vs-base64.
-    encoding_id: Option<(u16, bool)>,
-    /// Inline body timestamp, if the sample carried one.
-    timestamp: Option<TimestampHint>,
+    /// The sample's encoding, whole: the schema-vs-no-schema split is what
+    /// selects zenoh's `value` rendering branch.
+    encoding: Encoding,
+    /// The sample's timestamp, if it carried one.
+    timestamp: Option<Timestamp>,
 }
 
 impl SseSample {
-    /// What an event is made of, copied out of `sample`.
-    fn of(sample: &SampleRef<'_>) -> Self {
-        let hint = sample.encoding_hint();
+    /// What an event is made of, taken from `sample`.
+    fn of(sample: &Sample) -> Self {
         Self {
-            kind: sample.kind,
-            key: sample.keyexpr.to_string(),
-            payload: sample.payload.to_vec(),
-            encoding: json::mime_or_default(hint.as_ref()),
-            encoding_id: hint.as_ref().map(|e| (e.id(), e.schema.is_some())),
-            timestamp: sample.timestamp_hint(),
+            kind: sample.kind(),
+            key: sample.key_expr().as_str().to_string(),
+            payload: sample.payload().to_bytes().into_owned(),
+            encoding: sample.encoding().clone(),
+            timestamp: sample.timestamp().copied(),
         }
     }
 }
 
 /// Stream `declare_subscriber(keyexpr)` samples to `wr` as SSE events until the
 /// client disconnects. The subscriber is undeclared when this returns.
-pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: String, wr: &mut W) {
-    // R2703 — a BUFFERED subscription, which is where this file stopped owning
-    // its own channel. The projection below is what it always did; what is gone
-    // is the `mpsc::channel` beside it and the `try_send` that dropped the
-    // newest sample when a slow client filled it. The queue now belongs to the
-    // session, and a full one suspends the drive loop at its drain instead of
-    // discarding — matching what `writer_queue` already says about the TX side
-    // ("the peer's backpressure IS the flow control") and what upstream's REST
-    // plugin gets from its blocking FIFO handler.
-    // R2708 (item 785) — the third value is a HANDLE, not an obligation, and
-    // this bridge drops it: the session's drains hang off the kernel and the
-    // drive loop awaits them unasked, so a passenger on somebody else's loop
-    // owes nothing here. R2707 named it `_drain_stage` because it WAS a duty
-    // then; keeping that name would leave a reader looking for a duty that is
-    // no longer theirs.
-    let (_subscriber, mut rx, _) = match session.declare_subscriber_buffered(
-        keyexpr,
-        SubscribeOptions::default(),
-        CHANNEL_CAP,
-        // Runs ON the drive loop, so it only copies: the record borrows the
-        // frame, which is why the projection is the caller's rather than the
-        // seam's.
-        SseSample::of,
-    ) {
-        Ok(pair) => pair,
+pub async fn stream<W: AsyncWriteExt + Unpin>(session: &Session, keyexpr: String, wr: &mut W) {
+    let subscriber = match session
+        .declare_subscriber(keyexpr)
+        .with(FifoChannel::new(CHANNEL_CAP))
+        .await
+    {
+        Ok(subscriber) => subscriber,
         // R2423 (open-debt item 688) — same as the write path: the typed error
-        // travels in the BODY instead of being flattened to a constant. This is
-        // the response a consumer sees when the `Declare(DeclSubscriber)` could
-        // not be emitted, and "subscribe failed" told them nothing about which
-        // of the six `SubscribeError` cases it was.
+        // travels in the BODY instead of being flattened to a constant.
         Err(e) => {
             let bytes = Response::text(500, "Internal Server Error", &e.to_string()).encode();
             let _ = wr.write_all(&bytes).await;
@@ -147,18 +100,15 @@ pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: S
 
     loop {
         tokio::select! {
-            received = rx.recv() => match received {
-                Some(sample) => {
-                    if write_all_timed(wr, format_event(&sample).as_bytes())
-                        .await
-                        .is_err()
-                    {
+            received = subscriber.recv_async() => match received {
+                Ok(sample) => {
+                    let event = format_event(&SseSample::of(&sample));
+                    if write_all_timed(wr, event.as_bytes()).await.is_err() {
                         break;
                     }
                 }
-                // The sender cannot drop while `_subscriber` is held; treat a
-                // closed channel as a clean end.
-                None => break,
+                // The session closed under the subscriber: the stream ends.
+                Err(_) => break,
             },
             _ = keepalive.tick() => {
                 // SSE comment keepalive — doubles as the disconnect probe.
@@ -168,7 +118,7 @@ pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: S
             }
         }
     }
-    // `_subscriber` drops here -> UndeclareSubscriber on the wire.
+    // `subscriber` drops here -> UndeclareSubscriber on the wire.
 }
 
 /// Format one sample as an SSE event: `event: <PUT|DELETE>\ndata: <json>\n\n`
@@ -177,11 +127,16 @@ pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: S
 fn format_event(sample: &SseSample) -> String {
     let name = match sample.kind {
         SampleKind::Put => "PUT",
-        SampleKind::Del => "DELETE",
+        SampleKind::Delete => "DELETE",
     };
-    let value = json::payload_to_json(&sample.payload, sample.encoding_id);
+    let value = json::payload_to_json(&sample.payload, &sample.encoding);
     let timestamp = json::timestamp_json(sample.timestamp.as_ref());
-    let object = json::sample_object(&sample.key, &value, &sample.encoding, &timestamp);
+    let object = json::sample_object(
+        &sample.key,
+        &value,
+        &sample.encoding.to_string(),
+        &timestamp,
+    );
     format!("event: {name}\ndata: {object}\n\n")
 }
 
@@ -203,47 +158,7 @@ async fn write_all_timed<W: AsyncWriteExt + Unpin>(wr: &mut W, bytes: &[u8]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::sample::EncodingHint;
-
-    /// An event is made of the sample's parts: the encoding and the timestamp it holds only where
-    /// they lie, with no hint built over them, are in it.
-    #[test]
-    fn an_event_is_made_of_the_samples_parts() {
-        let mut sample = SampleRef::new(
-            "demo/k",
-            b"v",
-            SampleKind::Put,
-            wz_session_core::reliability::Reliability::Reliable,
-        );
-        sample.encoding = Some(((4 << 1) | 1, Some(b"utf8")));
-        sample.timestamp = Some((0x42, &[1, 2][..]));
-
-        let event = SseSample::of(&sample);
-
-        assert_eq!(event.key, "demo/k");
-        assert_eq!(event.payload, b"v");
-        assert_eq!(event.encoding_id, Some((4, true)));
-        assert_eq!(
-            event.encoding,
-            json::mime_or_default(Some(&EncodingHint::of(((4 << 1) | 1, Some(b"utf8")))))
-        );
-        assert_eq!(event.timestamp, TimestampHint::new(0x42, &[1, 2]));
-    }
-
-    /// A sample with no encoding is an event of the default one.
-    #[test]
-    fn an_event_of_a_sample_without_an_encoding_has_the_default() {
-        let sample = SampleRef::new(
-            "demo/k",
-            b"",
-            SampleKind::Del,
-            wz_session_core::reliability::Reliability::Reliable,
-        );
-        let event = SseSample::of(&sample);
-        assert_eq!(event.encoding_id, None);
-        assert_eq!(event.encoding, json::mime_or_default(None));
-        assert_eq!(event.timestamp, None);
-    }
+    use zenoh::time::{TimestampId, NTP64};
 
     #[test]
     fn format_event_shape() {
@@ -251,8 +166,7 @@ mod tests {
             kind: SampleKind::Put,
             key: "demo/k".to_string(),
             payload: b"v".to_vec(),
-            encoding: "text/plain".to_string(),
-            encoding_id: Some((4, false)),
+            encoding: Encoding::TEXT_PLAIN,
             timestamp: None,
         };
         assert_eq!(
@@ -261,16 +175,15 @@ mod tests {
         );
     }
 
+    /// An unencoded sample renders zenoh's default, NOT the empty string —
+    /// measured against a real zenohd DELETE event.
     #[test]
     fn format_event_delete_empty_payload_is_null() {
         let sample = SseSample {
-            kind: SampleKind::Del,
+            kind: SampleKind::Delete,
             key: "demo/k".to_string(),
             payload: Vec::new(),
-            // An unencoded sample renders zenoh's default, NOT the empty
-            // string — measured against a real zenohd DELETE event.
-            encoding: json::mime_or_default(None),
-            encoding_id: None,
+            encoding: Encoding::default(),
             timestamp: None,
         };
         assert_eq!(
@@ -288,9 +201,11 @@ mod tests {
             kind: SampleKind::Put,
             key: "demo/k".to_string(),
             payload: b"{\n  \"a\": 1\n}".to_vec(),
-            encoding: "application/json".to_string(),
-            encoding_id: Some((5, false)),
-            timestamp: Some(TimestampHint::new(42, &[0x1a, 0x2b, 0x3c]).unwrap()),
+            encoding: Encoding::APPLICATION_JSON,
+            timestamp: Some(Timestamp::new(
+                NTP64(42),
+                TimestampId::try_from(&[0x1a, 0x2b, 0x3c][..]).expect("an id of three bytes"),
+            )),
         };
         let event = format_event(&sample);
         assert_eq!(

@@ -16,6 +16,7 @@
     not(feature = "zenoh-c-no-unstable-api")
 ))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -23,8 +24,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
-    z_moved_session_t, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t,
-    z_owned_session_t, z_view_keyexpr_t,
+    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+    z_view_keyexpr_t,
 };
 use wz_capi_c::advanced::{
     ze_advanced_publisher_delete, ze_advanced_publisher_id, ze_advanced_publisher_loan,
@@ -42,14 +43,14 @@ use wz_capi_c::entity::{z_entity_global_id_eid, z_entity_global_id_zid};
 use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 use wz_capi_c::matching::{z_matching_status_t, ze_advanced_publisher_get_matching_status};
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
 use wz_capi_c::zid::z_info_zid;
 use wz_runtime_tokio_test_support::free_port;
 
 const KEY: &str = "wz/node-advanced/demo";
 
-unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
+unsafe fn open_with(entries: &[(&str, String)]) -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in entries {
@@ -69,12 +70,12 @@ unsafe fn open_with(entries: &[(&str, String)]) -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
-unsafe fn close_session(mut session: z_owned_session_t) {
-    let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-    z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+unsafe fn close_session(mut session: Opened) {
+    let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+    drop(session);
 }
 
 fn endpoint(port: u16) -> String {
@@ -82,7 +83,7 @@ fn endpoint(port: u16) -> String {
 }
 
 /// A node that keeps a south of clients apart, listening on `port`.
-unsafe fn open_node_on(port: u16) -> z_owned_session_t {
+unsafe fn open_node_on(port: u16) -> Opened {
     open_with(&[
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", "\"peer\"".to_owned()),
@@ -95,12 +96,12 @@ unsafe fn open_node_on(port: u16) -> z_owned_session_t {
 }
 
 /// `open_node_on` a port of its own.
-unsafe fn open_node() -> z_owned_session_t {
+unsafe fn open_node() -> Opened {
     open_node_on(free_port())
 }
 
 /// A node that keeps a south of clients apart, and a registry peer that dials it.
-unsafe fn node_and_peer() -> (z_owned_session_t, z_owned_session_t) {
+unsafe fn node_and_peer() -> (Opened, Opened) {
     let (port_node, port_peer) = (free_port(), free_port());
     let node = open_node_on(port_node);
     let peer = open_with(&[
@@ -188,7 +189,7 @@ fn an_advanced_publisher_on_a_node_puts_and_deletes_to_a_peer() {
         let mut sub: wz_capi_c::abi::z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_declare_subscriber(
-                z_session_loan(&peer),
+                z_session_loan(&*peer),
                 &mut sub,
                 z_view_keyexpr_loan(&key),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -201,7 +202,7 @@ fn an_advanced_publisher_on_a_node_puts_and_deletes_to_a_peer() {
         let id = ze_advanced_publisher_id(ze_advanced_publisher_loan(&publisher));
         assert_eq!(
             z_entity_global_id_zid(&id).id,
-            z_info_zid(z_session_loan(&node)).id,
+            z_info_zid(z_session_loan(&*node)).id,
             "the publisher names the node it is declared on"
         );
 
@@ -317,7 +318,7 @@ fn the_cache_of_an_advanced_publisher_on_a_node_answers_a_late_subscriber() {
         let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
         assert_eq!(
             ze_declare_advanced_subscriber(
-                z_session_loan(&peer),
+                z_session_loan(&*peer),
                 &mut subscriber,
                 z_view_keyexpr_loan(&key),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -379,7 +380,7 @@ fn an_advanced_subscriber_on_a_node_replays_history_and_hears_what_follows() {
         let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
         assert_eq!(
             ze_declare_advanced_subscriber(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut subscriber,
                 z_view_keyexpr_loan(&key),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
@@ -425,7 +426,7 @@ fn an_advanced_subscriber_on_a_node_replays_history_and_hears_what_follows() {
 
 /// A node that keeps a south of clients apart, and two registry clients that dial it: the clients
 /// share no link, so what one asks or puts reaches the other through the node alone.
-unsafe fn node_and_two_clients() -> (z_owned_session_t, z_owned_session_t, z_owned_session_t) {
+unsafe fn node_and_two_clients() -> (Opened, Opened, Opened) {
     let port_node = free_port();
     let node = open_with(&[
         ("scouting/multicast/enabled", "false".to_owned()),
@@ -563,7 +564,7 @@ fn an_advanced_subscriber_on_a_node_detects_the_publisher_of_a_peer() {
         let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
         assert_eq!(
             ze_declare_advanced_subscriber(
-                z_session_loan(&node),
+                z_session_loan(&*node),
                 &mut subscriber,
                 z_view_keyexpr_loan(&key),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),

@@ -112,6 +112,11 @@ pub(crate) struct Taken<S: ZeroEmpty, E> {
     pub(crate) engine: SharedClaim<E>,
 }
 
+/// What `take_with_arena` answers: the image as it was taken, where its rows start, and the arena
+/// after them.
+#[cfg(not(wz_on_use))]
+type TakenWithArena<S, E> = (Taken<S, E>, NonNull<u8>, ImageTail);
+
 /// The image of the state `S` and the engine `E` taken from `memory`, its state and its engine's
 /// value zero, so the open counts what lies there in place: the one block of a session whose
 /// tables take their memory on use. Refused, having taken nothing, when the memory has no room for
@@ -140,7 +145,7 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E>(
     rows: usize,
     bytes: usize,
     memory: &'static dyn ArenaMemory,
-) -> Result<(Taken<S, E>, NonNull<u8>, ImageTail), ArenaRefused> {
+) -> Result<TakenWithArena<S, E>, ArenaRefused> {
     let (head, rows_at) =
         with_rows(Layout::new::<ImageHead<S, E>>(), rows).ok_or(ArenaRefused::TooLarge)?;
     let (base, tail) = take_tail(head, bytes, memory)?;

@@ -65,7 +65,7 @@ const SWEEP_CADENCE_MS: u64 = 100;
 
 /// How a session task finished.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SessionEnd {
+pub(crate) enum SessionEnd {
     /// Told to stop, and closed.
     Closed,
     /// Stopped on its own after serving.
@@ -77,6 +77,18 @@ enum SessionEnd {
 /// Run every session of `plan` until each has ended, or until the process is
 /// signalled and each has closed. `Ok(true)` when no session failed.
 pub(crate) async fn run_sessions(plan: SessionsPlan) -> io::Result<bool> {
+    run_sessions_with(plan, run_session).await
+}
+
+/// [`run_sessions`] with each session run by `run`: this engine's `run_session`, or the
+/// cooperative engine's (`crate::sessions_coop`), which print the same lines.
+pub(crate) async fn run_sessions_with<F>(
+    plan: SessionsPlan,
+    run: impl Fn(SessionSpec, SessionZid, watch::Receiver<bool>) -> F,
+) -> io::Result<bool>
+where
+    F: std::future::Future<Output = SessionEnd> + 'static,
+{
     let (stop_tx, stop_rx) = watch::channel(false);
     let local = LocalSet::new();
     let ends = local
@@ -91,11 +103,7 @@ pub(crate) async fn run_sessions(plan: SessionsPlan) -> io::Result<bool> {
                     spec.link.transport(),
                     zid_to_zenoh_hex(&zid)
                 );
-                tasks.push(tokio::task::spawn_local(run_session(
-                    spec,
-                    zid,
-                    stop_rx.clone(),
-                )));
+                tasks.push(tokio::task::spawn_local(run(spec, zid, stop_rx.clone())));
             }
             drop(stop_rx);
             let all = async {
@@ -122,7 +130,7 @@ pub(crate) async fn run_sessions(plan: SessionsPlan) -> io::Result<bool> {
 
 /// The session's identity: its own zid, else the document's, else a random
 /// one drawn as upstream draws one when the config names no `id`.
-fn session_zid(spec: &SessionSpec) -> io::Result<SessionZid> {
+pub(crate) fn session_zid(spec: &SessionSpec) -> io::Result<SessionZid> {
     let written = match &spec.zid {
         // The rules admitted the spelling, so this is upstream's own reading
         // of it; a refusal here would be the two disagreeing.
@@ -145,7 +153,7 @@ fn whatami(mode: Mode) -> WhatAmI {
 }
 
 /// Resolves once the process has been told to stop (or the sender is gone).
-async fn stopped(stop: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(stop: &mut watch::Receiver<bool>) {
     while !*stop.borrow_and_update() {
         if stop.changed().await.is_err() {
             return;
