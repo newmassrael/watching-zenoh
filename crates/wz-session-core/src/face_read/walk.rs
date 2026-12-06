@@ -207,29 +207,25 @@ fn walk_rx<R: FaceRx, H: EventSink>(
     // after every datagram: a peer that keeps the link holding input for as long as it sends
     // would otherwise hold off this end's keep-alive and its judge of the peer's lease for the
     // whole run, and the run's units would be stamped at the clock it began at.
-    let mut now_ms = now_ms;
-    let mut took = false;
-    let mut served = false;
-    while rx.take_held(now_ms, hand) {
-        took = true;
+    //
+    // The first unit is taken ahead of the run, so the run asks nothing of a first turn: a flag
+    // the first unit raised would have the compiler copy the whole run for it.
+    let took = rx.take_held(now_ms, hand);
+    if took {
         *taken = taken.wrapping_add(1);
-        if due && !served {
-            served = true;
-            if rx.serve(now_ms, hand) {
-                return Walked::Ended;
-            }
-        }
-        if !settled || !rx.holds_whole_unit() || !hand.reads_on() {
-            break;
-        }
-        let (at, due_now) = rx.time_now();
-        now_ms = at;
+    }
+    if (due || !took) && rx.serve(now_ms, hand) {
+        return Walked::Ended;
+    }
+    while took && settled && rx.holds_whole_unit() && hand.reads_on() {
+        let (now_ms, due_now) = rx.time_now();
         if due_now && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
-    }
-    if !took && rx.serve(now_ms, hand) {
-        return Walked::Ended;
+        if !rx.take_held(now_ms, hand) {
+            break;
+        }
+        *taken = taken.wrapping_add(1);
     }
     Walked::Done
 }
@@ -419,6 +415,181 @@ mod tests {
         assert_eq!(read.walk(ReadInput::Due, 0, &mut hand), Walked::Done);
         assert_eq!(read.taken(), 2, "the rest of the run after the bookkeeping");
         assert_eq!(rx.served, 2, "one serve a due walk, none after its run");
+    }
+
+    /// One step a walk asks of a face's receive, as [`Scripted`] notes it: a take or a serve at
+    /// the clock it was given, or a reading of the clock.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Asked {
+        Take(u64),
+        Serve(u64),
+        Time,
+    }
+
+    /// A face's receive that notes each step a walk asks of it, in order: `held` units, a clock
+    /// one millisecond a reading, the session's time come at the readings `due_now` marks (bit
+    /// `n` for the `n`-th), and a serve that ends the session at the `ends_at`-th serve.
+    struct Scripted {
+        held: usize,
+        established: bool,
+        due_now: u32,
+        ends_at: Option<usize>,
+        readings: u32,
+        serves: usize,
+        asked: [Option<Asked>; 32],
+        len: usize,
+    }
+
+    impl Scripted {
+        fn new(held: usize, established: bool, due_now: u32, ends_at: Option<usize>) -> Self {
+            Self {
+                held,
+                established,
+                due_now,
+                ends_at,
+                readings: 0,
+                serves: 0,
+                asked: [None; 32],
+                len: 0,
+            }
+        }
+
+        fn note(&mut self, step: Asked) {
+            if let Some(at) = self.asked.get_mut(self.len) {
+                *at = Some(step);
+            }
+            self.len += 1;
+        }
+
+        fn steps(&self) -> &[Option<Asked>] {
+            &self.asked[..self.len.min(self.asked.len())]
+        }
+    }
+
+    impl FaceRx for Scripted {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            _sink: &mut F,
+        ) {
+        }
+
+        fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+            self.note(Asked::Take(now_ms));
+            if self.held == 0 {
+                return false;
+            }
+            self.held -= 1;
+            sink.event(IterationEvent::AppWake);
+            true
+        }
+
+        fn serve<F: EventSink>(&mut self, now_ms: u64, _sink: &mut F) -> bool {
+            self.note(Asked::Serve(now_ms));
+            self.serves += 1;
+            self.ends_at == Some(self.serves)
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            self.note(Asked::Time);
+            let reading = self.readings;
+            self.readings += 1;
+            let due = self
+                .due_now
+                .checked_shr(reading)
+                .is_some_and(|marks| marks & 1 == 1);
+            (100 + u64::from(self.readings), due)
+        }
+
+        fn holds_input(&self) -> bool {
+            self.held > 0
+        }
+
+        fn established(&self) -> bool {
+            self.established
+        }
+    }
+
+    /// The walk as it was written with a flag its first unit raised, the order of steps
+    /// [`walk_rx`] keeps: the bookkeeping after the first unit where the face's time came,
+    /// between two units where it came in the run, and once where the walk took nothing.
+    fn flagged_walk<R: FaceRx, H: EventSink>(
+        rx: &mut R,
+        taken: &mut usize,
+        due: bool,
+        now_ms: u64,
+        hand: &mut H,
+    ) -> Walked {
+        let settled = rx.established();
+        let mut now_ms = now_ms;
+        let mut took = false;
+        let mut served = false;
+        while rx.take_held(now_ms, hand) {
+            took = true;
+            *taken = taken.wrapping_add(1);
+            if due && !served {
+                served = true;
+                if rx.serve(now_ms, hand) {
+                    return Walked::Ended;
+                }
+            }
+            if !settled || !rx.holds_whole_unit() || !hand.reads_on() {
+                break;
+            }
+            let (at, due_now) = rx.time_now();
+            now_ms = at;
+            if due_now && rx.serve(now_ms, hand) {
+                return Walked::Ended;
+            }
+        }
+        if !took && rx.serve(now_ms, hand) {
+            return Walked::Ended;
+        }
+        Walked::Done
+    }
+
+    /// A walk asks a face's receive for its units, its clock and the session's bookkeeping in the
+    /// order the walk written with a first-unit flag asked them, at the same clock, for every
+    /// input, link state, run length, time of the session and end of it, and with a hand that
+    /// reads on or not. Turned red by a walk that serves the session after the next unit rather
+    /// than before it, serves the first unit's bookkeeping again, or takes a unit the flagged
+    /// walk did not.
+    #[test]
+    fn a_walk_asks_its_steps_in_the_order_the_flagged_walk_asked_them() {
+        let mut cases = 0;
+        for due in [false, true] {
+            for established in [false, true] {
+                for held in [0, 1, 3] {
+                    for due_now in [0, u32::MAX, 0b0101_0101] {
+                        for ends_at in [None, Some(1), Some(2)] {
+                            for closed in [false, true] {
+                                let case = (due, established, held, due_now, ends_at, closed);
+                                let input = if due {
+                                    ReadInput::Due
+                                } else {
+                                    ReadInput::Resume
+                                };
+                                let mut want = Scripted::new(held, established, due_now, ends_at);
+                                let mut got = Scripted::new(held, established, due_now, ends_at);
+                                let (mut want_taken, mut got_taken) = (0, 0);
+                                let mut hand = Hand { handed: 0, closed };
+                                let want_walked =
+                                    flagged_walk(&mut want, &mut want_taken, due, 7, &mut hand);
+                                let mut hand = Hand { handed: 0, closed };
+                                let got_walked =
+                                    walk_rx(&mut got, &mut got_taken, input, 7, &mut hand);
+                                assert_eq!(got_walked, want_walked, "{case:?}");
+                                assert_eq!(got_taken, want_taken, "{case:?}");
+                                assert_eq!(got.steps(), want.steps(), "{case:?}");
+                                cases += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases, 216);
     }
 
     /// A face's receive whose session holds its peer to a lease, as the session's timers judge it
