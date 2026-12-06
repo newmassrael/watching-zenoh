@@ -11,6 +11,7 @@
 
 #![cfg(all(feature = "peer", feature = "liveliness-get"))]
 
+use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -18,8 +19,8 @@ use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_reply_t, z_moved_closure_reply_t, z_moved_config_t, z_moved_liveliness_token_t,
-    z_moved_session_t, z_owned_closure_reply_t, z_owned_config_t, z_owned_liveliness_token_t,
-    z_owned_session_t, z_view_keyexpr_t,
+    z_owned_closure_reply_t, z_owned_config_t, z_owned_liveliness_token_t, z_owned_session_t,
+    z_view_keyexpr_t,
 };
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::get::z_closure_reply;
@@ -28,7 +29,7 @@ use wz_capi_c::liveliness::{
     z_liveliness_declare_token, z_liveliness_get, z_liveliness_undeclare_token,
 };
 use wz_capi_c::result::Z_OK;
-use wz_capi_c::session::{z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut};
+use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_runtime_tokio_test_support::free_port;
 
 /// Counts the replies a closure is handed and how often it is dropped; the drop is the end of the
@@ -51,7 +52,7 @@ unsafe extern "C" fn on_drop(ctx: *mut c_void) {
 }
 
 /// A peer that listens on a port of its own and dials nothing: a session with no face.
-unsafe fn open_alone() -> z_owned_session_t {
+unsafe fn open_alone() -> Opened {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     for (key, value) in [
@@ -77,7 +78,7 @@ unsafe fn open_alone() -> z_owned_session_t {
         ),
         Z_OK
     );
-    session
+    Opened::new(session)
 }
 
 unsafe fn view_of(text: &CString) -> z_view_keyexpr_t {
@@ -136,7 +137,7 @@ fn a_liveliness_get_finds_the_sessions_own_token() {
         let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_token(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut token,
                 z_view_keyexpr_loan(&view),
                 std::ptr::null(),
@@ -164,7 +165,7 @@ fn a_liveliness_get_finds_the_sessions_own_token() {
             "a retracted token answers nothing"
         );
 
-        let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
-        z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        let _ = z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut());
+        drop(session);
     }
 }

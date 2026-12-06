@@ -848,6 +848,24 @@ dial-address-reader = [
     "wz-capi-coop?/dial-address-reader",
     "wz-session-core/carries-dial-address-reader",
 ]
+# `listen-in-background`: a listen locator the open does not require is tried once and the open
+# goes on, one the network refuses listened on again behind it, for a session whose policy of the
+# same name is on, as zenoh's open adds such a listener. Off, or with the policy off, the open
+# retries it in the call and fails when it is left with nothing to open, as zenoh-pico's does.
+listen-in-background = [
+    "peer",
+    "wz-capi-coop?/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+]
+# `accept-pending-close`: a connection that arrives while as many handshakes are under way as
+# `accept_pending` admits is taken and closed at once, for a session whose policy of the same name
+# is on, as zenoh closes it. Off, or with the policy off, it waits on its port until a handshake
+# ends, as zenoh-pico's accept task leaves it queued.
+accept-pending-close = [
+    "peer",
+    "wz-capi-coop?/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
+]
 # `handshake-regions`: the region extensions of the unicast establishment, which zenoh-pico's
 # transport does not have: the peer's region name and the bound it announces for this node read,
 # a malformed one refusing the handshake, and the bound this node announces for the peer decided
@@ -1388,6 +1406,8 @@ pinning-lock = [
     "tx-held-wait",
     "dial-in-flight",
     "dial-address-reader",
+    "listen-in-background",
+    "accept-pending-close",
     "handshake-regions",
     "lease-expiry-close",
     "ext-body-rules",

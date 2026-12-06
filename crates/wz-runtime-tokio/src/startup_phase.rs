@@ -55,7 +55,9 @@ use crate::runtime_impl::{timeout_on, whole_ms, TokioTime};
 
 // The budget and the policy are the document's, read by the configuration's reader
 // (`wz-open-plan`); the phase that spends them is this module's.
-pub use wz_open_plan::startup_phase::{PhaseArm, PhaseBudget, PhasePolicy};
+pub use wz_open_plan::startup_phase::{
+    endpoint_policy, endpoint_schedule, PhaseArm, PhaseBudget, PhasePolicy,
+};
 
 /// Why a startup phase did not bring an endpoint up.
 ///
@@ -374,42 +376,6 @@ where
             return value;
         }
         clock.sleep(period.next_ms()).await;
-    }
-}
-
-/// One endpoint's retry schedule: the global `connect/retry` with the
-/// endpoint's own `#retry_period_*` tail layered on top, as upstream resolves
-/// it (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`).
-///
-/// An endpoint that does not parse, or whose shape carries no tail, keeps the
-/// global schedule: the dial itself is what reports a bad locator, and a
-/// schedule is not the place to refuse one.
-pub fn endpoint_schedule(global: RetryPolicy, endpoint: &str) -> RetryPolicy {
-    match wz_session_core::locator::parse_any_locator(endpoint) {
-        Ok(wz_session_core::locator::AnyLocator::Ip(parsed)) => {
-            global.layered(parsed.retry.as_deref())
-        }
-        _ => global,
-    }
-}
-
-/// One endpoint's failure policy: the global `connect/timeout_ms` and
-/// `connect/exit_on_failure`, with the endpoint's `#exit_on_failure` tail on top
-/// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`).
-///
-/// R2950. Only a PEER's connect reads this per endpoint; a client's single-link
-/// connect never reads `exit_on_failure`, upstream's or the tail's.
-pub fn endpoint_policy(global: PhasePolicy, endpoint: &str) -> PhasePolicy {
-    match wz_session_core::locator::parse_any_locator(endpoint) {
-        Ok(wz_session_core::locator::AnyLocator::Ip(parsed)) => PhasePolicy {
-            exit_on_failure: parsed
-                .retry
-                .as_deref()
-                .and_then(|r| r.exit_on_failure)
-                .unwrap_or(global.exit_on_failure),
-            ..global
-        },
-        _ => global,
     }
 }
 
