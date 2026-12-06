@@ -1778,9 +1778,13 @@ impl PluginsConfig {
             other => bail!("{} cannot be indexed", other),
         }
         let new_conf = if let Some(validator) = self.validator.upgrade() {
+            // The path below the plugin, as an insertion passes it. Upstream's offset counts
+            // `plugins/` a second time, here where the key no longer carries it, so it passes a
+            // suffix of the path or panics on a key shorter than that
+            // (`commons/zenoh-config/src/lib.rs` @ `&key[("plugins/".len() + plugin.len())..],`).
             match validator.check_config(
                 plugin,
-                &key[("plugins/".len() + plugin.len())..],
+                &key[plugin.len() + 1..],
                 old_conf.as_object().unwrap(),
                 new_conf.as_object().unwrap(),
             )? {
@@ -2074,6 +2078,41 @@ mod tests {
     use crate::Config;
     #[cfg(feature = "unstable")]
     use crate::{ModeDependentValue, ZenohId};
+
+    /// A change below a plugin is put to the validator with the path below the plugin, for a
+    /// removal as for an insertion. Turned red by a removal that slices its key at upstream's
+    /// offset, which passes a suffix of the path or panics on a key shorter than the offset.
+    #[test]
+    fn a_validator_is_told_the_path_below_the_plugin() {
+        use std::sync::{Arc, Mutex};
+
+        type Document = serde_json::Map<String, serde_json::Value>;
+        #[derive(Default)]
+        struct Paths(Mutex<Vec<String>>);
+        impl crate::ConfigValidator for Paths {
+            fn check_config(
+                &self,
+                _plugin: &str,
+                path: &str,
+                _current: &Document,
+                _new: &Document,
+            ) -> zenoh_result::ZResult<Option<Document>> {
+                self.0.lock().unwrap().push(path.to_owned());
+                Ok(None)
+            }
+        }
+
+        let paths = Arc::new(Paths::default());
+        let mut config = Config::default();
+        config.set_plugin_validator(Arc::downgrade(&paths));
+        config
+            .insert_json5("plugins/p/a", r#"{ "b": 1, "c": 2 }"#)
+            .unwrap();
+        config.remove("plugins/p/a/b").unwrap();
+        config.remove("plugins/p/a").unwrap();
+        assert_eq!(*paths.0.lock().unwrap(), ["a", "a/b", "a"]);
+        assert_eq!(config.get_json("plugins/p").unwrap(), "{}");
+    }
 
     // The TOML reader is `unstable` (`Config::from_file` refuses a `.toml` without it, as
     // upstream's does), and upstream's test is ungated only because its workspace builds with
