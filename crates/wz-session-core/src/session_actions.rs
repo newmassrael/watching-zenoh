@@ -6164,6 +6164,48 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.note_action(|t| {
             t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
         });
+        // In the batch of the Background conduit, behind the data every conduit staged before it,
+        // as upstream pushes its Close (`io/zenoh-transport/src/unicast/universal/transport.rs`
+        // @ `p.push_transport_message(msg, Priority::Background);`): a batch the link has no
+        // room to begin keeps the Close with it, behind the frame the link is writing.
+        #[cfg(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        ))]
+        {
+            // The batch is bounded as a message of the class is (`Self::negotiated_tx_limits_for`),
+            // which a conduit that has carried nothing yet was never told.
+            let limits = if self.sends_open() {
+                self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
+            } else {
+                None
+            };
+            #[cfg(feature = "transport-fragmentation")]
+            let max_reassembly_bytes = self.max_reassembly_bytes();
+            #[cfg(not(feature = "transport-fragmentation"))]
+            let max_reassembly_bytes = usize::MAX;
+            let session = self.close_scope_is_session();
+            let close = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                crate::handshake_encode::write_close(sink, reason, session)
+            };
+            if let Some((mtu, sn_mask)) = limits {
+                if self.route().push_close(
+                    &close,
+                    self.conduit_priority(Priority::Background),
+                    (mtu, sn_mask, max_reassembly_bytes),
+                ) {
+                    return;
+                }
+            }
+        }
         #[cfg(not(feature = "tx-lend-only"))]
         {
             let bytes = encode_close(reason, self.close_scope_is_session());

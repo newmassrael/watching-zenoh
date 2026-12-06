@@ -153,20 +153,30 @@ Out of scope:
   pump step calls it after the link's service (`session_drive`), and so does every
   `FaceWire::write_owed_now` (the C engine's wait for room). A link's `owes_write` now means
   that the link owes the rest of its one frame.
-- A frame whose sender keeps nothing (handed over as bytes, or lent outside a place: the
-  handshake, a Close, a KeepAlive) waits sealed in one cell of the link behind the owed frame
-  (`waiting`), and is written once the owed frame is. Upstream does the same: its control
-  messages wait in the transmit pipeline behind the batch being written
-  (`io/zenoh-transport/src/common/pipeline.rs`, `fn push_transport_message`), and its tx
-  task writes a KeepAlive only between batches (`io/zenoh-transport/src/unicast/universal/link.rs`,
-  `let message: TransportMessage = KeepAlive.into();`). No frame is begun ahead of the waiting one.
-- One frame waits. A second frame behind it finds no room and is lost. A message that must not
-  be dropped is answered room behind an owed frame only while the cell is free, unless its
-  session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
-- Left open: in a build whose places keep batches, a Close that waits in the cell is written
-  before the batches the places keep. Upstream pushes its Close into the Background queue
-  (`io/zenoh-transport/src/unicast/universal/transport.rs`,
-  `p.push_transport_message(msg, Priority::Background);`), behind the data queued before it.
+- A Close goes into the batch of the Background conduit's place, behind the frames there, as a
+  transport message (`SendPlace::push_transport`, `TxRoute::push_close`). Upstream pushes its
+  Close into the Background queue behind the data queued before it
+  (`io/zenoh-transport/src/unicast/universal/transport.rs:420`,
+  `p.push_transport_message(msg, Priority::Background);`), into the batch being filled
+  (`io/zenoh-transport/src/common/pipeline.rs`, `fn push_transport_message`). A kept batch with
+  room takes the Close and is kept with it. A Close no place takes (its conduit routes to another
+  link, a sender holds the conduit, the session's sends are closed, no batch has room) goes to the
+  link as before.
+- A KeepAlive and a handshake message wait sealed in one cell of the link behind the owed frame
+  (`waiting`). Upstream's tx task writes a KeepAlive between batches, outside the pipeline, at
+  the control priority (`io/zenoh-transport/src/unicast/universal/link.rs:348-354`). One cell is
+  enough. A handshake sends one message at a time. A KeepAlive behind a frame already in the cell
+  is answered sent and not written, because the waiting frame speaks the line, as upstream resets
+  its tracker after every batch (`link.rs:337`, `keep_alive_tracker.reset();`).
+- A message that must not be dropped is answered room behind an owed frame only while the cell is
+  free, unless its session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
+- Left open:
+  - A build without `transport-tx-lend` hands every batch over as bytes, so its batches wait in the
+    cell too. A batch behind a full cell is lost there, the Close included. No shipped form is that
+    build.
+  - In a lending build, a batch staged in the place's own buffer (its link lent no slot) is handed
+    over as bytes and is lost behind a full cell.
+  - A lease-expiry Close (`CloseAtOnce`) and a Close no place took are lost behind a full cell.
 
 ### The depth of a place
 

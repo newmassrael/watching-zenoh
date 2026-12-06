@@ -1450,6 +1450,54 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             .emit_on_link(self.own, bytes, None, reliability, priority, urgent);
     }
 
+    /// Put `close`, the Close of this binding's own link, in the batch of the conduit `priority`
+    /// maps to, behind the frames that conduit holds ([`crate::send_place::SendPlace::push_transport`]):
+    /// whether the place took it. A Close speaks for its link, so only a conduit that routes to
+    /// that link takes it, and only while no sender holds the conduit: a sender may hold it while
+    /// it waits for room. The batch is bounded by `limits` (the frame budget, the ring and the
+    /// reassembly bound a message of the class is sent with). `false` leaves the Close to
+    /// [`Self::send_unframed`].
+    #[cfg(all(
+        feature = "codec-close",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
+    pub(crate) fn push_close(
+        &self,
+        close: &dyn crate::tx_buf::WireWrite,
+        priority: crate::qos::Priority,
+        limits: (usize, crate::sn::Sn, usize),
+    ) -> bool {
+        let own = self.with_conduit_link(
+            crate::reliability::Reliability::Reliable,
+            priority,
+            |link| core::ptr::eq(link, self.own),
+        );
+        own && self
+            .tx
+            .conduits
+            .try_with_conduit(priority, |batch| {
+                let (frame_budget, sn_mask, max_reassembly_bytes) = limits;
+                batch
+                    .place
+                    .frame_by(frame_budget, sn_mask, max_reassembly_bytes);
+                batch
+                    .place
+                    .push_transport(&LinkWire::new(self), priority, close)
+            })
+            .unwrap_or(false)
+    }
+
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
     /// are written to: the one [`Self::send_wire`] routes them to, so a
     /// question asked of it (is there room, count this message) is asked of
