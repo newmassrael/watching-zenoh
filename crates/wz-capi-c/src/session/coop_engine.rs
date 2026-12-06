@@ -1145,7 +1145,7 @@ fn open_planned(
         liveliness_to_self: None,
         // zenoh's status of a querier counts a peer's queryable whose key includes its own, as
         // the tokio engine's listener on a key does.
-        remote_queryables_by_inclusion: true,
+        remote_queryables_by_inclusion: Some(wz_capi_coop::RemoteQueryablesByInclusion),
         clock_moves,
         lease_beside_read: lease,
     };

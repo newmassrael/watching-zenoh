@@ -262,7 +262,7 @@ impl CoopSession {
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
             // Upstream's status of a querier counts a peer's queryable whose key includes its
             // own, as its routing tables count a remote queryable.
-            remote_queryables_by_inclusion: true,
+            remote_queryables_by_inclusion: Some(wz_capi_coop::RemoteQueryablesByInclusion),
             clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.

@@ -4527,7 +4527,7 @@ unsafe fn open_on_coop(
                 liveliness_to_self: None,
                 // A querier's status counts a peer's queryable whose key meets its own, as
                 // zenoh-pico's write filter does.
-                remote_queryables_by_inclusion: false,
+                remote_queryables_by_inclusion: None,
                 // zenoh-pico has no namespace.
                 namespace: None,
                 // How the session gossips, from its document's `scouting/gossip` keys.

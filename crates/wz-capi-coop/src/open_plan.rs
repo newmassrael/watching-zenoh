@@ -88,7 +88,7 @@ pub struct CoopChoices {
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
     /// Whether a querier's matching status counts a peer's queryable only where its key includes
     /// the querier's ([`CoopConfig::remote_queryables_by_inclusion`]).
-    pub remote_queryables_by_inclusion: bool,
+    pub remote_queryables_by_inclusion: Option<crate::RemoteQueryablesByInclusion>,
     /// The program's word that a clock it moves has moved on ([`CoopConfig::clock_moves`]).
     pub clock_moves: Option<ClockMovesWord>,
     /// Whether the session's keep-alives are sent beside the read
@@ -540,7 +540,10 @@ mod tests {
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]
             liveliness_to_self: None,
-            remote_queryables_by_inclusion: true,
+            #[cfg(feature = "key-matching-listener")]
+            remote_queryables_by_inclusion: Some(crate::RemoteQueryablesByInclusion),
+            #[cfg(not(feature = "key-matching-listener"))]
+            remote_queryables_by_inclusion: None,
             clock_moves: None,
             lease_beside_read: None,
         }
@@ -714,14 +717,15 @@ mod tests {
         );
     }
 
-    /// The ABI's choice of where the keep-alives go reaches the config as it was made, and no
-    /// document moves it: a choice of none leaves them to the read. Turned red by a factory that
-    /// drops the choice or states one of its own.
     /// The rule of a querier's matching status the ABI chose reaches the config as it chose it.
     /// Turned red by a config that keeps one rule whatever the ABI chose.
     #[test]
     fn the_abis_rule_of_a_queriers_matching_status_reaches_the_config() {
-        for inclusion in [true, false] {
+        #[cfg(feature = "key-matching-listener")]
+        let rules = [Some(crate::RemoteQueryablesByInclusion), None];
+        #[cfg(not(feature = "key-matching-listener"))]
+        let rules = [None];
+        for inclusion in rules {
             let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
                 .expect("a document this engine reads");
             let opened = PlannedOpen::of(
@@ -736,6 +740,9 @@ mod tests {
         }
     }
 
+    /// The ABI's choice of where the keep-alives go reaches the config as it was made, and no
+    /// document moves it: a choice of none leaves them to the read. Turned red by a factory that
+    /// drops the choice or states one of its own.
     #[test]
     fn the_abis_choice_of_the_keep_alives_reaches_the_config() {
         let left = opened(r#"{ mode: "client" }"#, Some("client"), ROUTER);

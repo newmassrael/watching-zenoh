@@ -1269,7 +1269,10 @@ pub(super) struct Peers<'a> {
     routed: Option<&'a super::router_role::RoutedMatches>,
     /// Whether a matching status counts a peer's queryable only where its key includes the
     /// querier's ([`Self::counting_inclusion`]).
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "key-matching-listener",
+        any(feature = "query", feature = "queryable")
+    ))]
     inclusion: bool,
     /// Where the tests count each search.
     #[cfg(test)]
@@ -1289,7 +1292,10 @@ impl<'a> Peers<'a> {
             nodes: None,
             #[cfg(feature = "router")]
             routed: None,
-            #[cfg(any(feature = "query", feature = "queryable"))]
+            #[cfg(all(
+                feature = "key-matching-listener",
+                any(feature = "query", feature = "queryable")
+            ))]
             inclusion: false,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
@@ -1300,7 +1306,10 @@ impl<'a> Peers<'a> {
     /// (`CoopConfig::remote_queryables_by_inclusion`): a peer's queryable counts for a querier
     /// only where its key includes the querier's, and what lets a get through still counts one
     /// whose key meets it.
-    #[cfg(any(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "key-matching-listener",
+        any(feature = "query", feature = "queryable")
+    ))]
     pub(super) fn counting_inclusion(self, inclusion: bool) -> Self {
         Self { inclusion, ..self }
     }
@@ -1358,8 +1367,13 @@ impl PeerDeclarations for Peers<'_> {
         false
     }
 
+    // Only a listener declared on a key reads the peers by its own rule; without one the provided
+    // answer stands.
+    #[cfg(all(
+        feature = "key-matching-listener",
+        any(feature = "query", feature = "queryable")
+    ))]
     fn declares_matching(&self, plane: Plane, key: &str) -> bool {
-        #[cfg(any(feature = "query", feature = "queryable"))]
         if let (true, Plane::Queryables { complete_required }) = (self.inclusion, plane) {
             #[cfg(test)]
             self.looks.set(self.looks.get() + 1);
