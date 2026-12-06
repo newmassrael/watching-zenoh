@@ -536,7 +536,7 @@ fn routing_table_sharing_a_writer_keeps_the_routes_of_its_draft_when_the_draft_m
 /// sees, and a write dropped unpublished is not seen under `snapshot`. Turned red by a contract
 /// method that answers for another form of the cell or skips the publish.
 fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
-    use wz_router_core::tables_hold::{Publish, TablesHold};
+    use crate::tables_hold::{Publish, TablesHold};
     type Cell = TablesCell<TestFace, TestLocks>;
     let tables = Tables::clone(&RouterForwarder::new(zid(0x01)).tables.read());
     let cell = <Cell as TablesHold<Tables<TestFace, TestLocks>>>::new(tables, sharing);

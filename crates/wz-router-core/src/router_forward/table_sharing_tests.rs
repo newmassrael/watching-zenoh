@@ -13,8 +13,8 @@ use super::test_engine::TestLocks;
 use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
+use crate::route_cache::TEST_KEYS;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use wz_router_core::route_cache::TEST_KEYS;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::reliability::Reliability;
 

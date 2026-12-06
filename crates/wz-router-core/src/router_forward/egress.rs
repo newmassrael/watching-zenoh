@@ -109,13 +109,13 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
-use wz_router_core::counter::{Counter, Gauge};
-use wz_router_core::face::FaceId;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::persistent_map::{AssignedKeyHasher, NewHasherFor};
-use wz_router_core::router_engine::RouterEngine;
-use wz_router_core::router_locks::RouterLocks;
-use wz_router_core::tables_hold::TablesHold;
+use crate::counter::{Counter, Gauge};
+use crate::face::FaceId;
+use crate::face_io::FaceIo;
+use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
+use crate::router_engine::RouterEngine;
+use crate::router_locks::RouterLocks;
+use crate::tables_hold::TablesHold;
 
 /// The gated faces, each with what it is gated on. Keyed by the node's own face numbers, hashed by
 /// their own bits.
@@ -450,7 +450,7 @@ impl<L: RouterLocks> Queues<L> {
 /// 3. [`gated`](Self::gated), which no thread holds while it takes a queue: a pass that has to read
 ///    the queues reads them first and takes `gated` after.
 ///
-/// The counts are gauges and counters (`Relaxed`, see [`wz_router_core::counter`]): they are read for the
+/// The counts are gauges and counters (`Relaxed`, see [`crate::counter`]): they are read for the
 /// capacity report and for a gate that every message that finds a budget reached asserts again, so a
 /// reading a moment old costs one message.
 pub(super) struct Credit<L: RouterEngine> {
@@ -474,7 +474,7 @@ pub(super) struct Credit<L: RouterEngine> {
     /// Destinations closed for not taking a held message within `wait_before_close`.
     closed: Counter,
     /// Told, with a stored permit, when a link the router holds messages for has room, so that
-    /// the loop sends them then and not at its next tick ([`RouterInbound::wake_signal`](wz_router_core::router_inbound::RouterInbound::wake_signal)).
+    /// the loop sends them then and not at its next tick ([`RouterInbound::wake_signal`](crate::router_inbound::RouterInbound::wake_signal)).
     loop_wake: Arc<L::Wake>,
     /// What a link calls when it makes room, set on a destination while it holds messages and
     /// cleared when it holds none: it wakes the loop, which offers what is held the room and
@@ -1275,9 +1275,9 @@ impl<
         }
     }
 
-    /// The answer to [`RouterInbound::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate):
+    /// The answer to [`RouterInbound::read_gate`](crate::router_inbound::RouterInbound::read_gate):
     /// whether face `id` must wait, and on what. It only reads: offering the destinations room is
-    /// the loop's, once per notice from a link ([`RouterInbound::woken`](wz_router_core::router_inbound::RouterInbound::woken)) and once per tick, and
+    /// the loop's, once per notice from a link ([`RouterInbound::woken`](crate::router_inbound::RouterInbound::woken)) and once per tick, and
     /// the pass that releases a face wakes it. A face that drained them itself here, as every
     /// gated face did when one task drove them all, would repeat that pass once for each gated face
     /// on every notice, each under the queues' locks.
@@ -1318,7 +1318,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         });
     }
 
-    /// The signal a link's room raises on the loop ([`RouterInbound::wake_signal`](wz_router_core::router_inbound::RouterInbound::wake_signal)).
+    /// The signal a link's room raises on the loop ([`RouterInbound::wake_signal`](crate::router_inbound::RouterInbound::wake_signal)).
     pub(super) fn wake_signal_of(&self) -> Arc<L::Wake> {
         Arc::clone(&self.credit.loop_wake)
     }
@@ -1389,7 +1389,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// Whether no face is gated, by one load and with neither the gates' lock nor the tables
     /// taken: what the drive of a face asks after every frame, before it asks whether its own face
-    /// is ([`RouterInbound::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate)).
+    /// is ([`RouterInbound::read_gate`](crate::router_inbound::RouterInbound::read_gate)).
     pub(super) fn no_face_gated(&self) -> bool {
         self.credit.gated.none()
     }

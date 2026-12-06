@@ -3,7 +3,7 @@
 
 //! The router's tables: what its routing decisions read, as one value a version of which a reader
 //! holds ([`Tables`]). The forwarder reads and writes them through the holder its engine names
-//! ([`wz_router_core::tables_hold::TablesHold`]).
+//! ([`crate::tables_hold::TablesHold`]).
 
 use super::*;
 
@@ -154,7 +154,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// ([`declare_subscriber`](FaceRouter::declare_subscriber)) is
     /// proactively pushed via [`push_future_subscription`](FaceRouter::push_future_subscription)
     /// so a pub-BEFORE-sub publisher's write-filter deactivates. FaceId-keyed leaf
-    /// state, so [`deregister`](wz_router_core::router_inbound::RouterInbound::deregister) MUST purge it BEFORE its
+    /// state, so [`deregister`](crate::router_inbound::RouterInbound::deregister) MUST purge it BEFORE its
     /// linkless early-return (OBLIGATION 1), like `client_subs`. SUBS plane only
     /// (the QABL future-push is the value-aware [`future_qabls`](Self#structfield.future_qabls)).
     pub(super) future_subs: Arc<FutureSubStore>,

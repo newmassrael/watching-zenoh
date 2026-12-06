@@ -29,9 +29,9 @@
 
 use std::collections::BTreeMap;
 
-use wz_router_core::face::FaceId;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
+use crate::face::FaceId;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
 
 /// One session of the registry: how to ask it to close, and whether that was done.
 struct Held<F: FaceIo> {

@@ -4526,17 +4526,23 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "foldhash 0.1.5",
+ "getrandom 0.2.17",
  "hashbrown 0.15.5",
  "log",
+ "parking_lot",
  "sce-forge-runtime",
  "siphasher",
+ "tracing",
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]

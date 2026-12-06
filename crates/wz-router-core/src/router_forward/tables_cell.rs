@@ -26,16 +26,16 @@
 //! the readers in.
 
 use super::Tables;
+use crate::counter::Counter;
+use crate::face_io::FaceIo;
+use crate::router_engine::RouterEngine;
+use crate::tables_hold::{Publish, TablesHold};
 use arc_swap::ArcSwap;
 use std::any::Any;
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use wz_router_core::counter::Counter;
-use wz_router_core::face_io::FaceIo;
-use wz_router_core::router_engine::RouterEngine;
-use wz_router_core::tables_hold::{Publish, TablesHold};
 use wz_session_core::policy::RoutingTableSharing;
 
 /// The first pause of a grace period that did not end when the waiter yielded once. A reader

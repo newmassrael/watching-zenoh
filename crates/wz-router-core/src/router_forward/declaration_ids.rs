@@ -27,7 +27,7 @@
 //! tables stay as they are.
 
 use super::*;
-use wz_router_core::face_io::FaceIo;
+use crate::face_io::FaceIo;
 
 /// What a declaration is about, as a face tells the ids apart: its subscribers, its queryables
 /// and its tokens each have their own.

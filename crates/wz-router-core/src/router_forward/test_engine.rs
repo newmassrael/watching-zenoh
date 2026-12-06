@@ -14,11 +14,11 @@ use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
 
-use wz_router_core::router_engine::RouterEngine;
-use wz_router_core::router_inbound::RouterInbound;
-use wz_router_core::router_locks::RouterLocks;
-use wz_router_core::session_face::SessionFace;
-use wz_router_core::tables_hold::TablesHold;
+use crate::router_engine::RouterEngine;
+use crate::router_inbound::RouterInbound;
+use crate::router_locks::RouterLocks;
+use crate::session_face::SessionFace;
+use crate::tables_hold::TablesHold;
 use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::EventSink;
 use wz_session_core::link::SessionRuntime;
@@ -188,7 +188,7 @@ impl RouterEngine for TestLocks {
 
     #[cfg(feature = "transport-shm")]
     fn relay_holds(
-        relay: &wz_router_core::shm_relay::ShmRelay<Self>,
+        relay: &crate::shm_relay::ShmRelay<Self>,
     ) -> &dyn wz_session_core::extshm::ShmRelayHolds {
         relay
     }

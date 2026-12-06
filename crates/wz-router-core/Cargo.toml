@@ -21,6 +21,7 @@ repository.workspace = true
 readme.workspace = true
 description = "The router's tables and interceptors, sans-I/O: the declaration and interest stores, their indexes, the return tables of routed queries and interests, and the interceptor chain."
 publish = false
+build = "build.rs"
 
 [lib]
 name = "wz_router_core"
@@ -155,6 +156,47 @@ access-qos-overwrite = [
 # The end-marker of a query, which the access-control enforcer's tests send.
 codec-response-final = ["wz-session-core?/codec-response-final"]
 
+# The standard library, which the router needs (its threads and its clock); no preset without an
+# operating system names it.
+std = []
+# The router: its tables, its routes and its egress (`router_forward`), over a face and locks an
+# engine names. It needs `std`.
+router = [
+    "std",
+    "routing-peer",
+    "interceptors",
+    "gossip",
+    "routing-accept",
+    "dep:wz-node-time",
+    "wz-node-time/codec-push",
+    "dep:getrandom",
+    "dep:arc-swap",
+    "dep:log",
+    "wz-session-core/declare-final",
+    "wz-session-core/keyexpr-includes",
+]
+# The router's parts that the tokio engine's features of the same names turn on.
+adminspace-introspection-handlers = ["adminspace-core", "wz-admin/adminspace-introspection-handlers"]
+adminspace-router-linkstate = ["adminspace-core", "wz-admin/adminspace-router-linkstate"]
+codec-close = ["wz-session-core?/codec-close"]
+pubsub-delete = ["wz-session-core?/pubsub-delete"]
+pubsub-put = ["wz-session-core?/pubsub-put"]
+pubsub-timestamp = ["wz-session-core?/pubsub-timestamp", "wz-node-time?/pubsub-timestamp"]
+pubsub-ts-stack = ["wz-session-core?/pubsub-ts-stack", "wz-node-time?/pubsub-ts-stack"]
+router-connect-reconcile = []
+routing-accept = ["routing-regions"]
+routing-interceptor-hotreload = []
+routing-interest-pending-gc = []
+routing-namespace = ["wz-session-core?/routing-namespace"]
+routing-token-tables = []
+time-hlc = ["wz-node-time?/time-hlc"]
+tracing-spans = ["dep:tracing"]
+transport-batching = ["wz-session-core?/transport-batching"]
+transport-fragmentation = ["wz-session-core?/transport-fragmentation"]
+transport-keepalive = ["wz-session-core?/transport-keepalive"]
+transport-multilink = ["wz-session-core?/transport-multilink"]
+transport-qos = ["wz-session-core?/transport-qos"]
+
 [dependencies]
 # The node roles and the sets of them a policy names (`gossip`), and the wire expression a
 # declaration names (`interceptors`).
@@ -182,6 +224,76 @@ wz-runtime-core = { path = "../wz-runtime-core", optional = true }
 wz-access-control = { path = "../wz-access-control", optional = true }
 # The refusal of a QoS extension that cannot be written (`access-qos-overwrite`).
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, optional = true }
+# The node's clock and the timestamps it stamps (`router`).
+wz-node-time = { path = "../wz-node-time", optional = true }
+# The keys of the router's tables, from the OS's entropy (`router`).
+getrandom = { version = "0.2", optional = true }
+# The snapshot of the tables a reader holds (`router`).
+arc-swap = { version = "1.7", optional = true }
+# The router's routing lines as tracing events (`tracing-spans`).
+tracing = { version = "0.1.41", optional = true }
+
+[dev-dependencies]
+# The shared-memory chunks the router's tests relay.
+wz-shm-host = { path = "../wz-shm-host" }
+# The reader-writer lock of the engine the router's tests run it on, whose read may be taken again
+# while a writer waits.
+parking_lot = { version = "0.12", default-features = false }
+# The sessions the router's tests hand it as faces: a session of an engine's default set, which
+# opens, declares, publishes, asks and answers as the tests' peers do, and holds the router to
+# what an engine's sessions send it. `secure-channel` stands in for the proving channel the
+# lifecycle verbs require of an engine's links; the marker adds no code.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "secure-channel",
+    "action-trace",
+    "attachment-bytes",
+    "carries-interest-answer",
+    "carries-interest-future",
+    "carries-local-queryable",
+    "carries-local-subscriber",
+    "codec-hello",
+    "codec-init-body",
+    "codec-join",
+    "codec-keep-alive",
+    "codec-open-body",
+    "codec-scout",
+    "declare-interest",
+    "declare-keyexpr",
+    "declare-queryable",
+    "declare-subscriber",
+    "declare-token",
+    "declare-undeclare",
+    "deferred-fire",
+    "liveliness-subscriber",
+    "liveliness-token",
+    "pubsub-attachment",
+    "pubsub-congestion-control",
+    "pubsub-encoding",
+    "pubsub-express",
+    "pubsub-priority",
+    "pubsub-qos",
+    "pubsub-source-info",
+    "query-attachment",
+    "query-consolidation",
+    "query-get",
+    "query-queryable",
+    "query-reply",
+    "query-reply-err",
+    "query-selector-parameters",
+    "query-source-info",
+    "query-target",
+    "query-timeout",
+    "query-value",
+    "rx-control",
+    "rx-in-place",
+    "rx-push",
+    "rx-response",
+    "session-matching",
+    "session-reconnect",
+    "session-unicast-accept",
+    "session-unicast-open",
+    "transport-tx-lend",
+] }
 
 [lints]
 workspace = true

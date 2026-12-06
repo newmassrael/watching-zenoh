@@ -5,7 +5,7 @@
 //! (`docs/peer-region-hats.md`, steps 3 to 7).
 //!
 //! A scene is a list of faces coming up and messages arriving on them, played into
-//! one forwarder through the seam every forwarder shares ([`RouterInbound`](wz_router_core::router_inbound::RouterInbound)). What
+//! one forwarder through the seam every forwarder shares ([`RouterInbound`](crate::router_inbound::RouterInbound)). What
 //! the node sent to each face after each step is read as decoded messages, not
 //! bytes: a sequence number, a declaration id or the order of two messages a single
 //! step sent to different faces says nothing about routing, and the same message
