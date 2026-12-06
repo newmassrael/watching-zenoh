@@ -2676,6 +2676,11 @@ struct Claim<'s, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCa
     /// entry is the claim's. Set by the turn (`CoopEngine::step_lent`).
     #[cfg(any(feature = "listen", feature = "group"))]
     quiet: bool,
+    /// Whether the face could go to a thread of the read team as it was claimed
+    /// (`CoopEngine::ownable`): a turn that brings it up gives it to one as the claim is given
+    /// back (`CoopEngine::returning`).
+    #[cfg(wz_owners)]
+    was_ownable: bool,
 }
 
 /// A face a thread of the read team owns (`owners`), as that thread keeps it: its row, its link's
@@ -5736,7 +5741,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // here on: lent for as long as it does, its slot let go of here and its turns
                 // that thread's.
                 #[cfg(wz_owners)]
-                if let Some(on) = entry.filter(|_| self.ownable(face)) {
+                let was_ownable = self.ownable(face);
+                #[cfg(wz_owners)]
+                if let Some(on) = entry.filter(|_| was_ownable) {
                     if self.give_owner(at, on) {
                         own.lent.lend(at);
                         own.kept.whole();
@@ -5754,6 +5761,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     held,
                     entry,
                     quiet: false,
+                    #[cfg(wz_owners)]
+                    was_ownable,
                 };
                 if claims.push(claim).is_ok() {
                     own.lent.lend(at);
@@ -5832,6 +5841,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held,
                 entry: Some(on),
                 quiet: false,
+                #[cfg(wz_owners)]
+                was_ownable: self.ownable(face),
             };
             if claims.push(claim).is_ok() {
                 lent.lend(at);
@@ -6096,6 +6107,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         for claim in claims.iter() {
             let face = claim.face;
+            // A face whose link came up in its turn goes to a thread of the read team now, as a
+            // pass gathered whole gives it: a quiet face's next such pass comes only at its wait's
+            // bound. Its row stays lent, as the walk leaves what it gives, and the kept set,
+            // which names it, is gathered whole again.
+            #[cfg(wz_owners)]
+            if !claim.was_ownable && self.gives_up(claim) {
+                back.quiet = false;
+                continue;
+            }
             back.rows.lend(face.at());
             let facts = face.site.facts();
             // Where faces are found quiet a face names its own entry of the wait; elsewhere the
@@ -6160,6 +6180,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let read = face.site.facts().read();
         read.established && !read.waits_for_buffer && !face.end.over()
+    }
+
+    /// Give the face of `claim`, a read's in the seat, to a thread of the read team where its turn
+    /// left it ownable (`Self::ownable`) with an entry of its own (`Self::give_owner`).
+    #[cfg(wz_owners)]
+    fn gives_up(&self, claim: &Claim<'_, L, C, Abi>) -> bool {
+        let face = claim.face;
+        self.ownable(face)
+            && claim
+                .held
+                .0
+                .rx()
+                .input_on
+                .is_some_and(|on| self.give_owner(face.at(), on))
     }
 
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the thread of the
@@ -6327,6 +6361,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     held,
                     entry: Some(owned.on),
                     quiet: false,
+                    #[cfg(wz_owners)]
+                    was_ownable: true,
                 };
                 if claims.push(claim).is_err() {
                     pending = true;
