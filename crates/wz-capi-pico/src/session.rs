@@ -4714,18 +4714,22 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // `z_open` judged the form before this (`crate::key_ids::admit_at_open`), and the engine
         // judges it again with the same rule.
         OpenError::KeyWireForm(_) => crate::result::Z_EINVAL,
-        OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
-            crate::result::Z_ERR_CONFIG_INVALID_VALUE
-        }
         // Two groups the config states on one port over links that read no datagram's
         // destination: a statement the session cannot carry out, as the tokio engine answers it.
         // Only a build that holds more than one group states them, so no other build reads the
-        // group's reason here.
+        // group's reason here; where one does, it is a pattern of the limits' row, which shares
+        // the row's answer where an arm of its own would make one more.
         #[cfg(feature = "multicast-beside-unicast")]
-        OpenError::Group(wz_capi_coop::EndpointRefusal {
+        OpenError::Arena(ArenaRefused::Limit { .. })
+        | OpenError::SnResolution(_)
+        | OpenError::Group(wz_capi_coop::EndpointRefusal {
             why: wz_capi_coop::Refusal::GroupsNotToldApart { .. },
             ..
         }) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
+        #[cfg(not(feature = "multicast-beside-unicast"))]
+        OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
+            crate::result::Z_ERR_CONFIG_INVALID_VALUE
+        }
         // The session's clock could not be built over the bound stated for it: the tokio
         // engine's open fails the same way.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
