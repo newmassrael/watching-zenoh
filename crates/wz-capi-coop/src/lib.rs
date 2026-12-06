@@ -351,6 +351,12 @@ pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
     feature = "listen"
 ));
 
+/// Whether this build carries out a publish that states the all-or-none form (policy
+/// `multi-route-atomic-tx`): with `atomic-tx`, on the arm whose faces' legs are sent apart, of a
+/// build that takes faces on its ports and judges no send by an egress gate. Any other build
+/// refuses the form by name, whatever the session's policy.
+pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
+
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
 /// A time base the program supplies as a session's clock and the word its reads wait on.

@@ -1132,6 +1132,12 @@ session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
     # row above.
     "wz-capi-coop|hook|gossip|gossip::"
+    # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
+    # passes of its two phases, the refusals of a publish's statements that read it, and a session
+    # that admits it beside one that does not.
+    "wz-capi-coop|hook|atomic-tx,listen|engine::atomic::"
+    "wz-capi-coop|hook|atomic-tx,listen|engine::link_sets::publish_refusals::"
+    "wz-capi-coop|hook|atomic-tx,listen|tests::atomic_tx::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
