@@ -316,6 +316,9 @@ lane runs, not what it judges.
 - No job runs a lane on a run other than the lane's declared cadence.
 
 The first nightly lanes are C1bzr, C1bnl, C1cn and Vmiri, 47 percent of a push run's job-minutes,
-and Cmut, which was already nightly. `ci.yml` writes, for each of them, what a push still judges
+and Cmut, which was already nightly. On 2026-12-07 C0mut, C1ob, Vasan, Vtsan, Vcov, Z8, C1pl and
+C1bn followed, so that a push fits in about six of the account's slots
+(`docs/verdicts-in-the-fleet.md`, "One push in six slots", which lists each lane with what a
+push still judges of it). `ci.yml` writes, for each of them, what a push still judges
 of its defect class. A nightly red is printed on the push runs that follow it (`ci.yml`'s
 `nightly-verdict` job).

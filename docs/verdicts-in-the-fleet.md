@@ -213,6 +213,28 @@ How each lever was decided:
 |---|---|---|
 | cancel a run in flight when a newer push arrives | not used | the owner's decision of 2026-10-01 keeps the run in flight; a replaced run already costs nothing (no job ran in any of the 474 replaced CI and Platform runs above), and cutting the run in flight would throw away the only verdict on the way |
 
+Lanes judged once a night instead of on every push (`cadence = "nightly"` in
+`scripts/lib/lanes.toml`, run by `ci.yml`'s 00:13 UTC schedule; a red is printed on the next
+push run by its `nightly-verdict` job). Each is judged once a day, and the push still judges the
+part of its defect class the column names:
+
+| lane | what a push still judges of it | moved |
+|---|---|---|
+| C1bzr | a doc link broken at the largest configurations (C1bz) | 2026-12-06 |
+| C1cn | clippy at each crate's largest sets (C1bf) and with the defaults off (C1cf) | 2026-12-06 |
+| C1bnl | the feature-only tests compile (C1bf); the planes', modes' and gates' lanes run their own | 2026-12-06 |
+| Vmiri | the same units' tests, natively (C1) | 2026-12-06 |
+| C0mut | each verdict leg's own selftest (C0) | 2026-12-07 |
+| C1ob | every committed lock resolves (L) | 2026-12-07 |
+| Vasan, Vtsan, Vcov | the same tests, natively (C1 and the feature lanes) | 2026-12-07 |
+| Z8 | the e2e lanes against a real zenohd (interop) | 2026-12-07 |
+| C1pl | the pico C library on each engine (C1pc) | 2026-12-07 |
+| C1bn | the analyzer crates' lanes (C1bt, C1bw, C1bx, C1by) | 2026-12-07 |
+
+A postsubmit lane nothing on a push stands in for stays on the push: C1cs and F (sizes), C1cap
+(the wz-capture tests), C1bz (doc links), C1cf (builds with the defaults off). E stays because
+`release.yml` runs it on a tag push too.
+
 ## What this does not decide
 
 - How the account's hosted slots are shared between repositories. Once stage 5

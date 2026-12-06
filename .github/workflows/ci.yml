@@ -78,9 +78,28 @@ on:
 #   C1bnl  the feature-only tests compile in C1bf, and the lanes of the session planes,
 #          the transport modes and the feature gates run their own features' tests;
 #          the table's other legs run at night.
-#   Vmiri  the same units' tests run under ASan and TSan (Vasan, Vtsan) and natively
-#          (C1); what only the interpreter sees, an aliasing or provenance breach,
-#          waits for the night.
+#   Vmiri  the same units' tests run natively (C1); what only the interpreter sees,
+#          an aliasing or provenance breach, waits for the night.
+#
+# Measured again 2026-12-07 (docs/verdicts-in-the-fleet.md, "One push in six slots"): with
+# no paid plan and no runner of its own, a push may hold about six of the account's twenty
+# slots, and the postsubmit lanes below move to the night as well, about 140 job-minutes
+# and twelve jobs of a push run. A postsubmit lane that nothing on a push stands in for
+# (C1cs, F, C1cap, C1bz, C1cf) stays on the push, so that a red there is seen before the
+# next landing builds on it.
+#   C0mut  each verdict leg's own selftest runs in C0 (validate-codegen); whether the
+#          leg still fails on a mutated subject waits for the night.
+#   C1ob   every committed lock resolves (L, in `ci`); a build script that reaches the
+#          network or a vendored source that is missing waits for the night.
+#   Vasan, Vtsan, Vcov  the same tests run natively (C1 and the feature lanes); a
+#          memory or thread error only a sanitizer sees, and the coverage figure, wait
+#          for the night.
+#   Z8     the e2e lanes against a real zenohd (interop); upstream's own test suite over
+#          the patched graph waits for the night.
+#   C1pl   the pico C library builds on each engine (C1pc, feature-gates); its build by
+#          reference from a pinning repository waits for the night.
+#   C1bn   the analyzer crates' lanes (analyzer-crates); the passive-dissection feature
+#          set as a whole waits for the night.
 #
 # Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds
 # that to each lane's declared cadence: a push job's `if` holds
@@ -1379,7 +1398,7 @@ jobs:
   # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2595,7 +2614,7 @@ jobs:
   # to be set from the first hosted reading.
   pinned-library:
     name: a pinning repository's C library, built by reference (Layer C1pl)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
@@ -2785,7 +2804,7 @@ jobs:
   # the alarm. The two numbers are one fact (`job_budget_binding.py`), so move that and move this.
   z8-upstream:
     name: upstream's tests against the patched graph (Layer Z8)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -2897,7 +2916,7 @@ jobs:
   # rust-cache key is new and therefore cold.
   dissect:
     name: passive-dissection feature set (Layer C1bn)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3073,7 +3092,7 @@ jobs:
   # `timeout-minutes` is a ceiling until then.
   verify-coverage:
     name: line and branch coverage (Layer Vcov)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3101,7 +3120,7 @@ jobs:
 
   verify-tsan:
     name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3129,7 +3148,7 @@ jobs:
 
   verify-asan:
     name: AddressSanitizer over the tests and the C programs (Layer Vasan)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -3170,7 +3189,7 @@ jobs:
   # exactly what the sandbox must not see.
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
-    if: github.event_name != 'schedule'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
