@@ -6057,6 +6057,23 @@
 "zenoh:api::session::coop_engine:::c7d90385 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::c7d90385 transport_udp" = ""
 
+# The cooperative engine's groups (`coop_engine::group`) in a build without the UDP link, which
+# refuses a listened group by name and a group to dial in upstream's words. The wide legs of the
+# module build with `transport_udp` and run the members' tests.
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0" = "zenoh|hook|api::session::coop_engine::group::tests::|"
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 -default" = ""
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 engine-coop" = ""
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 transport_tcp" = ""
+
+# The transports of a session that joined a group, a door of `unstable`: each member a multicast
+# transport from its beacon until its Close, after a unicast CONTROL.
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff" = "zenoh|hook|api::session::coop_engine::group::tests::transports::|"
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff -default" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff engine-coop" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_tcp" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_udp" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff unstable" = ""
+
 # The cooperative engine's tls/ and quic/ links made of the document's certificate material
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
