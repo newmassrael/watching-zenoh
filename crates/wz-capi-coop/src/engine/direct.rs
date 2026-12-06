@@ -115,7 +115,7 @@ use wz_session_core::bounded::BoundedVec;
 use wz_session_core::bounded::Static;
 
 #[cfg(wz_leaders)]
-use super::leader_seat::LentSet;
+use super::leader_seat::{LentSet, NONE_LENT};
 
 // The rows of the faces' table where the session's tables take their memory on use, each face made
 // at its place's first face or its group's join.
@@ -2730,6 +2730,11 @@ impl Drop for RowStepping<'_> {
     }
 }
 
+// No row lent where a session has one reader. Where reads lead, a wait that lends none takes the
+// type of the leader's (`leader_seat::NONE_LENT`), so the build holds one body of the wait.
+#[cfg(not(wz_leaders))]
+const NONE_LENT: wz_runtime_coop::faces::NoRowsLent = wz_runtime_coop::faces::NoRowsLent;
+
 /// The faces a read's wait covers (`CoopEngine::link_wait`): every face whose row is not `lent` to
 /// another read's step, and the earliest of their dues, `due_us` (`CoopEngine::pass_wait_due`).
 #[derive(Clone, Copy)]
@@ -5241,8 +5246,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // only where the life is due, so a wait bounded at nothing for an unsettled count would
             // come back at once, again and again.
             let rows = WaitedRows {
-                due_us: self.pass_wait_due(NoRowsLent),
-                lent: NoRowsLent,
+                due_us: self.pass_wait_due(NONE_LENT),
+                lent: NONE_LENT,
             };
             let mut next = self
                 .link_wait(
@@ -5981,7 +5986,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 most_ms,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 &mut ready,
-                NoRowsLent,
+                NONE_LENT,
             ) {
                 ControlFlow::Break(read) => break read,
                 ControlFlow::Continue(waited) => waited,
@@ -8307,6 +8312,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// A face whose row is lent to another read's step (`rows`' `lent`) is passed over
     /// (`leader_seat`): its input, what its link holds and its time are that step's.
+    // Out of line: the open's wait and every read's are made by this one body.
+    #[inline(never)]
     fn link_wait(
         &self,
         room: &mut WaitRoom,
@@ -8438,7 +8445,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// steps the session reads to know a step now has work, and a simulated world whether the
     /// session rests. Input still in the links' stack is the stack's to tell.
     pub fn holds_input(&self) -> bool {
-        self.faces_hold_input(NoRowsLent) || self.groups_hold_input()
+        self.faces_hold_input(NONE_LENT) || self.groups_hold_input()
     }
 
     /// Whether a group took a datagram its next step reads (`Core::groups_hold_input`): none in
