@@ -934,3 +934,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
 pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
+/// The feature that puts a zenoh-c build on the cooperative engine; a build without it
+/// runs on the tokio one.
+pub const C_COOP_ENGINE_FEATURE: &str = "os-host";

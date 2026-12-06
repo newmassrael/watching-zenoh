@@ -841,6 +841,7 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
+    use wz_capi_port::SessionApi;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
@@ -1423,6 +1424,7 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
+    use wz_capi_port::SessionApi;
     use wz_session_core::link::RxBytes;
     use wz_shm_host::shm_buffer::IssuedBuffer;
 

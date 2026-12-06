@@ -571,9 +571,15 @@ impl AdminViews {
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
     /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView,
+    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessionsView<
+        wz_runtime_tokio::router_forward::TokioFace,
+        wz_runtime_tokio::sync::PlainLocks,
+    >,
     /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView,
+    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarationsView<
+        wz_runtime_tokio::router_forward::TokioFace,
+        wz_runtime_tokio::sync::PlainLocks,
+    >,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
     /// Where the router's listeners can be reached.
@@ -2940,6 +2946,7 @@ mod tokio_engine {
         use super::super::port_glue::sample_of;
         use super::super::query_glue::reply_of;
         use super::*;
+        use wz_capi_core::runtime::reply_sink::ReplyKind;
         use wz_session_core::reply_stage::TimestampParts;
         use wz_session_core::sample::SampleKind as EngineSampleKind;
 
@@ -3014,6 +3021,7 @@ mod tokio_engine {
 
     #[cfg(test)]
     mod encoding_tests {
+        use super::super::port_glue::{encoding_hint_of, encoding_of_parts};
         use super::*;
         use crate::api::encoding::Encoding;
 
