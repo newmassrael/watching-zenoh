@@ -1177,6 +1177,222 @@ mod routed_queries {
             );
         });
     }
+    /// A queryable of `session` on [`ASKED`] that keeps each query it is handed past its call
+    /// and answers nothing in it: the rows of the queries it kept, in the order it kept them.
+    fn keeping(session: &HandedSession) -> Arc<Mutex<Vec<QueryRow>>> {
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        let reach = EngineHold::downgrade(session.holder());
+        session
+            .declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(move |_query, row| {
+                        let engine = reach.upgrade().expect("the session answering its query");
+                        if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
+                            slot.lock().unwrap().push(row);
+                        }
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        kept
+    }
+
+    /// The options of the gets of these tests that a test reads each reply of as it comes.
+    fn unconsolidated() -> QueryOptions {
+        QueryOptions::get()
+            .with_timeout_ms(60_000)
+            .with_consolidation(ConsolidationMode::None)
+    }
+
+    /// The routing session's get finds its own queryable and another node's: one reply of each,
+    /// the session's own answering once; once the session's queryable is undeclared the get finds
+    /// C's alone. C's reply is the control that the router asked the face. Turned red by a get
+    /// whose leg of the session's own queryables is dropped once it holds one on the router
+    /// (`CoopEngine::ask_legs`: "own" is missing), or a router that routes the session's get
+    /// back to the queryable it hosts for the session (`FaceRouter::local_get` asking the local
+    /// face: "own" answers twice).
+    #[test]
+    fn the_routing_sessions_get_finds_its_own_queryable_and_another_nodes() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let own = answering_as(&hub, "own", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"c".to_vec(), b"own".to_vec()],
+                "C's reply is the CONTROL; the session's own queryable answers once"
+            );
+            assert_eq!(
+                hub.undeclare_entity(own),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"c".to_vec()],
+                "an undeclared queryable is asked no more"
+            );
+        });
+    }
+
+    /// A get of the routing session asked under a token, of C's queryable that keeps the query and
+    /// answers nothing: the token counts the get while it stands, and its cancel ends the get
+    /// while C still keeps the query, returning once the get's callback was let go of; a get
+    /// asked under the token cancelled is refused `Cancelled` and let go of in the call. Turned
+    /// red by a routing session that keeps no fan of a get's token (`token.active()` reads 0,
+    /// and the cancel ends nothing), or one whose cancel lets the fan go before the callback.
+    #[test]
+    fn the_routing_sessions_get_under_a_token_is_ended_by_its_cancel() {
+        use super::super::get::{ask, under, Leg};
+        use wz_capi_port::cancellation::CancellationToken;
+        use wz_capi_port::lodge::Strong;
+        use wz_capi_port::Refusal;
+
+        /// A get of `session` on `key` under `token`, its leg recorded.
+        fn asked_under(
+            session: &IpEngine,
+            key: &str,
+            token: &Strong<CancellationToken>,
+        ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+            ask(session, key, &unconsolidated(), under(token))
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&c);
+            sim.turns_to_rest();
+            let token = CancellationToken::new().expect("a token place is free");
+            let (issued, leg) = asked_under(&hub, "demo/asked/t", &token);
+            assert!(issued.is_ok(), "{issued:?}");
+            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
+            assert!(
+                !leg.lock().unwrap().ended,
+                "CONTROL: the get is open while its query is kept"
+            );
+            assert_eq!(
+                token.active(),
+                1,
+                "the token counts the get while it stands"
+            );
+            token.cancel();
+            assert!(
+                leg.lock().unwrap().ended,
+                "the cancel returns once the get's callback was let go of"
+            );
+            assert!(leg.lock().unwrap().replies.is_empty());
+            assert_eq!(token.active(), 0, "the get's fan was let go of");
+            assert!(!kept.lock().unwrap().is_empty(), "C still keeps the query");
+
+            let (issued, refused) = asked_under(&hub, "demo/asked/u", &token);
+            assert_eq!(issued, Err(Refusal::Cancelled));
+            assert!(
+                refused.lock().unwrap().ended,
+                "a refused get's callback is let go of in the call"
+            );
+            let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+            for row in rows {
+                c.release_query(row);
+            }
+            sim.turns_to_rest();
+        });
+    }
+
+    /// A query C's queryable keeps past its call answers the routing session's get through C, and
+    /// the get ends only once C lets the query go: the router's leg of the get stays open while C
+    /// keeps the query, and a keep released answers nothing more. With `consolidation` none, the
+    /// reply is handed while the query is kept; with `Latest` it is held until the get ends, as
+    /// zenoh's session holds each key's newest reply (`zenoh/src/api/session.rs` @
+    /// `ConsolidationMode::Auto | ConsolidationMode::Latest => {`).
+    fn a_query_a_face_keeps_answers_the_routing_sessions_get(consolidation: ConsolidationMode) {
+        use wz_session_core::query_sink::ReplyError;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let kept = keeping(&c);
+            sim.turns_to_rest();
+            let (replies, ended) = asking_with(
+                &hub,
+                ASKED,
+                &QueryOptions::get()
+                    .with_timeout_ms(60_000)
+                    .with_consolidation(consolidation),
+            );
+            sim.turns_until("C to keep the query", || !kept.lock().unwrap().is_empty());
+            let row = kept.lock().unwrap()[0];
+            let answered = c.answer_query(row, "demo/asked/kept", &mut |out| {
+                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
+                    .expect("a reply under the query's key");
+            });
+            assert_eq!(answered, Ok(()), "a kept query is answered");
+            sim.turns_to_rest();
+            if consolidation == ConsolidationMode::Latest {
+                assert!(
+                    replies.lock().unwrap().is_empty(),
+                    "a Latest get hands no reply over before its end"
+                );
+            } else {
+                assert_eq!(
+                    *replies.lock().unwrap(),
+                    [b"kept".to_vec()],
+                    "the reply made under the keep reaches the get"
+                );
+            }
+            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
+            c.release_query(row);
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert_eq!(
+                *replies.lock().unwrap(),
+                [b"kept".to_vec()],
+                "the get is handed the kept query's reply once"
+            );
+            let mut answered = false;
+            assert_eq!(
+                c.answer_query(row, "demo/asked/kept", &mut |_out| answered = true),
+                Err(ReplyError::NoQuery),
+                "the row of a keep released names no query"
+            );
+            assert!(!answered, "a keep released is answered");
+        });
+    }
+
+    /// [`a_query_a_face_keeps_answers_the_routing_sessions_get`], unconsolidated. Turned red by a
+    /// reply of a face's kept query the router does not route back to the session's get
+    /// (`CoopEngine::hand_routed_reply`), or a get the router ends with the face's call and not
+    /// with its release (`CoopEngine::end_routed_leg` on the reply: the get ends while C keeps
+    /// the query).
+    #[test]
+    fn a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it() {
+        a_query_a_face_keeps_answers_the_routing_sessions_get(ConsolidationMode::None);
+    }
+
+    /// [`a_query_a_face_keeps_answers_the_routing_sessions_get`] of the default mode (`Latest`):
+    /// the routing session consolidates the replies the router hands its get as a session does
+    /// those of its faces. Turned red by a routing session whose get hands every reply over as it
+    /// comes.
+    #[test]
+    fn the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end() {
+        a_query_a_face_keeps_answers_the_routing_sessions_get(ConsolidationMode::Latest);
+    }
 }
 
 /// The routing session's tokens, liveliness subscribers and liveliness gets, through its router.
@@ -1187,10 +1403,10 @@ mod routed_tokens {
     use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 
     /// What a liveliness subscriber was told, each as its kind and key, in order.
-    type Told = Arc<Mutex<Vec<String>>>;
+    pub(super) type Told = Arc<Mutex<Vec<String>>>;
 
     /// `session`'s token on `key`.
-    fn token(session: &IpEngine, key: &str) -> EntityRow {
+    pub(super) fn token(session: &IpEngine, key: &str) -> EntityRow {
         session
             .declare_entity_on_wire(
                 key,
@@ -1203,7 +1419,7 @@ mod routed_tokens {
     }
 
     /// What a liveliness subscriber of `session` on `pattern` is told.
-    fn living(session: &IpEngine, pattern: &str, history: bool) -> Told {
+    pub(super) fn living(session: &IpEngine, pattern: &str, history: bool) -> Told {
         let told = Told::default();
         let into = told.clone();
         session
@@ -1228,7 +1444,8 @@ mod routed_tokens {
         told
     }
 
-    fn told(told: &Told) -> Vec<String> {
+    /// What `told` holds now.
+    pub(super) fn told(told: &Told) -> Vec<String> {
         told.lock().unwrap().clone()
     }
 
@@ -1289,9 +1506,10 @@ mod routed_tokens {
     }
 
     /// The routing session's liveliness get is answered by the router with the tokens of the
-    /// other nodes its tables hold, and ends; one no token meets ends with nothing. Turned red
-    /// by a liveliness get that holds no leg on the router (`CoopEngine::ask_legs`: nothing
-    /// answers), or one the router's tables are not read for (`CoopEngine::route_snapshot`).
+    /// other nodes its tables hold, and ends; one no token meets ends with nothing, and a token
+    /// its node retracted is found no more. Turned red by a liveliness get that holds no leg on
+    /// the router (`CoopEngine::ask_legs`: nothing answers), or one the router's tables are not
+    /// read for (`CoopEngine::route_snapshot`).
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
@@ -1305,7 +1523,7 @@ mod routed_tokens {
             sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
             assert_eq!(hub.route_faces(), 2, "the router holds both faces");
             let watch = living(&hub, "demo/live/**", false);
-            token(&b, "demo/live/b");
+            let of_b = token(&b, "demo/live/b");
             token(&c, "demo/live/c");
             sim.turns_until("the router to hold both tokens", || told(&watch).len() == 2);
             let alive = |pattern: &str| {
@@ -1344,6 +1562,489 @@ mod routed_tokens {
             assert!(
                 alive("demo/none/**").is_empty(),
                 "a get no token meets ends with nothing"
+            );
+            assert_eq!(
+                b.undeclare_entity(of_b),
+                wz_capi_port::Retraction::Retracted
+            );
+            sim.turns_until("the router to let go of B's token", || {
+                told(&watch).len() == 3
+            });
+            assert_eq!(
+                alive("demo/live/**"),
+                ["demo/live/c"],
+                "a token its node retracted is found no more"
+            );
+        });
+    }
+}
+
+/// The routing session's entities as the router holds them: their ids, their one undeclaration,
+/// a group's join over the session, and an undeclaration from inside what the router handed.
+mod routed_entities {
+    use super::*;
+
+    use crate::EngineHold;
+    use wz_capi_port::Retraction;
+
+    /// A queryable of `session` on `key` that answers nothing: the row it is declared in, or
+    /// the refusal.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    fn quiet_queryable(session: &IpEngine, key: &str) -> Result<EntityRow, wz_capi_port::Refusal> {
+        use wz_session_core::query_sink::QueryRef;
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::QueryableSink::shared(
+                        |_: &QueryRef<'_>, _: wz_capi_port::QueryRow| {},
+                    ),
+                },
+            )
+            .map(|declared| declared.id)
+    }
+
+    /// The routing session's queryables and tokens take the entity ids its subscribers take: a
+    /// subscriber takes the last one and the router hosts it, then a queryable and a token are
+    /// refused and the router hosts neither (C's liveliness subscriber is told no token), and the
+    /// undeclaration of what holds the last id takes it out of the router. Turned red by a
+    /// declaration hosted in the router before its row is made (`CoopEngine::host_in_router`
+    /// ahead of the tables: the refused queryable is hosted), or an undeclaration the router keeps
+    /// hosting.
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn a_routing_session_with_no_entity_id_left_hosts_nothing_in_its_router() {
+        use super::routed_tokens::{living, told};
+        use wz_capi_port::Refusal;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = living(&c, "demo/spent/**", false);
+            sim.turns_to_rest();
+            hub.entity_ids_from(Some(u32::MAX));
+            let (_, last) = hearing_from(&hub, "demo/spent/s", Locality::Any);
+            assert_eq!(
+                hub.entity_id_of(last),
+                Some(u32::MAX),
+                "the last entity id is handed out"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the router hosts the subscriber that took it"
+            );
+            assert_eq!(
+                quiet_queryable(&hub, "demo/spent/q"),
+                Err(Refusal::NoEntityId),
+                "a queryable past the last id is refused"
+            );
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(0),
+                "a refused queryable is not hosted"
+            );
+            assert_eq!(
+                hub.declare_entity_on_wire(
+                    "demo/spent/t",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Token,
+                )
+                .map(|declared| declared.id),
+                Err(Refusal::NoEntityId),
+                "a token past the last id is refused"
+            );
+            sim.turns_to_rest();
+            assert!(
+                told(&at_c).is_empty(),
+                "a refused token reaches no face's peer"
+            );
+            assert_eq!(hub.undeclare_entity(last), Retraction::Retracted);
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the last id's undeclaration takes its subscriber out of the router"
+            );
+        });
+    }
+
+    /// The routing session's one undeclaration takes the entity of whichever kind its row names
+    /// out of the router: a token's row takes the token (C is told it went) and leaves the
+    /// subscriber and the queryable hosted, a queryable's the queryable, a row retracted already
+    /// takes nothing, and the subscriber's the subscriber. Turned red by an undeclaration that
+    /// takes a hosted entity of another kind (`CoopEngine::unhost_in_router` reading the row's
+    /// kind wrong), or one that leaves the router holding the token (C is never told it went).
+    #[cfg(all(feature = "queryable", feature = "liveliness"))]
+    #[test]
+    fn the_routing_sessions_one_undeclaration_takes_each_kind_from_the_router() {
+        use super::routed_tokens::{living, token, told};
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            let at_c = living(&c, "demo/one/**", false);
+            sim.turns_to_rest();
+            let (_, subscriber) = hearing_from(&hub, "demo/one/s", Locality::Any);
+            let queryable = quiet_queryable(&hub, "demo/one/q").expect("a row is free");
+            let of_hub = token(&hub, "demo/one/t");
+            let hosted = || {
+                (
+                    hub.router_hosted_subscribers(),
+                    hub.router_hosted_queryables(),
+                )
+            };
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(1)),
+                "CONTROL: the router hosts one of each kind"
+            );
+            sim.turns_until("C to be told the hub's token", || !told(&at_c).is_empty());
+
+            assert_eq!(hub.undeclare_entity(of_hub), Retraction::Retracted);
+            sim.turns_until("C to be told the token went", || told(&at_c).len() == 2);
+            assert_eq!(told(&at_c), ["Put demo/one/t", "Delete demo/one/t"]);
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(1)),
+                "the token's row takes the token alone"
+            );
+            assert_eq!(hub.undeclare_entity(queryable), Retraction::Retracted);
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(0)),
+                "the queryable's row takes the queryable alone"
+            );
+            assert_eq!(hub.undeclare_entity(of_hub), Retraction::Unknown);
+            assert_eq!(hub.undeclare_entity(queryable), Retraction::Unknown);
+            sim.turns_to_rest();
+            assert_eq!(
+                hosted(),
+                (Some(1), Some(0)),
+                "a row retracted already takes nothing"
+            );
+            assert_eq!(told(&at_c).len(), 2, "nor tells C anything again");
+            assert_eq!(hub.undeclare_entity(subscriber), Retraction::Retracted);
+            assert_eq!(
+                hosted(),
+                (Some(0), Some(0)),
+                "the subscriber's row takes the subscriber"
+            );
+        });
+    }
+
+    /// A group joined over the routing session, whose event subscriber takes the last entity id,
+    /// is refused when its queryable finds none left, and the subscriber it had declared is
+    /// retracted with the refusal: the router hosts nothing of the group. Turned red by a join
+    /// that keeps its subscriber past the refusal (`HostedGroup::join`), or a routing session
+    /// whose undeclaration leaves the subscriber hosted (`CoopEngine::unhost_in_router` in
+    /// `CoopEngine::undeclare_row`).
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_group_whose_queryable_is_refused_on_the_routing_session_retracts_its_event_subscriber() {
+        use wz_ext_pubsub::group::{HostedGroup, HostedGroupError};
+        use wz_session_core::group_membership::Member;
+        use wz_session_core::qos::Priority;
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let _c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            hub.entity_ids_from(Some(u32::MAX));
+            let joined = HostedGroup::join(
+                hub.holder().clone(),
+                "demo/group".to_owned(),
+                Member::new("one"),
+                Priority::DEFAULT,
+            );
+            assert!(
+                matches!(
+                    joined,
+                    Err(HostedGroupError::Refused(
+                        "the member's queryable was refused"
+                    ))
+                ),
+                "the join is refused at its queryable"
+            );
+            assert_eq!(
+                hub.next_entity_id(),
+                None,
+                "the event subscriber took the last id"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the event subscriber is retracted from the router with the refusal"
+            );
+            assert_eq!(hub.router_hosted_queryables(), Some(0));
+        });
+    }
+
+    /// An undeclaration made inside a delivery the router handed the routing session returns at
+    /// once, though it ends the row whose call is running: the hub's subscriber undeclares
+    /// itself from inside its call for B's put, the callback still held, and is let go of only
+    /// once that call returned; the router hosts it no more, and B's next put, which C hears, is
+    /// handed it no more. C hearing both puts is the control that the router routed them.
+    /// Turned red by a hand-out of what the router handed made outside the session's delivery
+    /// (`CoopEngine::hand_routed`: the undeclaration waits for its own call), one made under the
+    /// router's tables (the router's let-go of the subscriber waits on them), or a callback let
+    /// go of while its call still runs.
+    #[test]
+    fn an_undeclare_inside_a_routed_delivery_returns_at_once() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// Notes, as it drops, whether the call it was held for had returned.
+        struct Probe {
+            returned: Arc<AtomicBool>,
+            seen: Arc<Mutex<Option<bool>>>,
+        }
+
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                *self.seen.lock().unwrap() = Some(self.returned.load(Ordering::SeqCst));
+            }
+        }
+
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let returned = Arc::new(AtomicBool::new(false));
+            let seen: Arc<Mutex<Option<bool>>> = Arc::default();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let own_row: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+            // What the undeclaration inside the call answered, and whether the callback was still
+            // held when it returned.
+            let inner: Arc<Mutex<Option<(Retraction, bool)>>> = Arc::default();
+            let sink = {
+                let probe = Probe {
+                    returned: returned.clone(),
+                    seen: seen.clone(),
+                };
+                let (seen, calls, own_row, inner) =
+                    (seen.clone(), calls.clone(), own_row.clone(), inner.clone());
+                let reach = EngineHold::downgrade(hub.holder());
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &probe;
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let row = own_row.lock().unwrap().take();
+                    if let Some(row) = row {
+                        let engine = reach.upgrade().expect("the session whose delivery this is");
+                        let answer = engine.undeclare_entity(row);
+                        let held = seen.lock().unwrap().is_none();
+                        *inner.lock().unwrap() = Some((answer, held));
+                    }
+                    returned.store(true, Ordering::SeqCst);
+                })
+            };
+            let row = hub
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Remote,
+                        sink,
+                    },
+                )
+                .expect("the session declares the subscriber")
+                .id;
+            *own_row.lock().unwrap() = Some(row);
+            let at_c = hearing(&c, KEY);
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(1),
+                "CONTROL: the router hosts the subscriber"
+            );
+            sim.turns_to_rest();
+            put(&b, KEY, b"first");
+            sim.turns_until("the subscriber's call to undeclare it", || {
+                inner.lock().unwrap().is_some()
+            });
+            let (answer, held) = inner.lock().unwrap().take().expect("the call undeclared");
+            assert_eq!(
+                answer,
+                Retraction::Retracted,
+                "the undeclaration inside the routed delivery ended the row"
+            );
+            assert!(held, "it returned while the running call held its callback");
+            sim.turns_until("the callback to be let go of", || {
+                seen.lock().unwrap().is_some()
+            });
+            assert_eq!(
+                *seen.lock().unwrap(),
+                Some(true),
+                "let go of only after its running call returned"
+            );
+            assert_eq!(
+                hub.router_hosted_subscribers(),
+                Some(0),
+                "the router hosts the undeclared subscriber no more"
+            );
+            put(&b, KEY, b"second");
+            sim.turns_until("C to hear both puts", || heard(&at_c).len() == 2);
+            sim.turns_to_rest();
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "an undeclared subscriber is handed nothing more"
+            );
+        });
+    }
+}
+
+/// The faces of the routing session, as a connectivity plane reads them.
+#[cfg(feature = "connectivity")]
+mod routed_faces {
+    use super::*;
+
+    use wz_capi_port::{PeerLists, SessionApi};
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
+
+    /// What a watch was told of each face, in order: the kind, the peer's zid and its role in
+    /// wire form.
+    type Told = Arc<Mutex<Vec<(FaceEventKind, [u8; 16], u8)>>>;
+
+    /// The zid of the node `id` as a face names it: its four bytes, padded with zeros.
+    fn face_zid(id: u8) -> [u8; 16] {
+        let mut zid = [0; 16];
+        zid[..4].fill(id);
+        zid
+    }
+
+    /// The routing session's face watch is told of C's face as it comes up and as it goes, with
+    /// C's zid and its role (a client, 2 in wire form), and the snapshots and the identities list
+    /// it while it is up; a watch that was removed is told of no later face, and says it was gone
+    /// the second time it is removed. Turned red by a face the router holds that the session's
+    /// plane no longer tells (`CoopEngine::hold_in_router` taking the face's look), or a watch
+    /// told after its removal.
+    #[test]
+    fn a_face_watch_of_the_routing_session_is_told_of_a_face_coming_and_going() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            assert!(
+                hub.face_snapshots().is_empty(),
+                "CONTROL: a hub no client dialled stands on no face"
+            );
+            let told = Told::default();
+            let into = told.clone();
+            let watch = hub
+                .watch_faces(FaceEventSink::of_arc(Arc::new(
+                    move |kind: FaceEventKind, face: &FaceSnapshot| {
+                        into.lock().unwrap().push((kind, face.zid, face.whatami));
+                    },
+                )))
+                .expect("an open session watches its faces");
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold C", || hub.faces_up() == 1);
+            assert_eq!(hub.route_faces(), 1, "the router holds the face");
+            sim.turns_until("the watch to be told C came", || {
+                !told.lock().unwrap().is_empty()
+            });
+            assert_eq!(
+                *told.lock().unwrap(),
+                [(FaceEventKind::Up, face_zid(0xc3), 2)],
+                "C's face, a client's"
+            );
+            assert!(hub
+                .face_snapshots()
+                .iter()
+                .any(|face| face.zid == face_zid(0xc3)));
+            assert_eq!(
+                hub.peer_identities(),
+                vec![(vec![0xc3; 4], 2)],
+                "the identities of the faces are C's"
+            );
+            assert!(!hub.has_router_peer(), "a client is no router");
+
+            drop(c);
+            sim.turns_until("the watch to be told C went", || {
+                told.lock().unwrap().len() == 2
+            });
+            assert_eq!(
+                told.lock().unwrap()[1],
+                (FaceEventKind::Down, face_zid(0xc3), 2)
+            );
+            sim.turns_until("the hub to let go of C's face", || {
+                hub.face_snapshots().is_empty()
+            });
+
+            assert!(hub.unwatch_faces(watch));
+            assert!(!hub.unwatch_faces(watch), "a watch that is gone says so");
+            let _d = client(&sim, 5, 0xd4, &hub_at);
+            sim.turns_until("the hub to hold D", || hub.faces_up() == 1);
+            sim.turns_to_rest();
+            assert_eq!(
+                told.lock().unwrap().len(),
+                2,
+                "a watch that was removed is told nothing"
+            );
+        });
+    }
+
+    /// A routing session that dials a routing session: each holds the other as a face of its role
+    /// (a peer, 1 in wire form) and routes it, which is the link two nodes of a mesh make, and the
+    /// hub lets go of the face of the session that closed. Turned red by a router that takes no
+    /// face of a peer that dialled it (`CoopEngine::route_face`: the hub routes none), or a
+    /// face whose role is read off the session's own (each reads the other as a client).
+    #[test]
+    fn a_routing_session_that_dials_a_routing_session_holds_it_as_a_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let dialler = sim.open_handed(
+                host(3),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xb2),
+                    endpoints: vec![hub_at.clone()],
+                    ..client_config()
+                },
+            );
+            sim.turns_until("the two to hold each other", || {
+                hub.faces_up() == 1 && dialler.faces_up() == 1
+            });
+            assert_eq!(hub.route_faces(), 1, "the hub routes the dialling session");
+            assert_eq!(
+                dialler.route_faces(),
+                1,
+                "the dialling session routes the hub"
+            );
+            assert_eq!(
+                hub.peer_identities(),
+                vec![(vec![0xb2; 4], 1)],
+                "the hub holds the dialling session as a peer"
+            );
+            assert_eq!(
+                dialler.peer_identities(),
+                vec![(vec![0xa1; 4], 1)],
+                "the dialling session holds the hub as a peer"
+            );
+            assert!(
+                !hub.has_router_peer() && !dialler.has_router_peer(),
+                "a peer that routes is no router in its wire form"
+            );
+            drop(dialler);
+            sim.turns_until(
+                "the hub to let go of the face of the session that closed",
+                || hub.face_snapshots().is_empty(),
             );
         });
     }

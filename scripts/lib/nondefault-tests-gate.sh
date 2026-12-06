@@ -1213,9 +1213,10 @@ session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_hist
     "wz-capi-coop|hook|app-transport,listen-in-background|tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy"
     "wz-capi-coop|hook|accept-pending-close,query,queryable|tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy"
     # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
-    # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
-    # the face that declared its key (`tests::router_role::`, 1).
-    "wz-capi-coop|hook|router|tests::router_role::"
+    # faces clients dial a hub on in the simulated world, with the program's session as its local
+    # face (`tests::router_role::`): its puts and subscribers, and, with the planes each module is
+    # built under, its queryables and gets, its tokens and liveliness, its matching and its faces.
+    "wz-capi-coop|hook|router,query,queryable,liveliness,liveliness-get,connectivity,get-to-peer|tests::router_role::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one

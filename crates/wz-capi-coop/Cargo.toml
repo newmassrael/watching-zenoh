@@ -1148,8 +1148,9 @@ wz-node-time = { path = "../wz-node-time", default-features = false, features = 
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }
 # The advanced subscriber's host, which the tests run on this engine, and the publisher's cache
-# the stand-in answers the host's gets from.
-wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host"] }
+# the stand-in answers the host's gets from; and the group a host joins over the engine's port
+# (`group-membership`), which the router role's tests join over the routing session.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["engine-host", "group-membership"] }
 # The stand-in accepts the engine's session, answers its gets and declares the queryables a test
 # tells it to (`declare-queryable`), in every test build: an engine built without `query` and
 # `queryable` is then shown a peer's queryable it keeps no table of. The stand-in's sequenced
