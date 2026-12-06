@@ -1204,8 +1204,10 @@ impl PlaceState {
     }
 
     /// [`SendPlace::offer_held`].
+    // Out of line in every build that keeps: the flush, the walk of the kept batches and the room
+    // behind a kept batch each offer it again, and one copy serves the three.
     #[cfg(wz_place_keeps)]
-    #[cfg_attr(wz_place_one_body, inline(never))]
+    #[inline(never)]
     fn offer_held<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
         if !self.held() {
             return false;
