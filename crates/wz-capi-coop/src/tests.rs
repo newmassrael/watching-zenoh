@@ -5511,6 +5511,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role: the engine's router over two faces routes a put one reads to the other.
+#[cfg(feature = "router")]
+mod router_role;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",

@@ -259,4 +259,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
         RouterFaceId(face.row() as u64)
     }
+
+    /// Hand the router `messages` as one frame the face whose peer is the node `zid` read,
+    /// through the router's read of that face, as the read will hand it a face's records:
+    /// `false` when no face reaches the node or no router is made.
+    #[cfg(test)]
+    pub(crate) fn route_as_read(&self, zid: &[u8], messages: &[NetworkMessage]) -> bool {
+        let Some(router) = self.router.get() else {
+            return false;
+        };
+        let Some(face) = self.turned().find(|face| {
+            face.lend_actions(|actions| actions.peer_zid())
+                .flatten()
+                .is_some_and(|peer| peer == zid)
+        }) else {
+            return false;
+        };
+        let batch: Vec<u8> = messages
+            .iter()
+            .flat_map(|message| {
+                message
+                    .encode_to_vec()
+                    .expect("a message a test writes encodes")
+            })
+            .collect();
+        let mut host = |_: wz_session_core::driver_loop::IterationEvent<'_, '_>| {};
+        RouterInbound::read_unit(router, Self::router_face_id(face), &mut host, &mut |hand| {
+            wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
+                &batch,
+                true,
+                0,
+                Priority::DEFAULT,
+                hand,
+            )
+            .expect("the frame walks");
+        });
+        true
+    }
 }

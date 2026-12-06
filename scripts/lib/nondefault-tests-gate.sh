@@ -1120,6 +1120,10 @@ files::decl_watch_doors::"
     # (`tests::gossip::`, 2). MEASURED: 8 passed. The core's own tests are `wz-router-core`'s
     # row above.
     "wz-capi-coop|hook|gossip|gossip::"
+    # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
+    # two faces two clients dial a hub on in the simulated world, routing a put one face reads to
+    # the face that declared its key (`tests::router_role::`, 1).
+    "wz-capi-coop|hook|router|tests::router_role::"
     # The same suite in the form the C library ships for pico's single-threaded arm: no `threads`,
     # so the rows count their calls on the latch of one thread, a delivery is one flag and no read
     # task starts (`row_callback::OneThread`). The tests a read task or a second thread on one
