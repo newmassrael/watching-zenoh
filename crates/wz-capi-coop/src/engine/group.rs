@@ -171,6 +171,12 @@ pub(super) struct GroupSlot<
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
+    /// The UDP port the plan states, kept as the plan is: 0 where the row holds no plan or its
+    /// group is of another kind, and 0 asks the host for a port of its own, which no row shares.
+    /// Kept beside the plan so the open's check of each group against the earlier ones
+    /// (`GroupTable::shares_port`) reads one word of a row, not its plan.
+    #[cfg(feature = "multicast-beside-unicast")]
+    port: Cell<u16>,
 }
 
 impl<
@@ -198,6 +204,8 @@ impl<
             core::ptr::addr_of_mut!((*at).row).write(GroupRow::vacant());
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).plan).write(core::cell::UnsafeCell::new(None));
+            #[cfg(feature = "multicast-beside-unicast")]
+            core::ptr::addr_of_mut!((*at).port).write(Cell::new(0));
             MemberPlace::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -210,20 +218,6 @@ impl<
                 <crate::StatePolicy as wz_runtime_coop::reassembly_rx::ChainStore>::chains(chains),
             );
         }
-    }
-
-    /// The UDP port the row's plan states; 0, which no group shares, where the row holds no plan
-    /// or its group is of another kind. One body for the row asked of and each earlier row
-    /// (`GroupTable::shares_port`), which inlined would be two.
-    #[cfg(feature = "multicast-beside-unicast")]
-    #[inline(never)]
-    fn udp_port(&self) -> u16 {
-        // SAFETY: as in `GroupTable::plan`: the plan is written only with the table borrowed
-        // unique.
-        unsafe { &*self.plan.get() }
-            .as_ref()
-            .and_then(|plan| plan.locator().udp())
-            .map_or(0, |group| group.group().port())
     }
 }
 
@@ -499,6 +493,9 @@ impl<
     /// opened from.
     pub(super) fn set_plan(&mut self, row: usize, plan: GroupPlan) {
         if let Some(slot) = self.row(row) {
+            #[cfg(feature = "multicast-beside-unicast")]
+            slot.port
+                .set(plan.locator().udp().map_or(0, |group| group.group().port()));
             // SAFETY: as in `Self::plan`: the table is borrowed unique.
             unsafe { *slot.plan.get() = Some(plan) };
         }
@@ -506,14 +503,13 @@ impl<
 
     /// The first earlier row whose group's UDP port the plan of the group of `row` states again:
     /// two groups on one port, which links that do not read where each datagram was sent cannot
-    /// tell apart. Port 0 asks the host for a port of its own, so it is shared with no row. Out of
-    /// the open's body, which asks it once a group.
+    /// tell apart. Port 0 asks the host for a port of its own, so it is shared with no row. Each
+    /// row's port is the one kept with its plan (`Self::set_plan`).
     #[cfg(feature = "multicast-beside-unicast")]
-    #[inline(never)]
     pub(super) fn shares_port(&self, row: usize) -> Option<usize> {
         let (stated, earlier) = self.rows.get(..=row)?.split_last()?;
-        let stated = Some(stated.udp_port()).filter(|port| *port != 0)?;
-        earlier.iter().position(|slot| slot.udp_port() == stated)
+        let stated = Some(stated.port.get()).filter(|port| *port != 0)?;
+        earlier.iter().position(|slot| slot.port.get() == stated)
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
