@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session that answers Scouts, found by the engine's own scout: a peer that listens on loopback
+//! answers its scouting group, heard on the loopback interface, and a survey asked by that
+//! interface hears its Hello. Each session is stepped by its read task, as an ABI's session is.
+//!
+//! The system layer (`docs/deterministic-tests.md` section 4): the host's multicast on its
+//! loopback interface is the subject, as the group tests that join on `127.0.0.1` have it. What
+//! the session answered is read from what it counted; a deadline only names a stall ([`STALL`]).
+
+use std::net::{IpAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+use wz_capi_port::{ScoutAsk, SessionDrive};
+use wz_runtime_posix::net::PosixUdpSocket;
+use wz_runtime_posix::stream::PosixTcpDial;
+use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
+use wz_session_core::policy::MulticastLoopback;
+use wz_session_core::session_zid::SessionZid;
+use wz_session_core::WhatAmI;
+
+use super::{client_config, config_zid, host_links, Engine, LOOPBACK};
+use crate::scout::{survey, AskSockets};
+use crate::scout_answer::ScoutAnswerCounts;
+use crate::{CoopConfig, EngineHold, OpenError, ScoutAnswerAsk};
+
+/// How long a wait for the session's answering may take before the test calls the run stalled: a
+/// guard against a hang, never a verdict.
+const STALL: Duration = Duration::from_secs(20);
+
+/// The role bits of a Scout that asks for a peer, and one that asks for a router alone.
+const ASKS_PEER: u8 = 0x02;
+const ASKS_ROUTER: u8 = 0x01;
+
+/// The zid the answering session is opened with, and the one the scout names.
+const ANSWERING: u8 = 0xa7;
+const SCOUTING: u8 = 0x5c;
+
+/// A scouting group of its own for each test, on a port no other socket of the host holds now.
+fn group() -> (IpAddr, u16) {
+    let port = UdpSocket::bind("127.0.0.1:0")
+        .and_then(|socket| socket.local_addr())
+        .expect("the host lends a port")
+        .port();
+    (IpAddr::from([239, 255, 77, 30]), port)
+}
+
+/// The open of a peer that listens on loopback and answers the Scouts of `group` heard on
+/// `interface`.
+fn open_answering(
+    (group, port): (IpAddr, u16),
+    interface: &str,
+) -> Result<EngineHold<Engine>, OpenError> {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(ANSWERING),
+        listen: vec![String::from("tcp/127.0.0.1:0")],
+        scout_answer: Some(ScoutAnswerAsk {
+            group,
+            port,
+            interface: Some(String::from(interface)),
+            ttl: None,
+        }),
+        ..client_config()
+    };
+    let policy = crate::engine::resolve_policy(&config);
+    Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
+    )
+}
+
+/// A session whose read task is running, closed when it is let go of.
+struct Stepped(EngineHold<Engine>);
+
+impl Stepped {
+    fn new(engine: EngineHold<Engine>) -> Self {
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        Self(engine)
+    }
+
+    fn counts(&self) -> ScoutAnswerCounts {
+        self.0
+            .scout_answers()
+            .expect("a session asked to answer holds its answering")
+    }
+}
+
+impl Drop for Stepped {
+    fn drop(&mut self) {
+        SessionDrive::close(&*self.0);
+    }
+}
+
+/// What a survey of `group` asking for `what` by the loopback interface heard from the
+/// answering session for `budget_ms`: its role and its locators, `None` when it heard nothing of
+/// it. The survey ends at the first Hello of it.
+fn heard(
+    (group, port): (IpAddr, u16),
+    what: u8,
+    budget_ms: u64,
+) -> Option<(Option<WhatAmI>, Vec<String>)> {
+    let answering = config_zid(ANSWERING).expect("a zid");
+    let ask = ScoutAsk {
+        group,
+        port,
+        what,
+        zid: Some(SessionZid::from([SCOUTING; 4])),
+        budget_ms,
+        on_group: false,
+        rx_verdicts: false,
+        chains: ScoutingExtRule::Refuse,
+        chain_rules: ChainRules::Pico,
+        wildcard: false,
+    };
+    let sockets = AskSockets {
+        interface: Some("127.0.0.1"),
+        ttl: None,
+        loopback: MulticastLoopback::On,
+    };
+    let mut buffer = vec![0u8; 65_507];
+    let mut found = None;
+    survey::<PosixUdpSocket, _>(&PosixClock, ask, sockets, &mut buffer, |hello| {
+        if hello.zid != answering {
+            return true;
+        }
+        found = Some((hello.whatami, hello.locators.clone()));
+        false
+    });
+    found
+}
+
+/// Wait until `done` holds of what the session counted.
+fn until_counted(session: &Stepped, what: &str, done: impl Fn(ScoutAnswerCounts) -> bool) {
+    let stalled = Instant::now() + STALL;
+    while !done(session.counts()) {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: {what}: {:?}",
+            session.counts()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A peer that answers is found by a scout that asks for a peer, which hears its role and the
+/// port it listens on, and the session counts the Scout it answered. Turned red by a read that
+/// waits on its links alone (`idle_wait_after` without the group) or a Hello that names the port
+/// as it was asked for, `:0`.
+#[test]
+fn a_peer_that_answers_is_found_with_the_port_it_listens_on() {
+    let group = group();
+    let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
+    let listening = session.0.listening();
+    assert_eq!(listening.len(), 1, "{listening:?}");
+    assert!(!listening[0].ends_with(":0"), "{listening:?}");
+
+    let (whatami, locators) = heard(group, ASKS_PEER, 5_000).expect("the scout hears the peer");
+    assert_eq!(whatami, Some(WhatAmI::Peer));
+    assert_eq!(locators, listening);
+    until_counted(&session, "the Scout counted as answered", |counts| {
+        counts.answered >= 1
+    });
+    assert_eq!(session.counts().unsent, 0);
+}
+
+/// A Scout that asks for a router alone is not answered by a peer: it is read and counted as
+/// ignored, and the scout hears nothing of the peer. Turned red by a responder that answers every
+/// Scout whatever role it asks for.
+#[test]
+fn a_scout_for_another_role_is_read_and_not_answered() {
+    let group = group();
+    let session = Stepped::new(open_answering(group, "127.0.0.1").expect("the peer opens"));
+
+    assert_eq!(heard(group, ASKS_ROUTER, 400), None);
+    until_counted(&session, "the Scout counted as ignored", |counts| {
+        counts.ignored >= 1
+    });
+    assert_eq!(session.counts().answered, 0);
+}
+
+/// A session asked to answer on an interface this host does not hold opens nothing: the group's
+/// socket cannot leave by it. Turned red by an open that drops the refusal and opens a peer no
+/// scout finds.
+#[test]
+fn a_group_the_host_cannot_answer_on_refuses_the_open() {
+    // TEST-NET-1 (RFC 5737), held by no host.
+    assert_eq!(
+        open_answering(group(), "192.0.2.1").err(),
+        Some(OpenError::ScoutAnswer)
+    );
+}
+
+/// A session that was not asked to answer holds no answering. Turned red by an open that binds
+/// the group whatever the config says.
+#[test]
+fn a_session_not_asked_to_answer_holds_no_answering() {
+    let config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(ANSWERING),
+        listen: vec![String::from("tcp/127.0.0.1:0")],
+        ..client_config()
+    };
+    let policy = crate::engine::resolve_policy(&config);
+    let engine = Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
+    )
+    .expect("the peer opens");
+    assert_eq!(engine.scout_answers(), None);
+    SessionDrive::close(&*engine);
+}

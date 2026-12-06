@@ -267,6 +267,22 @@ impl PlannedOpen {
             // without shared memory does.
             #[cfg(not(feature = "transport-shm"))]
             shared_memory: None,
+            // The group `scouting/multicast` states, answered on where its `listen` key says so,
+            // which upstream's default says in every role.
+            #[cfg(feature = "scout-answer")]
+            scout_answer: plan
+                .scouting
+                .as_ref()
+                .filter(|scouting| scouting.answers)
+                .map(|scouting| crate::ScoutAnswerAsk {
+                    group: scouting.group,
+                    port: scouting.port,
+                    interface: scouting.interface.clone(),
+                    ttl: scouting.ttl,
+                }),
+            // A build without it answers no Scout, as zenoh-pico's peer answers none.
+            #[cfg(not(feature = "scout-answer"))]
+            scout_answer: None,
         };
         Ok(Self {
             config,
@@ -864,6 +880,69 @@ mod tests {
             admitted.saturating_sub(1),
             "the dialled peer is one of the faces the limits admit"
         );
+    }
+
+    /// A peer's document has its session answer Scouts on its scouting group, as upstream's node
+    /// answers by default, with the group, the interface and the hop limit its
+    /// `scouting/multicast` keys state; a document whose `listen` key says not, or that turns
+    /// multicast scouting off, answers none. Turned red by a factory that leaves the group out or
+    /// reads past the key.
+    #[cfg(feature = "scout-answer")]
+    #[test]
+    fn a_documents_scout_answer_follows_its_listen_key() {
+        let answer = |scouting: &str| {
+            opened(
+                &format!(
+                    r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:0"] }}, {scouting} }}"#
+                ),
+                Some("peer"),
+                ROUTER,
+            )
+            .config
+            .scout_answer
+        };
+        assert_eq!(
+            answer(r#"scouting: {}"#),
+            Some(crate::ScoutAnswerAsk {
+                group: core::net::IpAddr::from([224, 0, 0, 224]),
+                port: 7446,
+                interface: None,
+                ttl: None,
+            })
+        );
+        assert_eq!(
+            answer(
+                r#"scouting: { multicast: { address: "239.255.0.7:7999", interface: "127.0.0.1", ttl: 3 } }"#
+            ),
+            Some(crate::ScoutAnswerAsk {
+                group: core::net::IpAddr::from([239, 255, 0, 7]),
+                port: 7999,
+                interface: Some(String::from("127.0.0.1")),
+                ttl: Some(3),
+            })
+        );
+        assert_eq!(
+            answer(r#"scouting: { multicast: { listen: false } }"#),
+            None
+        );
+        assert_eq!(
+            answer(r#"scouting: { multicast: { enabled: false } }"#),
+            None
+        );
+    }
+
+    /// A build without `scout-answer` reads a document that leaves `scouting/multicast/listen`
+    /// on, as every default one does, and answers no Scout: the open is not refused for it.
+    /// Turned red by a factory that refuses the key in such a build.
+    #[cfg(all(feature = "listen", not(feature = "scout-answer")))]
+    #[test]
+    fn a_build_without_scout_answer_opens_a_peer_that_would_be_found() {
+        let open = opened(
+            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] }, scouting: { multicast: { listen: true } } }"#,
+            Some("peer"),
+            ROUTER,
+        );
+        assert!(open.config.scout_answer.is_none());
     }
 
     #[cfg(not(feature = "listen"))]
