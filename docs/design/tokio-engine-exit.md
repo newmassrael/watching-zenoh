@@ -334,6 +334,17 @@ T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` depe
 
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
+**The link driver's slot seam at T9.** The cooperative drivers lend through `BoxedLinkDriver::tx_lend` alone (D4a-3d, `docs/design/d4a-one-send-place.md`); what the trait keeps of the older slot seam is for the tokio engine's drivers, and T9 removes or renames it with them, one line each:
+
+- `BoxedLinkDriver::tx_slot_acquire`: deleted.
+- `BoxedLinkDriver::tx_slot_storage`: deleted.
+- the default `BoxedLinkDriver::tx_lend`, made of those two (`TxLent::of`): deleted; every lending driver implements `tx_lend`.
+- `BoxedLinkDriver::tx_slot_send`: renamed into the send place's words, beside `tx_offer`.
+- `BoxedLinkDriver::tx_slot_abort`: renamed, as a lent slot given back unsent.
+- `BoxedLinkDriver::tx_slot_spare` and `tx_slot_claimable`: renamed, as answers of the link's slots.
+
+No gate counts these: `tokio_exit_ratchet.py` reads the manifests, not the trait. A cooperative driver or test that asks `tx_slot_acquire` or `tx_slot_storage` again is a review finding against this list.
+
 **The switchboard at T9** takes no hook in the engine: a subscriber's callback hands each sample to the switchboard (`SwitchboardRegistry::dispatch_pattern`, `wz-session-core/src/switchboard.rs`), over T7's Session, with the key the subscriber resolved, so the peer's alias table is not read. `wz-ap-demo-app`'s `session::attach` declares one subscriber for each pattern of the sidecar's rows, so a row fires once for a sample two patterns meet; the demo calls it once it opens its session on the cooperative engine.
 
 **The demo's single-session run at T9** stands twice for a bounded time. In a build with `engine-coop`, `--coop-engine` runs the `--listen` / `--connect` session on the zenoh API over the cooperative engine (`wz-ap-demo/src/coop_demo.rs`, through the facade's `zenoh-engine-coop`), beside the tokio run (`runner::run_demo`). The run reads `zenoh::FEATURES` before it opens and refuses a build whose zenoh crate turns the tokio engine on, so it cannot run on the tokio engine while it says it runs here; it refuses the flag beside another run-mode (`--peer`, `--client-node`, `--router`, `--router-hat`, `--storage-host`), which runs on the tokio engine. `--reconnect` keeps the session open across the loss of its node, and the engine dials its endpoints again, as upstream's client does when its session closes (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).

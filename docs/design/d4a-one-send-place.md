@@ -135,7 +135,7 @@ Out of scope:
 | 3b | a stream link owes one frame; a batch it cannot begin is kept by its send place | this branch |
 | 3b2 | a link owes its rest in its own place; `TX_POOL_SLOTS` counts the spare slots | this branch |
 | 3c | lwIP's and Zephyr's streams write what the stack takes now; serial already did | this branch |
-| 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | after 3c |
+| 3d | the cooperative `tx_slot_*` deleted; tokio's stays for T9 | this branch |
 
 ### 3b, as agreed with the coordinator
 
@@ -280,6 +280,22 @@ Out of scope:
   (lwIP's `sent` callback) or a tick of lwIP's TCP timer, so `wait_writable` pumps lwIP
   until then and a write is tried once a tick at most; shown by a test that refuses every
   write for three ticks and then writes to the end.
+
+### 3d, as agreed with the coordinator
+
+- A cooperative driver lends a slot and its memory in one answer, `tx_lend`, and nothing else:
+  the drivers did since 3a, and now the test drivers and fixtures do too (the stream link's
+  tests, `ip_stack`'s, `wz-session-mcu`'s `MemoryEnd`, `wz-capi-coop`'s `SimEnd`, the
+  slot session's fuzz end, `wz-session-lwip`'s wrappers), and the stream link's test-only
+  `tx_slot_acquire` and `tx_slot_storage` are gone.
+- The trait's `tx_slot_acquire`, `tx_slot_storage` and the default `tx_lend` made of them stay
+  for the tokio engine's drivers; `tx_slot_send`, `tx_slot_abort`, `tx_slot_spare` and
+  `tx_slot_claimable` keep their names, as `TxLease` and the send places ask them for both
+  engines. T9 deletes or renames each (`tokio-engine-exit.md`, the link driver's slot seam).
+  Gating them to tokio builds is not used: cargo unifies features, so such a gate holds nothing.
+- A lend-only session counts a `NoTxSlot` its link answers as its refusal, as it counts its
+  own: since 3b a Close is handed over as bytes (`tx_last`), and a datagram link that finds its
+  slots out says so only in its answer. `tx_allocations`' refusal test shows it.
 
 ### The depth of a place
 

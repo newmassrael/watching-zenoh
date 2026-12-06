@@ -1423,6 +1423,10 @@ pub trait BoxedLinkDriver {
     /// of [`Self::tx_slot_send`] or [`Self::tx_slot_abort`]. A driver that
     /// WRAPS another must forward all four slot methods, as it does
     /// `send_prioritized`.
+    ///
+    /// Kept for the tokio engine's drivers, which lend through it and
+    /// [`Self::tx_slot_storage`]; a cooperative driver answers [`Self::tx_lend`] alone. Both go
+    /// with the tokio engine (`docs/design/tokio-engine-exit.md`, T9).
     fn tx_slot_acquire(&self, want: usize, priority: crate::qos::Priority) -> Option<TxSlotGrant> {
         let _ = (want, priority);
         None
@@ -1452,7 +1456,8 @@ pub trait BoxedLinkDriver {
     /// and a grant whose memory is none a frame can be written in handed back
     /// ([`TxLent::of`]), so a driver that implements those two, or forwards them to one it wraps,
     /// lends through this unchanged. A driver that keeps its slots' memory itself answers in one
-    /// step what it lends.
+    /// step what it lends, as every cooperative driver does; the default goes with the tokio
+    /// engine's drivers.
     fn tx_lend(&self, want: usize, priority: crate::qos::Priority) -> Option<TxLent> {
         TxLent::of(self, self.tx_slot_acquire(want, priority)?)
     }
