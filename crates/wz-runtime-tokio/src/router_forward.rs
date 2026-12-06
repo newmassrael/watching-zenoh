@@ -498,7 +498,7 @@ mod engine_face;
 pub use engine_face::TokioFace;
 
 /// The router the tokio engine runs: a [`FaceRouter`] over the engine's faces.
-pub type RouterForwarder = FaceRouter<TokioFace>;
+pub type RouterForwarder = FaceRouter<TokioFace, PlainLocks>;
 #[cfg(test)]
 mod egress_tests;
 mod face_runtime;
@@ -2376,7 +2376,7 @@ pub use wz_router_core::net_handle::LinkstateNetView;
 /// that only grows ([`FaceRouter::messages_view`]).
 #[cfg(feature = "resource-snapshot")]
 #[derive(Clone)]
-pub struct RouterMessagesView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+pub struct RouterMessagesView<F: FaceIo, L: RouterEngine> {
     tables: Arc<TablesCell<F, L>>,
 }
 
@@ -2408,7 +2408,7 @@ where
 /// self-reference for the two graphs; this is that pattern for the third piece
 /// of live state the adminspace renders.
 #[cfg(feature = "adminspace-core")]
-pub struct RouterSessionsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+pub struct RouterSessionsView<F: FaceIo, L: RouterEngine> {
     /// The router's tables: the faces, and the ROUTERS-tier graph (R2637), because a session's
     /// weight is a property of the link and not of the face. One handle rather than moving the
     /// renderer back onto the forwarder: the enumeration stays ONE derivation site.
@@ -2535,7 +2535,7 @@ impl Drop for ReceivingLink {
 /// which is every link to it.
 #[cfg(feature = "session-close-ingress")]
 // The engine's own face by default, so a host names the directory its router hands it bare.
-pub struct RouterSessionDirectory<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+pub struct RouterSessionDirectory<F: FaceIo, L: RouterEngine> {
     tables: Arc<TablesCell<F, L>>,
 }
 
@@ -2598,7 +2598,7 @@ where
 /// alternative — one pre-merged table — would erase the tier, which is the only
 /// thing the reply body is actually about.
 #[cfg(feature = "adminspace-introspection-handlers")]
-pub struct RouterDeclarationsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+pub struct RouterDeclarationsView<F: FaceIo, L: RouterEngine> {
     /// The router's tables, read when a leg is asked for: each mesh region's subscriber,
     /// queryable and (under `routing-token-tables`) token tables, which fill the bucket of their
     /// own hat as the pin's dispatcher merges them (see [`subscribers`](Self::subscribers)); each
@@ -3108,7 +3108,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
 /// the topology STATE; see the module docs for the deferred slices.
-pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F, L>> {
+pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// The routing tables: the hats, the faces and the stores a declaration writes, in one
     /// place (see [`Tables`]).
     tables: Arc<C>,
@@ -3613,8 +3613,8 @@ struct QueryJob<L: RouterLocks> {
 /// final is owed until every hold of it is dropped (`zenoh/src/api/queryable.rs` @
 /// `impl Drop for QueryInner {`). Dropping this releases one.
 pub struct HeldRouterQuery<
-    F: FaceIo = TokioFace,
-    L: RouterEngine = PlainLocks,
+    F: FaceIo,
+    L: RouterEngine,
     C: TablesHold<Tables<F, L>> = TablesCell<F, L>,
 > {
     forwarder: Arc<FaceRouter<F, L, C>>,
@@ -4299,7 +4299,7 @@ fn linkstate_regions_of<F: FaceIo, L: RouterEngine>(
 /// GET handler the forwarder stores, which cannot borrow the forwarder.
 #[cfg(feature = "adminspace-router-linkstate")]
 #[derive(Clone)]
-pub struct LinkstateRegionsView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
+pub struct LinkstateRegionsView<F: FaceIo, L: RouterEngine> {
     tables: Arc<TablesCell<F, L>>,
 }
 

@@ -572,7 +572,7 @@ impl<L: RouterEngine> Credit<L> {
 
 /// A read-only handle on what the router holds back (see [`FaceRouter::egress_view`]).
 #[derive(Clone)]
-pub struct EgressView<L: RouterEngine = crate::sync::PlainLocks>(Arc<Credit<L>>);
+pub struct EgressView<L: RouterEngine>(Arc<Credit<L>>);
 
 impl<L: RouterEngine> EgressView<L> {
     /// What the router holds back now, as the capacity report carries it.

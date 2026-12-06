@@ -40,7 +40,7 @@ struct Held<F: FaceIo> {
 }
 
 /// The sessions a router holds, as far as shedding needs them.
-pub struct ShedRegistry<F: FaceIo, L: RouterEngine = crate::sync::PlainLocks> {
+pub struct ShedRegistry<F: FaceIo, L: RouterEngine> {
     held: L::Lock<BTreeMap<FaceId, Held<F>>>,
     shed: std::sync::atomic::AtomicUsize,
 }
