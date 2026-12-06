@@ -163,7 +163,7 @@ Out of scope:
   is free, and waits for the link otherwise. A batch handed over with no room asked first (a
   window's flush, the drain before a KeepAlive) that finds the cell taken waits in the link for
   the stream to take what is before it (`StreamFlow::begin`), as pico's sender waits under its
-  lock; it is not dropped. A KeepAlive behind a waiting frame is still answered sent. pico reads
+  lock; it is not dropped. A KeepAlive behind an owed or waiting frame is answered sent. pico reads
   its peer on a task of its own while it waits; a cooperative link is not read then, so two ends
   that fill each other's stream would wait for each other for good. The wait is bounded by the
   session's lease (`BoxedLinkDriver::set_lease`, stated at establishment): a lease with no byte
@@ -201,12 +201,15 @@ Out of scope:
   `// Do not enqueue a Close frame on an unresponsive pipeline:`), because the push could wait for
   a batch without end. wz never waits for room to keep its Close (the bytes sit in their own
   cell), so it writes the Close there too, and the peer is told why.
-- A KeepAlive and a handshake message wait sealed in one cell of the link behind the owed frame
-  (`waiting`). Upstream's tx task writes a KeepAlive between batches, outside the pipeline, at
-  the control priority (`io/zenoh-transport/src/unicast/universal/link.rs:348-354`). One cell is
-  enough. A handshake sends one message at a time. A KeepAlive behind a frame already in the cell
-  is answered sent and not written, because the waiting frame speaks the line, as upstream resets
-  its tracker after every batch (`link.rs:337`, `keep_alive_tracker.reset();`).
+- A handshake message waits sealed in one cell of the link behind the owed frame (`waiting`).
+  One cell is enough: a handshake sends one message at a time. A KeepAlive behind a frame the
+  link owes or holds in that cell is answered sent and not written, and gives its slot back,
+  because that frame speaks the line once written: upstream resets its tracker after every batch
+  (`link.rs:337`, `keep_alive_tracker.reset();`), and zenoh-pico sends no KeepAlive in a period
+  it transmitted in (`src/transport/unicast/lease.c`, `if (!ztu->_common._transmitted) {`). So
+  the cell stays free for a frame that has something to say. A KeepAlive with nothing owed
+  before it is written at once, as upstream's tx task writes one between batches, outside the
+  pipeline, at the control priority (`io/zenoh-transport/src/unicast/universal/link.rs:348-354`).
 - A message that must not be dropped is answered room behind an owed frame only while the cell is
   free, unless its session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
 - Left open:

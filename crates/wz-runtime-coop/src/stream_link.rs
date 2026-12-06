@@ -2315,9 +2315,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // priority, outside the transmit pipeline (`io/zenoh-transport/src/unicast/universal/link.rs`
     // @ `let message: TransportMessage = KeepAlive.into();`, written by
     // `link.send(&message, Some(Priority::Control))`), and the waiting frame is that write. One
-    // waits: a KeepAlive behind a frame that waits already is answered sent, and any other frame
-    // waits for the stream until that one is begun (`Self::begin`). A Close is kept apart as the
-    // link's last write (`Self::tx_last`).
+    // waits: a KeepAlive behind a frame the link owes or holds waiting is answered sent, and any
+    // other frame waits for the stream until the waiting one is begun (`Self::begin`). A Close
+    // is kept apart as the link's last write (`Self::tx_last`).
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_send(
         &self,
@@ -2447,6 +2447,20 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         let _ = reliability;
         let mut tx = self.tx.hold();
         let mut clear = self.write_owed(&tx);
+        // A KeepAlive behind a frame the link owes or holds waiting is answered sent and not
+        // written: that frame speaks the line once written, as upstream's tracker is reset by
+        // every batch its tx task writes (`keep_alive_tracker.reset();`) and zenoh-pico sends
+        // none in a period it transmitted in
+        // (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (!ztu->_common._transmitted) {`).
+        // It holds no slot and leaves the waiting cell to a frame that has something to say.
+        if wait
+            && !clear
+            && (tx.owed().get().is_some() || tx.waiting().get().is_some())
+            && Self::keep_alive(&tx, slot, start, len)
+        {
+            tx.region().release(slot);
+            return Some(LinkSendOutcome::Sent);
+        }
         // A frame no place keeps, behind one that waits already, waits here for the stream to take
         // what is before it: a window's batch the session flushes without asking for room first
         // finds the cell taken, and is not to be lost there. zenoh-pico's sender writes its batch
@@ -2457,9 +2471,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
         // pico's peer is read by a task of its own meanwhile; a cooperative link whose read
         // shares the sender's thread is not read while it waits, so two ends that each fill the
-        // other's stream would wait for each other for good. The wait ends with the session's lease of time in which the stream took none of
-        // what the link owes, and the link ends as lost, as upstream's link ends once its lease
-        // runs out (`io/zenoh-transport/src/unicast/universal/link.rs` @
+        // other's stream would wait for each other for good. The wait ends with the session's
+        // lease of time in which the stream took none of what the link owes, and the link ends as
+        // lost, as upstream's link ends once its lease runs out
+        // (`io/zenoh-transport/src/unicast/universal/link.rs` @
         // `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`);
         // every byte the stream takes starts the lease again. The half is let go of for each wait,
         // as no holder waits for its stream inside its hold: a send or a read of the link on
@@ -2467,11 +2482,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // stack's own wait for room is what wakes this one.
         let lease_us = u64::from(tx.lease_ms().get()).saturating_mul(1_000);
         let mut stalled_us = 0u64;
-        while wait
-            && !clear
-            && tx.waiting().get().is_some()
-            && !Self::keep_alive(&tx, slot, start, len)
-        {
+        while wait && !clear && tx.waiting().get().is_some() {
             if stalled_us >= lease_us {
                 self.end(LostCause::Timeout);
                 self.drop_owed(&tx);
@@ -2493,13 +2504,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
         }
         if !(clear || wait && tx.waiting().get().is_none()) {
-            // The frame that waits speaks the line once it is written, as upstream's tracker is
-            // reset by every batch its tx task writes (`keep_alive_tracker.reset();`): a
-            // KeepAlive behind it has nothing left to say, and is answered sent.
-            if wait && Self::keep_alive(&tx, slot, start, len) {
-                tx.region().release(slot);
-                return Some(LinkSendOutcome::Sent);
-            }
             // A sender that keeps what is refused offers it again: the Close waits for it.
             if !wait {
                 tx.hold_last().set(true);
@@ -5766,7 +5770,7 @@ mod tests {
         assert!(!link.owes());
     }
 
-    /// A frame whose sender keeps nothing (a KeepAlive, a Close, a frame handed over as bytes),
+    /// A frame whose sender keeps nothing (a handshake's message, a frame handed over as bytes),
     /// sent while the stream has taken only part of a frame, waits sealed behind it, its slot
     /// held, and a frame offered then is not begun ahead of it; once the stream takes the rest,
     /// the waiting frame follows it whole and both slots go back. Turned red by a link that loses
@@ -5775,12 +5779,12 @@ mod tests {
     fn a_frame_whose_sender_keeps_nothing_waits_behind_one_taken_in_part() {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
-        let keep = lend(&link, &[0x04]);
+        let keep = lend(&link, b"hs");
         assert_eq!(
             link.tx_slot_send(
                 keep.slot,
                 keep.headroom,
-                1,
+                2,
                 Reliability::Reliable,
                 Priority::Control
             ),
@@ -5802,7 +5806,7 @@ mod tests {
         assert!(!link.owes());
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            [batch(b"first"), batch(&[0x04])].concat(),
+            [batch(b"first"), batch(b"hs")].concat(),
             "the whole owed frame, then the one that waited"
         );
         let one = link
@@ -5818,14 +5822,14 @@ mod tests {
     /// A KeepAlive behind a frame that waits already is answered sent and its slot given back: the
     /// waiting frame speaks the line once written. A frame of any other kind behind it waits for
     /// the stream to take what is before it, and follows it. Turned red by a KeepAlive lost behind
-    /// a waiting frame (`NoRoom`), or one written twice, or by another frame lost there.
+    /// a waiting frame (`NoRoom`), or one written, or by another frame lost there.
     #[test]
     fn a_keep_alive_behind_a_waiting_frame_is_answered_sent() {
         let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
         assert_eq!(
-            send_lent(&link, &[keep], Some(0)),
+            send_lent(&link, b"waits", Some(0)),
             LinkSendOutcome::Sent,
             "it waits behind the owed one"
         );
@@ -5854,8 +5858,8 @@ mod tests {
         link.service();
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            [batch(b"first"), batch(&[keep]), batch(b"other")].concat(),
-            "one KeepAlive, behind the owed frame, and the other frame behind it"
+            [batch(b"first"), batch(b"waits"), batch(b"other")].concat(),
+            "no KeepAlive: the owed frame, the waiting one and the other behind it"
         );
         let slots: Vec<_> =
             core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
@@ -6049,46 +6053,55 @@ mod tests {
         }
     }
 
-    /// A KeepAlive handed over while the stream owes the rest of a frame and nothing waits takes
-    /// the waiting cell, and a frame handed over behind it waits for the stream to take the rest
-    /// of the owed one: one wait for each byte of that rest, on a stream that takes a byte in
-    /// every wait. The KeepAlive is written once, between the two. The CONTROL is a KeepAlive
-    /// behind a frame that waits already, answered sent and not written
-    /// (`a_keep_alive_behind_a_waiting_frame_is_answered_sent`). Turned red by a KeepAlive behind
-    /// an owed frame answered sent and not written, which leaves the cell to the frame behind it.
+    /// A KeepAlive handed over while the stream owes the rest of a frame and nothing waits is
+    /// answered sent at once, not written and its slot given back: the owed frame speaks the line
+    /// once written. A frame handed over behind it takes the waiting cell without a wait for the
+    /// stream, and follows the owed frame. The CONTROL is that frame, of another kind, which
+    /// waits in the cell. Turned red by a KeepAlive behind an owed frame sealed into the waiting
+    /// cell, which makes the frame behind it wait for the stream, or by one written.
     #[test]
-    fn a_frame_behind_a_keep_alive_behind_an_owed_frame_waits_for_the_stream() {
+    fn a_keep_alive_behind_an_owed_frame_is_answered_sent() {
         let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
         let keep = wz_session_core::wire_const::T_MID_KEEP_ALIVE;
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         assert_eq!(
             send_lent(&link, &[keep], Some(0)),
             LinkSendOutcome::Sent,
-            "the KeepAlive waits behind the owed frame"
+            "the owed frame speaks for the KeepAlive"
         );
-        assert!(
-            link.pipe().room_waits.borrow().is_empty(),
-            "the KeepAlive took the free cell without waiting"
-        );
-        link.pipe().trickle.set(Some(1));
+        let free: Vec<_> =
+            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        assert_eq!(free.len(), 3, "the KeepAlive's slot is back");
+        for grant in free {
+            link.tx_slot_abort(grant.slot);
+        }
         assert_eq!(
             send_lent(&link, b"other", Some(0)),
             LinkSendOutcome::Sent,
-            "the frame waits behind the KeepAlive"
+            "CONTROL: a frame of another kind waits in the cell"
+        );
+        assert!(
+            link.pipe().room_waits.borrow().is_empty(),
+            "nothing waited for the stream"
         );
         assert_eq!(
-            *link.pipe().room_waits.borrow(),
-            [SERVICE_WAIT_US; 4],
-            "one wait for each byte of the owed frame's rest"
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3].to_vec(),
+            "nothing more written yet"
         );
-        link.pipe().trickle.set(None);
         link.pipe().takes.set(None);
         link.service();
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            [batch(b"first"), batch(&[keep]), batch(b"other")].concat(),
-            "the owed frame, the KeepAlive once, then the frame behind it"
+            [batch(b"first"), batch(b"other")].concat(),
+            "the owed frame, then the frame behind it, and no KeepAlive"
         );
+        let slots: Vec<_> =
+            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        assert_eq!(slots.len(), 4, "every slot is back");
+        for grant in slots {
+            link.tx_slot_abort(grant.slot);
+        }
     }
 
     /// A Close handed over behind a frame that waits already is kept as the link's last write, no
@@ -6768,16 +6781,13 @@ mod tests {
         }
 
         /// A KeepAlive the session sends while its link has written only part of a data frame
-        /// is not lost: it waits behind the frame and leaves once the stream takes the rest, as
-        /// upstream's tx task writes its KeepAlive between batches. Turned red by a link that
-        /// drops a frame no place keeps behind an owed one (`NoRoom`).
+        /// is answered by that frame and not written: the wire is the data frame alone once the
+        /// stream takes the rest, as upstream's tracker is reset by the batch its tx task wrote.
+        /// Turned red by a link that writes a KeepAlive behind an owed frame.
         #[cfg(feature = "transport-keepalive")]
         #[test]
-        fn a_keep_alive_sent_while_a_frame_stands_in_part_leaves_behind_it() {
-            wait_behind_a_frame_taken_in_part(
-                |actions| actions.send_keep_alive(),
-                &[wz_session_core::wire_const::T_MID_KEEP_ALIVE],
-            );
+        fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
+            wait_behind_a_frame_taken_in_part(|actions| actions.send_keep_alive(), &[]);
         }
 
         /// A Close the session sends while its link has written only part of a data frame is
@@ -6795,66 +6805,81 @@ mod tests {
             );
         }
 
-        /// A Close sent while a KeepAlive waits behind a frame the stream took in part is not
-        /// lost: the KeepAlive waits in the link and the Close is kept apart as the link's last
-        /// write, and both leave behind the frame, the KeepAlive first. Turned red by a Close
-        /// handed to the link as a frame (`Handover::Queued`), which finds the link's one place
-        /// for a waiting frame taken and is lost.
+        /// A Close sent behind a KeepAlive that a frame the stream took in part answers is not
+        /// lost: the Close is kept apart as the link's last write and leaves behind the frame,
+        /// with no KeepAlive between them. Turned red by a KeepAlive written behind the owed
+        /// frame, or a Close lost behind it.
         #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
         #[test]
-        fn a_close_sent_while_a_keep_alive_waits_leaves_behind_it() {
+        fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
                     actions.send_keep_alive();
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
                 },
-                &[
-                    wz_session_core::wire_const::T_MID_KEEP_ALIVE,
-                    wz_session_core::wire_const::T_MID_CLOSE,
-                ],
+                &[wz_session_core::wire_const::T_MID_CLOSE],
             );
         }
 
-        /// A Close sent while its link has no slot free, the link holding its two for a data
-        /// frame the stream took in part and a KeepAlive waiting behind it, is not lost: the link
-        /// keeps its two bytes apart, no slot asked, and writes them behind the KeepAlive once the
-        /// stream takes the rest. Turned red by a Close written into a slot of the link
-        /// (`send_control_lent`, or a copy of its bytes), which finds none free.
-        #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
+        /// A Close sent while its link has no slot free, the link holding one of its two for a
+        /// data frame the stream took in part and the test the other, is not lost: the link keeps
+        /// its two bytes apart, no slot asked, and writes them behind the frame once the stream
+        /// takes the rest. The CONTROL is a lend of the link before the Close, which finds no
+        /// slot. Turned red by a Close written into a slot of the link (`send_control_lent`, or a
+        /// copy of its bytes), which finds none free.
+        #[cfg(feature = "codec-close")]
         #[test]
         fn a_close_its_link_has_no_slot_for_is_the_links_last_write() {
-            wait_behind_a_frame_taken_in_part_on(
-                trying_link_of(2),
-                |actions| {
-                    actions.send_keep_alive();
-                    actions
-                        .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
-                },
-                &[
-                    wz_session_core::wire_const::T_MID_KEEP_ALIVE,
-                    wz_session_core::wire_const::T_MID_CLOSE,
-                ],
+            use wz_session_core::link::BoxedLinkDriver;
+
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link_of(2), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            let other =
+                BoxedLinkDriver::tx_lend(&*link, 16, Priority::DEFAULT).expect("the other slot");
+            assert!(
+                BoxedLinkDriver::tx_lend(&*link, 16, Priority::DEFAULT).is_none(),
+                "CONTROL: no slot free"
             );
+            actions.send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic);
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            actions.offer_kept();
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            assert!(frames[0].windows(10).any(|bytes| bytes == b"home/first"));
+            let headers: std::vec::Vec<u8> = frames[1..]
+                .iter()
+                .filter_map(|frame| frame.first().map(|header| header & 0x1f))
+                .collect();
+            assert_eq!(
+                headers,
+                [wz_session_core::wire_const::T_MID_CLOSE],
+                "the data frame, then the Close: {wire:?}"
+            );
+            BoxedLinkDriver::tx_slot_abort(&*link, other.grant.slot);
         }
 
-        /// A Close of a link taken down at once (`close_for_capacity`), sent while a KeepAlive
-        /// waits behind a data frame the stream took in part, is not lost: the link keeps its two
-        /// bytes as its last write, and they leave behind the frame and the KeepAlive once the
-        /// stream takes the rest. Turned red by a link that drops a Close behind a waiting frame
-        /// (`NoRoom`).
+        /// A Close of a link taken down at once (`close_for_capacity`), sent behind a KeepAlive
+        /// that a data frame the stream took in part answers, is not lost: the link keeps its two
+        /// bytes as its last write, and they leave behind the frame once the stream takes the
+        /// rest. Turned red by a link that drops a Close behind an owed frame (`NoRoom`), or
+        /// writes the KeepAlive.
         #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
         #[test]
-        fn a_close_at_once_behind_a_waiting_keep_alive_is_the_links_last_write() {
+        fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
                     actions.send_keep_alive();
                     actions.close_for_capacity();
                 },
-                &[
-                    wz_session_core::wire_const::T_MID_KEEP_ALIVE,
-                    wz_session_core::wire_const::T_MID_CLOSE,
-                ],
+                &[wz_session_core::wire_const::T_MID_CLOSE],
             );
         }
 
@@ -6927,16 +6952,16 @@ mod tests {
             );
         }
 
-        /// A lean message sent while the stream owes the rest of an earlier one and a KeepAlive
-        /// waits behind it is not lost: its send place writes it as a batch of its own and keeps
-        /// it, and it leaves behind the KeepAlive once the stream takes the rest and the drive
-        /// offers what the conduits keep. The CONTROL is the wire after the link's own step alone,
-        /// which holds the earlier message and the KeepAlive and not the kept one. Asked of a
-        /// build whose places keep what the link refuses. Turned red by a lean message handed to
-        /// the link to wait in its one place for a waiting frame, which finds it taken.
+        /// A lean message sent while the stream owes the rest of an earlier one, behind a
+        /// KeepAlive that owed message answers, is not lost: its send place writes it as a batch
+        /// of its own and keeps it, and it leaves behind the earlier one once the stream takes the
+        /// rest and the drive offers what the conduits keep, no KeepAlive written. The CONTROL is
+        /// the wire after the link's own step alone, which holds the earlier message and not the
+        /// kept one. Asked of a build whose places keep what the link refuses. Turned red by a
+        /// lean message lost behind the owed one, or a KeepAlive written behind it.
         #[cfg(all(feature = "transport-lowlatency", feature = "transport-keepalive"))]
         #[test]
-        fn a_lean_message_behind_a_waiting_keep_alive_is_kept_not_lost() {
+        fn a_lean_message_behind_an_answered_keep_alive_is_kept_not_lost() {
             if !wz_session_core::link::SESSION_KEEPS_REFUSED {
                 return;
             }
@@ -6978,18 +7003,22 @@ mod tests {
             actions.offer_kept();
             let wire = pipe(&link).writes.borrow().concat();
             let frames = frames_of(&wire);
+            let first = frames
+                .iter()
+                .position(|frame| has(&frame[..], b"home/first"))
+                .expect("the earlier message left");
             let second = frames
                 .iter()
                 .position(|frame| has(&frame[..], b"home/second"))
                 .expect("the kept message left");
-            let keep = frames
-                .iter()
-                .position(|frame| {
+            assert!(first < second, "behind the earlier message: {wire:?}");
+            assert!(
+                !frames.iter().any(|frame| {
                     frame.first().map(|header| header & 0x1f)
                         == Some(wz_session_core::wire_const::T_MID_KEEP_ALIVE)
-                })
-                .expect("the KeepAlive left");
-            assert!(keep < second, "behind the KeepAlive: {wire:?}");
+                }),
+                "no KeepAlive written: {wire:?}"
+            );
         }
 
         /// A session over `link`, established with a conduit for each priority, whose stream took
