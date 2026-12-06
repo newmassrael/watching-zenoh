@@ -568,6 +568,15 @@ where
             None => self.request.input_wait(),
         }
     }
+
+    // With no invitation being answered, the port's work is the next invitation on the request
+    // FIFO, which the wait above finds; an answer under way is stepped by each accept, at every
+    // step, so its deadline is read on time.
+    fn asked_when_ready(&self) -> bool {
+        self.answering
+            .try_borrow()
+            .is_ok_and(|answering| answering.is_none())
+    }
 }
 
 /// A dial of [`UnixpipeLinks`]: the stack's, or a unixpipe one.
@@ -1058,18 +1067,29 @@ mod tests {
 
     /// A dial and a listener on one path make a link over the dial's pair: the dial invites on
     /// the request FIFO, the listener confirms on the downlink, the dial on the uplink, and each
-    /// end then writes the FIFO the other reads. Turned red by a handshake that writes either
-    /// confirmation to the wrong FIFO, or ends named the wrong way round.
+    /// end then writes the FIFO the other reads. The listener is asked once a wait finds an
+    /// invitation, and at every step while it answers one. Turned red by a handshake that writes
+    /// either confirmation to the wrong FIFO, or ends named the wrong way round, or by a listener
+    /// asked when ready while it answers or at every step while it does not
+    /// (`UnixpipeListener::asked_when_ready`).
     #[test]
     fn a_dial_and_a_listener_make_a_link_over_the_dials_pair() {
         let open = TestOpen::default();
         let links = links(&open);
         let listener = links.open_listener(pipe("/tmp/p")).expect("a listener");
         assert_eq!(listener.local(), pipe("/tmp/p"));
+        assert!(
+            listener.asked_when_ready(),
+            "asked once an invitation is found"
+        );
         let mut dial = links.begin_initiator(pipe("/tmp/p")).expect("a dial");
         assert!(dial.poll().is_none(), "the listener has not confirmed");
         let accepted = listener.accept().expect("a sound listener");
         assert!(accepted.is_none(), "the dial has not confirmed");
+        assert!(
+            !listener.asked_when_ready(),
+            "an answer under way is stepped at every step"
+        );
         let dialled = match dial.poll() {
             Some(Ok(link)) => link,
             _ => panic!("the listener's confirmation makes the dial's link"),
@@ -1078,6 +1098,10 @@ mod tests {
             .accept()
             .expect("a sound listener")
             .expect("the dial's confirmation makes the listener's link");
+        assert!(
+            listener.asked_when_ready(),
+            "idle again once the link is out"
+        );
         assert_eq!(dst(&dialled).as_deref(), Some("unixpipe//tmp/p_uplink7"));
         assert_eq!(dst(&accepted).as_deref(), Some("unixpipe//tmp/p_downlink7"));
         assert_eq!(
