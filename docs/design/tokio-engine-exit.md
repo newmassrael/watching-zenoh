@@ -936,7 +936,8 @@ The order:
   (`adminspace-config-hotreload`, `config-mutate-runtime`) move, and `wz-ap-demo` with them.
 
 Where (a) stands: `wz-rest` serves a `wz-zenoh` session (`serve(session, addr)`), its get, put,
-delete and event stream are the API's, and its manifest names the engine under that session; the
+delete and event stream are the API's, and its manifest names no engine: the program that opens
+the session chooses it, and the crate's own tests open theirs on the cooperative engine; the
 `wz` facade's `rest-http-bridge` carries the marker that has the tokio engine's plugin registry
 report `rest` while a build carries that engine. One residual, with the condition that ends it:
 `wz-rest` keeps a dev-dependency on `wz-runtime-tokio` and its test support for
