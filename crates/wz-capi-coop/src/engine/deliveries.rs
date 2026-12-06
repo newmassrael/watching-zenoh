@@ -25,6 +25,8 @@
 
 #[cfg(feature = "threads")]
 use core::cell::Cell;
+#[cfg(feature = "threads")]
+use core::mem::MaybeUninit;
 use core::sync::atomic::Ordering;
 
 #[cfg(feature = "threads")]
@@ -50,6 +52,10 @@ const NO_THREAD: usize = 0;
 /// and a program's thread that steps its session beside the team.
 #[cfg(feature = "threads")]
 const PLACES: usize = 2;
+
+// A place's index is kept in a byte (`Entry::Place`).
+#[cfg(feature = "threads")]
+const _: () = assert!(PLACES <= u8::MAX as usize);
 
 /// The delivery of a build whose every call runs on the thread that steps the session.
 #[cfg(not(feature = "threads"))]
@@ -301,10 +307,8 @@ impl Deliveries {
     /// runs, or, finding none, is linked into the list by a link in this frame. The entry and the
     /// leave are out of line, so each delivery site holds two calls and not the walk of the places.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
-        let link = Beside {
-            word: Cell::new(NO_THREAD),
-            next: Cell::new(core::ptr::null()),
-        };
+        // Written only where the thread is linked: the sites write nothing of it.
+        let link = MaybeUninit::<Beside>::uninit();
         let entered = Entered {
             set: self,
             entry: self.enter(&link),
@@ -314,9 +318,10 @@ impl Deliveries {
     }
 
     /// Enter a delivery of this thread's: [`Entry::Inside`] where it delivers already; else
-    /// counted in, and holding the owner's place, a place beside it, or `link` in the list.
+    /// counted in, and holding the owner's place, a place beside it, or `link` in the list,
+    /// written as it is linked.
     #[inline(never)]
-    fn enter(&self, link: &Beside) -> Entry {
+    fn enter(&self, link: &MaybeUninit<Beside>) -> Entry {
         let word = os::current_word();
         if self.delivers(word) {
             return Entry::Inside;
@@ -331,17 +336,27 @@ impl Deliveries {
         {
             return Entry::Owner;
         }
-        if let Some(at) = self.places.iter().position(|place| {
-            place
+        for (at, place) in (0..).zip(&self.places) {
+            if place
                 .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
-        }) {
-            return Entry::Place(at);
+            {
+                return Entry::Place(at);
+            }
         }
-        link.word.set(word);
+        let at = link.as_ptr();
         self.with_others(|others| {
-            link.next.set(others.0);
-            others.0 = core::ptr::from_ref(link);
+            // SAFETY: every byte of a `Beside` lies in a `Cell`, so the place a shared borrow of the
+            // caller's frame names may be written through it; nothing reads it before this write,
+            // and it stands until the caller's frame ends, after the link is taken out
+            // (`Entered`).
+            unsafe {
+                at.cast_mut().write(Beside {
+                    word: Cell::new(word),
+                    next: Cell::new(others.0),
+                });
+            }
+            others.0 = at;
         });
         self.beside.fetch_add(1, Ordering::AcqRel);
         Entry::Linked
@@ -351,16 +366,17 @@ impl Deliveries {
     /// go of, then counted out; the last one out runs the let-goes deferred meanwhile, with no
     /// lock held.
     #[inline(never)]
-    fn leave(&self, entry: Entry, link: &Beside) {
+    fn leave(&self, entry: Entry, link: &MaybeUninit<Beside>) {
         match entry {
             Entry::Inside => return,
             Entry::Owner => self.owner.store(NO_THREAD, Ordering::Release),
             Entry::Place(at) => {
-                if let Some(place) = self.places.get(at) {
+                if let Some(place) = self.places.get(usize::from(at)) {
                     place.store(NO_THREAD, Ordering::Release);
                 }
             }
-            Entry::Linked => self.unlink(link),
+            // SAFETY: a thread linked wrote its link as it was linked (`Self::enter`).
+            Entry::Linked => self.unlink(unsafe { link.assume_init_ref() }),
         }
         if self.active.fetch_sub(1, Ordering::SeqCst) != 1 {
             return;
@@ -575,8 +591,9 @@ enum Entry {
     Inside,
     /// It holds the owner's place.
     Owner,
-    /// It holds the place beside the owner at this index.
-    Place(usize),
+    /// It holds the place beside the owner at this index: a byte, so an entry is one word
+    /// wherever a delivery site keeps it.
+    Place(u8),
     /// It is linked into the list of those beside the owner.
     Linked,
 }
@@ -587,7 +604,7 @@ enum Entry {
 struct Entered<'a> {
     set: &'a Deliveries,
     entry: Entry,
-    link: &'a Beside,
+    link: &'a MaybeUninit<Beside>,
 }
 
 #[cfg(feature = "threads")]
