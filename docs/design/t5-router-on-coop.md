@@ -204,7 +204,15 @@ leaving a node is judged once; `tests::router_role::node_traffic_policy::` runs 
 refused the key ids every node shares, and a key-wire form other than `declared`, by the engine's
 open whoever opens it (`OpenError::NodeKeyIds`, `Z_EINVAL` through `z_open`), as the tokio
 engine's node refuses them: its router resolves a key in the spaces its faces declared and holds
-no copy of the dictionary, so a peer's id of it would be routed nowhere. The size
+no copy of the dictionary, so a peer's id of it would be routed nowhere. A node's gossip is its
+router's: its link-state names the node where its ports are reached from another host, as a
+Hello names them (`CoopEngine::advertise_ports`, before each face the router holds, so a port
+bound since rides the next list), and the nodes the router is told of that the gossip's
+autoconnect admits are dialled at the session's turn, as the session's own gossip dials
+(`RouterRole::autoconnect`, `CoopEngine::dial_router_named`), each named node ringing the
+router's wake through the host engine's dial queue (`HostDialQueue`), as the tokio engine's
+node has its forwarder's intents drained by its accept loop; `tests::router_role::node_autoconnect::`
+runs it. The size
 case `capic-router-node-coop` stands beside `capic-router-node` in the
 router's swap (`deploy/engine_swap_perf.json`, a build marked `beside`, which the swap's cells do
 not judge), under the tokio node's budget as its ceiling until it is read.

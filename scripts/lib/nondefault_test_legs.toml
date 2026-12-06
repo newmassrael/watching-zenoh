@@ -1553,6 +1553,12 @@
 "wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 router" = ""
 "wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 shared-key-ids" = ""
 
+# A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
+# autoconnect admits, and its ports named in the lists it sends.
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
+"wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
 # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
 # the ingress rules before it is routed, what the router sends on a face by the egress rules.
 "wz-capi-coop:tests::router_role::node_traffic_policy:::8d13fa1e" = "wz-capi-coop|hook|tests::router_role::node_traffic_policy::|"

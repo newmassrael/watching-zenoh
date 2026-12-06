@@ -2551,3 +2551,127 @@ fn a_node_handed_shared_key_ids_or_another_key_form_is_refused() {
         "the literal form"
     );
 }
+
+/// A node's own gossip on the cooperative engine (`gossip`): the peers its router's link-state
+/// names, dialled as its autoconnect admits, and its ports named in the lists it sends, so a peer
+/// it is named to dials it. The worlds are a peer A that two others each dial alone: the node P
+/// and a peer B, each on a host of its own.
+#[cfg(feature = "gossip")]
+mod node_autoconnect {
+    use super::*;
+    use wz_codecs::whatami::WhatAmIMatcher;
+    use wz_router_core::gossip::GossipPolicy;
+
+    /// The policy a peer gossips under where its configuration states none of the keys.
+    fn shipped() -> GossipPolicy {
+        GossipPolicy::shipped(WhatAmI::Peer)
+    }
+
+    /// [`shipped`] with an autoconnect that names no role: told of a node, it dials none.
+    fn dials_nobody() -> GossipPolicy {
+        let mut policy = shipped();
+        policy.autoconnect = WhatAmIMatcher::empty();
+        policy
+    }
+
+    /// A peer of the world on `10.0.0.{last}`, the node `id`, listening on a port the world's
+    /// stack picks there, dialling `dial` where it names an endpoint, gossiping under `gossip`
+    /// and, where `node`, routing between its faces as a peer node: handed to the world, with
+    /// the endpoint it is bound to.
+    fn peer(
+        sim: &Sim,
+        last: u8,
+        id: u8,
+        dial: Option<&str>,
+        gossip: GossipPolicy,
+        node: bool,
+    ) -> (HandedSession, String) {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(id),
+            listen: vec![format!("tcp/{}:0", host(last))],
+            endpoints: dial
+                .map(|endpoint| vec![endpoint.to_owned()])
+                .unwrap_or_default(),
+            gossip: Some(gossip),
+            node: node.then(|| crate::NodeAsk {
+                south: wz_session_core::region_partition::SouthPartition::Auto,
+                timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+                runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            }),
+            ..client_config()
+        };
+        let engine = sim.open_ip_on(host(last), config);
+        let endpoint = engine.listening().pop().expect("one port is bound");
+        (sim.hand(engine), endpoint)
+    }
+
+    /// A, then the node P under `node` and the peer B under `b`, each dialling A alone, once A
+    /// holds its face to each.
+    fn a_with_node_and_peer(
+        sim: &Sim,
+        node: GossipPolicy,
+        b: GossipPolicy,
+    ) -> (HandedSession, HandedSession, HandedSession) {
+        let (a, a_at) = peer(sim, 2, 0xa1, None, shipped(), false);
+        let (p, _) = peer(sim, 3, 0xc3, Some(&a_at), node, true);
+        let (b, _) = peer(sim, 4, 0xb2, Some(&a_at), b, false);
+        sim.turns_until("A to hold P and B", || {
+            a.faces_up() == 2 && p.faces_up() >= 1 && b.faces_up() >= 1
+        });
+        (a, p, b)
+    }
+
+    /// The node dials the peer its router is told of by A's list, B, which dials nobody it is told
+    /// of: the face between them is the node's dial. The CONTROL is the same node under an
+    /// autoconnect that names no role, which holds its face to A alone once the world rests.
+    /// Turned red by a node whose router dials nothing it names (`RouterRole::autoconnect` not
+    /// enabled, or its queue not drained at the session's turn: `dial_router_named`).
+    #[test]
+    fn a_peer_node_dials_the_peer_its_routers_link_state_names() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, dials_nobody(), dials_nobody());
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 1, 1),
+                "CONTROL: a node that dials nobody holds its face to A alone"
+            );
+        });
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, shipped(), dials_nobody());
+            sim.turns_until("the node to dial B", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 2, 2),
+                "the node and B hold one face to each other beside their faces to A"
+            );
+        });
+    }
+
+    /// A peer that dials the nodes it is told of, B, dials the node, which dials nobody: the
+    /// node's router names it where its port is reached in the list it sends A, which A passes
+    /// on to B. Turned red by a router that names no locator of the node
+    /// (`CoopEngine::advertise_ports` not called before a face is held).
+    #[test]
+    fn a_peer_dials_the_node_its_link_state_names_where_its_port_is_reached() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (a, p, b) = a_with_node_and_peer(&sim, dials_nobody(), shipped());
+            sim.turns_until("B to dial the node", || {
+                p.faces_up() >= 2 && b.faces_up() >= 2
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                (a.faces_up(), p.faces_up(), b.faces_up()),
+                (2, 2, 2),
+                "the node and B hold one face to each other beside their faces to A"
+            );
+        });
+    }
+}

@@ -338,10 +338,12 @@ pub mod host_serial;
     any(target_os = "linux", target_os = "android", target_os = "macos")
 ))]
 pub mod host_unixpipe;
-// Where the session's ports are reached, which a Hello and the admin space name.
+// Where the session's ports are reached, which a Hello, the admin space and a node's link-state
+// name.
 #[cfg(any(
     feature = "scout-answer",
-    all(feature = "admin-space", feature = "listen")
+    all(feature = "admin-space", feature = "listen"),
+    feature = "router"
 ))]
 mod advertised;
 // The runtime admin space a session of this engine answers.
