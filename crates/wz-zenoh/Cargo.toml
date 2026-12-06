@@ -78,6 +78,10 @@ engine-coop = [
     # `auth_pubkey`) and the tokio engine carries in its own default.
     "wz-capi-coop/auth-usrpwd",
     "wz-capi-coop/auth-pubkey",
+    # The lz4 compression of each batch on a link both ends offer it on
+    # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
+    # run it.
+    "wz-capi-coop/transport-compression",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
