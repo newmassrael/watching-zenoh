@@ -314,6 +314,28 @@ impl CoopSession {
         }
     }
 
+    /// The key expression declarations the session holds, `(id, key)` in declaration order.
+    #[cfg(test)]
+    pub(super) fn keyexpr_declarations(&self) -> Vec<(zenoh_protocol::core::ExprId, String)> {
+        self.drive.engine_ref().keyexpr_declarations()
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    pub(super) fn write_filter_active(&self, id: Id) -> bool {
+        SessionApi::write_filter_active(self.drive.engine_ref(), id)
+    }
+
+    /// Ask `ask` of the engine through the port, with `callback` for its replies.
+    #[cfg(test)]
+    pub(super) fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        SessionApi::get(self.drive.engine_ref(), ask, None, callback)
+    }
+
     /// Let go of `hold` by its row, which the engine counts a declaration's holders in.
     pub(super) fn release_keyexpr(&self, hold: PrefixHold) {
         if let Some(row) = hold

@@ -13157,9 +13157,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The key expression declarations the session holds, `(id, keyexpr)` in declaration order:
-    /// what a test reads of the session's tables.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
+    /// what a test of this engine, or of a facade over it, reads of the session's tables, as the
+    /// tokio engine's faces answer it.
+    #[cfg(feature = "std")]
+    pub fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
         self.live()
             .map(|core| {
                 tables(&core.0.session.app)
