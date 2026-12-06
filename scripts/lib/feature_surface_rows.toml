@@ -243,6 +243,14 @@
 "axis_reachable wz-session-mcu transport-batching" = ""
 "axis_reachable wz-session-mcu transport-multicast" = ""
 "axis_reachable wz-session-mcu transport-stats" = ""
+
+# `wz-storage-host` joins with its OFF_AXIS row: each feature gates one crate-root `pub mod` under a
+# simple cfg, the shape the axis's derivation names, so the axis could take the row as it stands.
+"axis_reachable wz-storage-host" = ""
+"axis_reachable wz-storage-host plugins" = ""
+"axis_reachable wz-storage-host storage-aligner" = ""
+"axis_reachable wz-storage-host storage-mgr-garbage-collection" = ""
+"axis_reachable wz-storage-host storage-replication" = ""
 "off_axis wz" = "the facade: each of these re-exports a whole runtime or platform subtree, so one probe per feature is a probe of somebody else's public surface and belongs to that crate's row instead"
 "off_axis wz api-compat-c" = ""
 "off_axis wz api-compat-pico" = ""
