@@ -6,8 +6,8 @@
 //! The binding asks a client for four things and nothing else: subscribe to keys, subscribe to
 //! presence, declare presence, put (`sce_rust_mesh::inbox::ZenohClient`). [`WzClient`] does them on
 //! a session of watching-zenoh's Rust API, the crate named `zenoh` in this workspace, so its code
-//! has the shape of the binding's upstream client (`sce_rust_mesh::zenoh`) and the engine under it
-//! is the API's to choose. Every decision the binding makes (the key layout, the order a machine is
+//! has the shape of the binding's upstream client (`sce_rust_mesh::zenoh`); the session runs on the
+//! cooperative engine. Every decision the binding makes (the key layout, the order a machine is
 //! set up in, what a presence change means) stays in `sce-rust-mesh`, which is what lets this
 //! client and upstream's be held to one behaviour by the same kit (`sce_rust_mesh::conformance`).
 //!
