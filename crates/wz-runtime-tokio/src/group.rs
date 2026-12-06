@@ -705,6 +705,7 @@ fn sweep_expired(state: &Arc<GroupState>, now_ms: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::query_sink::AnswerParts;
 
     use crate::observer::ApplicationLayerObserver;
