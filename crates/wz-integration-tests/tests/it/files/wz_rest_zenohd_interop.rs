@@ -79,8 +79,6 @@ use wz_integration_tests::common::{
     PortReservation,
 };
 
-use wz::zenoh_family::zenoh;
-
 /// Budget for "both SSE streams delivered the sample": 200 publish rounds of
 /// ~4x50ms of reading. Generous over a loopback round trip; the assertion is
 /// still "the foreign process actually delivered it", never a sleep.

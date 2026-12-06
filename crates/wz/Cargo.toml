@@ -1242,15 +1242,16 @@ ext-pubsub-sample-miss-detection = ["wz-runtime-tokio?/ext-pubsub-sample-miss-de
 ext-pubsub-serde-codec = ["wz-runtime-tokio?/ext-pubsub-serde-codec"]
 
 # ----- §5.26 rest (rest-http-bridge active; rest-sse-subscribe reserved) -----
-# The REST -> zenoh HTTP/1.1 bridge. Pulls the wz-rest crate and the Rust API
-# whose session it serves (`api-compat-rust`, so the session handed to
-# wz::rest::serve is opened through wz::zenoh_family::zenoh). The marker has the
-# tokio engine's plugin registry report `rest` as `Loaded` in a build that
-# also carries that engine; the bridge no longer runs on it, so the build that
-# composes both is where the fact lives.
+# The REST -> zenoh HTTP/1.1 bridge. Pulls the wz-rest crate, which serves a
+# session of the Rust API. It selects no engine for that session: the program
+# opens it from the zenoh crate it names (`api-compat-rust` or
+# `zenoh-engine-coop` here, or the crate itself), and `api-compat-rust` would
+# turn on the tokio engine for every build that carries the bridge. The marker
+# has the tokio engine's plugin registry report `rest` as `Loaded` in a build
+# that also carries that engine; the bridge no longer runs on it, so the build
+# that composes both is where the fact lives.
 rest-http-bridge = [
     "dep:wz-rest",
-    "api-compat-rust",
     "wz-runtime-tokio?/rest-http-bridge",
 ]
 # The SSE streaming subscribe half (Accept: text/event-stream). Composes the

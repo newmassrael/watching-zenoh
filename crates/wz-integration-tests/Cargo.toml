@@ -228,10 +228,11 @@ wz-session-core = { path = "../wz-session-core", features = [
 # `rest-sse-subscribe` is the second atom under test and pulls `rest-http-bridge`
 # transitively; both are named so neither can be dropped silently.
 #
-# The bridge serves a session of wz's Rust API, which the leg opens through
-# `wz::zenoh_family::zenoh`: `rest-http-bridge` composes `api-compat-rust` for
-# that, so the leg's closure gains the API's features with the bridge's.
 wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
+# The Rust API the bridge's session (the zenohd interop leg) and the mesh client's (Layer E7m)
+# are opened from, named here with its engine rather than reached through the facade, so the
+# engine these legs judge is this line's and the client crates', not a facade feature's.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-tokio", "transport_tcp"] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # `wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does.rs` runs the wz client of SCE

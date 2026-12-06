@@ -4347,6 +4347,7 @@ dependencies = [
  "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-storage",
+ "zenoh",
  "zenoh-pico-sys",
 ]
 
