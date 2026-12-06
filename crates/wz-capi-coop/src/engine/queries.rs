@@ -30,12 +30,10 @@ use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
-use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::session_tables::PinnedSubscribers;
 
 use super::direct::{RecordActions, RecordsLent};
 use super::pinned::{QueryFrom, Walk};
-use super::query::QueryableCall;
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
 /// the face and its generation, and the calls that answer through the face's kind (a link's
@@ -142,7 +140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand `query`, read under `held` for the face `records` reads, to each queryable it
     /// reaches, one call at a time with the session let go of: every row it reaches is pinned in
     /// the one hold that read it, a hold taken on its Final and a call begun on each
-    /// (`Self::pin_queryables`), and the calls are made after the lock in the table's order, by
+    /// (`Self::pin_walk`), and the calls are made after the lock in the table's order, by
     /// the one hand-out every sample and token takes (`Self::call_pinned`). Each callback's
     /// replies are held in the face's open frame and its hold on the Final is let go of after it
     /// (`run_queryable`). Then the query owes its Final, sent at once unless a callback keeps the
@@ -190,25 +188,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
-    }
-
-    /// Pin under `held` every queryable `query` reaches from its place on, each with a hold taken
-    /// on the query's Final and a call begun on its row (`QueryPlane::admit_call`), into `calls`:
-    /// whether the walk reached the table's end. A row the query is refused at, for want of a row
-    /// for its Final, and one past the most calls its latch counts are passed.
-    pub(super) fn pin_queryables(
-        &self,
-        held: &LiveCore<'_, L, C, Abi>,
-        query: &mut PinnedQuery<'_>,
-        generation: u64,
-        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
-    ) -> bool {
-        let rid = query.rid();
-        tables(&held.0.session.app).pin_queryables(query, calls, |row| {
-            self.plane
-                .admit_call(generation, rid, || QueryableCall::begin(row))
-                .map(|call| ListenerCall::Queries(call.into_row_call()))
-        })
     }
 }
 

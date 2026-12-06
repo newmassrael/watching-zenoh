@@ -33,7 +33,7 @@ use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
 use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
-use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
+use wz_session_core::session_tables::{PinReach, PinnedFanOut, PinnedSubscribers};
 
 use super::registry::PeerRoom;
 
@@ -312,20 +312,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         walk: &mut Walk<'_, '_>,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
-        match walk {
-            Walk::Sample(_, fan) => tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls),
+        // A query's queryables each take a hold on its Final as their call begins
+        // (`QueryPlane::admit_call`): a row the query is refused at, for want of a row for its
+        // Final, and one past the most calls its latch counts are passed.
+        #[cfg(feature = "queryable")]
+        let asked = match walk {
+            Walk::Query(query, from) => Some((from.generation, query.rid())),
+            _ => None,
+        };
+        let reach = match walk {
+            Walk::Sample(_, fan) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, Some(fan)) => {
-                tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls)
-            }
+            Walk::Token(_, Some(fan)) => PinReach::Fan(fan),
             #[cfg(feature = "liveliness")]
-            Walk::Token(_, None) => true,
+            Walk::Token(_, None) => return true,
             #[cfg(feature = "queryable")]
-            Walk::Query(query, from) => self.pin_queryables(held, query, from.generation, calls),
+            Walk::Query(query, _) => PinReach::Query(query),
             // One listener a pin, so each call is told the verdict its pin found; the walk ends
             // once none is owed.
             Walk::Verdict(matching) => {
-                match tables(&held.0.session.app).take_owed_matching(&mut 0) {
+                return match tables(&held.0.session.app).take_owed_matching(&mut 0) {
                     Some((_, now, call)) => {
                         *matching = now;
                         let kept = calls.put(ListenerCall::Matching(call)).is_ok();
@@ -333,9 +339,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         false
                     }
                     None => true,
-                }
+                };
             }
-        }
+        };
+        // One pin for every record, so the one body begins every kind's call.
+        tables_mut(&mut held.0.session.app).pin(reach, calls, |callback| {
+            #[cfg(feature = "queryable")]
+            if let wz_session_core::row_callback::Listener::Queries(row) = callback {
+                let (generation, rid) = asked?;
+                return self
+                    .plane
+                    .admit_call(generation, rid, || super::query::QueryableCall::begin(row))
+                    .map(|call| ListenerCall::Queries(call.into_row_call()));
+            }
+            wz_session_core::row_callback::RowCallback::begin(callback)
+        })
     }
 
     /// Make the calls one pin of the one table of entities began, `calls`, with no lock held, in

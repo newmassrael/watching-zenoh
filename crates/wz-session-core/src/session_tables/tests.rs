@@ -8425,6 +8425,55 @@ fn a_closed_key_set_drops_from_the_pinned_walk_what_the_peers_row_does_not_allow
     assert_eq!(tables.key_gate_refused().peer_not_allowed, 1);
 }
 
+/// The one pin takes the rows of the kind its record is handed to and no other: a message's fan
+/// on a key a subscriber and a queryable both declare pins the subscriber alone, and a peer
+/// token's fan the liveliness subscriber alone, though each other row's pattern meets the key and
+/// its origin admits the record. The CONTROL is every kind's row standing in the one table.
+/// Turned red by a pin that matches a row by its pattern alone (`KindFacts::record` unread in
+/// `SessionTables::pin`).
+#[test]
+fn one_pin_takes_the_rows_of_its_records_kind_alone() {
+    use crate::row_callback::ListenerKind;
+    let mut tables = latched_tables();
+    tables
+        .declare_subscriber("demo/k", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    tables
+        .declare_queryable(
+            "demo/k",
+            Locality::Any,
+            false,
+            KeyForm::default(),
+            latched(2),
+        )
+        .unwrap();
+    tables
+        .declare_liveliness_subscriber("demo/k", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let kinds = |tables: &mut LatchedTables, mut fan: PinnedFanOut<'_>| {
+        let mut calls = BoundedVec::<ListenerKind, 8, Static>::new_static();
+        assert!(tables.pin(PinReach::Fan(&mut fan), &mut calls, |callback| {
+            Some(callback.kind())
+        }));
+        calls.iter().copied().collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tables.entity_rows().count(),
+        3,
+        "CONTROL: every kind's row stands in the one table"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::local("demo/k")),
+        std::vec![ListenerKind::Samples],
+        "a message pins the subscriber alone"
+    );
+    assert_eq!(
+        kinds(&mut tables, PinnedFanOut::token("demo/k", false)),
+        std::vec![ListenerKind::Tokens],
+        "a token pins the liveliness subscriber alone"
+    );
+}
+
 /// A peer token's fan is the same one walk as a message's, over the same table: it pins, in one
 /// hold and in the table's order, each liveliness subscriber whose pattern meets its key, and of a
 /// historical token only the rows that asked for history, each call of the liveliness kind; a
