@@ -16889,8 +16889,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return Err(Declined::from(refused.why));
                 }
             };
-            // A listener on a key asks its own Interest of each link from its row; one on a
-            // filter asks nothing.
+            // The listener's row holds a place in the replay's order that tells nothing, counted
+            // by each face as it is declared, so the places after it stay where the faces count
+            // them; then a listener on a key asks its own Interest of each link from its row, and
+            // one on a filter asks nothing.
+            core.announce(DeclaredRow::of(watching.handle), None, legs);
             if let Some(opened) = watching.interest {
                 core.announce(DeclaredRow::of(opened.handle), None, legs);
             }
