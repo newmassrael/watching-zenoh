@@ -1,0 +1,73 @@
+# H6: an entity's undeclaration read once, and a column's walk by the one begin
+
+Status: design, 2026-12-06, on `origin/main` `898535aa4` (H5 landed). Size lane, step H6 of
+`api-one-body-per-job.md` section 3.7. Nothing here was built by this note. Byte figures are the
+`nm -S` of the `pico-api-coop-nostd` image of `898535aa4` (the main session's reading,
+2026-12-06; "reading Q"), or are named estimates.
+
+## 1. What stands now
+
+| body | reading Q, B | what it does that another body does too |
+|---|---:|---|
+| `Core::remove_row` | 833 | finds the row three times before the tables take it out: `entity_of` (its id and the declarations it holds), `links_of` (the match over every table, its key expressions' and write filters' arms dead here) and `SessionTables::undeclare_row`, which reads the row once more (`read_row`); then `place_of` ranks it and `prefix_retraction` finds each declaration it holds again |
+| `Core::prefix_retraction` | 89 | a key expression's row found by its handle for its place and links; also the release of a key's hold (`let_go_of_keyexpr`) |
+| `SessionApi::walk_column` | 370 | a subscriber's row found by a lookup of its own, its call begun on its `samples()` arm, where the begin of every kind (`SessionTables::begin_entity`) finds a row of any table by its `DeclaredRow` |
+| `walk_kept` | 421 | the walk itself; not changed by this step |
+| `SessionTables::undeclare_row` | 2,169 | the one undeclaration of every kind (`undeclare_listener` and `undeclare_retracted` inlined); grows by what 2.1 hands back |
+
+`entity_of` and `links_of` are inlined into `remove_row`, so their share is that body's.
+
+### 1.1 A place read too early
+
+`remove_row` reads the places of the two declarations an entity may hold last (the one its key
+is named by and the one of its own key) before either goes, then retracts them one after the other
+(`retract_keyexpr`). Where both go and the second lies after the first in the declarations'
+order, the second's place is one past where it stands once the first went. A face whose replay
+told the second and stops right after it (`next` equal to the second's place, a paced replay mid
+transfer) reads it as untold (`ReplayCursor::removed`), so the peer is not told the declaration
+went and the cursor counts one row too many. The clamp to the last place hides it when nothing
+lies after the second. Reached only where pacing is (`ReplayPacing::REACHABLE`).
+
+## 2. The steps
+
+### 2.1 H6a: the undeclaration hands back what its retraction is told by
+
+The tables' undeclaration reads the row once (`read_row`), while it stands. It reads there, too:
+
+- the row's links (a new `RetractedEntity::entity_links`), which `links_of` read;
+- the row's rank among the live rows of its table, where pacing is reachable (`Slots::rank_of`),
+  which `place_of` read;
+- for each declaration the row held last, its rank among the declarations and its links, at the
+  moment its retraction is told: the second's rank one less where the first went before it (1.1).
+
+`Undeclared` carries them (`links`, `rank`, and `keyexpr` and `named` as the gone
+declaration's id, rank and links). `remove_row` becomes one call of the tables and the three
+retractions, its place the start of the row's lap read before the call (`Core::place(table, 0)`)
+plus the rank. Deletes `entity_of`'s and `links_of`'s share of `remove_row` and the two
+`prefix_retraction` calls there; fixes 1.1.
+
+Estimate: -150 to -350 B on `api`, 0 to -150 on `nostd` and `pdef` (where pacing is not
+reachable, the ranks are not read).
+
+### 2.2 H6b: a column's walk begins its call by the one begin
+
+`walk_column` reads the row its `EntityRow` names through `DeclaredRow` and `begin_entity`,
+whose call it reads as a subscriber's (`ListenerCall::Samples`; any other kind's call is ended
+unmade, as `call_pinned` ends a fan's), and ends it through `entity_call_ended`. Deletes its own
+lookup and `samples()` begin. Estimate: -60 to -150 B, `advanced` builds only.
+
+### 2.3 The rule
+
+Each step lands alone when `nostd`, `pdef` and `api` read <= 0 against its merge base; a step
+that reads more is folded into the next and measured with it. Together the two are about half of
+section 3.7's -1,000: the rest of that row's 2,601 B is `walk_kept`, the walk, which no duplicate
+of another job's body names, and is left to the column's own step.
+
+## 3. Tests
+
+- H6a: a session-core test that an entity holding both declarations last hands back the second's
+  rank one less where the first lies before it, and its own rank and links as `rank_of` and
+  `links_of` read them before it went; the coop tests of entities' retraction
+  (`entity_tables`, `link_sets`, `closure_drops`) as they stand.
+- H6b: `tests::column` as it stands (`walk_column` on a subscriber's row, and on a row that
+  went).
