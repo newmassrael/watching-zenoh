@@ -924,12 +924,15 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
             // A session that is gone answers nothing.
             if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
                 let faces = engine.face_snapshots();
-                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
-                    admin.answer(&faces, query.keyexpr, advertised, out);
+                eprintln!("DIAG sink {} faces {}", query.keyexpr, faces.len());
+                let r = engine.answer_query(row, query.keyexpr, &mut |out| {
+                    let n = admin.answer(&faces, query.keyexpr, advertised, out);
+                    eprintln!("DIAG answered {n}");
                 });
+                eprintln!("DIAG answer_query {:?}", r.is_ok());
             }
         });
-        let _ = engine.declare_entity_on_wire(
+        let declared = engine.declare_entity_on_wire(
             &key,
             WireKey::literal(),
             None,
@@ -940,6 +943,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
                 sink,
             },
         );
+        eprintln!("DIAG declared {key} {}", declared.is_ok());
     }
 }
 

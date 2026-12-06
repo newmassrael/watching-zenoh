@@ -396,13 +396,13 @@ mod tests {
         let mut replies = Replies::default();
         let faces = [face(true, vec![tcp_link()])];
         assert_eq!(
-            admin.answer(&faces, "@/01/session/**", false, &mut replies),
+            admin.answer(&faces, "@/1/session/**", false, &mut replies),
             2
         );
         let peer = "ab";
         assert_eq!(
             replies.0[0].0,
-            format!("@/01/session/transport/unicast/{peer}")
+            format!("@/1/session/transport/unicast/{peer}")
         );
         assert_eq!(
             replies.0[0].1,
@@ -410,7 +410,7 @@ mod tests {
         );
         assert!(replies.0[1]
             .0
-            .starts_with(&format!("@/01/session/transport/unicast/{peer}/link/")));
+            .starts_with(&format!("@/1/session/transport/unicast/{peer}/link/")));
         assert_eq!(
             replies.0[1].1,
             "{\"src\":\"tcp/127.0.0.1:7447\",\"dst\":\"tcp/127.0.0.1:50000\",\"group\":null,\
@@ -420,7 +420,7 @@ mod tests {
         );
         let mut plain = Replies::default();
         let faces = [face(false, vec![tcp_link()])];
-        admin.answer(&faces, "@/01/session/**", false, &mut plain);
+        admin.answer(&faces, "@/1/session/**", false, &mut plain);
         assert!(
             plain.0[1].1.ends_with("\"auth_identifier\":null}"),
             "{}",
@@ -434,7 +434,7 @@ mod tests {
     fn a_transport_states_shared_memory_where_the_build_has_it() {
         let mut replies = Replies::default();
         let faces = [face(false, Vec::new())];
-        SessionAdmin::new(&zid(0x01), true).answer(&faces, "@/01/session/**", false, &mut replies);
+        SessionAdmin::new(&zid(0x01), true).answer(&faces, "@/1/session/**", false, &mut replies);
         assert!(
             replies.0[0].1.ends_with(",\"is_shm\":false}"),
             "{}",
@@ -461,7 +461,7 @@ mod tests {
         let mut replies = Replies::default();
         SessionAdmin::new(&zid(0x01), false).answer(
             &[member],
-            "@/01/session/transport/multicast/**",
+            "@/1/session/transport/multicast/**",
             false,
             &mut replies,
         );
@@ -486,24 +486,24 @@ mod tests {
         assert_eq!(
             admin.answer(
                 &faces,
-                "@adv/pub/01/_/_/@/@/01/session/**",
+                "@adv/pub/1/_/_/@/@/1/session/**",
                 true,
                 &mut replies
             ),
             1
         );
-        assert_eq!(replies.0[0].0, "@/01/session/transport/unicast/ab");
+        assert_eq!(replies.0[0].0, "@/1/session/transport/unicast/ab");
         let mut none = Replies::default();
-        assert_eq!(admin.answer(&faces, "@/01/session/**", true, &mut none), 0);
+        assert_eq!(admin.answer(&faces, "@/1/session/**", true, &mut none), 0);
         assert_eq!(
-            admin.answer(&faces, "@/01/session/link/**", false, &mut none),
+            admin.answer(&faces, "@/1/session/link/**", false, &mut none),
             0
         );
         assert_eq!(
             admin.queryable_keys(),
             [
-                "@/01/session/**".to_owned(),
-                "@adv/pub/01/_/_/@/@/01/session/**".to_owned()
+                "@/1/session/**".to_owned(),
+                "@adv/pub/1/_/_/@/@/1/session/**".to_owned()
             ]
         );
     }
