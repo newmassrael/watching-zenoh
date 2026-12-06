@@ -987,6 +987,13 @@ session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_
 session::coop_engine::tests::a_pubkey_identity_is_asked_and_presented_on_the_sessions_links"
     "wz-capi-c|hook|-default,os-host|\
 session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states_an_identity"
+    # The multilink extension on the cooperative engine: a peer that dials another twice holds one
+    # transport over two links (`transport_multilink`), and a build without it refuses a config
+    # that asks for more than one link to a peer by its key.
+    "wz-capi-c|hook|-default,os-host,transport_multilink|\
+session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_multilink_refuses_a_config_that_asks_for_more_links"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
