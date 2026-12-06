@@ -3294,6 +3294,14 @@ pub struct BatchTx {
     pub(crate) count: usize,
 }
 
+/// A conduit with nothing staged, whose first frame on either channel is numbered zero: what a
+/// runtime's own lock of a conduit is made over where no session numbers it.
+impl Default for BatchTx {
+    fn default() -> Self {
+        Self::numbered_from(0)
+    }
+}
+
 impl BatchTx {
     /// A conduit with nothing staged, whose first frame on either channel is numbered
     /// `initial_sn`. Its frames are cut by what each sender states (`SendPlace::frame_by`): the
