@@ -46,6 +46,36 @@ deploy/tokio_exit_ratchet.json merge=wz-ratchet-table
 scripts/lib/nondefault_test_legs.toml merge=wz-row-table
 scripts/lib/feature_surface_rows.toml merge=wz-row-table
 
+# A derived file is a function of other files: a Cargo.lock of its workspace's manifests, and each
+# file scripts/lib/wz_config.py generates of deploy/wz-config.toml. Two branches that each add a
+# dependency or a capability meet in it as a text conflict though their inputs merge, and a text
+# merge that succeeds can still keep what the merged inputs no longer ask for. The driver merges a
+# lock by its packages and has cargo resolve the merged tree from that lock, offline, and has the
+# merged tree's generator write a generated file; what it cannot derive it leaves to git's text
+# merge or refuses. A clone registers it once (scripts/lib/derived_merge.py, "The driver"); one that
+# has not falls back to git's text merge, and the landing queue installs its own from bx.toml.
+# derived_merge.py --check holds these lines to the files the tree derives.
+Cargo.lock merge=wz-derived
+configs/zenoh-c_defconfig merge=wz-derived
+configs/zenoh-pico_defconfig merge=wz-derived
+configs/zenoh_defconfig merge=wz-derived
+crates/wz-conformance-build/src/items_generated.rs merge=wz-derived
+crates/wz-conformance-build/statement_vectors.json merge=wz-derived
+crates/wz-session-core/src/caps_binding_generated.rs merge=wz-derived
+crates/wz-session-core/src/caps_generated.rs merge=wz-derived
+crates/wz-session-core/src/feature_bits_generated.rs merge=wz-derived
+crates/wz-session-core/src/limits_generated.rs merge=wz-derived
+crates/wz-session-core/src/policy_generated.rs merge=wz-derived
+deploy/Kconfig merge=wz-derived
+deploy/Kconfig.axes merge=wz-derived
+deploy/Kconfig.capabilities merge=wz-derived
+deploy/Kconfig.limits merge=wz-derived
+deploy/Kconfig.policies merge=wz-derived
+deploy/wz-config.schema.json merge=wz-derived
+deploy/zephyr-admin-node/Kconfig.axes merge=wz-derived
+deploy/zephyr-admin-node/Kconfig.policies merge=wz-derived
+deploy/zephyr-admin-node/wz_axes.cmake merge=wz-derived
+
 # A Rust source a Rust test reads from the tree is the same kind of bytes.
 # `wz-capi-pico`'s `result::tests::no_door_answers_a_bare_number` cuts each
 # file at "#[cfg(test)]\nmod "; on the Windows checkout the sources arrived

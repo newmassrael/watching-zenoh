@@ -1,0 +1,1037 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""(no register item) -- the merge of the files this tree derives: every Cargo.lock, and the files
+scripts/lib/wz_config.py generates from deploy/wz-config.toml.
+
+## Why a derived file has a merge of its own
+
+A derived file is a function of other files. cargo writes a workspace's Cargo.lock from its
+manifests and the lock it found; wz_config.py writes its files from the declaration. Two branches
+that each add a dependency, or each add a capability, meet in the derived file as a text conflict
+though their inputs merge cleanly, and a text merge that does succeed can still give a file the
+merged inputs do not derive: a lock that keeps a package no manifest asks for any more, or one that
+lacks the dependency a manifest one side edited gained. Neither side's copy is the merge either:
+each lacks what the other side's inputs added. The merge of a derived file is what its deriver
+makes of the merged inputs.
+
+## A Cargo.lock
+
+The merge has two stages.
+
+1. The three copies are merged as what they are, a set of packages, each a name, a version, a
+   source, a checksum and the packages it depends on (`merge_locks`):
+   * a package one side added or removed is added or removed; a package's dependencies merge as a
+     set, the ancestor's less what either side removed plus what either added;
+   * a package both sides moved to other versions, to versions that differ, is refused, and so is
+     one package with two checksums and a lock format both sides changed differently;
+   * a package the merge depends on that one side removed comes back with what it needs, and a
+     package no package of the merge depends on any more leaves, with what only it needed, unless
+     it is a root (a workspace member, which no package depends on);
+   * the result is written in cargo's own encoding, so a lock cargo would not rewrite is written
+     byte for byte as cargo writes it.
+   This carries what each side changed in the lock alone: a version one side moved with
+   `cargo update -p` is in no manifest, and a resolution that started from either side's lock
+   would keep that side's version wherever it still satisfies the manifests.
+2. cargo then resolves the workspace of the merged tree, offline, starting from that lock
+   (`cargo metadata --offline`, which writes the lock a build of the merged tree would write: what
+   is locked stays, and only what the merged manifests ask for moves). Stage 1 sees the lock only:
+   a path package's dependencies are its manifest's, and a manifest one side edited reaches this
+   lock on that side only when the side's workspace reaches the package. In the replay below one
+   merge is exactly that, and stage 1 alone misses the dependency the edit added.
+
+A resolution that needs a crate this machine has not downloaded is refused with the crate named,
+`offline resolution needs <crate>`, and cargo's own lines: the driver never reaches the network.
+
+## A generated file
+
+The merged tree's own scripts/lib/wz_config.py --write writes every generated file of the merged
+declaration, and the merge of the path is the file it wrote there. A path the merged declaration
+no longer generates is refused: neither side's copy is the merge.
+
+## Where the merged tree comes from
+
+git runs a merge driver on the three copies of one path while the merge is still in memory, so the
+merged tree does not exist yet. `git merge` names the commit it merges in the environment of every
+program it runs (`GITHEAD_<commit>`); with it the driver asks `git merge-tree --write-tree HEAD
+<commit>` for the merged tree, writes it out into a scratch directory (each submodule as this
+checkout holds it at the merged commit) and derives there. That nested merge runs the drivers of
+the tree again, this one among them; `WZ_DERIVED_MERGE_NESTED` tells it so, and it keeps our copy,
+because a derived file's copy in the nested tree is never read: the merge that asked for the tree
+derives it.
+
+When there is no one commit merged (a pick, a rebase, an octopus merge) or the merge leaves another
+path unmerged, there is no merged tree to derive from: a lock is merged by stage 1 alone and a
+generated file by git's text merge, and the reason is printed. A merge with another path unmerged
+does not land as it is, so nothing is derived from inputs no one has merged yet.
+
+## The driver
+
+`--merge O A B P` is a git merge driver (`%O %A %B %P`): the ancestor's, our and their copy, and
+the path, which says what the file is (a `Cargo.lock`, or a file wz_config.py generates). The
+merge is written into A and the exit is 0. A refused merge leaves git's text merge of the three
+copies in A, conflict markers and all, prints the reason as the last line on stderr and exits 1,
+so the path stays unmerged as it would with no driver. --merge ends 0 or 1, never 2.
+
+`.gitattributes` names the driver `wz-derived` for these paths; git config keeps a driver's
+command, so each clone registers it once:
+
+    git config merge.wz-derived.driver \
+      'python3 scripts/lib/derived_merge.py --merge %O %A %B %P || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+
+git runs the program of our side's tree, and where that tree predates this program python exits
+2: the second half then gives that merge git's text merge. The landing queue's integrator installs
+the driver from `[land.merge.derived]` of bx.toml, which lists the paths one by one, since a path
+pattern there may not cover a path another merge covers. --check holds both lists to the files
+this tree derives, read off git and the declaration, so a new workspace or a new generated file is
+not left to git's text merge unseen.
+
+## Interface
+
+    Malformed                       a ValueError: a text that is no lock this merge reads
+    Refused                         a ValueError: copies that do not merge, or a merged tree that
+                                    does not derive
+    parse_lock(text) -> Lock        Lock(version, packages), each Package(name, version, source,
+                                    checksum, deps); an empty text is the empty lock
+    render_lock(lock) -> str        cargo's encoding of the lock
+    merge_locks(base, ours, theirs) -> Lock
+    merge_path(path, base, ours, theirs, host) -> Outcome
+                                    the merge of one derived path, with the host giving git,
+                                    cargo and the merged tree's generator (GitHost)
+    derived_paths(root) -> set[str] every tracked Cargo.lock and every generated file
+
+    python3 scripts/lib/derived_merge.py --selftest
+    python3 scripts/lib/derived_merge.py --check       .gitattributes and [land.merge.derived]
+                                                       name exactly the files this tree derives
+    python3 scripts/lib/derived_merge.py --merge O A B P
+
+## The replay
+
+`scripts/lib/derived_merge_replay.json` holds every merge of this repository's history whose two
+parents both changed one Cargo.lock, read when this program was written: the packages of the four
+copies (the ancestor's, both parents' and the one the person committed), each copy as indexes into
+one pool of packages and a checksum as a digest of its text, which is all a merge compares.
+--selftest merges each by stage 1 and holds it to its recorded verdict: the person's lock, or,
+where it is not, the reason. Stage 2 needs cargo and each merge's tree, so its outcome is a
+measurement recorded with the case (`cargo`), not part of the selftest: cargo run on the tree the
+person committed with stage 1's lock in place of the person's, read as `same` (the person's lock),
+`same as cargo on the person's tree` (the lock cargo writes there from the person's own lock too,
+which the person committed stale) or a refusal cargo gives the person's own tree as well.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from dataclasses import dataclass
+from typing import Iterator
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+LOCK = "Cargo.lock"
+#: The generator whose files this merge derives, from the root of a tree.
+WZ_CONFIG = "scripts/lib/wz_config.py"
+#: The name .gitattributes gives the driver.
+DRIVER = "wz-derived"
+#: The landing queue's declaration of the driver: `[land.merge.<BX_MERGE>]` of bx.toml.
+BX_TOML = "bx.toml"
+BX_MERGE = "derived"
+BX_DRIVER = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P"
+#: Set by the driver for the merge it asks git for, so its own runs there keep our copy.
+NESTED = "WZ_DERIVED_MERGE_NESTED"
+REPLAY = "scripts/lib/derived_merge_replay.json"
+#: A replay case's verdict: the person's lock, another lock, or a refusal.
+VERDICTS = ("same", "differs", "refused")
+
+HEADER = ("# This file is automatically @generated by Cargo.", "# It is not intended for manual editing.")
+#: git's variables that name a repository; a git run in a submodule must not inherit them.
+_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+              "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE")
+
+
+class Malformed(ValueError):
+    pass
+
+
+class Refused(ValueError):
+    pass
+
+
+# --- a lock ---------------------------------------------------------------------------------------
+
+#: A package's identity in a lock: (name, version, source or None).
+Key = tuple
+
+
+@dataclass(frozen=True)
+class Package:
+    name: str
+    version: str
+    source: str | None
+    checksum: str | None
+    #: The Keys it depends on, in key order.
+    deps: tuple
+
+    @property
+    def key(self) -> Key:
+        return (self.name, self.version, self.source)
+
+
+@dataclass(frozen=True)
+class Lock:
+    version: int | None
+    #: Key -> Package.
+    packages: dict
+
+
+def _key_order(k: Key) -> tuple:
+    return (k[0], k[1], k[2] or "")
+
+
+def _semver(v: str) -> tuple:
+    """The order cargo sorts a package's versions in: semver's, a pre-release before its release."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", v)
+    if m is None:
+        raise Malformed(f"the version {v!r} is no semver version")
+    pre = m.group(4)
+    ids = () if pre is None else tuple((0, int(x), "") if x.isdigit() else (1, 0, x) for x in pre.split("."))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if pre is not None else 1, ids)
+
+
+def parse_lock(text: str) -> Lock:
+    """The packages of a Cargo.lock, each dependency resolved to the key of the package it names.
+    An empty text is the empty lock: git gives an empty ancestor for a path both sides added."""
+    if not text.strip():
+        return Lock(None, {})
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as err:
+        raise Malformed(f"no TOML: {err}") from None
+    extra = set(doc) - {"version", "package"}
+    if extra:
+        raise Malformed(f"tables this merge does not know: {sorted(extra)}")
+    version = doc.get("version")
+    if not isinstance(version, int):
+        raise Malformed("no lock format version (a format older than 3, which this merge does not write)")
+    raw = doc.get("package", [])
+    by_name: dict[str, list[dict]] = {}
+    for p in raw:
+        unknown = set(p) - {"name", "version", "source", "checksum", "dependencies"}
+        if unknown:
+            raise Malformed(f"fields this merge does not know of {p.get('name')}: {sorted(unknown)}")
+        by_name.setdefault(p["name"], []).append(p)
+
+    def resolve(spec: str) -> Key:
+        m = re.fullmatch(r"(\S+)(?: (\S+))?(?: \((.+)\))?", spec)
+        if m is None:
+            raise Malformed(f"the dependency {spec!r} names no package")
+        name, version, source = m.groups()
+        found = [p for p in by_name.get(name, [])
+                 if (version is None or p["version"] == version) and (source is None or p.get("source") == source)]
+        if len(found) > 1 and source is None:
+            # cargo writes no source for the one package of a name and version that has none
+            found = [p for p in found if p.get("source") is None]
+        if len(found) != 1:
+            raise Malformed(f"the dependency {spec!r} names {len(found)} packages")
+        return (found[0]["name"], found[0]["version"], found[0].get("source"))
+
+    packages: dict[Key, Package] = {}
+    for p in raw:
+        key = (p["name"], p["version"], p.get("source"))
+        if key in packages:
+            raise Malformed(f"the package {key} is there twice")
+        deps = tuple(sorted({resolve(d) for d in p.get("dependencies", [])}, key=_key_order))
+        packages[key] = Package(p["name"], p["version"], p.get("source"), p.get("checksum"), deps)
+    return Lock(version, packages)
+
+
+def _quote(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def render_lock(lock: Lock) -> str:
+    """The lock in cargo's encoding: packages in cargo's order, and each dependency named by as
+    little as tells it apart (its name, its name and version, or those and its source)."""
+    if lock.version is None:
+        raise Malformed("a lock with no format version")
+    versions: dict[str, dict[str, set]] = {}
+    for name, version, source in lock.packages:
+        versions.setdefault(name, {}).setdefault(version, set()).add(source)
+
+    def named(k: Key) -> tuple:
+        name, version, source = k
+        if len(versions[name][version]) > 1:
+            return (name, version, source)
+        return (name, None, None) if len(versions[name]) == 1 else (name, version, None)
+
+    def spelt(e: tuple) -> str:
+        name, version, source = e
+        return name + (f" {version}" if version is not None else "") + (f" ({source})" if source is not None else "")
+
+    def spelt_order(e: tuple) -> tuple:
+        name, version, source = e
+        return (name, (0, "") if version is None else (1, version), (0, "") if source is None else (1, source))
+
+    lines = [*HEADER, f"version = {lock.version}"]
+    order = sorted(lock.packages, key=lambda k: (k[0], _semver(k[1]), (0, "") if k[2] is None else (1, k[2])))
+    for k in order:
+        p = lock.packages[k]
+        lines += ["", "[[package]]", f"name = {_quote(p.name)}", f"version = {_quote(p.version)}"]
+        if p.source is not None:
+            lines.append(f"source = {_quote(p.source)}")
+        if p.checksum is not None:
+            lines.append(f"checksum = {_quote(p.checksum)}")
+        if p.deps:
+            lines.append("dependencies = [")
+            lines += [f" {_quote(spelt(e))}," for e in sorted((named(d) for d in p.deps), key=spelt_order)]
+            lines.append("]")
+    return "\n".join(lines) + "\n"
+
+
+def merge_locks(base: Lock, ours: Lock, theirs: Lock) -> Lock:
+    """Stage 1: the three locks merged as sets of packages (the module's docstring has the rules)."""
+    anc, mine, yours = base.packages, ours.packages, theirs.packages
+    if ours.version != theirs.version and base.version not in (ours.version, theirs.version):
+        raise Refused(f"the lock format was changed on both sides, to {ours.version} and {theirs.version}")
+    version = theirs.version if ours.version == base.version else ours.version
+    for name in sorted({k[0] for k in (*anc, *mine, *yours)}):
+        was = {k for k in anc if k[0] == name}
+        moved_mine = {k for k in mine if k[0] == name} - was
+        moved_yours = {k for k in yours if k[0] == name} - was
+        if moved_mine and moved_yours and moved_mine != moved_yours:
+            raise Refused(f"the package {name} was moved on both sides, to other versions: ours "
+                          f"{sorted(k[1] for k in moved_mine)}, theirs {sorted(k[1] for k in moved_yours)}")
+    kept = {k for k in (*anc, *mine, *yours)
+            if (k in mine and k in yours) or (k in mine and k not in anc) or (k in yours and k not in anc)}
+    merged: dict[Key, Package] = {}
+    for k in kept:
+        o, a, b = anc.get(k), mine.get(k), yours.get(k)
+        sums = {p.checksum for p in (o, a, b) if p is not None}
+        if len(sums) > 1:
+            raise Refused(f"the package {k[0]} {k[1]} has two checksums")
+        if a is not None and b is not None:
+            was_deps = set(o.deps) if o is not None else set()
+            deps = (was_deps & set(a.deps) & set(b.deps)) | (set(a.deps) - was_deps) | (set(b.deps) - was_deps)
+            side = a
+        else:
+            side = a if a is not None else b
+            deps = set(side.deps)
+        merged[k] = Package(side.name, side.version, side.source, side.checksum,
+                            tuple(sorted(deps, key=_key_order)))
+    # A dependency of the merge that a side removed comes back, with what it needs.
+    todo = [d for p in merged.values() for d in p.deps if d not in merged]
+    while todo:
+        d = todo.pop()
+        if d in merged:
+            continue
+        back = yours.get(d) or mine.get(d) or anc.get(d)
+        if back is None:
+            raise Refused(f"the merge depends on {d[0]} {d[1]}, which no copy holds")
+        merged[d] = back
+        todo += [x for x in back.deps if x not in merged]
+    # A package no package of the merge depends on leaves, as cargo drops it, unless it is a root
+    # on some side that holds it (a workspace member: no package depends on it).
+    held = [{d for p in side.values() for d in p.deps} for side in (anc, mine, yours)]
+    while True:
+        used = {d for p in merged.values() for d in p.deps}
+        gone = [k for k in merged
+                if k not in used and all(k in h for side, h in zip((anc, mine, yours), held) if k in side)]
+        if not gone:
+            break
+        for k in gone:
+            del merged[k]
+    return Lock(version, merged)
+
+
+def merge_lock_texts(base: str, ours: str, theirs: str) -> str:
+    copies = []
+    for which, text in (("ancestor's", base), ("our", ours), ("their", theirs)):
+        try:
+            copies.append(parse_lock(text))
+        except Malformed as err:
+            raise Refused(f"the {which} copy is no lock this merge reads: {err}") from None
+    if copies[1].version is None or copies[2].version is None:
+        raise Refused("one side's copy is empty")
+    return render_lock(merge_locks(*copies))
+
+
+# --- what cargo says ------------------------------------------------------------------------------
+
+#: cargo's sentences that name what an offline resolution lacked.
+_NEEDS = (
+    re.compile(r"no matching package named `([^`]+)` found"),
+    re.compile(r"failed to download `([^`]+)`"),
+    re.compile(r"failed to select a version for the requirement `([^`]+)`"),
+    re.compile(r"failed to get `([^`]+)` as a dependency"),
+)
+#: The most of cargo's words a refusal carries.
+_DETAIL = 600
+#: cargo's progress lines, a verb set right: not part of what went wrong.
+_PROGRESS = re.compile(r"^\s+(?:Locking|Adding|Updating|Removing|Downgrading|Downloading|Downloaded|Unchanged)\b")
+
+
+def scrub(text: str, root: str, home: str) -> str:
+    """A machine's paths out of a line that may be read on the public remote: the scratch tree is
+    `<merged tree>` and the home directory `~`."""
+    if root:
+        text = text.replace(root, "<merged tree>")
+    if home and home != "/":
+        text = text.replace(home, "~")
+    return text
+
+
+def cargo_refusal(stderr: str, workspace: str, root: str = "", home: str = "") -> str:
+    """Why cargo did not resolve the merged workspace, on one line, naming each crate an offline
+    resolution lacked."""
+    lines = [scrub(line.rstrip(), root, home) for line in stderr.splitlines()]
+    lines = [line for line in lines if line.strip() and not _PROGRESS.match(line)]
+    first = next((i for i, line in enumerate(lines) if line.startswith("error")), 0)
+    said = [line.strip() for line in lines[first:] if not line.startswith(("note:", "help:"))]
+    # cargo's first line says what failed and its last the deepest cause; a long chain between
+    # them is cut from the middle.
+    detail = " | ".join(said) or "no word from cargo"
+    if len(detail) > _DETAIL:
+        tail: list[str] = []
+        while said[1:] and len(" | ".join([said[0], "...", *tail, said[-1]])) <= _DETAIL:
+            tail.insert(0, said.pop())
+        detail = " | ".join([said[0], "...", *tail])[:_DETAIL]
+    needs: list[str] = []
+    for pattern in _NEEDS:
+        for m in pattern.finditer(stderr):
+            if m.group(1) not in needs:
+                needs.append(m.group(1))
+    if needs:
+        return f"offline resolution needs {', '.join(needs)} (cargo metadata --offline in {workspace}): {detail}"
+    return f"cargo metadata --offline in {workspace} did not resolve the merged workspace: {detail}"
+
+
+# --- the merge of one path ------------------------------------------------------------------------
+
+
+@dataclass
+class Outcome:
+    #: What A holds after the merge; None leaves git's text merge of the three copies there.
+    text: str | None
+    #: Why the path stays unmerged.
+    refused: str | None = None
+    #: What the merge could not do, printed when it ends.
+    note: str | None = None
+
+
+def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
+    """The merge of one derived path (the module's docstring has the stages). `host` gives what
+    the merge asks of git, cargo and the merged tree's generator: GitHost's methods."""
+    is_lock = pathlib.PurePosixPath(path).name == LOCK
+    if host.nested():
+        return Outcome(ours)
+    start = None
+    if is_lock:
+        try:
+            start = merge_lock_texts(base, ours, theirs)
+        except (Refused, Malformed) as err:
+            return Outcome(None, refused=str(err))
+    commit = host.theirs()
+    why = None
+    tree = None
+    try:
+        if commit is None:
+            why = "no one commit is merged (a pick, a rebase or an octopus merge), so there is no merged tree"
+        else:
+            tree, unmerged = host.merged_tree(commit)
+            if unmerged:
+                shown = ", ".join(unmerged[:3]) + (", ..." if len(unmerged) > 3 else "")
+                why = f"the merge leaves {len(unmerged)} other path(s) unmerged ({shown})"
+        if why is not None:
+            if is_lock:
+                return Outcome(start, note=f"{path}: the lock merged by its packages, not resolved by cargo: {why}")
+            return Outcome(None, note=f"{path}: git's text merge, not generated: {why}")
+        with host.materialize(tree) as root:
+            text = host.resolve(root, path, start) if is_lock else host.generate(root, path)
+    except Refused as err:
+        return Outcome(None, refused=str(err))
+    return Outcome(text)
+
+
+class GitHost:
+    """What merge_path asks of the machine, through git, cargo and the merged tree's generator:
+
+        nested() -> bool                    this run is inside the merge the driver asked for
+        theirs() -> str | None              the one commit `git merge` merges
+        merged_tree(commit) -> (tree, unmerged paths)
+        materialize(tree)                   a context: the tree written out, its root
+        resolve(root, path, start) -> str   the lock cargo writes in the merged workspace
+        generate(root, path) -> str         the file the merged tree's wz_config.py writes
+        text_merge(base, ours, theirs, label) -> int
+                                            git's text merge into ours, and its status
+    """
+
+    def __init__(self, env: dict | None = None) -> None:
+        self.env = dict(os.environ if env is None else env)
+        self.missing: list[str] = []
+        self.top = pathlib.Path(self._git("rev-parse", "--show-toplevel", cwd=pathlib.Path.cwd()).strip())
+
+    def _git(self, *args: str, cwd: pathlib.Path | None = None, env: dict | None = None) -> str:
+        run = subprocess.run(["git", *args], cwd=self.top if cwd is None else cwd,
+                             env=self.env if env is None else env, capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            said = [line for line in run.stderr.splitlines() if line.strip()]
+            raise Refused(f"git {' '.join(args[:2])} failed (status {run.returncode}): "
+                          f"{said[-1] if said else 'no word from git'}")
+        return run.stdout
+
+    def _foreign_env(self) -> dict:
+        """The environment of a program that is not this repository's git: no variable naming
+        this repository, and none naming the nested merge."""
+        return {k: v for k, v in self.env.items() if k not in _REPO_VARS and k != NESTED}
+
+    def nested(self) -> bool:
+        return self.env.get(NESTED) == "1"
+
+    def theirs(self) -> str | None:
+        heads = sorted(k[len("GITHEAD_"):] for k in self.env if k.startswith("GITHEAD_"))
+        heads = [h for h in heads if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h)]
+        if len(heads) != 1:
+            return None
+        try:
+            self._git("cat-file", "-e", f"{heads[0]}^{{commit}}")
+        except Refused:
+            return None
+        return heads[0]
+
+    def merged_tree(self, commit: str) -> tuple[str, list[str]]:
+        run = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+                              "HEAD", commit], cwd=self.top, env={**self.env, NESTED: "1"},
+                             capture_output=True, text=True, check=False)
+        if run.returncode not in (0, 1):
+            said = [line for line in run.stderr.splitlines() if line.strip()]
+            raise Refused(f"git merge-tree HEAD {commit[:10]} failed (status {run.returncode}): "
+                          f"{said[-1] if said else 'no word from git'}")
+        fields = run.stdout.split("\0")
+        unmerged: list[str] = []
+        for name in fields[1:]:
+            if not name:
+                break
+            unmerged.append(name)
+        return fields[0], unmerged
+
+    @contextlib.contextmanager
+    def materialize(self, tree: str) -> Iterator[pathlib.Path]:
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix="wz-derived-"))
+        try:
+            root = scratch / "tree"
+            env = {**self.env, "GIT_INDEX_FILE": str(scratch / "index")}
+            self._git("read-tree", tree, env=env)
+            self._git("checkout-index", "--all", f"--prefix={root}/", env=env)
+            self.missing = []
+            for entry in self._git("ls-tree", "-r", "-z", tree).split("\0"):
+                if not entry:
+                    continue
+                meta, sub_path = entry.split("\t", 1)
+                mode, _kind, oid = meta.split()
+                if mode == "160000":
+                    self._submodule(root, sub_path, oid)
+            yield root
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def _submodule(self, root: pathlib.Path, sub_path: str, oid: str) -> None:
+        """A submodule of the merged tree, as this checkout holds it at the merged commit: a link
+        to this checkout's copy when it is at that commit, the commit written out of the
+        submodule's own objects when it is not, and nothing (named when cargo fails) otherwise."""
+        here = self.top / sub_path
+        target = root / sub_path
+        if target.is_dir() and not any(target.iterdir()):
+            target.rmdir()
+        if not (here / ".git").exists():
+            self.missing.append(sub_path)
+            return
+        env = self._foreign_env()
+        try:
+            head = self._git("rev-parse", "HEAD", cwd=here, env=env).strip()
+            if head == oid:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(here, target_is_directory=True)
+                return
+            self._git("cat-file", "-e", f"{oid}^{{commit}}", cwd=here, env=env)
+            index = {**env, "GIT_INDEX_FILE": str(root.parent / f"index-{oid}")}
+            self._git("read-tree", oid, cwd=here, env=index)
+            self._git("checkout-index", "--all", f"--prefix={target}/", cwd=here, env=index)
+        except Refused:
+            self.missing.append(sub_path)
+
+    def resolve(self, root: pathlib.Path, path: str, start: str) -> str:
+        lock = root / path
+        workspace = pathlib.PurePosixPath(path).parent.as_posix()
+        lock.write_bytes(start.encode("utf-8"))
+        run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1",
+                              "--manifest-path", str(lock.parent / "Cargo.toml")],
+                             cwd=lock.parent, env=self._foreign_env(), capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            why = cargo_refusal(run.stderr, workspace, str(root), os.path.expanduser("~"))
+            if self.missing:
+                why += f" (submodules not here at the merged commit: {', '.join(self.missing)})"
+            raise Refused(why)
+        text = lock.read_bytes().decode("utf-8")
+        try:
+            parse_lock(text)
+        except Malformed as err:
+            raise Refused(f"cargo wrote a lock this merge does not read: {err}") from None
+        return text
+
+    def generate(self, root: pathlib.Path, path: str) -> str:
+        target = root / path
+        generator = root / WZ_CONFIG
+        if not generator.is_file():
+            raise Refused(f"the merged tree has no {WZ_CONFIG}")
+        # What --write does not write again is no file of the merged declaration.
+        target.unlink(missing_ok=True)
+        run = subprocess.run([sys.executable, str(generator), "--write"], cwd=root, env=self._foreign_env(),
+                             capture_output=True, text=True, check=False)
+        if run.returncode != 0:
+            said = [scrub(line, str(root), os.path.expanduser("~"))
+                    for line in (run.stdout + run.stderr).splitlines() if line.strip()]
+            raise Refused(f"the merged tree's {WZ_CONFIG} --write failed (status {run.returncode}): "
+                          f"{said[-1] if said else 'no word from it'}")
+        if not target.is_file():
+            raise Refused(f"the merged declaration generates no {path}, so neither side's copy is the merge")
+        return target.read_bytes().decode("utf-8")
+
+    def text_merge(self, base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, label: str) -> int:
+        run = subprocess.run(["git", "merge-file", "-q", "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
+                              "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
+                             env=self._foreign_env(), capture_output=True, check=False)
+        return run.returncode
+
+
+def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, path: str, host) -> int:
+    """A git merge driver's work: the merge written into `ours` and 0, or git's text merge written
+    there and 1 with the reason printed last."""
+    try:
+        texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
+    except (OSError, UnicodeDecodeError) as err:
+        out = Outcome(None, refused=f"a copy is not readable as text: {err}")
+    else:
+        out = merge_path(path, *texts, host)
+    if out.text is not None:
+        # Bytes, so no platform turns the file's line ends into its own.
+        ours.write_bytes(out.text.encode("utf-8"))
+        if out.note:
+            print(f"derived_merge: {out.note}", file=sys.stderr)
+        return 0
+    status = host.text_merge(base, ours, theirs, path)
+    if out.note:
+        print(f"derived_merge: {out.note}", file=sys.stderr)
+    if out.refused is not None:
+        print(f"derived_merge: FAIL {path}: {out.refused}; git's text merge is left in it", file=sys.stderr)
+        return 1
+    return 0 if status == 0 else 1
+
+
+# --- the check ------------------------------------------------------------------------------------
+
+
+def _tracked(root: pathlib.Path) -> list[str]:
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, text=True, check=True)
+    return [p for p in listed.stdout.split("\0") if p]
+
+
+def derived_paths(root: pathlib.Path = ROOT) -> set[str]:
+    """Every tracked Cargo.lock and every file the declaration generates, from the root."""
+    locks = {p for p in _tracked(root) if pathlib.PurePosixPath(p).name == LOCK}
+    sys.path.insert(0, str(root / "scripts" / "lib"))
+    import wz_config  # noqa: E402  (a sibling: the generator whose files these are)
+    generated = {path.relative_to(wz_config.ROOT).as_posix()
+                 for path, _text in wz_config.generated_files(wz_config.load_decl()).values()}
+    return locks | generated
+
+
+def attributed_paths(root: pathlib.Path, paths: set[str]) -> set[str]:
+    """The paths, tracked or among `paths`, that .gitattributes gives `merge=wz-derived`, as git
+    itself reads them."""
+    names = sorted(set(_tracked(root)) | paths)
+    run = subprocess.run(["git", "-C", str(root), "check-attr", "-z", "--stdin", "merge"],
+                         input="\0".join(names) + "\0", capture_output=True, text=True, check=True)
+    fields = run.stdout.split("\0")
+    return {fields[i] for i in range(0, len(fields) - 2, 3) if fields[i + 2] == DRIVER}
+
+
+def declaration_findings(derived: set[str], attributed: set[str], bx: dict) -> list[str]:
+    """Where .gitattributes or [land.merge.derived] of bx.toml does not name exactly the derived
+    files."""
+    out: list[str] = []
+    for p in sorted(derived - attributed):
+        out.append(f"{p}: a derived file .gitattributes does not give merge={DRIVER}")
+    for p in sorted(attributed - derived):
+        out.append(f"{p}: .gitattributes gives it merge={DRIVER}, but it is no Cargo.lock and no file "
+                   f"{WZ_CONFIG} generates")
+    decl = bx.get("land", {}).get("merge", {}).get(BX_MERGE)
+    if not isinstance(decl, dict):
+        out.append(f"{BX_TOML}: no [land.merge.{BX_MERGE}], so the landing queue merges the derived files as text")
+        return out
+    if decl.get("driver") != BX_DRIVER:
+        out.append(f"{BX_TOML}: [land.merge.{BX_MERGE}] driver is {decl.get('driver')!r}, not {BX_DRIVER!r}")
+    paths = decl.get("paths")
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        out.append(f"{BX_TOML}: [land.merge.{BX_MERGE}] paths is no list of paths")
+        return out
+    for p in sorted({p for p in paths if paths.count(p) > 1}):
+        out.append(f"{BX_TOML}: [land.merge.{BX_MERGE}] names {p} twice")
+    for p in sorted(derived - set(paths)):
+        out.append(f"{p}: a derived file [land.merge.{BX_MERGE}] of {BX_TOML} does not name")
+    for p in sorted(set(paths) - derived):
+        out.append(f"{p}: [land.merge.{BX_MERGE}] of {BX_TOML} names it, but it is no Cargo.lock and no "
+                   f"file {WZ_CONFIG} generates")
+    return out
+
+
+def check(root: pathlib.Path = ROOT) -> list[str]:
+    derived = derived_paths(root)
+    bx = tomllib.loads((root / BX_TOML).read_text(encoding="utf-8"))
+    return declaration_findings(derived, attributed_paths(root, derived), bx)
+
+
+# --- the replay -----------------------------------------------------------------------------------
+
+
+@dataclass
+class Replayed:
+    counts: dict
+    mismatches: list
+
+
+def replay_locks(data: dict) -> dict:
+    """The copies of the replay, by name, each a Lock of the pool's packages."""
+    sources = data["sources"]
+    keys = [(name, version, None if source is None else sources[source]) for name, version, source in data["keys"]]
+    pool = [Package(*keys[key], checksum, tuple(sorted((keys[d] for d in deps), key=_key_order)))
+            for key, checksum, deps in data["packages"]]
+    locks: dict[str, Lock] = {}
+    for name, copy in data["copies"].items():
+        # A copy is the copy it names less the packages it drops, with the ones it adds.
+        packages = dict(locks[copy["from"]].packages) if copy["from"] is not None else {}
+        for i in copy["drop"]:
+            del packages[pool[i].key]
+        for i in copy["add"]:
+            packages[pool[i].key] = pool[i]
+        locks[name] = Lock(copy["version"], packages)
+    return locks
+
+
+def replay(data: dict) -> Replayed:
+    """Each case merged by stage 1 and judged against the person's lock."""
+    locks = replay_locks(data)
+    counts = dict.fromkeys(VERDICTS, 0)
+    mismatches: list[str] = []
+    for case in data["cases"]:
+        try:
+            merged = merge_locks(locks[case["ancestor"]], locks[case["ours"]], locks[case["theirs"]])
+        except Refused as err:
+            verdict, detail = "refused", str(err)
+        else:
+            human = locks[case["human"]]
+            verdict = "same" if merged == human else "differs"
+            detail = (f"only merged: {sorted(set(merged.packages.items()) - set(human.packages.items()))[:3]}; "
+                      f"only the person's: {sorted(set(human.packages.items()) - set(merged.packages.items()))[:3]}")
+        if case["verdict"] != verdict:
+            mismatches.append(f"{case['merge']} {case['path']}: {verdict}, recorded {case['verdict']}: {detail}")
+        counts[verdict] += 1
+    return Replayed(counts, mismatches)
+
+
+# --- selftest -------------------------------------------------------------------------------------
+
+
+class _Host:
+    """A host of fixtures for merge_path: what it was asked, and the answers it was given."""
+
+    def __init__(self, *, nested: bool = False, theirs: str | None = "c0ffee", unmerged: tuple = (),
+                 resolved: str | Exception = "", generated: str | Exception = "") -> None:
+        self._nested, self._theirs, self._unmerged = nested, theirs, list(unmerged)
+        self._resolved, self._generated = resolved, generated
+        self.asked: list[tuple] = []
+
+    def nested(self) -> bool:
+        return self._nested
+
+    def theirs(self) -> str | None:
+        return self._theirs
+
+    def merged_tree(self, commit: str) -> tuple[str, list[str]]:
+        self.asked.append(("merged_tree", commit))
+        return "tree-of-" + commit, self._unmerged
+
+    @contextlib.contextmanager
+    def materialize(self, tree: str) -> Iterator[pathlib.Path]:
+        self.asked.append(("materialize", tree))
+        yield pathlib.Path("merged")
+
+    def resolve(self, root: pathlib.Path, path: str, start: str) -> str:
+        self.asked.append(("resolve", path, start))
+        if isinstance(self._resolved, Exception):
+            raise self._resolved
+        return self._resolved
+
+    def generate(self, root: pathlib.Path, path: str) -> str:
+        self.asked.append(("generate", path))
+        if isinstance(self._generated, Exception):
+            raise self._generated
+        return self._generated
+
+
+def selftest() -> int:
+    cases = 0
+
+    def expect(name: str, ok: bool, detail: object = "") -> None:
+        nonlocal cases
+        if not ok:
+            raise AssertionError(f"derived_merge selftest: {name} FAILED {detail}")
+        cases += 1
+
+    reg = "registry+https://github.com/rust-lang/crates.io-index"
+    other = "git+https://example.org/x?rev=1#1"
+    # cargo's encoding: a dependency of one version of its name is its name, of two versions its
+    # name and version, of one name and version from two sources all three.
+    text = "\n".join([
+        *HEADER, "version = 4", "",
+        "[[package]]", 'name = "app"', 'version = "0.1.0"', "dependencies = [",
+        ' "log",', ' "syn 1.0.109",', ' "syn 2.0.1",', ' "util 0.2.0",',
+        f' "util 0.2.0 ({reg})",', "]", "",
+        "[[package]]", 'name = "log"', 'version = "0.4.20"', f'source = "{reg}"', 'checksum = "aa"', "",
+        "[[package]]", 'name = "syn"', 'version = "1.0.109"', f'source = "{reg}"', 'checksum = "bb"', "",
+        "[[package]]", 'name = "syn"', 'version = "2.0.1"', f'source = "{reg}"', 'checksum = "cc"', "",
+        "[[package]]", 'name = "util"', 'version = "0.2.0"', "",
+        "[[package]]", 'name = "util"', 'version = "0.2.0"', f'source = "{reg}"', 'checksum = "dd"', "",
+    ])
+    lock = parse_lock(text)
+    app = lock.packages[("app", "0.1.0", None)]
+    # Red if a dependency is resolved to another package than the one its spelling names.
+    expect("each spelling of a dependency names its package", set(app.deps) == {
+        ("log", "0.4.20", reg), ("syn", "1.0.109", reg), ("syn", "2.0.1", reg), ("util", "0.2.0", None),
+        ("util", "0.2.0", reg)}, app.deps)
+    # Red if render writes another text than the one cargo wrote.
+    expect("render writes cargo's text back", render_lock(lock) == text, render_lock(lock))
+    pre = parse_lock("\n".join([*HEADER, "version = 3", "", "[[package]]", 'name = "x"', 'version = "1.0.0"', "",
+                                "[[package]]", 'name = "x"', 'version = "1.0.0-rc.2"', "",
+                                "[[package]]", 'name = "x"', 'version = "1.0.0-rc.10"', ""]))
+    # Red if versions sort as text: cargo puts a pre-release before its release, rc.2 before rc.10.
+    expect("versions in semver's order", render_lock(pre).index('"1.0.0-rc.2"') < render_lock(pre).index('"1.0.0-rc.10"')
+           < render_lock(pre).index('"1.0.0"\n'), render_lock(pre))
+    expect("an empty text is the empty lock", parse_lock("") == Lock(None, {}))
+    for name, bad, word in (
+        ("a table this merge does not know", "version = 3\n[metadata]\nx = 1\n", "tables"),
+        ("a lock of no format version", '[[package]]\nname = "x"\nversion = "1.0.0"\n', "format version"),
+        ("a dependency of no package", 'version = 3\n[[package]]\nname = "x"\nversion = "1.0.0"\ndependencies = ["y"]\n', "names 0"),
+        ("a package twice", 'version = 3\n[[package]]\nname = "x"\nversion = "1.0.0"\n[[package]]\nname = "x"\nversion = "1.0.0"\n', "twice"),
+        ("no TOML", "version = = 3\n", "no TOML"),
+    ):
+        try:
+            parse_lock(bad)
+        except Malformed as err:
+            expect(f"refused: {name}", word in str(err), err)
+        else:
+            expect(f"refused: {name}", False, "it was read")
+
+    def pkg(name: str, version: str = "1.0.0", deps: tuple = (), source: str | None = reg,
+            checksum: str | None = "s") -> Package:
+        return Package(name, version, source, None if source is None else checksum + name + version,
+                       tuple(sorted(deps, key=_key_order)))
+
+    def k(name: str, version: str = "1.0.0", source: str | None = reg) -> Key:
+        return (name, version, source)
+
+    def lk(*packages: Package, version: int = 4) -> Lock:
+        return Lock(version, {p.key: p for p in packages})
+
+    def refused(name: str, word: str, *locks: Lock) -> None:
+        try:
+            merge_locks(*locks)
+        except Refused as err:
+            expect(f"refused: {name}", word in str(err), err)
+        else:
+            expect(f"refused: {name}", False, "it merged")
+
+    root_o = pkg("ws", "0.1.0", (k("a"),), source=None)
+    base = lk(root_o, pkg("a"))
+    ours = lk(pkg("ws", "0.1.0", (k("a"), k("b")), source=None), pkg("a"), pkg("b"))
+    theirs = lk(pkg("ws", "0.1.0", (k("a"), k("c")), source=None), pkg("a"), pkg("c", deps=(k("d"),)), pkg("d"))
+    # Red if a package or an edge one side added is lost.
+    expect("packages and edges both sides add merge", merge_locks(base, ours, theirs) == lk(
+        pkg("ws", "0.1.0", (k("a"), k("b"), k("c")), source=None), pkg("a"), pkg("b"),
+        pkg("c", deps=(k("d"),)), pkg("d")), merge_locks(base, ours, theirs))
+    dropped = lk(pkg("ws", "0.1.0", (), source=None))
+    # Red if a dependency one side removed comes back, or the package only it used stays.
+    expect("an edge one side removed goes, and the package with it", merge_locks(base, base, dropped) == dropped,
+           merge_locks(base, base, dropped))
+    bumped = lk(pkg("ws", "0.1.0", (k("a", "1.1.0"),), source=None), pkg("a", "1.1.0"))
+    expect("a version one side moved is moved", merge_locks(base, bumped, ours) == lk(
+        pkg("ws", "0.1.0", (k("a", "1.1.0"), k("b")), source=None), pkg("a", "1.1.0"), pkg("b")),
+        merge_locks(base, bumped, ours))
+    expect("a version both sides moved alike is moved once", merge_locks(base, bumped, bumped) == bumped)
+    other_bump = lk(pkg("ws", "0.1.0", (k("a", "1.2.0"),), source=None), pkg("a", "1.2.0"))
+    # Red if two versions both sides chose are kept side by side or one is taken.
+    refused("a package both sides moved to other versions", "moved on both sides", base, bumped, other_bump)
+    resummed = lk(root_o, pkg("a", checksum="t"))
+    refused("one package with two checksums", "two checksums", base, base, resummed)
+    refused("a lock format both sides changed differently", "format", base, lk(root_o, pkg("a"), version=3),
+            lk(root_o, pkg("a"), version=5))
+    expect("a format one side changed is that side's", merge_locks(base, base, lk(root_o, pkg("a"), version=5)).version == 5)
+    # Their side drops the only user of a package ours added: the package goes too, as cargo
+    # drops it (the replay's merge of a lock whose person kept such a package).
+    user = lk(pkg("ws", "0.1.0", (k("net", source=None),), source=None), pkg("net", deps=(), source=None))
+    ours_user = lk(pkg("ws", "0.1.0", (k("net", source=None),), source=None),
+                   pkg("net", deps=(k("dest", source=None),), source=None), pkg("dest", source=None))
+    no_user = lk(pkg("ws", "0.1.0", (), source=None))
+    expect("a package whose one user the other side removed leaves", merge_locks(user, ours_user, no_user) == no_user,
+           merge_locks(user, ours_user, no_user))
+    # Ours stops using a package; theirs starts using it from another package: it comes back.
+    shared = lk(pkg("ws", "0.1.0", (k("p", source=None), k("q", source=None)), source=None),
+                pkg("p", deps=(k("z"),), source=None), pkg("q", source=None), pkg("z"))
+    ours_drop = lk(pkg("ws", "0.1.0", (k("p", source=None), k("q", source=None)), source=None),
+                   pkg("p", source=None), pkg("q", source=None))
+    theirs_use = lk(pkg("ws", "0.1.0", (k("p", source=None), k("q", source=None)), source=None),
+                    pkg("p", deps=(k("z"),), source=None), pkg("q", deps=(k("z"),), source=None), pkg("z"))
+    expect("a package one side dropped that the merge depends on comes back",
+           merge_locks(shared, ours_drop, theirs_use) == lk(
+               pkg("ws", "0.1.0", (k("p", source=None), k("q", source=None)), source=None),
+               pkg("p", source=None), pkg("q", deps=(k("z"),), source=None), pkg("z")),
+           merge_locks(shared, ours_drop, theirs_use))
+    member = lk(root_o, pkg("a"), pkg("tool", "0.1.0", source=None))
+    # Red if a workspace member, which nothing depends on, is taken for an orphan.
+    expect("a root one side added stays", merge_locks(base, member, theirs).packages.get(k("tool", "0.1.0", None))
+           is not None, merge_locks(base, member, theirs))
+    added = lk(pkg("ws", "0.1.0", (k("a"),), source=None), pkg("a"))
+    expect("a lock both sides added merges from an empty ancestor", merge_lock_texts("", render_lock(added),
+           render_lock(added)) == render_lock(added))
+    try:
+        merge_lock_texts(render_lock(base), "x = [", render_lock(base))
+    except Refused as err:
+        expect("refused: a copy that is no lock", "our copy" in str(err), err)
+    else:
+        expect("refused: a copy that is no lock", False, "it merged")
+
+    # The driver's stages, on a host of fixtures.
+    b_text, o_text, t_text = render_lock(base), render_lock(ours), render_lock(theirs)
+    stage1 = merge_lock_texts(b_text, o_text, t_text)
+    host = _Host(resolved="cargo's lock")
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    # Red if cargo does not start from stage 1's lock, or its lock is not the merge.
+    expect("a lock is what cargo resolves from stage 1's", out == Outcome("cargo's lock") and host.asked == [
+        ("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee"), ("resolve", "crates/Cargo.lock", stage1)],
+        (out, host.asked))
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, _Host(nested=True))
+    expect("the nested merge keeps our copy", out == Outcome(o_text), out)
+    host = _Host(theirs=None)
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    expect("with no commit merged a lock is stage 1's", out.text == stage1 and "no one commit" in (out.note or "")
+           and host.asked == [], (out, host.asked))
+    host = _Host(unmerged=("src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"))
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
+    # Red if cargo runs on a tree whose inputs no one merged.
+    expect("with another path unmerged a lock is stage 1's", out.text == stage1 and "4 other path(s)" in (out.note or "")
+           and ", ..." in (out.note or "") and host.asked == [("merged_tree", "c0ffee")], (out, host.asked))
+    needs = Refused("offline resolution needs serde v1.0.0 (cargo metadata --offline in crates): x")
+    out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, _Host(resolved=needs))
+    expect("a resolution cargo refuses refuses the path", out == Outcome(None, refused=str(needs)), out)
+    out = merge_path("crates/Cargo.lock", b_text, render_lock(bumped), render_lock(other_bump), _Host())
+    expect("a lock stage 1 refuses is refused before any tree", out.text is None and "moved on both sides" in
+           (out.refused or ""), out)
+    host = _Host(generated="the merged declaration's file")
+    out = merge_path("deploy/Kconfig.limits", "b", "o", "t", host)
+    # Red if a generated file is merged as text when its merged tree is known.
+    expect("a generated file is what the merged tree generates", out == Outcome("the merged declaration's file")
+           and host.asked[-1] == ("generate", "deploy/Kconfig.limits"), (out, host.asked))
+    out = merge_path("deploy/Kconfig.limits", "b", "o", "t", _Host(theirs=None))
+    expect("with no commit merged a generated file is git's text merge", out.text is None and out.refused is None
+           and "no one commit" in (out.note or ""), out)
+    gone = Refused("the merged declaration generates no deploy/x, so neither side's copy is the merge")
+    out = merge_path("deploy/x", "b", "o", "t", _Host(generated=gone))
+    expect("a file the merged declaration no longer generates is refused", out.refused == str(gone), out)
+
+    # cargo's words, as an offline resolution gives them.
+    missing = ("error: no matching package named `zzz` found\nlocation searched: crates.io index\n"
+               "required by package `a v0.1.0 (/scratch/wz-derived-1/tree/a)`\n"
+               "note: offline mode (via `--offline`) can sometimes cause surprising resolution failures\n"
+               "help: if this error is too confusing you may wish to retry without `--offline`\n")
+    said = cargo_refusal(missing, "deploy/a", "/scratch/wz-derived-1/tree", "/home/someone")
+    # Red if the crate is not named, or a machine's path reaches the sentence.
+    expect("a package the index lacks is named", said.startswith("offline resolution needs zzz (cargo metadata "
+           "--offline in deploy/a): error: no matching package") and "/scratch" not in said
+           and "<merged tree>/a" in said and "note:" not in said, said)
+    undownloaded = ("     Locking 1 package to highest compatible version\n      Adding serde v1.0.0 (available: v1.0.229)\n"
+                    "error: failed to download `serde v1.0.0`\n\nCaused by:\n"
+                    "  attempting to make an HTTP request, but --offline was specified\n")
+    said = cargo_refusal(undownloaded, "crates", "/scratch/t", "/home/someone")
+    expect("a crate not downloaded is named", said == "offline resolution needs serde v1.0.0 (cargo metadata --offline "
+           "in crates): error: failed to download `serde v1.0.0` | Caused by: | attempting to make an HTTP "
+           "request, but --offline was specified", said)
+    chain = "error: failed to load manifest for workspace member\n" + "Caused by:\n  load x\n" * 40 + "Caused by:\n  the deepest cause\n"
+    said = cargo_refusal(chain, "crates")
+    # Red if a long chain loses its last line, the deepest cause.
+    expect("a long chain keeps its first and last lines", said.endswith("the deepest cause") and len(said) < 700
+           and "error: failed to load manifest for workspace member | ... | " in said, said)
+    said = cargo_refusal("error: failed to parse manifest at `/home/someone/x/Cargo.toml`\n", "crates", "", "/home/someone")
+    expect("another failure is no offline need", said.startswith("cargo metadata --offline in crates did not resolve")
+           and "~/x/Cargo.toml" in said, said)
+
+    # The declarations, held to the derived files.
+    derived = {"crates/Cargo.lock", "deploy/Kconfig"}
+    good_bx = {"land": {"merge": {BX_MERGE: {"paths": sorted(derived), "driver": BX_DRIVER}}}}
+    expect("declarations that name the derived files pass", declaration_findings(derived, derived, good_bx) == [])
+    found = declaration_findings(derived, {"crates/Cargo.lock", "README.md"}, {"land": {"merge": {BX_MERGE: {
+        "paths": ["crates/Cargo.lock", "crates/Cargo.lock", "x"], "driver": "python3 other.py"}}}})
+    for word in ("deploy/Kconfig: a derived file .gitattributes", "README.md: .gitattributes gives it",
+                 "driver is 'python3 other.py'", "names crates/Cargo.lock twice",
+                 "deploy/Kconfig: a derived file [land.merge", "x: [land.merge"):
+        # Red if a declaration that misses, adds or doubles a path, or names another driver, passes.
+        expect(f"finding: {word}", any(word in f for f in found), found)
+    expect("no [land.merge.derived] is a finding", any("no [land.merge" in f for f in declaration_findings(derived, derived, {})))
+
+    replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
+    for line in replayed.mismatches:
+        print(f"derived_merge selftest: replay {line}")
+    # Red if a merge of the replay comes out other than its recorded verdict.
+    expect("every replayed merge has its recorded verdict", not replayed.mismatches, len(replayed.mismatches))
+    expect("the replay has its cases", sum(replayed.counts.values()) > 100, replayed.counts)
+    print("derived_merge selftest: replay: " + ", ".join(f"{replayed.counts[v]} {v}" for v in VERDICTS))
+    print(f"derived_merge selftest: {cases} cases pass")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--selftest", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--merge", nargs=4, type=pathlib.Path, metavar=("O", "A", "B", "P"),
+                      help="the ancestor's, our and their copy, and the path")
+    args = parser.parse_args(argv)
+    if args.selftest:
+        return selftest()
+    if args.merge:
+        base, ours, theirs, path = args.merge
+        try:
+            host = GitHost()
+        except Refused as err:
+            print(f"derived_merge: FAIL {path.as_posix()}: {err}", file=sys.stderr)
+            return 1
+        return merge_files(base, ours, theirs, path.as_posix(), host)
+    findings = check()
+    for line in findings:
+        print(f"derived_merge: FAIL {line}")
+    if findings:
+        return 1
+    print("derived_merge: PASS -- .gitattributes and [land.merge.derived] name every derived file")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

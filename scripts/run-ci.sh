@@ -3011,6 +3011,10 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The merge of the derived files (scripts/lib/derived_merge.py): its fixtures and the replay of
+    # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
+    _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
+    _runci_leg derived_merge --after derived_merge.selftest -- python3 scripts/lib/derived_merge.py --check
     # Its performance rule (A5): a build's default moves to the cooperative engine only with every
     # cell of its swap measured on both engines and held.
     _runci_leg engine_swap_perf_gate.selftest --after tokio_exit_ratchet.selftest -- python3 scripts/lib/engine_swap_perf_gate.py --selftest
