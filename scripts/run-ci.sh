@@ -11365,15 +11365,17 @@ layer_c1bl_cargo_test_router_failfast() {
 # path from it, so the two name one channel; a header without the link names neither.
 pico_coop_reference_features() {
     local words head feature
-    local -a features kept=()
+    # Not `features`: shellcheck reads one name across every function, and other lanes hold the
+    # feature list in a string of that name.
+    local -a listed kept=()
     words="$(python3 scripts/lib/wz_config.py --features pico --engine coop "$1")" || return 1
     head="${words%%--features *}"
     if [[ "$head" == "$words" ]]; then
         echo "$words"
         return 0
     fi
-    IFS=, read -ra features <<< "${words#*--features }"
-    for feature in "${features[@]}"; do
+    IFS=, read -ra listed <<< "${words#*--features }"
+    for feature in "${listed[@]}"; do
         [[ "$feature" == tls-mbedtls ]] && feature=transport-link-tls
         kept+=("$feature")
     done
