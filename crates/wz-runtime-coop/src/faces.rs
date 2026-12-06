@@ -1674,7 +1674,7 @@ impl<R: SiteRow> FaceSession for SiteWire<'_, R> {
 
     #[cfg(all(feature = "listen", feature = "transport-multilink"))]
     fn joins(&self) -> bool {
-        self.site().facts().joins()
+        self.row().site().facts().joins()
     }
 
     /// Told as a close ([`FaceWire::close`]): the end of an established link, left to the
@@ -4840,6 +4840,11 @@ mod tests {
         #[cfg(feature = "listen")]
         fn dialled(&self) -> bool {
             (**self).dialled()
+        }
+
+        #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+        fn joins(&self) -> bool {
+            (**self).joins()
         }
 
         fn end(&self) {
@@ -8348,7 +8353,7 @@ mod tests {
         ] {
             let first = joining(dialled(session(true, Some(&node))), first_joins);
             let first_ended = first.ended.clone();
-            let mut faces = supervisor(Link::Wire(wire(&local, first, false, true)), 2);
+            let mut faces = supervisor(Link::Placed(wire(&local, first, false, true)), 2);
             faces
                 .links
                 .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
@@ -8357,7 +8362,7 @@ mod tests {
             let face = TestFace {
                 life: idle_life(),
                 id: 1,
-                link: Link::Wire(wire(&local, second, false, true)),
+                link: Link::Placed(wire(&local, second, false, true)),
             };
             assert!(faces.place_face(1, face).is_ok());
             assert_eq!(
