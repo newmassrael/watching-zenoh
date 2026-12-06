@@ -272,6 +272,55 @@ DEFERRED: tuple[Deferred, ...] = (
     ),
 )
 
+#: The Rust port of this gate (`scripts/wz-verify.sh hook_default_region_gate`), whose tables the
+#: selftest holds to these: a row in one and not the other is a push the two would grade apart.
+PORT_REL = "tools/wz-verify/wz-verify/src/gates/hook_default_region_gate.rs"
+
+_RS_STR = r'"((?:[^"\\]|\\.)*)"'
+
+
+def _rs_block(text: str, name: str, kind: str) -> list[str]:
+    """The `<kind> { ... }` entries of the port's `const <name>: &[<kind>] = &[ ... ];`."""
+    m = re.search(rf"const {name}: &\[{kind}\] = &\[(.*?)\n\];", text, re.S)
+    if not m:
+        return []
+    return [e for e in re.split(rf"\b{kind}\s*\{{", m.group(1))[1:]]
+
+
+def port_tables(text: str) -> tuple[list, list]:
+    """The port's REQUIRED rows as (needles, judges) and its DEFERRED and COMMIT_MOVED rows as
+    (needle, lane, runs), read from its source; an entry that does not read is (None, ...)."""
+    required = []
+    for entry in _rs_block(text, "REQUIRED", "Required"):
+        needles = re.search(r"needles:\s*&\[([^\]]*)\]", entry)
+        judges = re.search(r"judges:\s*(true|false)", entry)
+        required.append((tuple(re.findall(_RS_STR, needles.group(1))) if needles else None,
+                         judges.group(1) == "true" if judges else None))
+    deferred = []
+    for name in ("DEFERRED", "COMMIT_MOVED"):
+        for entry in _rs_block(text, name, "Deferred"):
+            needle = re.search(r"needle:\s*" + _RS_STR, entry)
+            lane = re.search(r'lane:\s*(?:None|Some\("([^"]*)"\))', entry)
+            runs = re.search(r"runs:\s*" + _RS_STR, entry)
+            deferred.append((needle.group(1) if needle else None,
+                             lane.group(1) if lane else None,
+                             runs.group(1) if runs else None))
+    return required, deferred
+
+
+def port_findings(text: str) -> list[str]:
+    """Where the port's tables differ from this gate's; empty means they hold the same rows."""
+    required, deferred = port_tables(text)
+    findings = []
+    ours = [(r.needles, r.judges) for r in REQUIRED]
+    if required != ours:
+        findings.append(f"{PORT_REL}: REQUIRED is {required}, this gate's is {ours}")
+    ours_d = [(d.needle, d.lane, d.runs) for d in DEFERRED + COMMIT_MOVED]
+    if deferred != ours_d:
+        findings.append(f"{PORT_REL}: DEFERRED and COMMIT_MOVED are {deferred}, this gate's are {ours_d}")
+    return findings
+
+
 #: The checks the pre-commit hook ran until the owner decision of 2026-12-05, held the
 #: same way: no longer run by that hook, and run by a hosted lane.
 COMMIT_HOOK_REL = ".githooks/pre-commit"
@@ -735,6 +784,17 @@ def selftest() -> int:
     # fixture builder can produce, i.e. the table and `_every_required` agree.
     if len(every) != len(REQUIRED):
         failures.append("the fixture builder does not cover every REQUIRED row")
+
+    # The port grades the same hook with its own copy of the tables, so the two are held
+    # to one row set; and the reading is shown to tell a missing row from none.
+    port_text = (REPO_ROOT / PORT_REL).read_text(encoding="utf-8")
+    failures.extend(port_findings(port_text))
+    short = re.sub(r'Required \{\s*needles: &\["wz_fmt_landed"\].*?\},\n', "", port_text,
+                   count=1, flags=re.S)
+    if short == port_text or not port_findings(short):
+        failures.append("a port missing a REQUIRED row was not read as differing")
+    if not port_tables(port_text)[0]:
+        failures.append(f"{PORT_REL}: no REQUIRED row was read")
 
     for f in failures:
         print(f"hook-default-region: SELFTEST FAIL -- {f}", file=sys.stderr)
