@@ -5913,3 +5913,15 @@
 # of the surface): the one test of the reader behind it.
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
+
+# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
+# names `engine-tokio` does not compile, so the leg builds without the default features: a
+# value and a reply in shared memory each way, a large one copied from the threshold, a link
+# whose document turns it off, and what the session copies stated by its key. The filter is the
+# module, so a test added there is run. MEASURED: 4 passed.
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 -default" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 shared-memory" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
