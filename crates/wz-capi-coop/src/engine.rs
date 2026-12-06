@@ -9610,11 +9610,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// dial role's face is judged again on what is left (`Self::rest_dial`).
     #[cfg(feature = "listen")]
     fn judge_ports(&mut self, refused: TransportRefusal) -> Result<(), TransportRefusal> {
-        if !self.goes_on_without(Without::Listen(None), false) {
+        if !self.rest_or_end(Without::Listen(None)) {
             return Err(refused);
         }
-        self.rest_dial();
         Ok(())
+    }
+
+    /// Whether the session goes on without the listen locator `without` names, let go of after
+    /// the open returned (`Self::goes_on_without`, nothing counted ahead), and, where it does, the
+    /// locator passed over, a group by its place (`GroupFace::pass_over`), and the dial role's face
+    /// judged again on what is left (`Self::rest_dial`). `false` when the session ends.
+    // Out of line: a port's loss and a group's are judged by this one body.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn rest_or_end(&mut self, without: Without) -> bool {
+        if !self.goes_on_without(without, false) {
+            return false;
+        }
+        #[cfg(feature = "group")]
+        if let Without::Listen(Some(at)) = without {
+            if let Some(group) = group_at_mut(&self.session.faces, &mut self.engine.groups, at) {
+                group.pass_over();
+            }
+        }
+        self.rest_dial();
+        true
     }
 
     /// The next try of a listen locator, a port or a group, the network refused at `now_us` on
@@ -9622,7 +9642,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`OpenPersistence::listen`): the pace as the locator's last refusal left it (`kept`), or
     /// counted from now for its first, moved on, and when the try is made; `None` once the retry
     /// is over, at once where the open tries nothing again.
+    // Out of line: a port's retry and a group's read the one pace.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn listen_again_pace(&self, kept: Option<RetryPace>, now_us: u64) -> Option<(RetryPace, u64)> {
         let persistence = &self.engine.config.persistence;
         let mut pace = kept.unwrap_or_else(|| {
@@ -9642,7 +9664,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `_Z_ERROR("Failed to establish primary transport via listen or connect locators");`):
     /// what the open still opens past it (`ahead`), or what the session holds besides it
     /// (`Self::holds_else`).
+    // Out of line: every locator's judgment, at the open and after it, is this one call.
     #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
     fn goes_on_without(&self, without: Without, ahead: bool) -> bool {
         let persistence = &self.engine.config.persistence;
         let required = match without {
@@ -9736,14 +9760,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return true;
         }
-        if !self.goes_on_without(Without::Listen(Some(at)), false) {
-            return false;
-        }
-        if let Some(group) = group_at_mut(&self.session.faces, &mut self.engine.groups, at) {
-            group.pass_over();
-        }
-        self.rest_dial();
-        true
+        self.rest_or_end(Without::Listen(Some(at)))
     }
 
     /// The next call a declaration watch is owed (`DeclWatches::next_call`), its event copied
