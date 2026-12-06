@@ -5916,9 +5916,9 @@
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
-# value and a reply in shared memory each way, a large one copied from the threshold, a link
-# whose document turns it off, and what the session copies stated by its key. The filter is the
-# module, so a test added there is run. MEASURED: 4 passed.
+# put, a value and a reply in shared memory each way, a large one copied from the threshold, a
+# link whose document turns it off, and the messages the document lists to copy. The filter is
+# the module, so a test added there is run. MEASURED: 6 passed.
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 -default" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 engine-coop" = ""
