@@ -377,6 +377,14 @@ action-trace = []
 # builds the owned message a gate would read, so a library with no access policy links neither.
 reply-egress-gate = ["alloc"]
 
+# `egress-qos-overwrite` lets a link's egress gate (`SessionLinkActions::set_egress_gate`) answer
+# a QoS of its own for a publication or a query it admits (`EgressVerdict::AdmitWith`), which the
+# send writes the message with and routes it by, as upstream's QoS overwrite rewrites a message
+# before its face schedules it. Named by the cooperative engine's `access-qos-overwrite`. Without it
+# the gate admits or refuses, and no send carries the code that rewrites a message. `pubsub-qos`
+# because a publication written from its parts carries a QoS only with it.
+egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "pubsub-qos"]
+
 # `key-set-closed` compiles in the closed key set: the sealed key table, the delivery of a message
 # by the selection of its key, the refusal of a key outside the set and the per-peer allowance. It
 # is what the `key-set` policy's `closed` value needs, and a build whose policy is `closed` without

@@ -4559,6 +4559,8 @@ unsafe fn open_on_coop(
                 pubkey: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
+                // zenoh-pico judges nothing a peer sends.
+                traffic_policy: None,
                 shared_memory: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),

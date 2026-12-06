@@ -57,7 +57,6 @@
         "default",
         "engine-tokio",
         "gossip",
-        "group",
         "identity-make",
         "interceptors",
         "interest-answer",
@@ -75,8 +74,7 @@
         "transport_unixpipe",
         "transport_unixsock-stream",
         "transport_vsock",
-        "transport_ws",
-        "zenoh-c-shared-memory"
+        "transport_ws"
       ],
       "forward": [
         "auth_usrpwd",
@@ -84,6 +82,7 @@
         "config-verdict",
         "e2e-sender",
         "event-ring",
+        "group",
         "lease-expiry-close",
         "lifecycle-doors",
         "link-udp",
@@ -102,7 +101,8 @@
         "switch-doors",
         "time-base",
         "timestamping",
-        "transport_compression"
+        "transport_compression",
+        "zenoh-c-shared-memory"
       ]
     },
     "zenoh": {

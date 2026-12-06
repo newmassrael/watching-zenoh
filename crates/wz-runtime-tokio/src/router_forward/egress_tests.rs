@@ -11,10 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
+use super::test_engine::TestLocks;
+use super::test_session::fixture_session_init_params;
+use super::test_session::SessionLinkActions;
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use crate::sync::PlainCell;
 use crate::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -183,7 +186,7 @@ pub(super) fn established_face(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     peer: Zid,
 ) -> Arc<SessionLinkActions> {
-    let actions = crate::test_fixtures::established_actions(driver, fixture_session_init_params());
+    let actions = super::test_session::established_actions(driver, fixture_session_init_params());
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(peer.as_slice())
@@ -997,8 +1000,8 @@ fn a_message_longer_than_the_lane_is_delivered_whole_through_a_real_queue() {
 /// The whole path, with nothing standing in for the writer's queue: a message that finds the
 /// queue full is held, the queue's writer taking a frame is what tells the router, and the router
 /// then sends what it held, in the queue.
-#[tokio::test(flavor = "current_thread")]
-async fn a_real_write_queue_tells_the_router_when_its_writer_makes_room() {
+#[test]
+fn a_real_write_queue_tells_the_router_when_its_writer_makes_room() {
     // A lane that holds one frame: any frame fills it.
     let (tx, mut rx) = crate::writer_queue::outbound_channel_with_capacity([1; Priority::NUM], 4);
     let link = Arc::new(QueueLink { tx });
@@ -1027,16 +1030,18 @@ async fn a_real_write_queue_tells_the_router_when_its_writer_makes_room() {
     );
     let loop_wake = fwd.wake_signal().expect("the router asks to be woken");
     // The permit raised when the second was held, which the link did not give.
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("holding woke the loop once");
+    assert!(
+        loop_wake.take(Duration::from_secs(1)),
+        "holding woke the loop once"
+    );
 
     // The writer takes the first frame, and asks for the next: that is room.
     assert!(rx.try_recv().is_some(), "the writer takes the first put");
     assert!(rx.try_recv().is_none(), "and finds nothing more queued");
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("the queue told the router, with nothing but its own notice");
+    assert!(
+        loop_wake.take(Duration::from_secs(1)),
+        "the queue told the router, with nothing but its own notice"
+    );
 
     fwd.woken();
     assert_eq!(fwd.egress_held(), 0, "what was held left");
@@ -1089,8 +1094,8 @@ fn a_destination_asks_its_link_for_room_while_it_holds_and_not_after() {
 /// raised while it is busy is not lost), and only the loop: the gated face is woken by the pass of
 /// the loop that sends what is held and releases it, once, and not by the link before anything
 /// left (`docs/router-task-per-face.md`, phase 4b).
-#[tokio::test(flavor = "current_thread")]
-async fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_face() {
+#[test]
+fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_face() {
     let rig = Rig::filling(true);
     forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
     let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
@@ -1098,35 +1103,31 @@ async fn a_links_room_wakes_the_loop_whose_pass_releases_and_wakes_the_gated_fac
     // Holding the first message woke the loop once, for room made between the probe and the
     // request for notice. That permit is taken here, so that what follows is the link's.
     let loop_wake = rig.fwd.wake_signal().expect("the router asks to be woken");
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("holding woke the loop once");
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), loop_wake.notified())
-            .await
-            .is_err(),
+        loop_wake.take(Duration::from_secs(1)),
+        "holding woke the loop once"
+    );
+    assert!(
+        !loop_wake.take(Duration::from_millis(50)),
         "and once only: nothing else woke it"
     );
 
-    // The face registers as a waiter, as the drive does, and the link then makes room.
-    let notified = gate.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
+    // The link makes room.
     rig.link.make_room();
-    tokio::time::timeout(Duration::from_secs(1), loop_wake.notified())
-        .await
-        .expect("the loop was woken by the link, and the permit was kept for it");
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), notified.as_mut())
-            .await
-            .is_err(),
+        loop_wake.take(Duration::from_secs(1)),
+        "the loop was woken by the link, and the wake was kept for it"
+    );
+    assert!(
+        !gate.take(Duration::from_millis(50)),
         "the face is not woken by the link: nothing has left yet, so it would only ask again"
     );
 
     rig.fwd.woken();
-    tokio::time::timeout(Duration::from_secs(1), notified)
-        .await
-        .expect("the loop's pass released the face and woke it, without a timer");
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the loop's pass released the face and woke it, without a timer"
+    );
     assert_eq!(rig.fwd.egress_held(), 0, "what was held left");
     assert_eq!(rig.link.sent(), rig.baseline + FILL);
     assert!(
@@ -1442,15 +1443,12 @@ fn the_pool_gates_faces_when_destinations_are_each_under_their_budget() {
 /// A face gated on two destinations is woken by the pass that takes its last gate away, and not by
 /// one before: a pass that drains one of them leaves it gated, and waking it would only have it ask
 /// again and wait again (`docs/router-task-per-face.md`, phase 4b).
-#[tokio::test(flavor = "current_thread")]
-async fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_before() {
+#[test]
+fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_before() {
     let rig = Rig::filling(true);
     let second = rig.add_destination(FaceId(4), zid(0xCD), true);
     forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
     let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
-    let notified = gate.notified();
-    tokio::pin!(notified);
-    notified.as_mut().enable();
 
     rig.link.set_full(false);
     rig.fwd.woken();
@@ -1459,17 +1457,16 @@ async fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_bef
         "the second destination still holds its budget"
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), notified.as_mut())
-            .await
-            .is_err(),
+        !gate.take(Duration::from_millis(50)),
         "and the face was not woken to ask for nothing"
     );
 
     second.set_full(false);
     rig.fwd.woken();
-    tokio::time::timeout(Duration::from_secs(1), notified)
-        .await
-        .expect("the pass that took its last gate woke it");
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the pass that took its last gate woke it"
+    );
     assert!(rig.fwd.read_gate(SOURCE).is_none());
 }
 
@@ -1513,7 +1510,7 @@ fn a_gate_asserted_after_its_destination_was_drained_is_released_at_once() {
 #[test]
 fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     fn shared<T: Send + Sync>() {}
-    shared::<super::egress::Credit<PlainLocks>>();
+    shared::<super::egress::Credit<TestLocks>>();
     shared::<EgressView>();
     shared::<crate::sync::PlainMutex<super::egress::EgressQueue>>();
 }
@@ -1680,8 +1677,8 @@ fn a_blocking_local_put_that_finds_room_leaves_at_once() {
 /// routed before it.
 #[test]
 fn the_face_being_routed_is_the_threads_own_for_this_credit_stage_and_is_put_back() {
-    let credit = Arc::new(super::egress::Credit::<crate::sync::PlainLocks>::default());
-    let other_credit = super::egress::Credit::<crate::sync::PlainLocks>::default();
+    let credit = Arc::new(super::egress::Credit::<TestLocks>::default());
+    let other_credit = super::egress::Credit::<TestLocks>::default();
     assert_eq!(credit.source(), None);
     let outer = credit.routing_from(FaceId(1));
     assert_eq!(credit.source(), Some(FaceId(1)));

@@ -171,7 +171,18 @@ fn face_over(sender: &Arc<SenderWrite>, peer: Zid) -> (Arc<SessionLinkActions>, 
         LinkSubject::UNKNOWN,
         None,
     ));
-    (super::egress_tests::established_face(driver, peer), rx)
+    let actions = crate::test_fixtures::established_actions(
+        driver,
+        wz_runtime_tokio_test_support::fixture_session_init_params(),
+    );
+    actions.fact_remote_peer_zid(|s| {
+        *s = Some(
+            wz_session_core::session_zid::SessionZid::new(peer.as_slice())
+                .expect("a 1 to 16 byte zid, not all zero"),
+        )
+    });
+    actions.fact_peer_whatami(|s| *s = Some(0b10));
+    (actions, rx)
 }
 
 /// The writer task of a face over `rx`, on `rt`, writing behind `gate`; what it writes is
