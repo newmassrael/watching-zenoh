@@ -7409,8 +7409,18 @@ jobs:
   # the seconds per configuration in `scripts/lib/c1bzr_crate_weights.tsv`. PREDICTION: under 261
   # job-minutes and no shard cancelled, judged from the next run's jobs API; that run's shard
   # logs refresh the weights (`reduced_docs_gate.py weights`).
+  #
+  # SIXTEEN SHARDS (hosted runs 47401709941 to 47633449680). The prediction failed: every one of
+  # those runs had a shard cancelled at the 1800 s limit. The 19 shards that finished read 836 to
+  # 1,620 s of docs after 143 to 224 s of setup, and the same crate's seconds per configuration
+  # moved by a quarter either way between runners (`wz-capi-coop` 7.1 to 11.5). The weights were
+  # off (`wz` weighed 38.3 and reads 17.5), but that was not the cause: the configurations grew
+  # to 1,704, some 15,300 s of docs at the refreshed weights, so ten shards carry 1,529 s each
+  # even dealt perfectly, which with the setup leaves no room for a slow runner. Sixteen deal
+  # 916 to 1,135 s at the refreshed weights. PREDICTION: no shard cancelled, every shard's docs
+  # under 1,400 s, judged from the next complete run's jobs API and shard logs.
   reduced-docs:
-    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/10)
+    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7418,9 +7428,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
-      WZ_DOCS_SHARDS: "10"
+      WZ_DOCS_SHARDS: "16"
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
       - name: Budget stamp — start this job's own clock
