@@ -7,7 +7,7 @@
 //! A platform supplies a [`UnixsockOpen`]: it connects to a path, listens on one and takes the
 //! connections queued there ([`UnixsockListen`]), each a [`UnixSocket`]. The rest is here,
 //! written once. The batches cross the socket as over any stream, behind their length, through the
-//! stream link ([`StreamFlow`](crate::stream_link::StreamFlow)) over a [`UnixsockStream`].
+//! stream link ([`StreamFlow`]) over a [`UnixsockStream`].
 //!
 //! A link names its two ends as upstream's does: a dial its own end by a fresh UUID, since a
 //! socket that connects is bound to no path, and the peer's by the path it dialled

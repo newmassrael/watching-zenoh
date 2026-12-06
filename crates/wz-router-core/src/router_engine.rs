@@ -64,7 +64,7 @@ pub trait RouterEngine: RouterLocks {
     fn group_push(tx: &Self::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool;
 
     /// Where the router's relay holds the chunk a shared-memory descriptor names while it routes
-    /// the message ([`ShmRelay`](crate::shm_relay::ShmRelay)): the engine's reader of the
+    /// the message ([`ShmRelay`]): the engine's reader of the
     /// process's segments.
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> Arc<dyn ShmResolver + Send + Sync>;
