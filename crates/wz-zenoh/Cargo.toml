@@ -91,6 +91,10 @@ engine-coop = [
     # session holds a link to is told the nodes it knows, and a node it is told of is dialled where
     # its policy's autoconnect names the node's role.
     "wz-capi-coop/gossip",
+    # What a remote peer adds held as upstream holds it: a group's members past the build's rows
+    # up to `transport/multicast/max_sessions`, whose default is 1000, and each reassembly chain
+    # grown up to `transport/link/rx/max_message_size`.
+    "wz-capi-coop/grow-with-peers",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
