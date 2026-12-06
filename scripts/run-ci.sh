@@ -29987,6 +29987,12 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" 2 \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_group || return 1
+    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
+    # the value of a get and its reply each way, and a liveliness token told, found and gone with
+    # the session that held it, each held to what two upstream peers do. 2 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" 2 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_unicast || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1
