@@ -1297,6 +1297,13 @@
 "wz-capi-coop:tests::host_serial:::b124630a queryable" = ""
 "wz-capi-coop:tests::host_serial:::b124630a serial-host" = ""
 
+# Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
+# `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
+# of a handshake under way, not looking again each millisecond.
+"wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
+"wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
+
 # The host's FIFOs as every ABI composes them (`unixpipe-host`): two clients of one listener,
 # each over a pair of its own, and the request FIFO's mode. No other row builds the feature.
 "wz-capi-coop:tests::host_unixpipe:::16b630d7" = "wz-capi-coop|hook|tests::host_unixpipe::|"
@@ -3186,6 +3193,10 @@
 # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
 # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
 # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
+#
+# `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
+# own (a secure channel's), and a stream port asks its listener whether a handshake is under
+# way, only with it, and so do the test stream that holds some and the test listener.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3205,6 +3216,7 @@
 "wz-runtime-coop:*:d530eef8 reassembly-slots" = ""
 "wz-runtime-coop:*:d530eef8 resource-snapshot" = ""
 "wz-runtime-coop:*:d530eef8 scouting-static" = ""
+"wz-runtime-coop:*:d530eef8 secure-stream" = ""
 "wz-runtime-coop:*:d530eef8 serial" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast" = ""
 "wz-runtime-coop:*:d530eef8 session-unicast-accept" = ""
