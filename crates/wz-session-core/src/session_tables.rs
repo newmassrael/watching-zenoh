@@ -592,10 +592,6 @@ impl<T> RowCallback for Unkept<T> {
     fn retire(&self) -> bool {
         self.absurd()
     }
-
-    fn drained(&self) -> bool {
-        self.absurd()
-    }
 }
 
 mod sealed {
@@ -1975,11 +1971,6 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
     #[inline]
     fn retire(&self) -> bool {
         self.callback.retire()
-    }
-
-    #[inline]
-    fn drained(&self) -> bool {
-        self.callback.drained()
     }
 
     #[inline]

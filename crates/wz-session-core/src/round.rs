@@ -8,19 +8,10 @@
 //! until the call ends (`docs/c-abi-architecture.md`, P11), and is ended once, with no lock held,
 //! after the record was handed to it or refused.
 
-use core::convert::Infallible;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bounded::SeqsGrow;
 use crate::session_tables::Presence;
-
-/// A call begun on a row of the session's tables under its lock and ended once, with no lock
-/// held, after the record was handed to it or refused.
-pub trait RoundCall: Sized {
-    /// End the call: `true` when it was the last call of a row undeclared while it ran, which its
-    /// ender then lets go of.
-    fn end(self) -> bool;
-}
 
 /// What a declaration watch is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,12 +46,13 @@ pub struct DeclEvent<'a> {
 
 /// The calls of an engine's queryable rows, in the engine's own type, as the planes begin them,
 /// and the policy of storage its tables are of. A build that keeps no queryable has the call
-/// [`Infallible`], of which none is ever made. This crate's features are unified across the
-/// workspace and the engine's are not, so the kind follows the engine's build through these types
-/// and not a feature of this crate.
+/// [`Infallible`](core::convert::Infallible), of which none is ever made. This crate's features
+/// are unified across the workspace and the engine's are not, so the kind follows the engine's
+/// build through these types and not a feature of this crate.
 pub trait RoundCalls: 'static {
-    /// A call of a queryable's callback.
-    type Queryable: RoundCall;
+    /// A call of a queryable's callback, begun on its row under the session's lock and ended by
+    /// the engine, with no lock held, after the query was handed to it.
+    type Queryable;
     /// The policy of storage the planes' plain tables are of: the lent policy where the session's
     /// open lends or places their rows, and the on-use policy where each takes its rows at its
     /// first value ([`Taken::AtFirstUse`](crate::bounded::Taken::AtFirstUse)).
@@ -80,12 +72,6 @@ pub trait PlaneCalls: RoundCalls {
     /// Where the plane keeps what a reply to a query its programs keep is built from
     /// ([`KeptAnswers`](crate::query_plane::KeptAnswers)).
     type Keeps: crate::query_plane::KeptAnswers;
-}
-
-impl RoundCall for Infallible {
-    fn end(self) -> bool {
-        match self {}
-    }
 }
 
 /// The drops under way of the rows the session took out of its tables ([`Self::releasing`]): an

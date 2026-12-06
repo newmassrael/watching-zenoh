@@ -29,9 +29,6 @@ macro_rules! called_while_held {
             fn retire(&self) -> bool {
                 true
             }
-            fn drained(&self) -> bool {
-                true
-            }
         }
     )*};
 }
@@ -5183,9 +5180,6 @@ impl RowCallback for Counted {
     }
     fn retire(&self) -> bool {
         self.1.retire()
-    }
-    fn drained(&self) -> bool {
-        self.1.drained()
     }
 }
 

@@ -7,12 +7,8 @@
 use wz_session_core::round::{PlaneCalls, RoundCalls};
 
 #[cfg(feature = "queryable")]
-use crate::engine::{CallEnd, QueryableCall};
+use crate::engine::QueryableCall;
 use wz_capi_port::EngineCallbacks;
-#[cfg(feature = "queryable")]
-use wz_session_core::callbacks::QueryableCallback;
-#[cfg(feature = "queryable")]
-use wz_session_core::round::RoundCall;
 
 /// The calls the engine's queryable rows are made through: a build that keeps no queryable has the
 /// call [`Infallible`](core::convert::Infallible).
@@ -36,14 +32,4 @@ impl<Abi: EngineCallbacks> PlaneCalls for CoopCalls<Abi> {
     type LocalAnswers = wz_session_core::session_tables::Absent;
     type Queues = crate::engine::CoopLocks;
     type Keeps = wz_session_core::query_plane::Kept<crate::StatePolicy>;
-}
-
-#[cfg(feature = "queryable")]
-impl<Q: QueryableCallback> RoundCall for QueryableCall<Q> {
-    fn end(self) -> bool {
-        matches!(
-            QueryableCall::end(self),
-            CallEnd::LetGo(_) | CallEnd::Joined
-        )
-    }
 }

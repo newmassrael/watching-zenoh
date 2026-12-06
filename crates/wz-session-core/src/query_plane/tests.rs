@@ -8,7 +8,6 @@ use super::*;
 use crate::bounded::{Lent, OnUse};
 use crate::plane_lock::StdLocks;
 use crate::query_rows::tests::holds;
-use crate::round::RoundCall;
 use crate::session_tables::{Absent, Present};
 use core::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc};
@@ -25,10 +24,10 @@ fn plane<C: PlaneCalls>(
 /// A call begun on a test's queryable row, which counts its end.
 struct Begun(Arc<AtomicUsize>);
 
-impl RoundCall for Begun {
-    fn end(self) -> bool {
+impl Begun {
+    /// End the call, as the engine ends each call the plane noted.
+    fn end(self) {
         self.0.fetch_add(1, Ordering::SeqCst);
-        false
     }
 }
 

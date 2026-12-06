@@ -7180,11 +7180,6 @@ impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
     }
 
     #[inline]
-    fn drained(&self) -> bool {
-        self.latch.drained()
-    }
-
-    #[inline]
     fn join(&self) -> Option<&wz_session_core::row_callback::CallLatch> {
         RowLatch::join(&self.latch)
     }
