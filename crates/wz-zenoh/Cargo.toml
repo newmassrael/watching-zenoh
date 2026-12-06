@@ -88,6 +88,9 @@ engine-coop = [
     # Where the session's listeners are reached once bound, a port named 0 by the one the stack
     # chose, as upstream's runtime lists them after binding.
     "wz-capi-coop/host-locators",
+    # The runtime admin space, `@/<zid>/<whatami>/**`, which upstream's runtime starts in every
+    # build when the configuration enables it.
+    "wz-capi-coop/admin-space",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",

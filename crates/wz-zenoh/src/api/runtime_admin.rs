@@ -21,21 +21,23 @@
 
 use zenoh_config::WhatAmI;
 use zenoh_keyexpr::{keyexpr, OwnedKeyExpr};
+#[cfg(feature = "engine-tokio")]
 use zenoh_macros::ke;
 
 // `ke!` writes its paths from `zenoh`, as the crate of a user of the macro; this is that crate.
+use crate::api::{
+    handlers::Callback,
+    key_expr::KeyExpr,
+    sample::{Locality, Sample, SampleKind},
+    session::WeakSession,
+};
+#[cfg(feature = "engine-tokio")]
 use crate::{
     self as zenoh,
-    api::{
-        encoding::Encoding,
-        handlers::Callback,
-        key_expr::KeyExpr,
-        queryable::Query,
-        sample::{Locality, Sample, SampleKind},
-        session::WeakSession,
-    },
+    api::{encoding::Encoding, queryable::Query},
 };
 
+#[cfg(feature = "engine-tokio")]
 static KE_STARSTAR: &keyexpr = ke!("**");
 
 /// Start the runtime's admin space of `session` when its configuration enables it
@@ -68,7 +70,24 @@ pub(crate) fn start(session: &WeakSession) {
     if let Err(e) = subscribed {
         tracing::error!("Unable to serve the config space of the admin space: {}", e);
     }
+    host_documents(session, whatami);
+}
 
+/// Host the documents of the space on the cooperative engine: one queryable of the engine on
+/// `@/<zid>/<whatami>/**`, the `linkstate` legs among them, answered off the engine's tables
+/// under what the configuration states at each query.
+#[cfg(wz_engine_coop)]
+fn host_documents(session: &WeakSession, whatami: WhatAmI) {
+    if let Err(e) = session.host_coop_admin_space(whatami) {
+        tracing::error!("Unable to serve the admin space: {}", e);
+    }
+}
+
+/// Host the documents of the space on the tokio engine: the `linkstate` space by region, and
+/// the queryable of the rest over the engine's views.
+#[cfg(feature = "engine-tokio")]
+fn host_documents(session: &WeakSession, whatami: WhatAmI) {
+    let own_zid = session.zid().into_keyexpr();
     // The graph of each region the node holds, `@/<own_zid>/<whatami>/linkstate/<region>`
     // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`).
     let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
@@ -166,6 +185,7 @@ fn on_config_write(session: &WeakSession, own_config: &keyexpr, sample: Sample) 
 /// are the library's, the ones every wz admin host gives, built per query from views of what the
 /// session holds, so a face or an entity that came a moment ago is listed and one that went is
 /// not. The `linkstate` space has its own queryable, by region.
+#[cfg(feature = "engine-tokio")]
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
         admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
@@ -265,6 +285,7 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
 /// Answer a query on the `linkstate` space: one reply for each region whose key the query
 /// intersects, with the graph of that region as text
 /// (`zenoh/src/net/runtime/adminspace.rs` @ `fn linkstate_data`).
+#[cfg(feature = "engine-tokio")]
 fn on_linkstate_query(session: &WeakSession, prefix: &keyexpr, query: Query) {
     use zenoh_core::Wait;
 

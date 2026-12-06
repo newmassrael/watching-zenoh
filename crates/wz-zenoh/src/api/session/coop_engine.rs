@@ -445,6 +445,74 @@ impl CoopSession {
         .ok_or_else(|| zerror!("the engine has no matching status for {kind:?}").into())
     }
 
+    /// Host the session's runtime admin space as `whatami`: one queryable of the engine on
+    /// `@/<zid>/<whatami>/**`, incomplete as upstream's runtime declares it, answering each query
+    /// off the engine's tables under what `config` states as the query is answered: the read
+    /// permission, the `metadata` and the document, which a write under `config/**` changes while
+    /// the session runs (`zenoh/src/net/runtime/adminspace.rs` @
+    /// `if !conf.adminspace.permissions().read {`). The engine is held weakly, as the queryable
+    /// lives in it, and the queryable goes with the session's close.
+    pub(super) fn host_admin_space(
+        &self,
+        whatami: WhatAmI,
+        config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) -> ZResult<()> {
+        use wz_capi_coop::admin_space::{AdminSpace, AdminStated, COMPLETE};
+        use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, WireKey};
+        use wz_session_core::query_sink::QueryRef;
+
+        // What the space states is read at each query: the ones given here are never read.
+        let space = AdminSpace::new(
+            self.drive.zid(),
+            open_document::role_of(whatami),
+            env!("CARGO_PKG_VERSION"),
+            false,
+            "null",
+            "{}",
+        );
+        let key = space.queryable_key();
+        type Hold = wz_capi_coop::EngineHold<CoopEngine<host::Links, host::Clock>>;
+        let session = <Hold as EngineHolder>::downgrade(self.drive.engine_hold());
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+            let Some(engine) = <Hold as EngineHolder>::upgrade(&session) else {
+                return;
+            };
+            let (read, metadata_json, config_json) = {
+                let config = config.lock();
+                (
+                    config.adminspace.permissions().read,
+                    config
+                        .get_json("metadata")
+                        .unwrap_or_else(|_| "null".to_owned()),
+                    config.get_json("").unwrap_or_else(|_| "{}".to_owned()),
+                )
+            };
+            let stated = AdminStated {
+                read,
+                metadata_json: &metadata_json,
+                config_json: &config_json,
+                plugins: &[],
+            };
+            let _ = space.answer_stated(&*engine, query, row, &stated);
+        });
+        SessionApi::declare_entity_on_wire(
+            self.drive.engine_ref(),
+            &key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Queryable {
+                history: false,
+                complete: COMPLETE,
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink,
+            },
+        )
+        .map(|_| ())
+        .map_err(|refused| {
+            zerror!("the engine refused the admin space's queryable: {refused}").into()
+        })
+    }
+
     /// Answer the queries for what `queryable` says through the engine, until
     /// [`Self::undeclare_queryable`] is called with the id returned: the queries of the session
     /// itself and of its peers, as the origin allows. A query is kept past its callback through a
@@ -974,6 +1042,109 @@ mod tests {
             !matching(&remote_only),
             "a publisher to the peers alone counts no subscriber of its own session"
         );
+    }
+
+    /// The replies a get of `selector` from `session` is answered with within a couple of
+    /// seconds, as `(key, payload)`.
+    fn admin_answers(session: &crate::Session, selector: &str) -> Vec<(String, String)> {
+        let replies = session.get(selector).wait().expect("asks");
+        let mut found = Vec::new();
+        while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
+            if let Ok(sample) = reply.result() {
+                found.push((
+                    sample.key_expr().to_string(),
+                    sample
+                        .payload()
+                        .try_to_string()
+                        .expect("a text payload")
+                        .into_owned(),
+                ));
+            }
+        }
+        found
+    }
+
+    /// A peer whose configuration enables its admin space answers its root to itself and to a
+    /// peer linked to it, with its zid, the port it listens on, its `metadata` and the peer as its
+    /// session; a write under `config/plugins/**`, the keys a running session lets be written, is
+    /// read by the next answer of the `config` leg; and a peer whose space may not be read, or that
+    /// leaves it off, answers nothing. Turned red by an admin space the session does not host on
+    /// this engine, a document kept as the open stated it, or a read permission not read.
+    #[test]
+    fn a_peers_admin_space_answers_its_root_and_reads_its_config_at_each_query() {
+        let admin = |endpoint: &str, read: bool, enabled: bool| {
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer",
+                      listen: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      metadata: {{ name: "before" }},
+                      adminspace: {{ enabled: {enabled},
+                                     permissions: {{ read: {read}, write: true }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads")
+        };
+        // The one answer `asker` is given for `selector` once `holds` it, or what it was last
+        // given: a peer that dialled is told of the space's queryable after its open.
+        let answered = |asker: &crate::Session, selector: &str, holds: &dyn Fn(&str) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let found = admin_answers(asker, selector);
+                let done = matches!(found.as_slice(), [(_, body)] if holds(body));
+                if done || Instant::now() >= deadline {
+                    return found;
+                }
+            }
+        };
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let listener = crate::open(admin(&endpoint, true, true))
+            .wait()
+            .expect("the peer opens with its admin space");
+        let dialler = crate::open(peer("", &format!(r#""{endpoint}""#)))
+            .wait()
+            .expect("a peer dials it");
+        let zid = listener.zid().to_string();
+        let root = format!("@/{zid}/peer");
+        let dialler_zid = dialler.zid().to_string();
+        for asker in [&listener, &dialler] {
+            let found = answered(asker, &root, &|body| body.contains(&dialler_zid));
+            let [(key, body)] = found.as_slice() else {
+                panic!("one root: {found:?}");
+            };
+            assert_eq!(key, &root);
+            assert!(body.contains(&zid), "{body}");
+            assert!(body.contains(&endpoint), "{body}");
+            assert!(body.contains(&dialler_zid), "{body}");
+            assert!(body.contains(r#""name":"before""#), "{body}");
+        }
+
+        let config = format!("{root}/config");
+        let probe = r#""probe":42"#;
+        let before = admin_answers(&dialler, &config);
+        assert!(
+            matches!(before.as_slice(), [(_, body)] if !body.contains(probe)),
+            "the document before the write: {before:?}"
+        );
+        listener
+            .put(format!("{config}/plugins/probe"), "42")
+            .wait()
+            .expect("writes the config");
+        let found = answered(&dialler, &config, &|body| body.contains(probe));
+        assert!(
+            matches!(found.as_slice(), [(key, body)] if key == &config && body.contains(probe)),
+            "the write is read: {found:?}"
+        );
+
+        for (read, enabled) in [(false, true), (true, false)] {
+            let session = crate::open(admin("tcp/127.0.0.1:0", read, enabled))
+                .wait()
+                .expect("opens");
+            let zid = session.zid();
+            assert_eq!(
+                admin_answers(&session, &format!("@/{zid}/peer/**")),
+                Vec::<(String, String)>::new(),
+                "read {read}, enabled {enabled}"
+            );
+        }
     }
 
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent
