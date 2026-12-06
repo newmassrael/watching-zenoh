@@ -26,8 +26,6 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
-#[cfg(all(feature = "reassembly", feature = "transport-multilink"))]
-pub use state::bind_kernel;
 #[cfg(all(feature = "reassembly", feature = "group"))]
 pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
@@ -35,6 +33,26 @@ pub use state::{
     ActionsCell, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace, RowSession,
     RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
+
+/// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
+/// place of the one they hold: the kernel of a face a second link to the face joins, so the
+/// link's receive is admitted against the face's sequence numbers and its sends are numbered
+/// and staged by them.
+///
+/// # Safety
+/// `at` holds a whole cell and `face` a whole kernel, which stays where it lies until no
+/// actions bound to it are left. Nothing reads the actions' handle on their kernel while it is
+/// written: the caller holds every lock the actions are reached under. The kernel the actions
+/// held before is the caller's to drop after ([`RowSession::drop_kernel`]), with no handle on it
+/// left.
+#[cfg(all(feature = "reassembly", feature = "transport-multilink"))]
+pub unsafe fn bind_kernel<T: TransportFaces>(
+    at: core::ptr::NonNull<RowSessionOf<T>>,
+    face: core::ptr::NonNull<RowSessionOf<T>>,
+) {
+    // SAFETY: the caller's contract, which is the body's.
+    unsafe { state::bind_kernel::<T>(at, face) }
+}
 
 /// The endpoint a dial reached or a link was taken on: one of the session's own to dial or to
 /// listen on, by its row, which the open wrote in the config's order, or one named apart.

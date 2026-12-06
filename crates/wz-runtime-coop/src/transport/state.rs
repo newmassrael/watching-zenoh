@@ -524,19 +524,12 @@ unsafe fn write_actions<T: TransportFaces>(
     }
 }
 
-/// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
-/// place of the one they hold: the kernel of a face a second link to the face joins, so the
-/// link's receive is admitted against the face's sequence numbers and its sends are numbered
-/// and staged by them.
+/// The body of [`super::bind_kernel`], which writes the fields of a session's row.
 ///
 /// # Safety
-/// `at` holds a whole cell and `face` a whole kernel, which stays where it lies until no
-/// actions bound to it are left. Nothing reads the actions' handle on their kernel while it is
-/// written: the caller holds every lock the actions are reached under. The kernel the actions
-/// held before is the caller's to drop after ([`RowSession::drop_kernel`]), with no handle on it
-/// left.
+/// As [`super::bind_kernel`].
 #[cfg(feature = "transport-multilink")]
-pub unsafe fn bind_kernel<T: TransportFaces>(
+pub(super) unsafe fn bind_kernel<T: TransportFaces>(
     at: NonNull<RowSessionOf<T>>,
     face: NonNull<RowSessionOf<T>>,
 ) {
