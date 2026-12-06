@@ -2086,9 +2086,10 @@ jobs:
 
       - name: Gather every census shard's units
         # A shard that handed on nothing leaves no artifact; the join then names
-        # its units as missing, which is the verdict, so a download that finds
-        # fewer artifacts than shards is not this step's failure.
-        continue-on-error: true
+        # its units as missing, which is the verdict. download-artifact@v4 does
+        # not fail when a `pattern` matches fewer artifacts than shards, or none
+        # (src/download-artifact.ts, the pattern filter), so this step fails only
+        # when a download itself fails, and that is a red of the job.
         uses: actions/download-artifact@v4
         with:
           pattern: c1cn-census-units-*
