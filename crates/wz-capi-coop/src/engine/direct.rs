@@ -2730,8 +2730,9 @@ impl Drop for RowStepping<'_> {
     }
 }
 
-// No row lent where a session has one reader. Where reads lead, a wait that lends none takes the
-// type of the leader's (`leader_seat::NONE_LENT`), so the build holds one body of the wait.
+// No row lent where a session has one reader: its pump's wait and `holds_input` lend none. Where
+// reads lead, `holds_input` lends none in the type of the leaders' (`leader_seat::NONE_LENT`), so
+// each build holds one body of `CoopEngine::faces_hold_input`.
 #[cfg(not(wz_leaders))]
 const NONE_LENT: wz_runtime_coop::faces::NoRowsLent = wz_runtime_coop::faces::NoRowsLent;
 
@@ -4544,17 +4545,11 @@ struct LinkTurn {
     jobs_due_ms: Option<u64>,
     /// Whether the look owes the link that is up a turn of its replay (`CoopEngine::turn_replay`).
     replays: bool,
-    /// Whether the look brought the link up (`Takes::brought_up`), and, once its turn carried it
-    /// out (`CoopEngine::carry_look`), the link stands past its replay's first turn: what the open
-    /// returns at.
+    /// Whether the look brought the link up (`Takes::brought_up`), which owes its peer the
+    /// replay's first turn: a look that brought it up owes a turn (`Self::replays`).
     brought_up: bool,
     /// Whether the session ended at this look; why is the session's (`EngineHalf::ended_by`).
     ended: bool,
-    /// Whether the look found the face's life past its open's first walk with no link, where the
-    /// session goes on without it (`UnicastLink::open_settled`): what an open that listens
-    /// returns at.
-    #[cfg(feature = "listen")]
-    rested: bool,
 }
 
 /// What the session's bookkeeping left to carry out once its lock is let go of
@@ -4601,19 +4596,7 @@ impl LinkTurn {
         replays: false,
         brought_up: false,
         ended: false,
-        #[cfg(feature = "listen")]
-        rested: false,
     };
-
-    /// Whether an open waits for the dial role's face no more: the look brought its link up, or
-    /// its life rests (`Self::rested`).
-    fn opens(&self) -> bool {
-        #[cfg(feature = "listen")]
-        if self.rested {
-            return true;
-        }
-        self.brought_up
-    }
 }
 
 /// The two halves of the session's state under its lock, each borrowed apart, handed to a call
@@ -7862,6 +7845,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The life moves on only by what the link brings or at its own time: a link that is up
         // and brings nothing is not looked at for the rest of the bookkeeping.
         let moves_link = input != LinkInput::Tick || now_us >= face.read.due.life_us();
+        // The dial role's face, the one whose look the open waits on (`Self::open_links`).
+        let dials = core::ptr::eq(face, self.direct.dial());
         // Whether the session ended at this look.
         let mut ended = false;
         let mut replays = false;
@@ -7981,12 +7966,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             replays,
             brought_up,
             ended,
-            #[cfg(feature = "listen")]
-            rested: core.session.faces.get(face.at()).is_some_and(|place| {
+        };
+        // Whether the dial role's life is past its open's first walk with no link, where the
+        // session goes on without it (`UnicastLink::open_settled`): what an open that listens
+        // returns at.
+        #[cfg(feature = "listen")]
+        let rested = dials
+            && core.session.faces.get(face.at()).is_some_and(|place| {
                 let life = &place.row.life;
                 life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
-            }),
-        };
+            });
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
         #[cfg(feature = "threads")]
@@ -7998,10 +7987,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         drop(placing);
         drop(held);
-        self.carry_look(face, turn);
-        // What the open waits for (`CoopEngine::open_links`), read once the replay's first turn
-        // stood.
-        if turn.opens() && core::ptr::eq(face, self.direct.dial()) {
+        let stands = self.carry_look(face, turn);
+        // What the open waits for (`Self::open_links`): the dial role's link standing past its
+        // replay's first turn, or, where the open listens, its life at rest with no link.
+        #[cfg(feature = "listen")]
+        let opened = stands || rested;
+        #[cfg(not(feature = "listen"))]
+        let opened = stands;
+        if dials && opened {
             self.dial_opened.store(true, Ordering::Release);
         }
         Some(())
@@ -8009,9 +8002,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Carry out what the look `turn` of `face` came to, its read slot held by the caller, with
     /// the session's lock let go of: the tokens
-    /// a lost link left to retract and, unless the session ended, the turn of the replay it owes,
-    /// after which `turn.brought_up` says whether the link it brought up stands.
-    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &mut LinkTurn) {
+    /// a lost link left to retract and, unless the session ended, the turn of the replay it owes.
+    /// Answers whether the link the look brought up stands past that turn.
+    fn carry_look(&self, face: &DirectFace<L, C, Abi>, turn: &LinkTurn) -> bool {
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
         #[cfg(wz_finals_kept)]
@@ -8033,8 +8026,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link the look brought up or lost, told before the face's step hands out anything
         // it reads after the change, the loss that ended the session's too.
         self.tell_faces();
+        // A look that ended the session brought no link up.
         if turn.ended {
-            return;
+            return false;
         }
         // The turn goes through the link's wire, its place taken before the session's lock as
         // every operation's send takes it, so the look's lock is let go of first. A turn that
@@ -8044,14 +8038,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if turn.replays {
             self.takes.replay_holds.fetch_add(1, Ordering::Relaxed);
         }
+        // A look that brought a link up owes it a turn (`LinkTurn::brought_up`).
         if !turn.replays {
-            return;
+            return false;
         }
         let now_us = turn.now_us;
         if self.replay_face(at, now_us) == Some(TurnEnd::EndsLink) {
             self.arm_life(face, now_us);
-            turn.brought_up = false;
+            return false;
         }
+        turn.brought_up
     }
 
     /// Have `face`'s life looked at no later than `at_us`: its row's entry armed through the
