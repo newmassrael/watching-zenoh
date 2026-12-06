@@ -1452,13 +1452,113 @@ def py_options(text: str) -> PyOptions | None:
     """The options of a script that parses its own command line once, with argparse; None when it
     has no `store_true` option a call site alone decides, or when something else could set one or
     call a function by a name no code spells (`_UNREAD_MODES`, an argument list given to
-    `parse_args`, an action of its own). Kept by the text (`TEXTS_STORE`)."""
+    `parse_args` other than a seam's `_argv_seams` reads, an action of its own). Kept by the text
+    (`TEXTS_STORE`)."""
     if any(word in text for word in _UNREAD_MODES):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued)},
                       lambda d: None if d is None else PyOptions({str(k): str(v) for k, v in d["flags"].items()},
                                                                  frozenset(map(str, d["valued"]))))
+
+
+def _is_none(node: ast.AST | None) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _own_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """The nodes of a function's body that run in its own frame: a nested def, class or lambda is
+    a node of it and its insides are not."""
+    out: list[ast.AST] = []
+    todo: list[ast.AST] = list(fn.body)
+    while todo:
+        node = todo.pop()
+        out.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _seam_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    """Whether `name` is a parameter of `fn` that defaults to None and that `fn` never binds: a
+    call that does not pass it hands the script's own command line on."""
+    a = fn.args
+    positional = [*a.posonlyargs, *a.args]
+    defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
+    defaults.update((p, d) for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None)
+    param = next((p for p in [*positional, *a.kwonlyargs] if p.arg == name), None)
+    if param is None or not _is_none(defaults.get(param)):
+        return False
+    return not any((isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load))
+                   or (isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names) for n in ast.walk(fn))
+
+
+def _argv_seams(module: ast.Module) -> frozenset[int] | None:
+    """The calls that hand a parse of the command line a list made elsewhere, by their ids. A parse
+    may be given a list only as `parse_args(<p>)` in a top-level function, `p` a parameter that
+    defaults to None and that the function never binds (`_seam_parameter`); a call of that function
+    that leaves `p` out, passes None or passes its own such parameter on (the function then a seam
+    in turn) hands on the script's command line, any other call hands a list. None when a parse is
+    given anything else, or a seam function is named other than as the function of a call: a run
+    that reaches such a call parses a command line no call site spells."""
+    defs: dict[str, list[ast.AST]] = {}
+    for stmt in module.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defs.setdefault(stmt.name, []).append(stmt)
+    owner: dict[int, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for fns in defs.values():
+        for fn in fns:
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner.update((id(n), fn) for n in _own_nodes(fn))
+    walked = list(ast.walk(module))
+    todo: list[tuple[str, str]] = []
+    for node in walked:
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _PARSES
+                and (node.args or node.keywords)):
+            continue
+        fn = owner.get(id(node))
+        given = node.args[0] if len(node.args) == 1 and not node.keywords else None
+        if (fn is None or len(defs[fn.name]) != 1 or not isinstance(given, ast.Name)
+                or not _seam_parameter(fn, given.id)):
+            return None
+        todo.append((fn.name, given.id))
+    if not todo:
+        return frozenset()
+    calls = [n for n in walked if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    called = {id(c.func) for c in calls}
+    handed: set[int] = set()
+    done: set[tuple[str, str]] = set()
+    while todo:
+        seam = todo.pop()
+        if seam in done:
+            continue
+        done.add(seam)
+        name, param = seam
+        if (len(defs[name]) != 1
+                or any(isinstance(n, ast.Name) and n.id == name and id(n) not in called for n in walked)
+                or any(isinstance(n, ast.alias) and (n.asname or n.name) == name for n in walked)):
+            return None
+        fn = defs[name][0]
+        assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+        positional = [p.arg for p in [*fn.args.posonlyargs, *fn.args.args]]
+        at = positional.index(param) if param in positional else None
+        for call in calls:
+            if call.func.id != name:
+                continue
+            if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                handed.add(id(call))
+                continue
+            value = (call.args[at] if at is not None and at < len(call.args)
+                     else next((k.value for k in call.keywords if k.arg == param), None))
+            if value is None or _is_none(value):
+                continue
+            caller = owner.get(id(call))
+            if (isinstance(value, ast.Name) and caller is not None and len(defs[caller.name]) == 1
+                    and _seam_parameter(caller, value.id)):
+                todo.append((caller.name, value.id))
+                continue
+            handed.add(id(call))
+    return frozenset(handed)
 
 
 def _read_py_options(text: str) -> PyOptions | None:
@@ -1469,11 +1569,11 @@ def _read_py_options(text: str) -> PyOptions | None:
     valued: set[str] = set()
     others: set[str] = set()
     consts = parsed.consts
+    if _argv_seams(parsed.module) is None:
+        return None
     for node in parsed.nodes:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
-        if node.func.attr in _PARSES and (node.args or node.keywords):
-            return None
         if node.func.attr != "add_argument":
             continue
         # An option string is spelled as itself or by a module constant's name.
@@ -1509,10 +1609,12 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args` binds, the dest no
     code assigns). A string equal to an option, outside `add_argument` (the script running itself
     with that flag), gives its dest too; a module constant's string does where its name is read,
-    not where it is bound. None when no such body is left out."""
+    not where it is bound; a call that hands a parse a list made elsewhere (`_argv_seams`) gives
+    every dest where it is reached. None when no such body is left out."""
     dests = set(opts.flags.values())
     parsed: set[str] = set()
     declared: set[int] = set()
+    handed = _argv_seams(module) or frozenset()
     for node in ast.walk(module):
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
                 and node.value.func.attr in _PARSES):
@@ -1558,6 +1660,9 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.extend(node.orelse)
                 left_out = True
                 continue
+            if id(node) in handed:
+                # The run parses a list made elsewhere: any option may hold from here on.
+                more.update(opts.flags.values())
             if (alone and isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)
                     and test.value.id in parsed and test.attr in dests and test.attr in given):
                 roots.append(test)
@@ -4622,6 +4727,21 @@ def selftest() -> int:
     expect("a script that is given its arguments is read in every mode",
            own_list != _READER_FIXTURE and py_options(own_list) is None
            and any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
+    # Red if a parse handed its list by a parameter is read where a caller can hand it one made
+    # elsewhere, or a mode no such caller is reached in is not read alone. The table is the one
+    # the Rust port's test reads, so the two readers are held to one answer.
+    seams = json.loads((_SELF.parent / "lane_digest_argv_seams.json").read_text(encoding="utf-8"))
+    for case in seams["cases"]:
+        text = seams["base"]
+        for old, new in case["edit"]:
+            expect(f"the edit of {case['case']!r} finds its text once", text.count(old) == 1, old)
+            text = text.replace(old, new)
+        refs = python_refs(text, frozenset(case["given"]))
+        got_reads = None if refs is None else sorted({f for f, _ in refs.found})
+        got_options = py_options(text) is not None
+        expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
+    expect("the seam table holds a case of each answer",
+           {c["options"] for c in seams["cases"]} == {True, False} and len(seams["cases"]) >= 10, len(seams["cases"]))
     # Red if a part of a lane parted by its leg ledger reads the other parts' legs (every gate of
     # the lane would rerun on any change), or stops reading its own. The fixture's lane G becomes
     # C0, the lane `runci_plan.LEG_PARTED` names, with two legs that read different inputs.
