@@ -355,6 +355,20 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
 | `--config-queryable` | the admin space the tokio run hosts |
 
+**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
+
+The tokio sessions run (`sessions_run.rs` but the loop the two share, `sessions_scouting.rs`, `sessions_access.rs`) and the tokio play of each role are deleted when both hold: the demo's E-layer legs that run `--sessions` give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
+
+What the cooperative sessions run refuses, by key path before anything opens (`BuildCapabilities` in `sessions.rs`), each a debt of T9 until the run carries it:
+
+| Refused at | Why | The row goes when |
+|---|---|---|
+| `sessions[i].driver[j].role`: `query`, `pull`, `scout`, `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `advanced_publish`, `advanced_subscribe`, `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a querier, a buffered subscriber, scouting, liveliness, the extensions) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm |
+| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group |
+| `sessions[i].scouting.multicast.listen` | answering Scouts | the cooperative arm answers Scouts |
+| `sessions[i].listen.endpoints[0]` with port 0 | the engine lists no locator it bound (`SessionApi::listen_locators` of `wz-capi-coop` is the port's empty default), so the port the host chose cannot be printed on the `READY` line | the engine lists the locators it bound (T7) and the run prints them through `Session::info().locators()`, which is upstream's `unstable` |
+| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme |
+
 ### 3.1 The basis of the size ranges
 
 - **The measured pair.** One engine-against-engine reading exists on one feature set: the client's.
