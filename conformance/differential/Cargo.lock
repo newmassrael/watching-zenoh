@@ -3602,8 +3602,10 @@ dependencies = [
  "wz-host-sync",
  "wz-node-time",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
+ "wz-runtime-posix",
  "wz-session-core",
  "wz-session-mcu",
 ]
@@ -3838,6 +3840,17 @@ dependencies = [
 [[package]]
 name = "wz-runtime-core"
 version = "0.1.0"
+
+[[package]]
+name = "wz-runtime-posix"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-host-sync",
+ "wz-runtime-coop",
+ "wz-session-core",
+]
 
 [[package]]
 name = "wz-runtime-tokio"
