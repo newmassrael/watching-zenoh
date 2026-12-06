@@ -8006,10 +8006,11 @@ mod tests {
 
     /// The switch doors' statements on this engine, on sessions whose document turns their
     /// policies on: a put limited to the client's dialled link (slot 0) reaches the peer and one
-    /// limited to a slot the client has no link at reaches nobody; a put stating a retry is sent;
-    /// the all-or-none form is sent once to the client's one face where the build carries it out
-    /// (`wz_capi_coop::CARRIES_ATOMIC_TX`) and refused by name (`Z_EUNAVAILABLE`), sending
-    /// nothing, where it does not; a get addressed to the peer is answered by it and one addressed
+    /// limited to a slot the client has no link at reaches nobody; a put stating a retry, and one
+    /// stating the all-or-none form, are each sent once where the form of the build carries them
+    /// out (`wz_capi_coop::CARRIES_ADMISSION_RETRY`, `wz_capi_coop::CARRIES_ATOMIC_TX`, asserted
+    /// against the form's features) and refused by name (`Z_EUNAVAILABLE`), sending nothing,
+    /// where it does not; a get addressed to the peer is answered by it and one addressed
     /// to a node no face reaches ends with no reply. Turned red by an engine that drops a stated
     /// set, a retry, a target or an all-or-none publish it carries, or that sends one it cannot.
     #[cfg(all(feature = "peer", feature = "switch-doors"))]
@@ -8025,6 +8026,28 @@ mod tests {
             wz_capi_c_put_ext, wz_capi_c_query_ext_default, wz_capi_c_query_ext_t,
         };
         use std::sync::atomic::Ordering::SeqCst;
+
+        // The branch the all-or-none and retry legs below take is the form's: the engine carries
+        // both out on a build that listens (`peer`) and gives each face its own send place, which
+        // a build that joins a peer's second link to its face (`transport_multilink` without
+        // `router-node`) gives up for the session's one lock.
+        let carried = cfg!(all(
+            feature = "peer",
+            any(
+                not(feature = "transport_multilink"),
+                feature = "router-node"
+            )
+        ));
+        assert_eq!(
+            wz_capi_coop::CARRIES_ATOMIC_TX,
+            carried,
+            "whether this form carries the all-or-none form out"
+        );
+        assert_eq!(
+            wz_capi_coop::CARRIES_ADMISSION_RETRY,
+            carried,
+            "whether this form carries a stated retry out"
+        );
 
         static ANSWERS: usize = 5;
         let policies = r#"{ policies: { "entity-link-restriction": "on",
@@ -8083,7 +8106,6 @@ mod tests {
             };
             settle();
             let before = heard.samples.load(SeqCst);
-            let carried = wz_capi_coop::CARRIES_ATOMIC_TX;
             for _ in 0..3 {
                 assert_eq!(put_stating(&no_link), Z_OK);
                 if !carried {
@@ -8125,16 +8147,30 @@ mod tests {
                 delay_ms: 10,
                 ..stated
             };
-            assert_eq!(put_stating(&retried), Z_OK);
             let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+            if carried {
+                assert_eq!(put_stating(&retried), Z_OK);
+                while heard.samples.load(SeqCst) == before && std::time::Instant::now() < stall {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before + 1,
+                    "the retried put was heard"
+                );
+            } else {
+                assert_eq!(
+                    put_stating(&retried),
+                    crate::result::Z_EUNAVAILABLE,
+                    "a build that cannot carry a retry out refuses it by name"
+                );
+                settle();
+                assert_eq!(
+                    heard.samples.load(SeqCst),
+                    before,
+                    "a refused retried put was not heard"
+                );
             }
-            assert_eq!(
-                heard.samples.load(SeqCst),
-                before + 1,
-                "the retried put was heard"
-            );
 
             let mut queryable = answer_on(&peer, ke, &ANSWERS);
             let ask = |target: crate::zid::z_id_t, answered: &Answered| {
