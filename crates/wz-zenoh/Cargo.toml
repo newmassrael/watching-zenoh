@@ -162,8 +162,16 @@ shared-key-ids = [
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]
 # `transport_udp` asks the engine for its udp link, which its own default features also carry: this
-# build cannot yet take the link away.
-transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
+# build cannot yet take the link away. A UDP multicast locator in `listen/endpoints` is joined as
+# one transport to every member of its group, as upstream's runtime joins one: the cooperative
+# engine over the host's sockets (`group-host`), its groups held beside its unicast links
+# (`multicast-beside-unicast`).
+transport_udp = [
+    "wz-capi-core?/link-udp",
+    "wz-capi-coop?/udp-listen",
+    "wz-capi-coop?/group-host",
+    "wz-capi-coop?/multicast-beside-unicast",
+]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
 transport_tls = ["wz-capi-core?/transport_tls"]

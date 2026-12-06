@@ -48,6 +48,7 @@ use crate::api::{
 #[cfg(not(windows))]
 mod host {
     use wz_capi_coop::ComposedLinks;
+    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::links::PosixLinks;
@@ -58,21 +59,33 @@ mod host {
     type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "transport_udp"))]
     type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// [`Counted`], joining the UDP multicast groups a session listens on where the build
+    /// carries `udp/` links, as upstream's runtime joins a multicast locator it listens on.
+    #[cfg(feature = "transport_udp")]
+    type Joined =
+        <Counted as ComposedLinks>::WithGroups<wz_capi_coop::host_group::HostGroups<Multicast>>;
+    #[cfg(not(feature = "transport_udp"))]
+    type Joined = Counted;
+    pub(super) type Links = <Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
-    /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> Links {
-        Made::new(
+    /// Links bound on every IPv4 interface of the host, joining the session's groups under
+    /// `policy` where the build carries them; a dial to an IPv6 locator binds the unspecified IPv6
+    /// address, so both families are reached.
+    pub(super) fn links(policy: &SessionPolicy) -> Links {
+        let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::stream::PosixTcpDial,
         )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
+        .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "transport_udp")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "transport_udp"))]
+        let _ = policy;
+        counted.closed().waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -88,6 +101,7 @@ mod host {
 #[cfg(windows)]
 mod host {
     use wz_capi_coop::ComposedLinks;
+    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
@@ -97,20 +111,30 @@ mod host {
     type Counted = wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "transport_udp"))]
     type Counted = wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// See the POSIX host's.
+    #[cfg(feature = "transport_udp")]
+    type Joined =
+        <Counted as ComposedLinks>::WithGroups<wz_capi_coop::host_group::HostGroups<Multicast>>;
+    #[cfg(not(feature = "transport_udp"))]
+    type Joined = Counted;
+    pub(super) type Links = <Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links() -> Links {
-        Made::new(
+    pub(super) fn links(policy: &SessionPolicy) -> Links {
+        let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::windows::stream::WindowsTcpDial,
         )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
+        .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "transport_udp")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "transport_udp"))]
+        let _ = policy;
+        counted.closed().waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -229,7 +253,7 @@ impl CoopSession {
             other => zerror!("this configuration cannot be opened: {other:?}").into(),
         })?;
         let engine = CoopEngine::open_with_key_ids(
-            host::links(),
+            host::links(&policy),
             host::clock(),
             host::entropy(),
             config,
