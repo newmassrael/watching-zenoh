@@ -1003,6 +1003,13 @@ session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_n
     # the policy off.
     "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
 session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
+    # A peer on the cooperative engine answers the Scouts of its scouting group (`peer`, which
+    # turns the engine's `scout-answer` on): a client's lookup opens to it, and a build that
+    # scouts without `peer` opens a peer nobody finds.
+    "wz-capi-c|hook|-default,os-host,peer|\
+session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group"
+    "wz-capi-c|hook|-default,os-host,scout|\
+session::coop_engine::tests::a_peer_of_a_build_without_peer_answers_no_scout"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1145,6 +1152,10 @@ session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_on
     # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
     "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
+    # A session that answers the Scouts of its group (`scout-answer`): who it says it is
+    # (`scout_answer::tests`), a peer found by the engine's own scout over loopback and the refusals
+    # (`tests::scout_answer`), and the document's `listen` key read into the config (`open_plan`).
+    "wz-capi-coop|hook|open-plan,scout-answer|scout_answer"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"

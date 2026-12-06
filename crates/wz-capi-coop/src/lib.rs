@@ -287,6 +287,9 @@ pub mod open_source;
 pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
+// A node that is found: the Scouts of the session's scouting group answered by its read.
+#[cfg(feature = "scout-answer")]
+pub mod scout_answer;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
@@ -336,8 +339,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
     LivelinessToSelf, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Refusal, SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey,
-    SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    PaceRule, Refusal, ScoutAnswerAsk, SessionCompression, SessionMaxLinks, SessionNamespace,
+    SessionPubKey, SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

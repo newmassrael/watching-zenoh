@@ -6617,6 +6617,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn tell_found(&self, core: &mut Core<L, C, Abi>, wait: &IdleWait) {
         core.engine.transport.links.seen(&core.session.faces, wait);
+        #[cfg(feature = "scout-answer")]
+        core.answer_scouts(wait);
     }
 
     /// The session's bookkeeping under its lock `core` at `now_us`, where the ledger says it is
