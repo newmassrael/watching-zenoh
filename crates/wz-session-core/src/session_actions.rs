@@ -3093,6 +3093,29 @@ fn refused(msg: &crate::network_message::NetworkMessage) -> Result<(), SendWireE
     Ok(())
 }
 
+// Compiled where a send writes a closure as its body: the union of its callers' gates.
+#[cfg(any(
+    feature = "codec-push",
+    feature = "codec-response-final",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token",
+    all(
+        feature = "storage-profile",
+        any(feature = "codec-request", feature = "codec-response")
+    ),
+    all(
+        feature = "alloc",
+        not(feature = "tx-lend-only"),
+        any(
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "declare-interest"
+        )
+    ),
+))]
 fn as_encoder<P>(encode_body: &P) -> &dyn crate::tx_buf::WireWrite
 where
     P: Fn(&mut crate::tx_buf::TxSink<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
