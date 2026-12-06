@@ -23,7 +23,11 @@
 //!
 //! The function takes the zids and the directions and nothing of an engine, which is what lets the
 //! cooperative engine's face table (`wz-capi-coop`) and a registry of another engine call the one
-//! rule. The rule is ungated, because it allocates nothing; `LinkAdmission`, which asks it while
+//! rule. Two links that both ran the multilink extension with the node (`transport-multilink`) are
+//! not two links to choose between: they are links of one session, which the session's join takes
+//! or closes, as upstream's transport adds a link to the one it holds to the node
+//! (`io/zenoh-transport/src/unicast/manager.rs` @ `async fn init_existing_transport_unicast(`).
+//! The rule is ungated, because it allocates nothing; `LinkAdmission`, which asks it while
 //! a link is still being established, is the heap profile's and so is not linked from here: a
 //! build without a heap has no such item for a link to name.
 
@@ -130,6 +134,14 @@ pub trait LinkAdmission: Send + Sync {
     fn open(&self, dialled: bool) -> u64;
     /// The link `token` learned the zid of its remote. `true` admits it to the node.
     fn reserve(&self, token: u64, remote_zid: &[u8]) -> bool;
+    /// [`Self::reserve`] for a link that ran the multilink extension with its remote: another
+    /// link to the node that ran it too is no rival of this one, both being links of one session
+    /// that its join judges. An admission that keeps one link to a node answers as
+    /// [`Self::reserve`] does, the default.
+    #[cfg(feature = "transport-multilink")]
+    fn reserve_joining(&self, token: u64, remote_zid: &[u8]) -> bool {
+        self.reserve(token, remote_zid)
+    }
     /// The initiator of the link `token` is about to take the OpenAck. `true` lets it.
     fn confirm(&self, token: u64) -> bool;
     /// The link `token` is gone. Harmless for a token that holds nothing.
@@ -211,6 +223,17 @@ impl LinkLease {
         self.authority.admission().reserve(self.token, bytes)
     }
 
+    /// [`Self::reserve`] for a link that ran the multilink extension with its remote
+    /// ([`LinkAdmission::reserve_joining`]).
+    #[cfg(feature = "transport-multilink")]
+    pub fn reserve_joining(&mut self, remote_zid: Option<&crate::session_zid::SessionZid>) -> bool {
+        self.node = remote_zid.copied();
+        let bytes = remote_zid.map_or(&[][..], crate::session_zid::SessionZid::as_slice);
+        self.authority
+            .admission()
+            .reserve_joining(self.token, bytes)
+    }
+
     /// The node the authority was last asked about ([`Self::reserve`]), or `None` before it was
     /// and for bytes that spell no zid.
     pub fn node(&self) -> Option<crate::session_zid::SessionZid> {
@@ -266,6 +289,26 @@ struct LinkRow {
     /// admitted.
     zid: Option<[u8; CREDENTIAL_ZID_BYTES]>,
     state: LinkState,
+    /// Whether the link ran the multilink extension with its remote, told as it is reserved
+    /// ([`LinkBook::reserve_joining`]).
+    #[cfg(feature = "transport-multilink")]
+    joins: bool,
+}
+
+/// Whether the link of `row` ran the multilink extension with its remote: never, in a build
+/// without the extension.
+#[cfg(feature = "alloc")]
+#[inline(always)]
+fn joins(row: &LinkRow) -> bool {
+    #[cfg(feature = "transport-multilink")]
+    {
+        row.joins
+    }
+    #[cfg(not(feature = "transport-multilink"))]
+    {
+        let _ = row;
+        false
+    }
 }
 
 /// The key every spelling of one zid shares in a [`LinkBook`]: its bytes up to the last that is
@@ -313,20 +356,21 @@ pub fn admitted_links(limits: &SessionLimits) -> Quota {
     }
 }
 
-/// What `rival` says of the link `token`, `dialled` or not, being admitted to the node keyed
-/// `key` (spelled `remote_zid`) by the node `local_zid` that orders zids by `order`: `None`
-/// when it is no rival of the link (the link itself, one superseded, or one to another node).
+/// What `rival` says of the link `token`, `dialled` or not and `joining` or not, being admitted
+/// to the node keyed `key` (spelled `remote_zid`) by the node `local_zid` that orders zids by
+/// `order`: `None` when it is no rival of the link (the link itself, one superseded, one to
+/// another node, or one that ran the multilink extension beside a link that ran it too).
 #[cfg(feature = "alloc")]
 fn rival_says(
     order: LinkTieOrder,
     local_zid: &[u8],
     rival: &LinkRow,
     token: u64,
-    dialled: bool,
+    (dialled, joining): (bool, bool),
     key: &[u8; CREDENTIAL_ZID_BYTES],
     remote_zid: &[u8],
 ) -> Option<SecondLink> {
-    if rival.token == token || rival.zid.as_ref() != Some(key) {
+    if rival.token == token || rival.zid.as_ref() != Some(key) || (joining && joins(rival)) {
         return None;
     }
     match rival.state {
@@ -464,6 +508,8 @@ impl LinkBook {
             dialled,
             zid: None,
             state: LinkState::Handshaking,
+            #[cfg(feature = "transport-multilink")]
+            joins: false,
         });
         // SAFETY: the row past the last one was written just above, within the capacity, which
         // `held` is below, so the length after it never saturates.
@@ -486,21 +532,21 @@ impl LinkBook {
         if remote_zid.is_empty() {
             return true;
         }
-        let Some(dialled) = self
+        let Some(way) = self
             .links
             .iter()
             .find(|link| link.token == token)
-            .map(|link| link.dialled)
+            .map(|link| (link.dialled, joins(link)))
         else {
             return true;
         };
+        let dialled = way.0;
         let Some(key) = row_key(remote_zid) else {
             return true;
         };
         let (order, local_zid) = (self.order, self.local_zid);
-        let says = |rival: &LinkRow| {
-            rival_says(order, &local_zid, rival, token, dialled, &key, remote_zid)
-        };
+        let says =
+            |rival: &LinkRow| rival_says(order, &local_zid, rival, token, way, &key, remote_zid);
         // Every rival is read before any is superseded: a link that is refused changes nothing.
         if self
             .links
@@ -524,6 +570,16 @@ impl LinkBook {
             };
         }
         true
+    }
+
+    /// See [`LinkAdmission::reserve_joining`]: the link is told it ran the extension, then
+    /// reserved.
+    #[cfg(feature = "transport-multilink")]
+    pub fn reserve_joining(&mut self, token: u64, remote_zid: &[u8]) -> bool {
+        if let Some(link) = self.row_mut(token) {
+            link.joins = true;
+        }
+        self.reserve(token, remote_zid)
     }
 
     /// See [`LinkAdmission::confirm`].
@@ -630,6 +686,11 @@ impl<R: Runtime> LinkAdmission for LinkRegistry<R> {
 
     fn reserve(&self, token: u64, remote_zid: &[u8]) -> bool {
         R::with_mutex_mut(&self.book, |book| book.reserve(token, remote_zid))
+    }
+
+    #[cfg(feature = "transport-multilink")]
+    fn reserve_joining(&self, token: u64, remote_zid: &[u8]) -> bool {
+        R::with_mutex_mut(&self.book, |book| book.reserve_joining(token, remote_zid))
     }
 
     fn confirm(&self, token: u64) -> bool {
@@ -1247,6 +1308,71 @@ mod book_tests {
     /// Two nodes that dial each other at the same moment end with exactly one link that both
     /// ends took up, whatever the order their handshakes interleave in, and no link that one end
     /// took up is closed by the other after it carried a declaration.
+    /// Two links to one node that both ran the multilink extension are each admitted, whichever
+    /// way each went and whether the other is up or still in its handshake, and neither is
+    /// superseded: they are links of one session, which its join judges. A link beside one that
+    /// did not run it is judged as before. Turned red by a book that refuses or supersedes a
+    /// joining link for another joining one, or lets a link through beside an up rival that did
+    /// not run the extension.
+    #[cfg(feature = "transport-multilink")]
+    #[test]
+    fn links_that_both_ran_the_multilink_extension_are_no_rivals() {
+        // Up, either way: an acceptor's reservation is its admission, an initiator's confirm.
+        for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut node = book(&HIGH);
+            let held = node.open(first);
+            assert!(node.reserve_joining(held, &LOW));
+            assert!(node.confirm(held));
+            let new = node.open(second);
+            assert!(
+                node.reserve_joining(new, &LOW),
+                "a joining link beside an up joining one ({first}, {second})"
+            );
+            assert!(node.confirm(new));
+            assert!(node.confirm(held), "the first is not superseded");
+        }
+        // Crossing in their handshakes, where the zids would supersede the dialled one: the node
+        // HIGH orders above LOW, so the link LOW dialled (taken here) is the one the rule keeps.
+        let mut node = book(&HIGH);
+        let dialled = node.open(true);
+        assert!(node.reserve_joining(dialled, &LOW));
+        let taken = node.open(false);
+        assert!(node.reserve_joining(taken, &LOW));
+        assert!(
+            node.confirm(dialled),
+            "a joining crossing link is not superseded"
+        );
+        // CONTROL: the same crossing without the extension supersedes the dialled link.
+        let mut node = book(&HIGH);
+        let dialled = node.open(true);
+        assert!(node.reserve(dialled, &LOW));
+        let taken = node.open(false);
+        assert!(node.reserve(taken, &LOW));
+        assert!(
+            !node.confirm(dialled),
+            "CONTROL: the rule supersedes the dialled link"
+        );
+        // A joining link beside an up link that did not run the extension, and the reverse, are
+        // refused as a second link is.
+        for (held_joins, new_joins) in [(false, true), (true, false)] {
+            let mut node = book(&HIGH);
+            let held = node.open(false);
+            let reserve = |node: &mut LinkBook, token, joins| {
+                if joins {
+                    node.reserve_joining(token, &LOW)
+                } else {
+                    node.reserve(token, &LOW)
+                }
+            };
+            assert!(reserve(&mut node, held, held_joins));
+            let new = node.open(false);
+            assert!(
+                !reserve(&mut node, new, new_joins),
+                "held joins {held_joins}, new joins {new_joins}: refused"
+            );
+        }
+    }
+
     #[test]
     fn two_nodes_that_dial_each_other_at_once_end_with_one_link() {
         let mut orders = 0;

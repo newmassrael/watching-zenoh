@@ -3436,6 +3436,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         }
         let before = facts.read();
         let moved = told.established != before.established || told.close_word != before.close_word;
+        // Told before the link is told established, which a judge of a second link to the node
+        // reads first (`LinkSupervisor::read_node`).
+        #[cfg(wz_face_joins)]
+        if told.established && !before.established && actions.multilink_negotiated() {
+            facts.tell_joins();
+        }
         facts.tell(told);
         moved
     }

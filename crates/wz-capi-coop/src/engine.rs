@@ -6473,6 +6473,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         !self.actions.link_accepted()
     }
 
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        self.actions.multilink_negotiated()
+    }
+
     fn end(&self) {
         self.actions.send_close_with_reason(CloseReason::Generic);
     }

@@ -927,6 +927,8 @@ files::decl_watch_doors::"
     # which the tokio engine names): a stop that waits for a run in flight on another thread and
     # not for one it is inside of (`held_tick::tests::`).
     "wz-session-core|hook|held-tick|held_tick::tests::"
+    # A node's book of its links where two to one node both ran the multilink extension.
+    "wz-session-core|hook|link-admission,transport-multilink|link_admission::tests::"
     # The platform's `os` made of the host's own calls (`os-sys`, `wz-host-sync`), which a host
     # library without `std` runs its read task and holds its locks on: a test build with `std`
     # compiles the module beside `std`'s for its own tests (`os::sys::tests::`), a spawned thread's
@@ -1548,6 +1550,9 @@ tests::arena::"
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_offer::"
     # A second link to a peer a face is up to joins that face, or is refused with why.
     "wz-capi-coop|hook|connectivity,listen,transport-multilink|tests::multilink_join::"
+    # The same where each end admits its links (`link-admission`): a second link that ran the
+    # extension is the join's, not the admission's.
+    "wz-capi-coop|hook|connectivity,link-admission,listen,transport-multilink|tests::multilink_join::"
     # The same with the band an endpoint states (`session-extqos`): a send at a priority rides
     # the link whose settled band holds it, both ways.
     "wz-capi-coop|hook|connectivity,listen,session-extqos,transport-multilink|tests::multilink_join::"
@@ -2072,6 +2077,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # The multilink extension of a link's handshake (`transport-multilink`), at `peer_links::`,
     # with the transport state that builds and installs it (`reassembly`).
     "wz-runtime-coop|hook|reassembly,transport-multilink|peer_links::"
+    # Two links to one node that both ran the multilink extension are no rivals of each other,
+    # with the link admission too (`link-admission`).
+    "wz-runtime-coop|hook|link-admission,transport-multilink|faces::tests::with_the_admission_links_that_both_ran"
     # The QoS band and class an IP endpoint states (`session-extqos`): read by every reader of an
     # endpoint's text, a value upstream refuses and a key beside them refused.
     "wz-runtime-coop|hook|session-extqos|locator_text::tests::"

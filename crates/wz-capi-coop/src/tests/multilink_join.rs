@@ -25,7 +25,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
 
 use super::multilink_offer::holding;
-#[cfg(feature = "session-extqos")]
+#[cfg(any(feature = "session-extqos", feature = "link-admission"))]
 use super::sim::SESSION_HOST;
 use super::sim::{each_seed, HandedSession, Sim};
 use super::transport_mode::{dialler, hear, listener};
@@ -204,6 +204,75 @@ fn a_dialled_link_past_the_count_joins() {
         sim.turns_to_rest();
         hold(&listener, &client, (2, 2));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"over-three-links");
+    });
+}
+
+/// A listener of `at_listener` and a client of `at_client` that dialled it once, as [`linked`]
+/// opens them, each admitting its links (`link-admission` on) and listening on a port of its own,
+/// so the links of each end ask its admission, the one it dialled too.
+#[cfg(feature = "link-admission")]
+fn linked_admitting(
+    sim: &Sim,
+    at_listener: CoopConfig,
+    at_client: CoopConfig,
+) -> (HandedSession, HandedSession, String) {
+    let open = |host: IpAddr, config: CoopConfig| {
+        sim.open_ip_keyed(host, config, super::admitting(), crate::OpenKeyIds::none())
+            .expect("the session opens")
+    };
+    let engine = open(
+        SESSION_HOST,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec![format!("tcp/{SESSION_HOST}:0")],
+            ..at_listener
+        },
+    );
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let listener = sim.hand(engine);
+    let client = sim.hand(open(
+        CLIENT_HOST,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xc1),
+            listen: vec![format!("tcp/{CLIENT_HOST}:0")],
+            ..at_client
+        },
+    ));
+    sim.turns_until("each end to hold the other's face", || {
+        listener.faces_up() == 1 && client.faces_up() == 1
+    });
+    (listener, client, endpoint)
+}
+
+/// Where each end admits its links (`link-admission` on), a second link that ran the multilink
+/// extension at both ends is the join's: the admission lets it through and it joins the face each
+/// end holds, which carries the puts. The CONTROL is a client that holds one link, whose second
+/// link runs without the extension and is refused, each end left with its one face. Turned red by
+/// an admission that refuses a link of a session that holds more links to the node, where the
+/// second link would join at neither end.
+#[cfg(feature = "link-admission")]
+#[test]
+fn with_the_admission_a_second_link_joins_where_both_ends_hold_more_links() {
+    each_seed(|seed| {
+        for (at_client, joined) in [(holding(2), (1, 1)), (client_config(), (0, 0))] {
+            let sim = Sim::new(seed);
+            let (listener, client, endpoint) = linked_admitting(&sim, holding(2), at_client);
+            let heard = hear(&listener, "lab/**");
+            client
+                .attach_face(&endpoint)
+                .expect("the second dial reaches the port");
+            if joined == (1, 1) {
+                sim.turns_until("the second link to join at both ends", || {
+                    listener.joined_links() == 1 && client.joined_links() == 1
+                });
+            }
+            sim.turns_to_rest();
+            hold(&listener, &client, joined);
+            put_until_heard(&sim, &client, "lab/rig", &heard, b"admitted-and-joined");
+        }
     });
 }
 

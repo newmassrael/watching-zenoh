@@ -89,6 +89,15 @@ pub trait FaceSession {
     #[cfg(feature = "listen")]
     fn dialled(&self) -> bool;
 
+    /// Whether the link ran the multilink extension with its node: two links to one node that
+    /// both did are links of one session, which its join takes or closes, not two links to choose
+    /// between (`LinkSupervisor::read_node`). Read once the link is established. The provided
+    /// form says none did.
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        false
+    }
+
     /// The link ends: an established peer is told so.
     fn end(&self);
 
@@ -431,6 +440,11 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
     #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         self.session.dialled()
+    }
+
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        self.session.joins()
     }
 
     fn end(&self) {
@@ -1109,6 +1123,9 @@ pub struct SiteFacts {
     /// Whether this node dialled the link, told with its node.
     #[cfg(feature = "listen")]
     dialled: core::sync::atomic::AtomicBool,
+    /// Whether the link ran the multilink extension with its node, told as it is established.
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    joins: core::sync::atomic::AtomicBool,
     /// Whether a teller is in (`Self::one_teller`): a debug build's check of the read's rule.
     #[cfg(debug_assertions)]
     telling: core::sync::atomic::AtomicBool,
@@ -1126,6 +1143,8 @@ impl SiteFacts {
             node_bytes: core::array::from_fn(|_| AtomicU32::new(0)),
             #[cfg(feature = "listen")]
             dialled: core::sync::atomic::AtomicBool::new(false),
+            #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+            joins: core::sync::atomic::AtomicBool::new(false),
             #[cfg(debug_assertions)]
             telling: core::sync::atomic::AtomicBool::new(false),
         }
@@ -1219,6 +1238,22 @@ impl SiteFacts {
         self.dialled.load(Ordering::Relaxed)
     }
 
+    /// Tell that the link ran the multilink extension with its node: by the holder of the face's
+    /// read alone, before it tells the link established ([`Self::tell`]), whose word a reader
+    /// reads first.
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    pub fn tell_joins(&self) {
+        let _one = self.one_teller();
+        self.joins.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the link ran the multilink extension with its node, as told
+    /// ([`Self::tell_joins`]); `false` before.
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    pub fn joins(&self) -> bool {
+        self.joins.load(Ordering::Relaxed)
+    }
+
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
     #[inline]
     pub fn write_mark(&self) -> WriteMark {
@@ -1273,6 +1308,8 @@ impl SiteFacts {
         }
         #[cfg(feature = "listen")]
         self.dialled.store(false, Ordering::Relaxed);
+        #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+        self.joins.store(false, Ordering::Relaxed);
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
     }
@@ -1506,6 +1543,11 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceSession for FaceAt<K, P, E> {
     #[cfg(feature = "listen")]
     fn dialled(&self) -> bool {
         self.site().facts().dialled()
+    }
+
+    #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+    fn joins(&self) -> bool {
+        self.site().facts().joins()
     }
 
     /// Told as a close ([`FaceWire::close`]): the end of an established link, left to the
@@ -2086,7 +2128,12 @@ enum NodeLinks {
     /// Every link to the node, up or in its handshake, whichever way it went.
     Any,
     /// The link a new one to the node is judged against (`LinkSupervisor::read_node`).
-    Rival,
+    Rival {
+        /// Whether the new link ran the multilink extension with the node: a link that ran it
+        /// too is no rival of it.
+        #[cfg(feature = "transport-multilink")]
+        joins: bool,
+    },
 }
 
 /// What a session reads of a face at a step ([`LinkSupervisor::read_face`]): its role, where its
@@ -3713,9 +3760,16 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         if input == LinkInput::Established {
             if let (Some(own), Some(node)) = (own, node) {
                 let own_dialled = own.dialled();
-                if let Some((rival_at, dialled)) =
-                    self.link_to_node(faces, node.as_slice(), id, own_dialled, NodeLinks::Rival)
-                {
+                if let Some((rival_at, dialled)) = self.link_to_node(
+                    faces,
+                    node.as_slice(),
+                    id,
+                    own_dialled,
+                    NodeLinks::Rival {
+                        #[cfg(feature = "transport-multilink")]
+                        joins: own.joins(),
+                    },
+                ) {
                     let tie = self.tie;
                     // A node the session has not been told orders below every zid in either order,
                     // so the order named for it decides nothing.
@@ -3792,8 +3846,13 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // face of its own.
             let found = match asked {
                 NodeLinks::Any => true,
-                NodeLinks::Rival if self.refuses_second_links() => wire.established(),
-                NodeLinks::Rival => dialled != own_dialled,
+                // Two links that ran the multilink extension are links of one session, which the
+                // session's join takes or closes, as upstream's transport adds a link to the one
+                // it holds to the node.
+                #[cfg(feature = "transport-multilink")]
+                NodeLinks::Rival { joins: true } if wire.joins() => false,
+                NodeLinks::Rival { .. } if self.refuses_second_links() => wire.established(),
+                NodeLinks::Rival { .. } => dialled != own_dialled,
             };
             found.then_some((place_at, dialled))
         })
@@ -4214,6 +4273,9 @@ mod tests {
         /// Whether this node dialled the link.
         #[cfg(feature = "listen")]
         dialled: bool,
+        /// Whether the link ran the multilink extension with its node.
+        #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+        joins: bool,
         ended: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -4235,6 +4297,11 @@ mod tests {
         #[cfg(feature = "listen")]
         fn dialled(&self) -> bool {
             self.dialled
+        }
+
+        #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+        fn joins(&self) -> bool {
+            self.joins
         }
 
         fn end(&self) {
@@ -5216,6 +5283,8 @@ mod tests {
             node: node.map(|zid| SessionZid::new(zid).expect("a zid")),
             #[cfg(feature = "listen")]
             dialled: false,
+            #[cfg(all(feature = "listen", feature = "transport-multilink"))]
+            joins: false,
             ended: Rc::new(Cell::new(0)),
             closed: None,
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -7851,6 +7920,53 @@ mod tests {
             (1, 0),
             "CONTROL: the dial role's peer is told its link ends"
         );
+    }
+
+    /// With the link admission, a second link to a node the same way as one up is no rival of it
+    /// where both ran the multilink extension: it comes up, for the session's join to take or
+    /// close, and the first is told no end. Where only one of the two ran it, the second is
+    /// refused as before. Turned red by a rule that judges two links of one session against each
+    /// other, which leaves a session that holds more links to a node one, or that lets a link
+    /// through beside one that did not run the extension.
+    #[cfg(all(feature = "link-admission", feature = "transport-multilink"))]
+    #[test]
+    fn with_the_admission_links_that_both_ran_the_multilink_extension_are_no_rivals() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        let joining = |session: Session, joins: bool| Session { joins, ..session };
+        for (first_joins, second_joins, kept) in [
+            (true, true, LinkInput::Established),
+            (true, false, LinkInput::HeldElsewhere),
+            (false, true, LinkInput::HeldElsewhere),
+        ] {
+            let first = joining(dialled(session(true, Some(&node))), first_joins);
+            let first_ended = first.ended.clone();
+            let mut faces = supervisor(Link::Wire(wire(&local, first, false, true)), 2);
+            faces
+                .links
+                .tie_links_by(below_the_node(), SessionPolicy::defaults().link_tie_order());
+            faces.links.admit_links(true);
+            let second = joining(dialled(session(true, Some(&node))), second_joins);
+            let face = TestFace {
+                life: idle_life(),
+                id: 1,
+                link: Link::Wire(wire(&local, second, false, true)),
+            };
+            assert!(faces.place_face(1, face).is_ok());
+            assert_eq!(
+                (
+                    faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                    first_ended.get()
+                ),
+                (kept, 0),
+                "the first ran the extension {first_joins}, the second {second_joins}"
+            );
+        }
     }
 
     /// A second link this session dialled to a node it holds a link up to, the same way as that

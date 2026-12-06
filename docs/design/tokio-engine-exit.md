@@ -486,9 +486,11 @@ of the links that joined it. No link moves between rows, which its pinned cell a
   or one link with the extension and the other without, close it with `INVALID`; a taken link
   past `max_links` taken links of the face, or any second link where neither ran the extension,
   closes with `MAX_LINKS`; else it joins. A dialled link is not counted. Either way the row is no
-  face of its own. With `link-admission` on, the admission still refuses a second link to a held
-  node by the zid rule before this decision; letting it through when the session runs the
-  extension is left to a step of its own.
+  face of its own. With `link-admission` on, the admission refuses a second link to a held node
+  by the zid rule before this decision, unless both links ran the extension: two such links are
+  links of one session, which the join takes or closes, both in the admission's book
+  (`LinkBook::reserve_joining`) and in the supervisor's judgement of an up link
+  (`FaceSession::joins`).
 - **A join** binds the row's actions to the face's kernel and drops the row's own kernel
   (`bind_kernel` in `wz-runtime-coop`, under the row's slot and the session's lock, the row not
   yet up so no send holds it); the face's kernel registers its first link and adds the row's
