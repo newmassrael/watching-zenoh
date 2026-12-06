@@ -1414,6 +1414,12 @@ mod tx_half {
             &self.half.hold_last
         }
 
+        /// Whether the Close is held for a batch a send place keeps: never in a build whose
+        /// sessions keep no batch their link refused, where no offer is refused.
+        pub(super) fn last_held(&self) -> bool {
+            wz_session_core::link::SESSION_KEEPS_REFUSED && self.half.hold_last.get()
+        }
+
         /// The lease of the link's session, in milliseconds.
         pub(super) fn lease_ms(&self) -> &Cell<u32> {
             &self.half.lease_ms
@@ -2017,7 +2023,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
         tx.owed().get().is_some()
             || tx.waiting().get().is_some()
-            || tx.last().get().is_some() && !tx.hold_last().get()
+            || tx.last().get().is_some() && !tx.last_held()
             || self.framing.owes_control()
     }
 
@@ -2071,7 +2077,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 }
                 // Then the Close, in the slot the frames before it gave back, once no send place
                 // keeps a batch to leave before it.
-                if let Some(close) = tx.last().get().filter(|_| !tx.hold_last().get()) {
+                if let Some(close) = tx.last().get().filter(|_| !tx.last_held()) {
                     if !self.begin_last(tx, close) {
                         return false;
                     }
@@ -6144,9 +6150,10 @@ mod tests {
 
     /// A Close waits for the batch a sender keeps because the link refused to begin it: the link
     /// writes the rest it owes and not the Close, until it is told no batch is kept, and then the
-    /// Close. A Close with nothing refused before it is written as soon as the stream takes it.
-    /// Turned red by a link that writes its last write while a refused batch is still kept, which
-    /// puts the Close ahead of data staged before it.
+    /// Close. A Close with nothing refused before it is written as soon as the stream takes it. A
+    /// build whose sessions keep no refused batch holds the Close for none. Turned red by a link
+    /// that writes its last write while a refused batch is still kept, which puts the Close ahead
+    /// of data staged before it.
     #[test]
     fn a_close_waits_for_the_batch_a_sender_keeps() {
         let link = trying();
@@ -6178,13 +6185,16 @@ mod tests {
         let close = [wz_session_core::wire_const::T_MID_CLOSE | 0x20, 0x07];
         link.pipe().takes.set(None);
         assert_eq!(link.tx_last(&close), LinkSendOutcome::Sent);
-        assert_eq!(
-            link.pipe().writes.borrow().concat(),
-            batch(b"data frame"),
-            "the rest, and the Close held for the kept batch"
-        );
-        assert!(!link.owes(), "a held Close keeps no write owed");
-        link.tx_kept_none();
+        if wz_session_core::link::SESSION_KEEPS_REFUSED {
+            assert_eq!(
+                link.pipe().writes.borrow().concat(),
+                batch(b"data frame"),
+                "the rest, and the Close held for the kept batch"
+            );
+            assert!(!link.owes(), "a held Close keeps no write owed");
+            link.tx_kept_none();
+        }
+        // A build whose sessions keep no refused batch holds the Close for none.
         assert_eq!(
             link.pipe().writes.borrow().concat(),
             [batch(b"data frame"), batch(&close)].concat(),

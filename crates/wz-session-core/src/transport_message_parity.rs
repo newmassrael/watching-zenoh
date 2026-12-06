@@ -489,6 +489,24 @@ fn the_multicast_close_written_into_a_slice_is_the_close_the_document_reads() {
     assert_close_read_alike(&slot[..used]);
 }
 
+/// A Close written into a slice is the heap form's two bytes for every reason and scope, and a
+/// slice short of them is refused. Turned red by a slice form that drops the S flag, or writes
+/// past a slice too short.
+#[test]
+fn a_close_written_into_a_slice_is_the_close_written_on_the_heap() {
+    for reason in [0x00, 0x05, 0xFF] {
+        for session in [false, true] {
+            let mut slot = [0u8; 4];
+            let used = crate::handshake_encode::encode_close_into_slice(&mut slot, reason, session)
+                .expect("two bytes fit");
+            assert_eq!(&slot[..used], encode_close(reason, session));
+            assert_close_read_alike(&slot[..used]);
+        }
+    }
+    let mut short = [0u8; 1];
+    assert!(crate::handshake_encode::encode_close_into_slice(&mut short, 0x05, true).is_err());
+}
+
 #[test]
 fn the_keep_alive_written_here_is_the_keep_alive_the_document_reads() {
     assert_keep_alive_read_alike(&encode_keep_alive());

@@ -1003,11 +1003,20 @@ const MULTICAST_CLOSE_SESSION: bool = false;
 /// departures; `CodecError::BufferOverflow` when `out` has no room for them.
 #[cfg(feature = "codec-close")]
 pub fn encode_multicast_close_into_slice(out: &mut [u8]) -> Result<usize, CodecError> {
+    encode_close_into_slice(out, MULTICAST_CLOSE_REASON, MULTICAST_CLOSE_SESSION)
+}
+
+/// [`encode_close`] into a byte slice the caller holds: how many of `out`'s bytes the Close
+/// occupies (two), or `CodecError::BufferOverflow` when `out` has no room for them. The Close
+/// of a session that keeps no heap, written into an array on its stack and handed to its link.
+#[cfg(feature = "codec-close")]
+pub fn encode_close_into_slice(
+    out: &mut [u8],
+    reason: u8,
+    session: bool,
+) -> Result<usize, CodecError> {
     TransportCloseWire::write_window(
-        &TransportCloseParts::of(&CloseMessage::new(
-            MULTICAST_CLOSE_REASON,
-            MULTICAST_CLOSE_SESSION,
-        )),
+        &TransportCloseParts::of(&CloseMessage::new(reason, session)),
         out,
     )
 }
