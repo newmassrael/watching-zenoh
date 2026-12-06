@@ -1044,7 +1044,7 @@ impl GroupJoiner for NoGroups {
 }
 
 /// The port each UDP group a session's links joined is on, kept at its first join and keyed by
-/// the group as its endpoint was read, so two endpoints that state the same group and keys are
+/// the group's endpoint as written, so two endpoints that state the same group and keys alike are
 /// one group: what a join of a group again binds (a group named on port 0 keeps the port its
 /// first join was given), and what refuses a group on a port another group of the session is on
 /// over links that do not keep each datagram by the address it was sent to
@@ -1052,40 +1052,104 @@ impl GroupJoiner for NoGroups {
 /// the family's unspecified address and the group's port, and refuses no group on another's port
 /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs:305-313`); the refusal is this crate's, kept
 /// where the joiner already holds each group's port.
+///
+/// A table of `N` places, one for each group the session joins at most, each the endpoint's text
+/// and its port: its holder names the bound, and a first join past it is refused before the group
+/// is joined.
 #[cfg(feature = "alloc")]
-#[derive(Debug, Default)]
-pub struct JoinedPorts(
-    core::cell::RefCell<alloc::vec::Vec<(wz_session_core::group_locator::UdpGroup, u16)>>,
-);
+#[derive(Debug)]
+pub struct JoinedPorts<const N: usize>(core::cell::RefCell<[JoinedPort; N]>);
+
+/// A group a session's links joined: the text of its endpoint, the one copy of its keys
+/// ([`UdpGroup::endpoint`](wz_session_core::group_locator::UdpGroup::endpoint)), and the port it
+/// was joined on, which differs from the one the endpoint names only for port 0. A place of no
+/// text is free: an endpoint is never empty.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Copy)]
+struct JoinedPort {
+    endpoint: [u8; wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN],
+    len: u16,
+    port: u16,
+}
 
 #[cfg(feature = "alloc")]
-impl JoinedPorts {
+const _: () = assert!(wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN <= u16::MAX as usize);
+
+#[cfg(feature = "alloc")]
+impl JoinedPort {
+    const FREE: Self = Self {
+        endpoint: [0; wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN],
+        len: 0,
+        port: 0,
+    };
+
+    /// The endpoint's text, empty for a free place.
+    fn endpoint(&self) -> &[u8] {
+        self.endpoint
+            .get(..usize::from(self.len))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<const N: usize> Default for JoinedPorts<N> {
+    fn default() -> Self {
+        Self(core::cell::RefCell::new([JoinedPort::FREE; N]))
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<const N: usize> JoinedPorts<N> {
     /// The port `group` was joined on, where a join of it was kept; `None` for its first join.
     /// [`LinkOpenError::GroupPortShared`](wz_session_core::transport_refusal::LinkOpenError::GroupPortShared)
     /// for a first join on the non-zero port another kept group is on, unless the links tell
     /// groups `apart`: port 0 asks the host for a port of its own, which no group is on.
+    /// [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError::Exhausted)
+    /// for a first join once every place holds a group.
     pub fn port_of(
         &self,
         group: &wz_session_core::group_locator::UdpGroup,
         apart: bool,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
+        let endpoint = group.endpoint().as_bytes();
         let named = group.group().port();
         let mut shared = false;
-        for (joined, port) in self.0.borrow().iter() {
-            if joined == group {
-                return Ok(Some(*port));
+        let mut free = false;
+        for joined in self.0.borrow().iter() {
+            if joined.len == 0 {
+                free = true;
+            } else if joined.endpoint() == endpoint {
+                return Ok(Some(joined.port));
+            } else {
+                shared |= joined.port == named;
             }
-            shared |= *port == named;
         }
         if shared && named != 0 && !apart {
             return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
         }
+        if !free {
+            return Err(wz_session_core::transport_refusal::LinkOpenError::Exhausted);
+        }
         Ok(None)
     }
 
-    /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`]).
+    /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
+    /// found a free place for it).
     pub fn keep(&self, group: &wz_session_core::group_locator::UdpGroup, port: u16) {
-        self.0.borrow_mut().push((group.clone(), port));
+        let endpoint = group.endpoint().as_bytes();
+        // A group's endpoint is held in a text of the same bound, so it fits a place.
+        let Ok(len) = u16::try_from(endpoint.len()) else {
+            return;
+        };
+        let mut places = self.0.borrow_mut();
+        let Some(place) = places.iter_mut().find(|place| place.len == 0) else {
+            return;
+        };
+        if let Some(text) = place.endpoint.get_mut(..endpoint.len()) {
+            text.copy_from_slice(endpoint);
+            place.len = len;
+            place.port = port;
+        }
     }
 }
 
@@ -1095,10 +1159,11 @@ mod tests {
     use core::net::Ipv6Addr;
 
     /// A group on the port of another group the session joined is refused where the links tell
-    /// no groups apart and let be where they do; the same group again finds the port it kept;
-    /// port 0 and a port of its own are on no other group's port, and the port a port-0 group was
-    /// given is that group's. Turned red by a refusal that counts port 0, compares the address,
-    /// refuses a join of the same group again, or ignores `apart`.
+    /// no groups apart and let be where they do; the same endpoint again finds the port it kept,
+    /// and the same group on another interface is another group on its port; port 0 and a port
+    /// of its own are on no other group's port, and the port a port-0 group was given is that
+    /// group's. Turned red by a refusal that counts port 0, compares the address, refuses a join
+    /// of the same endpoint again, keys a group by less than its endpoint, or ignores `apart`.
     #[cfg(feature = "alloc")]
     #[test]
     fn a_group_on_a_port_another_joined_group_is_on_is_refused_unless_told_apart() {
@@ -1118,10 +1183,15 @@ mod tests {
             udp("udp/239.1.1.3:7448#iface=lo"),
             udp("udp/239.1.1.4:0#iface=lo"),
         );
-        let ports = JoinedPorts::default();
+        let ports = JoinedPorts::<4>::default();
         assert_eq!(ports.port_of(&first, false), Ok(None), "the first join");
         ports.keep(&first, 7447);
         assert_eq!(ports.port_of(&first, false), Ok(Some(7447)), "joined again");
+        assert_eq!(
+            ports.port_of(&udp("udp/239.1.1.1:7447#iface=eth0"), false),
+            Err(LinkOpenError::GroupPortShared),
+            "the same group on another interface"
+        );
         assert_eq!(
             ports.port_of(&beside, false),
             Err(LinkOpenError::GroupPortShared)
@@ -1139,6 +1209,45 @@ mod tests {
             ports.port_of(&udp("udp/239.1.1.5:40000#iface=lo"), false),
             Err(LinkOpenError::GroupPortShared),
             "the port a port-0 group was given"
+        );
+    }
+
+    /// A table of one place keeps one group: a join of it again finds its port, and the first
+    /// join of another, on a port of its own, is refused as exhausted, as is any join once the
+    /// table is full. Turned red by a table that grows past its bound, or by a full table that
+    /// refuses the group it holds.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_full_table_of_joined_ports_refuses_a_first_join_and_keeps_its_group() {
+        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+        use wz_session_core::transport_refusal::LinkOpenError;
+
+        let udp = |endpoint: &str| -> UdpGroup {
+            parse_group_locator(endpoint)
+                .expect("a group endpoint")
+                .udp()
+                .expect("a UDP group")
+                .clone()
+        };
+        let (held, other) = (
+            udp("udp/239.1.1.1:7447#iface=lo"),
+            udp("udp/239.1.1.2:7448#iface=lo"),
+        );
+        let ports = JoinedPorts::<1>::default();
+        assert_eq!(ports.port_of(&held, false), Ok(None), "a free place");
+        ports.keep(&held, 7447);
+        assert_eq!(ports.port_of(&held, false), Ok(Some(7447)), "joined again");
+        assert_eq!(ports.port_of(&other, true), Err(LinkOpenError::Exhausted));
+        ports.keep(&other, 7448);
+        assert_eq!(
+            ports.port_of(&held, false),
+            Ok(Some(7447)),
+            "kept as it was"
+        );
+        assert_eq!(
+            ports.port_of(&other, true),
+            Err(LinkOpenError::Exhausted),
+            "a keep past the bound keeps nothing"
         );
     }
 

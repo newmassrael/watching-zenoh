@@ -1717,8 +1717,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets> {
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     /// The port of each group the links joined, which a group on another's port is refused by:
-    /// the program tells no datagram's destination.
-    joined: JoinedPorts,
+    /// the program tells no datagram's destination. A place for each group a session joins at
+    /// most: one task cell each (`caps::MAX_TASKS`).
+    joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
     /// The place the links hold their sockets in.
     place: PhantomData<fn() -> P>,
 }
