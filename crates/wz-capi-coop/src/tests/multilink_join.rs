@@ -748,8 +748,9 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
 /// across the cut of the second link: once the listener counted the joined link lost, its row
 /// still holds the link while the place is held, and lets it go after. The CONTROL is the join
 /// before the cut. Turned red by a loss that lets the joined link go at once under the session's
-/// lock: the row would hold no link while the place is still held.
-#[cfg(wz_joins_apart)]
+/// lock: the row would hold no link while the place is still held. A debug build's: the hold of
+/// the place a test takes is compiled there (`CoopEngine::holding_the_send_place_of`).
+#[cfg(all(wz_joins_apart, debug_assertions))]
 #[test]
 fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
     use std::time::{Duration, Instant};
