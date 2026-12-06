@@ -572,9 +572,9 @@ impl<L: RouterEngine> Credit<L> {
 
 /// A read-only handle on what the router holds back (see [`RouterForwarder::egress_view`]).
 #[derive(Clone)]
-pub struct EgressView(Arc<Credit<crate::sync::PlainLocks>>);
+pub struct EgressView<L: RouterEngine = crate::sync::PlainLocks>(Arc<Credit<L>>);
 
-impl EgressView {
+impl<L: RouterEngine> EgressView<L> {
     /// What the router holds back now, as the capacity report carries it.
     pub fn counts(&self) -> wz_session_core::capacity::EgressCounts {
         let credit = &*self.0;
@@ -1400,10 +1400,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterEngine, C> FaceRouter<F, L, C> {
     /// A handle that reads what the router holds back, for the capacity report: the handler of
     /// that report is stored inside this forwarder, so it cannot hold the forwarder itself.
-    pub fn egress_view(&self) -> EgressView {
+    pub fn egress_view(&self) -> EgressView<L> {
         EgressView(Arc::clone(&self.credit))
     }
 }
