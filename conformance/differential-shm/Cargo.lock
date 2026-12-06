@@ -3612,6 +3612,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-session-mcu",
+ "wz-shm-host",
 ]
 
 [[package]]
@@ -3808,6 +3809,7 @@ dependencies = [
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-shm-host",
 ]
 
 [[package]]

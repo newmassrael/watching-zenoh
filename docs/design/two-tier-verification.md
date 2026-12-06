@@ -263,7 +263,7 @@ lanes: it is the list below, and every other check runs on hosted CI on each pus
 | pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
 | pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
 | commit-msg | `COMMIT_FORMAT.md` | inside the line above |
-| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
+| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main; added 2026-12-07), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
 | the author, before `land.sh` | `cargo check` of the crates it touched and the tests it wrote or changed, by name | a rule of the agents, not a hook |
 
 Gates 1 and 2 are beyond the owner's first list: they judge the tree the integrator merged (the
@@ -316,6 +316,9 @@ lane runs, not what it judges.
 - No job runs a lane on a run other than the lane's declared cadence.
 
 The first nightly lanes are C1bzr, C1bnl, C1cn and Vmiri, 47 percent of a push run's job-minutes,
-and Cmut, which was already nightly. `ci.yml` writes, for each of them, what a push still judges
+and Cmut, which was already nightly. On 2026-12-07 C0mut, C1ob, Vasan, Vtsan, Vcov, Z8, C1pl and
+C1bn followed, so that a push fits in about six of the account's slots
+(`docs/verdicts-in-the-fleet.md`, "One push in six slots", which lists each lane with what a
+push still judges of it). `ci.yml` writes, for each of them, what a push still judges
 of its defect class. A nightly red is printed on the push runs that follow it (`ci.yml`'s
 `nightly-verdict` job).

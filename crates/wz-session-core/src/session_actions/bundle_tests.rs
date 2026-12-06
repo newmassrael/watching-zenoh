@@ -3829,6 +3829,80 @@ mod chain_cut_without_a_stop_fragment {
         );
     }
 
+    /// A droppable chain its link cuts once its first fragment left does not cost the peer the
+    /// next chain, with a frame between the two: the peer's receive judges whether a fragment
+    /// follows the partial message it holds against the last `Frame` or `Fragment` its channel's
+    /// gate admitted, as zenoh-pico does, so the next chain's first fragment follows the frame and
+    /// its start marker ends the partial message. Turned red by a receive that judges a fragment
+    /// against the last fragment it read alone, which drops the next chain with the partial one.
+    #[cfg(feature = "session-unicast")]
+    #[test]
+    fn a_cut_chain_leaves_its_peer_the_next_chain_whole() {
+        use crate::driver_loop::IterationEvent;
+        use crate::face_rejoin::FaceRejoin;
+
+        /// The longest message the peer's buffers take, past the two batches of a chain.
+        const CAP: usize = 1 << 13;
+
+        let link = CuttingLink::new(usize::MAX, 1);
+        let actions = session(&link);
+        let long = chain_len(&actions);
+        assert_eq!(
+            put(&actions, long),
+            Some(Err(SendWireError::LinkRefused(LinkDropCause::NoTxSlot))),
+            "CONTROL: the chain is cut after its first fragment"
+        );
+        link.free();
+        assert_eq!(put(&actions, 1), Some(Ok(())), "a frame between the chains");
+        assert_eq!(
+            put(&actions, long),
+            Some(Ok(())),
+            "the next chain leaves whole"
+        );
+
+        // The peer rejoins its fragments in its face's own buffers, its chains read under the
+        // start and drop markers.
+        let peer = session(&CuttingLink::new(usize::MAX, usize::MAX));
+        peer.core
+            .peer
+            .read_chains_at(crate::extpatch::CURRENT_PATCH);
+        assert!(
+            long < CAP && long <= peer.params.link_rx.max_message_size,
+            "CONTROL: a chain fits the peer's buffers and its bound"
+        );
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&peer, super::NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        let cells = crate::byte_cells::HeapByteCells::try_new(CAP, 2).expect("the peer's buffers");
+        let mut face = FaceRejoin::<2, CAP, crate::chain_staging::OwnStaging<2, CAP>>::new(
+            crate::chain_staging::OwnStaging::over(&cells, 2),
+        );
+        let mut reader = crate::drive::DatagramReader::new();
+        let mut records = 0usize;
+        let mut closed = false;
+        for unit in link.sent.lock().expect("the sends").iter() {
+            let path = crate::drive::dispatch_datagram_rejoining_in(
+                crate::drive::LentDatagram::bytes(unit),
+                &*peer,
+                &mut engine,
+                &mut reader,
+                &mut face,
+                0,
+                &mut |event: IterationEvent<'_, '_>| {
+                    if matches!(event, IterationEvent::InPlace(_)) {
+                        records += 1;
+                    }
+                },
+            );
+            closed |= path == crate::drive::DatagramPath::FragmentClosed;
+        }
+        assert!(!closed, "CONTROL: the peer has a buffer for each chain");
+        assert_eq!(
+            records, 2,
+            "the peer reads the frame's put and the second chain's, rejoined whole"
+        );
+    }
+
     /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
     /// is given back: the cap is asked once the first fragment's write has measured the message,
     /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
