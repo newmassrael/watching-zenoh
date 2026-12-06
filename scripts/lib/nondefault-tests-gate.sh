@@ -2019,8 +2019,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     "wz-runtime-coop|hook|alloc,reassembly,session-slot,session-unicast,ws|ws_link::slot::"
     # The QUIC locators of the cooperative engine (`quic`): a `quic/` text read with the streams its
     # keys choose and written back, a text naming what the link does not carry refused, a host name
-    # handed on with its streams, and the widest text written whole.
-    "wz-runtime-coop|hook|quic|quic"
+    # handed on with its streams, and the widest text written whole; a connection's ends reported
+    # under its protocol, and the link itself. One row per module that holds a test only `quic`
+    # compiles, so a test added to one of them is run by its module's row.
+    "wz-runtime-coop|hook|quic|locator_text::tests::"
+    "wz-runtime-coop|hook|quic|session_drive::locator_kind_tests::"
+    "wz-runtime-coop|hook|quic|stream_link::tests::"
+    "wz-runtime-coop|hook|quic|quic_link::"
     # The lean transport's stream framing (`transport-lowlatency`): once lean, a link frames and
     # reads each batch behind a length of four bytes, and a length past its buffer ends it.
     "wz-runtime-coop|hook|alloc,session-unicast,transport-lowlatency|stream_link::tests::"
