@@ -201,14 +201,64 @@ impl DeclaredTable {
     }
 
     /// The table a row of the one table of entities of `kind` is named by: the inverse of
-    /// [`Self::listener`].
+    /// [`Self::listener`], read off the kind's facts ([`ListenerKind::facts`]).
     pub const fn of_listener(kind: ListenerKind) -> Self {
-        match kind {
-            ListenerKind::Samples => Self::Subscribers,
-            ListenerKind::Tokens => Self::LivelinessSubscribers,
-            ListenerKind::Token => Self::Tokens,
-            ListenerKind::Queries => Self::Queryables,
-            ListenerKind::Matching => Self::MatchingListeners,
+        kind.facts().table
+    }
+}
+
+/// What a call of a kind's callback is handed ([`KindFacts::record`]): the record a hand-out
+/// pins the kind's rows for, so one pin of the one table of entities takes the rows of the kinds
+/// its record is handed to and no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindRecord {
+    /// A sample: a subscriber's.
+    Sample,
+    /// A token's change: a liveliness subscriber's.
+    Token,
+    /// A query: a queryable's.
+    Query,
+    /// A matching verdict: a matching listener's.
+    Verdict,
+    /// Nothing, no call being begun on the row: the session's own token's.
+    Nothing,
+}
+
+/// What a kind of entity of the one table of entities is, read as data by every body that takes
+/// a row of any kind: one row of facts per kind ([`ListenerKind::facts`]), the one table the
+/// declarations and the hand-outs read alike, where a body per kind would each say it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindFacts {
+    /// The table its rows are named by ([`DeclaredRow`]).
+    pub table: DeclaredTable,
+    /// What a call of its callback is handed.
+    pub record: KindRecord,
+}
+
+impl ListenerKind {
+    /// The kind's facts ([`KindFacts`]).
+    pub const fn facts(self) -> KindFacts {
+        match self {
+            Self::Samples => KindFacts {
+                table: DeclaredTable::Subscribers,
+                record: KindRecord::Sample,
+            },
+            Self::Tokens => KindFacts {
+                table: DeclaredTable::LivelinessSubscribers,
+                record: KindRecord::Token,
+            },
+            Self::Token => KindFacts {
+                table: DeclaredTable::Tokens,
+                record: KindRecord::Nothing,
+            },
+            Self::Queries => KindFacts {
+                table: DeclaredTable::Queryables,
+                record: KindRecord::Query,
+            },
+            Self::Matching => KindFacts {
+                table: DeclaredTable::MatchingListeners,
+                record: KindRecord::Verdict,
+            },
         }
     }
 }
