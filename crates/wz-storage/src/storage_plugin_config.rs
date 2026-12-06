@@ -87,6 +87,11 @@ use wz_session_core::keyexpr_canon::{canonize_keyexpr_in, KeyexprDialect};
 /// the key its document lives at below `plugins`.
 pub const STORAGE_MANAGER_PLUGIN: &str = "storage_manager";
 
+/// The volume a storage manager has from its start, upstream's built-in memory backend
+/// (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @ `const MEMORY_BACKEND_NAME: &str = "memory";`):
+/// a document may name it without declaring it.
+pub const MEMORY_VOLUME: &str = "memory";
+
 /// The storage manager's whole document — upstream's `PluginConfig`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoragePluginConfig {

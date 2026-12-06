@@ -3842,6 +3842,215 @@ impl AdminConfigWrite {
             _ => None,
         }
     }
+
+    /// The storage manager's document (`plugins/storage_manager`, upstream's `PluginConfig`)
+    /// this intent leaves of `document`, or why it leaves none; `None` for an intent that is not
+    /// one of the four storage ones.
+    ///
+    /// A node that runs the storage manager as a plugin hosts what that document declares and
+    /// applies a write of it as the difference to the one before
+    /// (`wz_storage::storage_plugin_config::diffs`), so an intent written as the document it
+    /// leaves reaches the storages by the one path a write of the document takes, and the
+    /// document a node reports is what it hosts. The intent keeps the meaning it has on every
+    /// host: an add names what the document does not declare yet and a removal what it does, a
+    /// storage that names no volume is on the manager's built-in one
+    /// ([`MEMORY_VOLUME`](wz_storage::storage_plugin_config::MEMORY_VOLUME)), and a removed
+    /// volume takes the storages declared on it, upstream's `kill_volume`.
+    ///
+    /// Each member it writes is in the form upstream's reader takes: a storage is
+    /// `{ key_expr, volume }`, its volume the bare id or, with per-storage parameters, the object
+    /// `{ id, ... }`; a volume is `{ backend?, ... }` with its parameters as strings, as the
+    /// wire carries them.
+    pub fn storage_manager_document(
+        &self,
+        mut document: wz_session_core::json5::Json5Value,
+    ) -> Option<Result<wz_session_core::json5::Json5Value, StorageDocumentRefusal>> {
+        use wz_session_core::json5::Json5Value;
+        if !matches!(
+            self,
+            AdminConfigWrite::AddStorage { .. }
+                | AdminConfigWrite::RemoveStorage(_)
+                | AdminConfigWrite::AddVolume { .. }
+                | AdminConfigWrite::RemoveVolume(_)
+        ) {
+            return None;
+        }
+        let Json5Value::Object(root) = &mut document else {
+            return Some(Err(StorageDocumentRefusal::NotAnObject("")));
+        };
+        let edited = match self {
+            AdminConfigWrite::AddStorage {
+                name,
+                key_expr,
+                volume_id,
+                volume_cfg,
+            } => document_section(root, "storages").and_then(|storages| {
+                if storages.iter().any(|(declared, _)| declared == name) {
+                    return Err(StorageDocumentRefusal::StorageDeclared(name.clone()));
+                }
+                let volume_id = String::from(
+                    volume_id
+                        .as_deref()
+                        .unwrap_or(wz_storage::storage_plugin_config::MEMORY_VOLUME),
+                );
+                let volume = if volume_cfg.is_empty() {
+                    Json5Value::String(volume_id)
+                } else {
+                    Json5Value::Object(
+                        core::iter::once((String::from("id"), Json5Value::String(volume_id)))
+                            .chain(volume_cfg.iter().cloned())
+                            .collect(),
+                    )
+                };
+                storages.push((
+                    name.clone(),
+                    Json5Value::Object(alloc::vec![
+                        (
+                            String::from("key_expr"),
+                            Json5Value::String(key_expr.clone())
+                        ),
+                        (String::from("volume"), volume),
+                    ]),
+                ));
+                Ok(())
+            }),
+            AdminConfigWrite::RemoveStorage(name) => {
+                document_section(root, "storages").and_then(|storages| {
+                    let before = storages.len();
+                    storages.retain(|(declared, _)| declared != name);
+                    if storages.len() == before {
+                        return Err(StorageDocumentRefusal::StorageUndeclared(name.clone()));
+                    }
+                    Ok(())
+                })
+            }
+            AdminConfigWrite::AddVolume {
+                volume_id,
+                backend,
+                volume_cfg,
+            } => document_section(root, "volumes").and_then(|volumes| {
+                if volumes.iter().any(|(declared, _)| declared == volume_id) {
+                    return Err(StorageDocumentRefusal::VolumeDeclared(volume_id.clone()));
+                }
+                let declaration = backend
+                    .iter()
+                    .map(|backend| (String::from("backend"), Json5Value::String(backend.clone())))
+                    .chain(
+                        volume_cfg
+                            .iter()
+                            .map(|(key, value)| (key.clone(), Json5Value::String(value.clone()))),
+                    )
+                    .collect();
+                volumes.push((volume_id.clone(), Json5Value::Object(declaration)));
+                Ok(())
+            }),
+            AdminConfigWrite::RemoveVolume(volume_id) => remove_document_volume(root, volume_id),
+            _ => unreachable!("the four storage intents were matched above"),
+        };
+        Some(edited.map(|()| document))
+    }
+}
+
+/// Why a storage intent leaves no storage manager's document
+/// ([`AdminConfigWrite::storage_manager_document`]).
+#[cfg(feature = "adminspace-config-hotreload")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StorageDocumentRefusal {
+    /// The document, or its member of this name (`storages`, `volumes`), is not an object; the
+    /// document itself is named by the empty member.
+    NotAnObject(&'static str),
+    /// An add names a storage the document declares.
+    StorageDeclared(String),
+    /// A removal names a storage the document does not declare.
+    StorageUndeclared(String),
+    /// An add names a volume the document declares.
+    VolumeDeclared(String),
+    /// A removal names a volume the document does not declare.
+    VolumeUndeclared(String),
+}
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl core::fmt::Display for StorageDocumentRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let plugin = wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN;
+        match self {
+            StorageDocumentRefusal::NotAnObject("") => {
+                write!(f, "plugins/{plugin} is not an object")
+            }
+            StorageDocumentRefusal::NotAnObject(member) => {
+                write!(f, "`{member}` of plugins/{plugin} is not an object")
+            }
+            StorageDocumentRefusal::StorageDeclared(name) => {
+                write!(f, "a storage named '{name}' is already declared")
+            }
+            StorageDocumentRefusal::StorageUndeclared(name) => {
+                write!(f, "no storage named '{name}' is declared")
+            }
+            StorageDocumentRefusal::VolumeDeclared(id) => {
+                write!(f, "a volume named '{id}' is already declared")
+            }
+            StorageDocumentRefusal::VolumeUndeclared(id) => {
+                write!(f, "no volume named '{id}' is declared")
+            }
+        }
+    }
+}
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl core::error::Error for StorageDocumentRefusal {}
+
+/// The member `key` of the document's root, an object, made empty when the document has none.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn document_section<'d>(
+    root: &'d mut Vec<(String, wz_session_core::json5::Json5Value)>,
+    key: &'static str,
+) -> Result<&'d mut Vec<(String, wz_session_core::json5::Json5Value)>, StorageDocumentRefusal> {
+    use wz_session_core::json5::Json5Value;
+    // The last of a key written twice is the one a reader keeps.
+    let at = match root.iter().rposition(|(member, _)| member == key) {
+        Some(at) => at,
+        None => {
+            root.push((String::from(key), Json5Value::Object(Vec::new())));
+            root.len() - 1
+        }
+    };
+    match &mut root[at].1 {
+        Json5Value::Object(entries) => Ok(entries),
+        _ => Err(StorageDocumentRefusal::NotAnObject(key)),
+    }
+}
+
+/// Remove the volume `volume_id` from the document and the storages declared on it.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn remove_document_volume(
+    root: &mut Vec<(String, wz_session_core::json5::Json5Value)>,
+    volume_id: &str,
+) -> Result<(), StorageDocumentRefusal> {
+    let volumes = document_section(root, "volumes")?;
+    let before = volumes.len();
+    volumes.retain(|(declared, _)| declared != volume_id);
+    if volumes.len() == before {
+        return Err(StorageDocumentRefusal::VolumeUndeclared(String::from(
+            volume_id,
+        )));
+    }
+    document_section(root, "storages")?
+        .retain(|(_, storage)| declared_volume(storage) != Some(volume_id));
+    Ok(())
+}
+
+/// The volume a storage's declaration names: its `volume`, or that object's `id`.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn declared_volume(storage: &wz_session_core::json5::Json5Value) -> Option<&str> {
+    use wz_session_core::json5::Json5Value;
+    match storage.get("volume")? {
+        Json5Value::String(id) => Some(id.as_str()),
+        volume @ Json5Value::Object(_) => match volume.get("id")? {
+            Json5Value::String(id) => Some(id.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// R311y51 (§5.23 `adminspace-write`) — the outcome of gating + decoding an admin
@@ -5751,6 +5960,206 @@ mod tests {
             ),
             AdminConfigWriteOutcome::Denied
         );
+    }
+
+    // A storage intent as the storage manager's document it leaves.
+    #[cfg(feature = "adminspace-config-hotreload")]
+    mod storage_manager_document {
+        use super::*;
+        use wz_session_core::json5::{parse, Json5Value};
+        use wz_storage::storage_plugin_config::{StoragePluginConfig, STORAGE_MANAGER_PLUGIN};
+
+        fn document(text: &str) -> Json5Value {
+            parse(text).expect("a JSON5 document")
+        }
+
+        fn add_storage(name: &str, key_expr: &str, volume_id: Option<&str>) -> AdminConfigWrite {
+            AdminConfigWrite::AddStorage {
+                name: String::from(name),
+                key_expr: String::from(key_expr),
+                volume_id: volume_id.map(String::from),
+                volume_cfg: Vec::new(),
+            }
+        }
+
+        fn after(
+            intent: &AdminConfigWrite,
+            before: &str,
+        ) -> Result<Json5Value, StorageDocumentRefusal> {
+            intent
+                .storage_manager_document(document(before))
+                .expect("a storage intent")
+        }
+
+        /// Turned red by a storage written under another member, by a default volume that is not
+        /// the manager's built-in one, or by per-storage parameters not in the object form.
+        #[test]
+        fn an_added_storage_is_declared_on_the_volume_it_names() {
+            assert_eq!(
+                after(&add_storage("s1", "demo/**", None), "{}"),
+                Ok(document(
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ))
+            );
+            assert_eq!(
+                after(
+                    &add_storage("s2", "other/**", Some("v")),
+                    r#"{ volumes: { v: {} },
+                         storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ),
+                Ok(document(
+                    r#"{ volumes: { v: {} },
+                         storages: { s1: { key_expr: "demo/**", volume: "memory" },
+                                     s2: { key_expr: "other/**", volume: "v" } } }"#
+                ))
+            );
+            let with_parameters = AdminConfigWrite::AddStorage {
+                name: String::from("s3"),
+                key_expr: String::from("fs/**"),
+                volume_id: Some(String::from("v")),
+                volume_cfg: vec![(String::from("read_only"), Json5Value::Bool(true))],
+            };
+            assert_eq!(
+                after(&with_parameters, "{}"),
+                Ok(document(
+                    r#"{ storages: { s3: { key_expr: "fs/**", volume: { id: "v", read_only: true } } } }"#
+                ))
+            );
+        }
+
+        /// An add of a declared name, a removal of an undeclared one and a document that is not
+        /// an object leave no document. Turned red by an add that replaces what is declared, or a
+        /// removal of nothing that reports a change.
+        #[test]
+        fn an_intent_on_what_the_document_does_not_hold_as_it_says_is_refused() {
+            let declared = r#"{ volumes: { v: { backend: "memory" } },
+                                storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#;
+            assert_eq!(
+                after(&add_storage("s1", "other/**", None), declared),
+                Err(StorageDocumentRefusal::StorageDeclared(String::from("s1")))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveStorage(String::from("s9")),
+                    declared
+                ),
+                Err(StorageDocumentRefusal::StorageUndeclared(String::from(
+                    "s9"
+                )))
+            );
+            let add_volume = AdminConfigWrite::AddVolume {
+                volume_id: String::from("v"),
+                backend: None,
+                volume_cfg: Vec::new(),
+            };
+            assert_eq!(
+                after(&add_volume, declared),
+                Err(StorageDocumentRefusal::VolumeDeclared(String::from("v")))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveVolume(String::from("memory")),
+                    declared
+                ),
+                Err(StorageDocumentRefusal::VolumeUndeclared(String::from(
+                    "memory"
+                )))
+            );
+            let not_an_object = after(&add_storage("s2", "x/**", None), "[]");
+            assert_eq!(not_an_object, Err(StorageDocumentRefusal::NotAnObject("")));
+            assert_eq!(
+                not_an_object.unwrap_err().to_string(),
+                "plugins/storage_manager is not an object"
+            );
+            let member = after(&add_storage("s2", "x/**", None), "{ storages: 1 }");
+            assert_eq!(member, Err(StorageDocumentRefusal::NotAnObject("storages")));
+            assert_eq!(
+                member.unwrap_err().to_string(),
+                "`storages` of plugins/storage_manager is not an object"
+            );
+        }
+
+        /// Turned red by a removal that keeps the storage, a volume declared without its backend
+        /// or parameters, or a volume removed without the storages declared on it by either form.
+        #[test]
+        fn a_removed_volume_takes_the_storages_declared_on_it() {
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveStorage(String::from("s1")),
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#
+                ),
+                Ok(document("{ storages: {} }"))
+            );
+            let add_volume = AdminConfigWrite::AddVolume {
+                volume_id: String::from("v"),
+                backend: Some(String::from("memory")),
+                volume_cfg: vec![(String::from("dir"), String::from("/srv/a"))],
+            };
+            assert_eq!(
+                after(&add_volume, "{}"),
+                Ok(document(
+                    r#"{ volumes: { v: { backend: "memory", dir: "/srv/a" } } }"#
+                ))
+            );
+            assert_eq!(
+                after(
+                    &AdminConfigWrite::RemoveVolume(String::from("v")),
+                    r#"{ volumes: { v: {}, w: {} },
+                         storages: { a: { key_expr: "a/**", volume: "v" },
+                                     b: { key_expr: "b/**", volume: { id: "v", x: 1 } },
+                                     c: { key_expr: "c/**", volume: "w" } } }"#
+                ),
+                Ok(document(
+                    r#"{ volumes: { w: {} },
+                         storages: { c: { key_expr: "c/**", volume: "w" } } }"#
+                ))
+            );
+        }
+
+        /// Turned red by a document written for an intent that is not a storage one.
+        #[test]
+        fn an_intent_that_is_not_a_storage_one_leaves_no_document() {
+            assert_eq!(
+                AdminConfigWrite::AclDeny(String::from("demo/**"))
+                    .storage_manager_document(document("{}")),
+                None
+            );
+        }
+
+        /// What the decoder makes of the wire's `storage-add` and `volume-add` is read back by
+        /// the document's reader as the storage and the volume they name. Turned red by a member
+        /// written in a form upstream's reader does not take, or one it reads as another storage.
+        #[test]
+        fn a_decoded_intent_reads_back_as_what_it_names() {
+            let decoded = |subkey: &str, payload: &[u8]| match parse_admin_config_write(
+                &write_space(),
+                &format!("@/a1b2/peer/config/{subkey}"),
+                AdminConfigWriteBody::Put(payload),
+                true,
+                &stub_config_key,
+            ) {
+                AdminConfigWriteOutcome::Apply(intent) => intent,
+                other => panic!("{subkey} must Apply, got {other:?}"),
+            };
+            let volume = decoded("volume-add", b"v@memory");
+            let storage = decoded("storage-add", b"s@v?read_only=true:demo/**");
+            let written = volume
+                .storage_manager_document(document("{}"))
+                .and_then(Result::ok)
+                .and_then(|written| storage.storage_manager_document(written))
+                .and_then(Result::ok)
+                .expect("both are written");
+            let read = StoragePluginConfig::from_json5(STORAGE_MANAGER_PLUGIN, &written)
+                .expect("the reader takes the document");
+            assert_eq!(read.volumes.len(), 1);
+            assert_eq!(read.volumes[0].name, "v");
+            assert_eq!(read.volumes[0].backend(), "memory");
+            assert_eq!(read.storages.len(), 1);
+            assert_eq!(
+                read.storages[0].to_storage_config(),
+                storage.to_storage_config().expect("a storage intent")
+            );
+        }
     }
 
     // R311y239 — the config-hotreload storage-lifecycle decode (adminspace-config-hotreload).

@@ -177,8 +177,13 @@ adminspace-plugins-handlers = ["adminspace-core"]
 # which is dlopen plugin start/stop — no wz analogue). Composes adminspace-core (the
 # config-write decoder) + the wz-storage crate (the StorageConfig the decoded AddStorage
 # intent maps to, the core's `storage-backend` until the server-layer split, step 9; the
-# storage subsystem it drives is the runtime's).
-adminspace-config-hotreload = ["adminspace-core", "dep:wz-storage"]
+# storage subsystem it drives is the runtime's), with that crate's feature of the same name for
+# the storage manager's document an intent is written as.
+adminspace-config-hotreload = [
+    "adminspace-core",
+    "dep:wz-storage",
+    "wz-storage/adminspace-config-hotreload",
+]
 # adminspace-router-linkstate (§5.23) — the ROUTER-tier admin introspection legs
 # (`@/<zid>/router/linkstate/{routers,peers}` petgraph-DOT + `.../route/successor/**`)
 # inside `answer_router_admin_query` + the `admin_linkstate_*` / route-successor
