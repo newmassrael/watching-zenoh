@@ -445,15 +445,35 @@ where the cell was, and dropped where the face goes.
 
 | step | what | tests | waits on |
 |---|---|---|---|
-| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8 landed, written on its result |
+| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8's trait steps, in on `7f4d7144cd` |
 | e2b | a face's link places; the admission's join, `INVALID` and `MAX_LINKS`; a joined link bound to the row's core | a second link with the same key joins and carries puts; a key that differs closes with `INVALID`; a taken link past the count closes with `MAX_LINKS`, as does a second taken link to a face without the extension; a dialled link past the count joins | e2a |
 | e2c | a send's link picked from the set; a lost link leaves it; the face departs with its last link | the puts of a face go on after one of its two links is lost, and the face departs when the second goes; a send pinned to a priority goes on the link whose band holds it | e2b |
+
+**e2a's seats, read on main `7f4d7144cd`.**
+
+- The core e2a moves is the session core's link kernel
+  (`wz_session_core::session_actions::SessionCore`), which a link's making writes beside its
+  `LinkState` (`HalvesMaking::write(link, core)`), not `wz-capi-coop`'s engine `Core`. So e2a
+  does not wait on U1 S3b (`Core` and `CoreLock` one value), which stays D3-8's.
+- `wz-runtime-coop`: `ActionsCell` holds the actions and the `LinkState`; `PumpPlace::core` is the
+  place in the owner's row the kernel is written in, and a making refused after the write drops the
+  cell, then the kernel (`RowWritten`).
+- `wz-capi-coop`: the face's row (`DirectFace`) holds a room for the kernel (`CoreRoom`) beside
+  the room of the actions (`ActionsRoom`); the parts of the link drop the actions' cell, then the
+  kernel (`PlacedActions`). With one link to a face the kernel is written at the link's placing and
+  dropped with the link's parts, as it is in the cell today.
+- Two places, not one: e2b's join drops the kernel a joining link's handshake ran on while the
+  link's cell lives, its actions bound to the face's kernel (`SessionLinkActions::joined`), and
+  e2c keeps the face's kernel past the link the face came up on.
+- No branch alive changes `transport/state.rs` or `engine/direct.rs`. D4 changes the session
+  core's send place, which e2c's `select_link` reads: e2c is written on D4's result.
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
 `CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
-who owns the face's row and the session's core. e2a is written on its result, not beside it, and
-D3-8 goes to the form above, so that e2a is the move of the core into the row alone. Until then e1's
+who owns the face's row and the session's core. On main `7f4d7144cd` its trait steps are in, and
+the core e2a moves is the link kernel, not the engine's `Core` (above), so e2a is written on that
+tree and is the move of the kernel into the row alone. Until e2b lands e1's
 extension stands on its own: a second link a peer opens to a cooperative session is taken as it was
 before e1, as its own face, or refused with `MaxLinks` under `link-admission`.
 
