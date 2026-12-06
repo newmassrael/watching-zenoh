@@ -20,7 +20,7 @@ use core::time::Duration;
 
 use wz_router_core::face::FaceId as RouterFaceId;
 use wz_router_core::face_io::FaceIo;
-use wz_router_core::host_router::{HostRouter, HostSide};
+use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
 use wz_router_core::router_forward::FaceRouter;
 use wz_router_core::router_inbound::RouterInbound;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -42,15 +42,20 @@ pub(super) struct CoopHost<L, C>(Infallible, core::marker::PhantomData<fn() -> (
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, C> {
     type Runtime = LinkRuntime<C, SinkOf<L>>;
-    type OffloadRefused = Infallible;
+    type OffloadRefused = std::io::Error;
 
     // The build's ceiling of the message a session rejoins from fragments; a session's own
     // configuration may state less.
     const REASSEMBLY_CHAIN_CAP: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES;
 
-    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), Infallible> {
-        send();
-        Ok(())
+    // A chain of fragments waits for room between its fragments: sent on a thread of its own,
+    // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
+    // a blocking thread. The router keeps one chain at a time for each destination and lane.
+    fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), std::io::Error> {
+        std::thread::Builder::new()
+            .name("wz-router-chain".into())
+            .spawn(send)
+            .map(drop)
     }
 
     // No group of the engine is a face of its router yet (the group faces are T4's, section 2 of
@@ -91,6 +96,93 @@ impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
 
 /// The router of a session over `L`, its faces handles on the session's rows.
 pub(super) type CoopRouter<L, C, Abi> = FaceRouter<CoopFace<L, C, Abi>, HostRouter<CoopHost<L, C>>>;
+
+/// The router the engine owns, with what drives it beside the faces' reads: the router's own
+/// wake, the turn it is owed, and when its next tick is due. Its tick and its offer of what it
+/// holds for links with no room run where the read serves the session's own entry, as the tokio
+/// engine's face loop runs them on its timer and its wake.
+pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+{
+    router: CoopRouter<L, C, Abi>,
+    /// The router's wake (`RouterInbound::wake_signal`), which it rings when it holds a message
+    /// for a link with no room, when a link it watches has room and when a chain it sent off the
+    /// read is gone; each ring also owes the router a turn (`RouterOwed`).
+    loop_wake: Arc<HostWake>,
+    owed: Arc<RouterOwed>,
+    /// The router's tick period (`RouterInbound::tick_period`), in microseconds; when the next
+    /// tick is due is the session's (`EngineHalf::router_tick_us`), a due of its own entry.
+    period_us: u64,
+}
+
+/// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
+/// owed, and the session's reader woken to take it. The reader's waker names the session's wait
+/// by its handles, which the session closes as it drops, so the role lets go of it before.
+struct RouterOwed {
+    woken: AtomicBool,
+    reader: std::sync::Mutex<Option<core::task::Waker>>,
+}
+
+impl RouterOwed {
+    fn rouse(&self) {
+        self.woken.store(true, Ordering::Release);
+        let reader = self
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(reader) = reader.as_ref() {
+            reader.wake_by_ref();
+        }
+    }
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RouterRole<L, C, Abi> {
+    /// The role of `router`, whose wake owes it a turn and wakes the session's reader through
+    /// `reader` (`CoopEngine::reader_wake`), `None` where the session's stack gives no wake: its
+    /// reads then find the turn at their next pass.
+    fn new(router: CoopRouter<L, C, Abi>, reader: Option<core::task::Waker>) -> Self {
+        let loop_wake = RouterInbound::wake_signal(&router);
+        let owed = Arc::new(RouterOwed {
+            woken: AtomicBool::new(false),
+            reader: std::sync::Mutex::new(reader),
+        });
+        let rouse = Arc::clone(&owed);
+        // The wake is the router's, made with it, and told by nothing else.
+        let told = loop_wake.tell_also(move || rouse.rouse());
+        debug_assert!(told, "a router's wake is told by its role alone");
+        let period_us =
+            u64::try_from(RouterInbound::tick_period(&router).as_micros()).unwrap_or(u64::MAX);
+        Self {
+            router,
+            loop_wake,
+            owed,
+            period_us,
+        }
+    }
+}
+
+// A ring after the role is gone (a chain's send that outlived the engine) owes a turn no read
+// takes and wakes no reader: the session's wait, whose handles the waker names, closes after the
+// role, which is declared before it.
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Drop
+    for RouterRole<L, C, Abi>
+{
+    fn drop(&mut self) {
+        *self
+            .owed
+            .reader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// What the router is owed at a turn of the session's own entry (`CoopEngine::router_turn`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct RouterTurn {
+    /// Its wake rang: what it holds for links with no room is offered again.
+    woken: bool,
+    /// Its tick is due.
+    ticks: bool,
+}
 
 /// A face of the session as the router holds it: a handle on the face's row, which reaches the
 /// face's link through the row's send place.
@@ -391,9 +483,76 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn route_faces(&self) -> usize {
         self.router.get_or_init(|| {
             let zid = wz_capi_port::SessionApi::zid(self);
-            CoopRouter::new(wz_routing_graph::Zid::from_slice(&zid))
+            let role = RouterRole::new(
+                CoopRouter::new(wz_routing_graph::Zid::from_slice(&zid)),
+                self.reader_wake.clone(),
+            );
+            // The first tick is due at once: the session's next turn of its own entry takes it.
+            if let Some(mut held) = self.live() {
+                held.0.engine.router_tick_us = 0;
+            }
+            role
         });
         self.turned().filter(|face| self.route_face(face)).count()
+    }
+
+    /// The engine's router, `None` until one is made (`Self::route_faces`).
+    pub(super) fn router(&self) -> Option<&CoopRouter<L, C, Abi>> {
+        self.router.get().map(|role| &role.router)
+    }
+
+    /// Whether the router's wake rang since its last turn: what the session's own entry is read
+    /// as owed by besides its due (`direct::CoopEngine::session_came`), since a ring from another
+    /// thread writes no due of the session's.
+    pub(super) fn router_rang(&self) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.owed.woken.load(Ordering::Acquire))
+    }
+
+    /// What the router is owed at `now_us`, taken under the session's lock `tick_us` (the
+    /// session's `EngineHalf::router_tick_us`) by its bookkeeping
+    /// (`direct::CoopEngine::serve_session`), which carries it out once the lock is let go of
+    /// (`Self::carry_router`): a tick taken moves the next a period on, so the due the hold leaves
+    /// as it lets go is the next tick's.
+    pub(super) fn router_turn(&self, tick_us: &mut u64, now_us: u64) -> RouterTurn {
+        let Some(role) = self.router.get() else {
+            return RouterTurn::default();
+        };
+        let woken = role.owed.woken.swap(false, Ordering::AcqRel);
+        let ticks = now_us >= *tick_us;
+        if ticks {
+            *tick_us = now_us.saturating_add(role.period_us);
+        }
+        RouterTurn { woken, ticks }
+    }
+
+    /// Carry out the router's `turn` with nothing of the session held: what it holds for links
+    /// that had no room offered to them again where it was woken, and its tick where one is due,
+    /// after which what it holds is offered again too, so room a link made with no notice (a
+    /// program's send that wrote what the link owed) is found at the latest by the next tick.
+    pub(super) fn carry_router(&self, turn: RouterTurn) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        if turn.woken {
+            // The router's own flag of the wake is taken with it, so a wait on it finds none left.
+            role.loop_wake.take(Duration::ZERO);
+        }
+        if turn.ticks {
+            RouterInbound::tick(&role.router);
+        }
+        if turn.woken || turn.ticks {
+            RouterInbound::woken(&role.router);
+        }
+    }
+
+    /// Owe the router a turn that offers again what it holds: a link it holds was written what it
+    /// owed by a step of its read, which is when a link of this engine makes room.
+    pub(super) fn owe_router_room(&self) {
+        if let Some(role) = self.router.get() {
+            role.owed.woken.store(true, Ordering::Release);
+        }
     }
 
     /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or
@@ -406,7 +565,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         up: bool,
         brought_up: bool,
     ) {
-        let Some(router) = self.router.get() else {
+        let Some(router) = self.router() else {
             return;
         };
         let routed = face.routed();

@@ -4533,6 +4533,9 @@ struct SessionServed {
     /// (`CoopEngine::carry_gossip`).
     #[cfg(feature = "gossip")]
     gossip: bool,
+    /// What the engine's router is owed (`CoopEngine::carry_router`).
+    #[cfg(feature = "router")]
+    router: super::router_role::RouterTurn,
 }
 
 impl LinkTurn {
@@ -6184,6 +6187,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn session_came(&self, now_us: u64) -> bool {
+        // A ring of the router's wake owes its turn from whichever thread rang it, with no hold
+        // of the session to write the due by.
+        #[cfg(feature = "router")]
+        if self.router_rang() {
+            return true;
+        }
         self.core
             .due
             .due_us(self.epoch_us)
@@ -6261,6 +6270,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if served.gossip && read.is_ok() {
             self.carry_gossip();
         }
+        // The router's tick and its offer of what it holds run with no face's slot held, as its
+        // writes of a face's records' legs take each face's send place.
+        #[cfg(feature = "router")]
+        self.carry_router(served.router);
         if let (Some(started_ms), true) = (served.jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
         }
@@ -6332,6 +6345,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             besides: core.besides_due().is_some(),
             #[cfg(feature = "gossip")]
             gossip: core.engine.gossip_owes(),
+            #[cfg(feature = "router")]
+            router: self.router_turn(&mut core.engine.router_tick_us, now_us),
             #[cfg(feature = "liveliness")]
             retracts: core.session.faces.retracting(),
             gets_ended: self.ended_gets(&core.session),
@@ -8267,6 +8282,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
+        #[cfg(feature = "router")]
+        let owed_write = face.site.facts().owes_write();
         let Some(pump) = pump_of(slot) else {
             return;
         };
@@ -8302,8 +8319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // routes each record and hands the session's hand every other event.
         #[cfg(feature = "router")]
         let router = self
-            .router
-            .get()
+            .router()
             .filter(|_| face.routed.load(Ordering::Relaxed));
         #[cfg(feature = "router")]
         let walked = read.walk_beside_through(
@@ -8347,6 +8363,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
         let moved = face.tell_facts(read, mark, taken != 0);
+        // A link of this engine makes room as its read writes what it owed its stack, which the
+        // link tells no watcher of: a link the router holds is told the router as its room.
+        #[cfg(feature = "router")]
+        if router.is_some() && owed_write && !face.site.facts().owes_write() {
+            self.owe_router_room();
+        }
         let ended = walked == Walked::Ended;
         if ended {
             face.end.ended.store(true, Ordering::Release);

@@ -7,12 +7,13 @@
 //! router sends goes through the other face's own send place to the client at its end, whose
 //! subscriber hears it.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -125,6 +126,86 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
             heard.lock().unwrap().as_slice(),
             [b"routed".to_vec()],
             "C hears the routed put once"
+        );
+    });
+}
+
+/// How many puts B sends while the hub's face to C has no room, and the bytes of each: more than
+/// the face's link takes into what it owes its stack, so the router holds the rest for C.
+const PUTS: usize = 96;
+const PUT_BYTES: usize = 1024;
+
+/// The payload of put `n`: its number, then filler.
+fn payload(n: usize) -> Vec<u8> {
+    let mut payload = vec![0xa5; PUT_BYTES];
+    payload[..2].copy_from_slice(&u16::try_from(n).expect("a test's count").to_be_bytes());
+    payload
+}
+
+/// `from` puts `payload` on `key` to its links, waiting for room rather than dropping it.
+fn put_blocking(from: &IpEngine, key: &str, payload: &[u8]) {
+    from.publish_on_wire_all(
+        key,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put()
+            .with_locality(Locality::Remote)
+            .with_congestion_control(CongestionControl::Block),
+    )
+    .expect("a put the links carry");
+}
+
+/// While the hub's face to C has no room, every put B sends reaches D, and none waits for C: the
+/// router writes each leg to C without waiting and holds what C's link has no room for. Once C's
+/// link has room again, what was held reaches C, in the order B sent it: the hub's read writes
+/// what the link owed, which owes the router the offer of what it holds. That C heard less than
+/// every put before it had room is the control. Turned red by a router whose legs wait for a
+/// face's room (D hears nothing past C's fill), or an engine that never offers the router's held
+/// messages again (`CoopEngine::carry_router`, `CoopEngine::owe_router_room`: C never hears
+/// the rest).
+#[test]
+fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        for n in 0..PUTS {
+            put_blocking(&b, KEY, &payload(n));
+        }
+        sim.turns_until("D to hear every put", || at_d.lock().unwrap().len() == PUTS);
+        assert!(
+            at_c.lock().unwrap().len() < PUTS,
+            "CONTROL: the face to C had no room for every put"
+        );
+        sim.give_room(to_c);
+        sim.turns_until("C to hear every put once its face has room", || {
+            at_c.lock().unwrap().len() == PUTS
+        });
+        let sent: Vec<Vec<u8>> = (0..PUTS).map(payload).collect();
+        assert_eq!(
+            *at_c.lock().unwrap(),
+            sent,
+            "C hears each put once, in order"
+        );
+        assert_eq!(
+            *at_d.lock().unwrap(),
+            sent,
+            "D hears each put once, in order"
         );
     });
 }

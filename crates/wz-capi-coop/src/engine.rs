@@ -2406,11 +2406,13 @@ pub struct CoopEngine<
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks = wz_capi_port::PortCallbacks,
 > {
-    /// The router over the session's faces (`router`, `Self::route_faces`), empty until it is
-    /// made. Before `direct`: each face the router holds is a handle on a row of `direct`
-    /// (`router_role::CoopFace`), so the router, and every handle with it, is dropped before the rows.
+    /// The router over the session's faces and what drives it (`router`, `Self::route_faces`),
+    /// empty until it is made. Before `direct`: each face the router holds is a handle on a row of
+    /// `direct` (`router_role::CoopFace`), so the router, and every handle with it, is dropped
+    /// before the rows; and before `core`, whose wait the role's waker of the reader names
+    /// (`router_role::RouterRole`).
     #[cfg(feature = "router")]
-    router: std::sync::OnceLock<router_role::CoopRouter<L, C, Abi>>,
+    router: std::sync::OnceLock<router_role::RouterRole<L, C, Abi>>,
     /// The session's faces as the read steps them, apart from the session's state, so that a
     /// callback a link's records reach takes the state while the link lends them
     /// (`direct`). Before `core`: dropped first, as a link's session holds handles of the
@@ -5992,6 +5994,12 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// `None` for a session that does not gossip.
     #[cfg(feature = "gossip")]
     gossip: Option<gossip::SessionGossip>,
+    /// When the engine's router next ticks, on the session's clock in microseconds: a due of the
+    /// session's own entry (`Core::quiet_dues`), `u64::MAX` until a router is made, zero once it
+    /// is, and moved a period on by the bookkeeping that takes each tick
+    /// (`CoopEngine::router_turn`).
+    #[cfg(feature = "router")]
+    router_tick_us: u64,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -9846,6 +9854,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .links
             .ports_again_us()
             .map_or(timers_us, |at_us| timers_us.min(at_us));
+        // The router's tick, taken where the session's own entry is served.
+        #[cfg(feature = "router")]
+        let timers_us = timers_us.min(self.engine.router_tick_us);
         LeftDue {
             word_ms: self.quiet_due_ms(timers_us),
             timers_us,
@@ -11416,6 +11427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ));
             #[cfg(feature = "gossip")]
             addr_of_mut!((*at).engine.gossip).write(session_gossip);
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).engine.router_tick_us).write(u64::MAX);
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -11578,6 +11591,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             face_chains: _,
                         #[cfg(feature = "gossip")]
                             gossip: _,
+                        #[cfg(feature = "router")]
+                            router_tick_us: _,
                     },
                 session:
                     SessionState {
