@@ -2194,7 +2194,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
         admit_to(
             &mut self.state.app.tables,
             get,
-            GetKind::Snapshot,
+            Answering::Token,
             LOCAL_PLACE,
             reply,
         )
