@@ -776,9 +776,9 @@ mod routed_queries {
             .id
     }
 
-    /// The payloads of the replies a get of `session` on [`ASKED`] is handed, in the order it is
+    /// The payloads of the replies a get of `session` on `key` is handed, in the order it is
     /// handed them, and whether the get has ended (its callback let go of).
-    fn asking(session: &IpEngine) -> (Heard, Arc<Mutex<bool>>) {
+    fn asking(session: &IpEngine, key: &str) -> (Heard, Arc<Mutex<bool>>) {
         struct End(Arc<Mutex<bool>>);
         impl Drop for End {
             fn drop(&mut self) {
@@ -792,7 +792,7 @@ mod routed_queries {
         session
             .get(
                 wz_capi_port::GetAsk {
-                    keyexpr: ASKED,
+                    keyexpr: key,
                     wire: &WireKey::literal(),
                     // Unconsolidated, so each reply is handed as it comes and not at the get's end.
                     of: wz_capi_port::GetOf::Query(
@@ -813,10 +813,9 @@ mod routed_queries {
         (replies, ended)
     }
 
-    /// The payloads of the replies a get of `session` on [`ASKED`] was handed once it ended,
-    /// sorted.
-    fn asked(sim: &Sim, session: &IpEngine) -> Vec<Vec<u8>> {
-        let (replies, ended) = asking(session);
+    /// The payloads of the replies a get of `session` on `key` was handed once it ended, sorted.
+    fn asked(sim: &Sim, session: &IpEngine, key: &str) -> Vec<Vec<u8>> {
+        let (replies, ended) = asking(session, key);
         sim.turns_until("the get to end", || *ended.lock().unwrap());
         let mut replies = replies.lock().unwrap().clone();
         replies.sort();
@@ -855,7 +854,7 @@ mod routed_queries {
             );
             sim.turns_to_rest();
             assert_eq!(
-                asked(&sim, &b),
+                asked(&sim, &b, ASKED),
                 [b"c".to_vec(), b"early".to_vec(), b"late".to_vec()],
                 "C's reply is the CONTROL; each hosted queryable answers once"
             );
@@ -870,7 +869,7 @@ mod routed_queries {
             );
             sim.turns_to_rest();
             assert_eq!(
-                asked(&sim, &b),
+                asked(&sim, &b, ASKED),
                 [b"c".to_vec(), b"early".to_vec()],
                 "an undeclared queryable answers nothing more"
             );
@@ -916,7 +915,7 @@ mod routed_queries {
             .expect("the engine has queryables in this build");
             answering_as(&c, "c", Locality::Any);
             sim.turns_to_rest();
-            let (replies, ended) = asking(&b);
+            let (replies, ended) = asking(&b, ASKED);
             sim.turns_until("C's reply and the hub's keep", || {
                 !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
             });
@@ -941,6 +940,36 @@ mod routed_queries {
             hub.release_query(row);
             sim.turns_until("the get to end", || *ended.lock().unwrap());
             assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+        });
+    }
+
+    /// The routing session's get is asked of the faces by the router, and ends with the router's
+    /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
+    /// ends, with nothing. Turned red by a get the router is not asked (`CoopEngine::route_get` in
+    /// `CoopEngine::ask_legs`: it ends at once with nothing), a reply the router routes back that
+    /// the get is not handed (`CoopEngine::hand_routed_reply`), or a leg the router's end does not
+    /// end (`CoopEngine::end_routed_leg`: the get never ends).
+    #[test]
+    fn the_routing_sessions_get_is_asked_by_the_router_and_ended_by_it() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            answering_as(&b, "b", Locality::Any);
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &hub, ASKED),
+                [b"b".to_vec(), b"c".to_vec()],
+                "each face's queryable answers once"
+            );
+            assert!(
+                asked(&sim, &hub, "demo/unasked/**").is_empty(),
+                "a get no queryable answers ends with nothing"
+            );
         });
     }
 }

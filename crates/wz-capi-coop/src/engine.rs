@@ -16523,6 +16523,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
         let mut planned_get = None;
+        // The request id of the get's leg on the router, once held: in the router role the router
+        // asks the faces for the session (`EngineHalf::speaks_on_faces`), once the lock is let go.
+        #[cfg(feature = "router")]
+        let routed = core::cell::Cell::new(None);
         let decided = self.planned_with(Some(&send), |core, legs| {
             // The tables' row of the get is what bounds the gets of its kind pending
             // (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), whatever room the
@@ -16645,6 +16649,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // hold where none is held, so the issue takes no hold of its own to end it. The session's
             // own queryables' leg was held first, and keeps the get standing until its Final.
             let links_last = !asks_groups;
+            #[cfg(feature = "router")]
+            if remote
+                && asked_for.opts.is_some()
+                && !reach.addresses_a_node()
+                && self.router().is_some()
+            {
+                // The faces' legs are none in the router role: this leg is the get's last where
+                // no group is asked after it.
+                match self.hold_leg(
+                    Dispatch::over(&mut core.session),
+                    &mut core.engine.ledger,
+                    &mut ask,
+                    LegEntry {
+                        face: registry::ROUTER_FACE,
+                        rid: LegRid::OfGet,
+                        owes: wz_session_core::get_legs::LegOwes::Final,
+                        last: links_last,
+                    },
+                ) {
+                    LegHeld::Held { rid, .. } => routed.set(Some(rid)),
+                    LegHeld::Refused { table_full, row } => {
+                        unheld = unheld.saturating_add(usize::from(table_full));
+                        unbegun = Some(row);
+                        return;
+                    }
+                    LegHeld::Gone | LegHeld::Ended | LegHeld::NoRoom | LegHeld::PastGroups => {
+                        refused = true;
+                        self.end_asker_in(core, &mut *ask.get, ended, true);
+                        return;
+                    }
+                }
+            }
             let mut asked = None;
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
@@ -16764,6 +16800,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if decided.is_none() {
             return issued_so_far(issued);
+        }
+        #[cfg(feature = "router")]
+        if let (Some(rid), Some(opts)) = (routed.get(), asked_for.opts) {
+            if self.route_get(rid, keyexpr, opts, ended) {
+                issued = issued.saturating_add(1);
+            }
         }
         // The write's report: each face whose link took its leg is a leg issued; each other a plan's
         // write reported (`GetSend::told`) the get takes back under the session's lock

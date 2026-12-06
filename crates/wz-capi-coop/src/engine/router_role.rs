@@ -59,6 +59,8 @@ use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::pinned::Walk;
+#[cfg(feature = "query")]
+use wz_router_core::router_forward::LocalFaceEvent;
 #[cfg(feature = "queryable")]
 use wz_session_core::query_sink::ReplyOut;
 
@@ -179,6 +181,12 @@ struct LocalFace {
     /// The request id the next query the router hands is answered under.
     #[cfg(feature = "queryable")]
     next_rid: core::sync::atomic::AtomicU32,
+    /// What the router told the session of its gets (their replies and their ends), oldest first.
+    #[cfg(feature = "query")]
+    told: Mutex<VecDeque<LocalFaceEvent>>,
+    /// How a reply the router routed to the session is read, as a face's are.
+    #[cfg(feature = "query")]
+    replies: Mutex<wz_session_core::reply::ReplyReceive>,
 }
 
 impl LocalFace {
@@ -200,6 +208,16 @@ impl LocalFace {
         self.answering
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "query")]
+    fn told(&self) -> std::sync::MutexGuard<'_, VecDeque<LocalFaceEvent>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "query")]
+    fn replies(&self) -> std::sync::MutexGuard<'_, wz_session_core::reply::ReplyReceive> {
+        self.replies.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -344,13 +362,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
         debug_assert!(told, "a router's wake is told by its role alone");
         let period_us =
             u64::try_from(RouterInbound::tick_period(&*router).as_micros()).unwrap_or(u64::MAX);
+        let local = Arc::new(LocalFace::default());
+        // What the router tells the session of its gets is kept for the session's own entry, as
+        // what it hands a hosted subscriber is; the rest it tells its local face is not this
+        // role's to read.
+        #[cfg(feature = "query")]
+        {
+            let (told, rouse) = (Arc::clone(&local), Arc::clone(&owed));
+            router.attach_local_face(Arc::new(move |event: LocalFaceEvent| {
+                if matches!(
+                    event,
+                    LocalFaceEvent::Reply(_)
+                        | LocalFaceEvent::ReplyRead { .. }
+                        | LocalFaceEvent::ReplyFinal { .. }
+                ) {
+                    told.told().push_back(event);
+                    rouse.rouse();
+                }
+            }));
+        }
         Self {
             router,
             loop_wake,
             owed,
             period_us,
             gated: std::sync::atomic::AtomicUsize::new(0),
-            local: Arc::new(LocalFace::default()),
+            local,
         }
     }
 }
@@ -888,6 +925,98 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.hand_routed_query(role, query);
         }
+        #[cfg(feature = "query")]
+        loop {
+            let next = role.local.told().pop_front();
+            let Some(event) = next else {
+                break;
+            };
+            match event {
+                LocalFaceEvent::Reply(response) => self.hand_routed_reply(role, &response, None),
+                LocalFaceEvent::ReplyRead { response, payload } => {
+                    self.hand_routed_reply(role, &response, Some(payload));
+                }
+                LocalFaceEvent::ReplyFinal { request_id } => self.end_routed_leg(request_id),
+                _ => {}
+            }
+        }
+    }
+
+    /// Ask the session's get `rid` names, on `keyexpr` with `opts`, of the router, whose leg of
+    /// it the issue held (`registry::ROUTER_FACE`): the router asks the faces it holds, as it asks
+    /// for its own session, and tells the replies and the end it routes back to the session, which
+    /// hands them to the get's row (`Self::hand_routed`). A query the wire cannot carry asks
+    /// nothing, and its leg ends here, which `ended` notes for the caller to hand out. Whether
+    /// the router was asked.
+    #[cfg(feature = "query")]
+    pub(super) fn route_get(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        keyexpr: &str,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        ended: &core::cell::Cell<bool>,
+    ) -> bool {
+        let request = wz_session_core::wire_key::WireKey::literal(keyexpr).and_then(|key| {
+            wz_session_core::request_build::build_request_query_with_meta(
+                rid,
+                key,
+                &opts.query_metadata(),
+            )
+            .ok()
+        });
+        if let (Some(router), Some(request)) = (self.router(), request) {
+            router.local_get(&request);
+            return true;
+        }
+        if let Some(mut held) = self.live() {
+            held.0.hand().end_routed_leg(rid);
+            self.note_ended_gets(&held.0.session, ended);
+        }
+        false
+    }
+
+    /// Hand `response`, a reply the router routed to the session's get its id names, to that get's
+    /// row, read as a face's reply is, its Put value `read` where the router read it out of shared
+    /// memory; the get's callback is called with nothing held.
+    #[cfg(feature = "query")]
+    fn hand_routed_reply(
+        &self,
+        role: &RouterRole<L, C, Abi>,
+        response: &wz_session_core::wire::ResponseOwned,
+        read: Option<wz_session_core::link::RxBytes>,
+    ) {
+        let aliases = wz_router_core::router_forward::local_face_aliases();
+        let Some(mut held) = self.live() else {
+            return;
+        };
+        let mut receive = role.local.replies();
+        let inbound = match read {
+            Some(payload) => receive.take_response_read(response, &aliases, payload),
+            None => receive.take_response(response, &aliases),
+        };
+        let Some(inbound) = inbound else {
+            return;
+        };
+        let reply = inbound.record();
+        let call = held.0.hand().admit_routed_reply(&mut receive, &reply);
+        drop(receive);
+        drop(held);
+        if let Some(call) = call {
+            self.make_get_call(call, &reply);
+        }
+    }
+
+    /// The router routed the end of the session's get `rid` names: its leg on the router ends,
+    /// the last ending the get answered, which is handed out once the session is let go of.
+    #[cfg(feature = "query")]
+    fn end_routed_leg(&self, rid: wz_session_core::wire_id::RequestId) {
+        let Some(ended) = self.live_or_unreleased(|core| {
+            core.hand().end_routed_leg(rid);
+            self.ended_gets(&core.session)
+        }) else {
+            return;
+        };
+        self.end_gets(ended);
     }
 
     /// Hand `query`, which the router handed the queryable it hosts for the row the query names,
