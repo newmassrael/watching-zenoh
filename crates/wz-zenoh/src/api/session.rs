@@ -2581,9 +2581,7 @@ mod query_glue;
 mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
-    use super::port_glue::{
-        attachment_bytes, encoding_hint_of, encoding_of_parts, publish_options, wire_key_of,
-    };
+    use super::port_glue::{attachment_bytes, publish_options, wire_key_of};
     #[cfg(feature = "shared-memory")]
     use super::query_glue::shm_buffer_of;
     use super::query_glue::{asked_of, reply_callback, tie_to_end, Asked};
@@ -2605,7 +2603,7 @@ mod tokio_engine {
         faces::WireKey,
         runtime::{
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            reply_sink::{ReplyKind, ReplyRef},
+            reply_sink::ReplyRef,
             session::InterestForm,
         },
     };
@@ -3103,6 +3101,7 @@ mod tokio_engine {
         use super::super::port_glue::sample_of;
         use super::super::query_glue::reply_of;
         use super::*;
+        use wz_capi_core::runtime::reply_sink::ReplyKind;
         use wz_session_core::reply_stage::TimestampParts;
         use wz_session_core::sample::SampleKind as EngineSampleKind;
 
@@ -3177,6 +3176,7 @@ mod tokio_engine {
 
     #[cfg(test)]
     mod encoding_tests {
+        use super::super::port_glue::{encoding_hint_of, encoding_of_parts};
         use super::*;
 
         /// A schema that is not UTF-8 crosses from this API into the engine and
