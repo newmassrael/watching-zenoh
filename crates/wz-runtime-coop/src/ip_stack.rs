@@ -1877,7 +1877,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    use wz_session_core::link::{LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
+    use wz_session_core::link::{LinkSendOutcome, TxLent, TxSlot};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::qos::Priority;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -3868,12 +3868,8 @@ mod tests {
                 copied_send(self, bytes, reliability, Priority::DEFAULT)
             }
 
-            fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-                self.tx.acquire(0)
-            }
-
-            fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-                self.tx.storage(slot)
+            fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
+                self.tx.lend_for(0, priority)
             }
 
             fn tx_slot_send(

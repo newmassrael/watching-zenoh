@@ -70,7 +70,7 @@ use wz_session_core::datagram_peer::PeerBinding;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
-    RoomWait, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
@@ -819,13 +819,9 @@ impl BoxedLinkDriver for SimEnd {
         LinkSendOutcome::Sent
     }
 
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
         // A datagram carries no framing of the link's own, so the frame starts at the slot's front.
-        self.tx.acquire(0)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+        self.tx.lend_for(0, priority)
     }
 
     fn tx_slot_send(

@@ -663,25 +663,27 @@ mod tests {
 
         let mut first = None;
         for (round, want) in [1, 1_000_000].into_iter().enumerate() {
-            let grant = sink
-                .tx_slot_acquire(want, Priority::DEFAULT)
+            let lent = sink
+                .tx_lend(want, Priority::DEFAULT)
                 .unwrap_or_else(|| panic!("round {round}: the one slot"));
-            assert_eq!(grant.headroom, 0, "lwIP writes its own headers in front");
-            let (base, len) = sink.tx_slot_storage(grant.slot);
             assert_eq!(
-                len, SESSION_RX_SLOT_SIZE,
+                lent.grant.headroom, 0,
+                "lwIP writes its own headers in front"
+            );
+            assert_eq!(
+                lent.len, SESSION_RX_SLOT_SIZE,
                 "round {round}: the whole slot, whatever was asked"
             );
             assert_eq!(
-                *first.get_or_insert(base),
-                base,
+                *first.get_or_insert(lent.base),
+                lent.base,
                 "round {round}: the same memory at every lend"
             );
             assert!(
-                sink.tx_slot_acquire(8, Priority::DEFAULT).is_none(),
+                sink.tx_lend(8, Priority::DEFAULT).is_none(),
                 "round {round}: no second slot"
             );
-            sink.tx_slot_abort(grant.slot);
+            sink.tx_slot_abort(lent.grant.slot);
         }
 
         assert_eq!(
@@ -734,11 +736,17 @@ mod tests {
             .expect("bind the acceptor");
         let sink = &**opened.sink();
         for round in 0..2 {
-            let grant = sink
-                .tx_slot_acquire(8, Priority::DEFAULT)
+            let lent = sink
+                .tx_lend(8, Priority::DEFAULT)
                 .unwrap_or_else(|| panic!("round {round}: the one slot is lent"));
             assert_eq!(
-                sink.tx_slot_send(grant.slot, 0, 4, Reliability::Reliable, Priority::DEFAULT),
+                sink.tx_slot_send(
+                    lent.grant.slot,
+                    0,
+                    4,
+                    Reliability::Reliable,
+                    Priority::DEFAULT
+                ),
                 LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
                 "round {round}: a send with no peer is reported"
             );

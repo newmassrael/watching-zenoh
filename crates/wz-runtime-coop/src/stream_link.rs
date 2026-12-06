@@ -2348,22 +2348,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         None
     }
 
-    /// The slot [`Self::tx_lend`] lends, without its memory, as the tests ask for one.
-    #[cfg(test)]
-    pub(crate) fn tx_slot_acquire(
-        &self,
-        want: usize,
-        priority: Priority,
-    ) -> Option<wz_session_core::link::TxSlotGrant> {
-        self.tx_lend(want, priority).map(|lent| lent.grant)
-    }
-
-    /// The memory of a slot the link lent, as the tests write it.
-    #[cfg(test)]
-    pub(crate) fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.hold().region().storage(slot)
-    }
-
     // A frame is begun only once the link owes nothing before it: the rest of the frame it began
     // last, the frame waiting behind that, and the framing's own units, which are written between
     // frames. Behind them the frame is not sealed, nothing of it read, and the slot stays its
@@ -3505,8 +3489,8 @@ mod tests {
             link.send_blocking(b"abc", Reliability::Reliable),
             LinkSendOutcome::Sent
         );
-        let early = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
-        assert_eq!(early.headroom, STREAM_BATCH_LENGTH_BYTES, "CONTROL");
+        let early = link.tx_lend(10, Priority::Data).expect("a slot");
+        assert_eq!(early.grant.headroom, STREAM_BATCH_LENGTH_BYTES, "CONTROL");
         link.lean_framing();
         assert_eq!(
             link.send_blocking(b"abc", Reliability::Reliable),
@@ -3517,13 +3501,19 @@ mod tests {
             &[batch(b"abc"), lean_batch(b"abc")]
         );
         assert_eq!(
-            link.tx_slot_send(early.slot, 2, 3, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(
+                early.grant.slot,
+                2,
+                3,
+                Reliability::Reliable,
+                Priority::Data
+            ),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             "a slot with room for the short length"
         );
-        let grant = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
-        assert_eq!(grant.headroom, LEAN_LENGTH_BYTES);
-        link.tx_slot_abort(grant.slot);
+        let lent = link.tx_lend(10, Priority::Data).expect("a slot");
+        assert_eq!(lent.grant.headroom, LEAN_LENGTH_BYTES);
+        link.tx_slot_abort(lent.grant.slot);
         assert_eq!(link.pipe().writes.borrow().len(), 2, "nothing more written");
     }
 
@@ -4907,36 +4897,35 @@ mod tests {
     #[test]
     fn a_lent_slot_leaves_the_length_room_and_goes_out_framed_in_one_write() {
         let link = link();
-        let grant = link.tx_slot_acquire(10, Priority::Data).expect("a slot");
-        assert_eq!(grant.headroom, STREAM_BATCH_LENGTH_BYTES);
-        let (base, capacity) = link.tx_slot_storage(grant.slot);
+        let lent = link.tx_lend(10, Priority::Data).expect("a slot");
+        assert_eq!(lent.grant.headroom, STREAM_BATCH_LENGTH_BYTES);
+        let (base, capacity) = (lent.base, lent.len);
         assert_eq!(capacity, 32);
         // SAFETY: the slot was granted to this test alone and is 32 bytes long.
         let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
         slot[2..5].copy_from_slice(b"xyz");
         assert_eq!(
-            link.tx_slot_send(grant.slot, 2, 3, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(lent.grant.slot, 2, 3, Reliability::Reliable, Priority::Data),
             LinkSendOutcome::Sent
         );
         assert_eq!(link.pipe().writes.borrow().as_slice(), &[batch(b"xyz")]);
-        let again = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("the slot is back");
-        let other = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("a second slot");
-        assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_none(),
-            "both out"
-        );
-        link.tx_slot_abort(again.slot);
+        let again = link.tx_lend(10, Priority::Data).expect("the slot is back");
+        let other = link.tx_lend(10, Priority::Data).expect("a second slot");
+        assert!(link.tx_lend(10, Priority::Data).is_none(), "both out");
+        link.tx_slot_abort(again.grant.slot);
         assert_eq!(
-            link.tx_slot_send(other.slot, 2, 31, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(
+                other.grant.slot,
+                2,
+                31,
+                Reliability::Reliable,
+                Priority::Data
+            ),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize),
             "past the slot"
         );
         assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_some(),
+            link.tx_lend(10, Priority::Data).is_some(),
             "and back anyway"
         );
     }
@@ -5286,18 +5275,18 @@ mod tests {
     #[test]
     fn a_lent_frame_keeps_its_slot_until_the_stream_has_taken_it_all() {
         let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
+        let base = lent.base;
         // SAFETY: the slot was just granted to this test, 32 bytes long, and five bytes past its
         // headroom are inside it.
-        unsafe { core::ptr::copy_nonoverlapping(b"lent!".as_ptr(), base.add(grant.headroom), 5) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"lent!".as_ptr(), base.add(lent.grant.headroom), 5)
+        };
         link.pipe().takes.set(Some(3));
         assert_eq!(
             link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
+                lent.grant.slot,
+                lent.grant.headroom,
                 5,
                 Reliability::Reliable,
                 Priority::DEFAULT
@@ -5305,11 +5294,11 @@ mod tests {
             LinkSendOutcome::Sent
         );
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_some(),
+            link.tx_lend(16, Priority::DEFAULT).is_some(),
             "CONTROL: the other slot is free"
         );
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
             "the owed frame's slot is still held"
         );
         link.pipe().takes.set(None);
@@ -5317,7 +5306,7 @@ mod tests {
         assert_eq!(link.pipe().writes.borrow().concat(), batch(b"lent!"));
         assert_eq!(link.pipe().waited_writes.get(), 0);
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_some(),
+            link.tx_lend(16, Priority::DEFAULT).is_some(),
             "written, the slot is back"
         );
     }
@@ -5380,16 +5369,18 @@ mod tests {
 
     /// A slot `link` lends, with `bytes` written behind its headroom.
     fn lend(link: &StreamFlow, bytes: &[u8]) -> wz_session_core::link::TxSlotGrant {
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
+        let base = lent.base;
         // SAFETY: the slot was just granted to this test, 32 bytes long, and the frame past its
         // headroom is inside it.
         unsafe {
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(grant.headroom), bytes.len())
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                base.add(lent.grant.headroom),
+                bytes.len(),
+            )
         };
-        grant
+        lent.grant
     }
 
     /// Hand `link` a frame of `bytes` in a slot it lends, the stream taking `takes` of it.
@@ -5463,7 +5454,7 @@ mod tests {
             "in the link's own slot, not the pool's"
         );
         assert!(
-            links[0].tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            links[0].tx_lend(16, Priority::DEFAULT).is_none(),
             "nothing more while the rest waits"
         );
         for round in 0..3u8 {
@@ -5482,7 +5473,7 @@ mod tests {
         assert!(!links[0].owes());
         assert_eq!(links[0].pipe().writes.borrow().concat(), batch(b"slow!"));
         assert!(
-            links[0].tx_slot_acquire(16, Priority::DEFAULT).is_some(),
+            links[0].tx_lend(16, Priority::DEFAULT).is_some(),
             "written, it borrows again"
         );
 
@@ -5497,7 +5488,7 @@ mod tests {
             "CONTROL: the rest holds the pool's slot"
         );
         assert!(
-            links[1].tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            links[1].tx_lend(16, Priority::DEFAULT).is_none(),
             "CONTROL: the other link finds none"
         );
     }
@@ -5525,7 +5516,7 @@ mod tests {
             );
         }
         assert!(links[1].pipe().room_waits.borrow().is_empty(), "no wait");
-        assert!(links[1].tx_slot_acquire(16, Priority::DEFAULT).is_none());
+        assert!(links[1].tx_lend(16, Priority::DEFAULT).is_none());
         links[0].pipe().takes.set(None);
         links[0].service();
         assert_eq!(tables.tx_in_use(), 0);
@@ -5573,8 +5564,8 @@ mod tests {
         assert_eq!(tables.tx_in_use(), 1);
     }
 
-    /// What a link of a pool answers of its slots without sending (the place of a slot it lent,
-    /// whether that slot may stay held, whether the pool has one) is read under its send half's
+    /// What a link of a pool answers of its slots without sending (whether the slot it holds may
+    /// stay held, whether the pool has one, the slot it lends next) is read under its send half's
     /// hold, which a service of the link on another thread holds while it writes what the link
     /// owes and gives the slot back: each answer waits until that hold is let go of, then reads.
     /// The hold is the test's own here, and the answers are asked from another thread. Turned red
@@ -5602,7 +5593,7 @@ mod tests {
 
         let (_tables, links) = pooled_tx_links(2, 2);
         let link = &links[0];
-        let grant = link.tx_slot_acquire(16, Priority::DEFAULT).expect("a slot");
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a slot");
         let (asking, answered) = (AtomicBool::new(false), AtomicUsize::new(0));
         let held = link.tx.hold();
         let answers = std::thread::scope(|scope| {
@@ -5611,14 +5602,14 @@ mod tests {
             let asker = scope.spawn(move || {
                 let link = asked.link();
                 asking.store(true, Ordering::SeqCst);
-                let (base, len) = link.tx_slot_storage(grant.slot);
-                answered.fetch_add(1, Ordering::SeqCst);
                 let spare = link.tx_slot_spare();
                 answered.fetch_add(1, Ordering::SeqCst);
                 let claimable = link.tx_slot_claimable();
                 answered.fetch_add(1, Ordering::SeqCst);
-                // The place as a number: a pointer is not handed between threads.
-                ((base as usize, len), spare, claimable)
+                let other = link.tx_lend(16, Priority::DEFAULT);
+                answered.fetch_add(1, Ordering::SeqCst);
+                // The slot by its name: a pointer is not handed between threads.
+                (spare, claimable, other.map(|other| other.grant.slot))
             });
             while !asking.load(Ordering::SeqCst) {
                 std::thread::yield_now();
@@ -5637,14 +5628,13 @@ mod tests {
             3,
             "each answer, once let go"
         );
-        let (base, len) = link.tx_slot_storage(grant.slot);
         assert_eq!(
             answers,
-            ((base as usize, len), true, true),
-            "the slot's place, a slot for each link, the slot held"
+            (true, true, None),
+            "a slot for each link, the slot held, and the pool's other slot the other link's"
         );
         assert!(link.tx.try_hold().is_some(), "no answer keeps the half");
-        link.tx_slot_abort(grant.slot);
+        link.tx_slot_abort(lent.grant.slot);
     }
 
     /// A link of a pool whose open batch frame would take the last free slot says so
@@ -5654,20 +5644,16 @@ mod tests {
     #[test]
     fn a_link_says_whether_the_slot_it_holds_leaves_one_spare() {
         let (tables, links) = pooled_tx_links(3, 2);
-        let first = links[0]
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot");
+        let first = links[0].tx_lend(16, Priority::DEFAULT).expect("a slot");
         assert!(links[0].tx_slot_spare(), "another is free");
-        let second = links[1]
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot");
+        let second = links[1].tx_lend(16, Priority::DEFAULT).expect("a slot");
         assert!(!links[1].tx_slot_spare(), "it holds the last");
-        assert!(links[2].tx_slot_acquire(16, Priority::DEFAULT).is_none());
-        links[0].tx_slot_abort(first.slot);
-        links[1].tx_slot_abort(second.slot);
+        assert!(links[2].tx_lend(16, Priority::DEFAULT).is_none());
+        links[0].tx_slot_abort(first.grant.slot);
+        links[1].tx_slot_abort(second.grant.slot);
         assert_eq!(tables.tx_in_use(), 0);
         let own = link();
-        let _held = own.tx_slot_acquire(16, Priority::DEFAULT).expect("a slot");
+        let _held = own.tx_lend(16, Priority::DEFAULT).expect("a slot");
         assert!(own.tx_slot_spare(), "slots of its own: always");
     }
 
@@ -5678,18 +5664,18 @@ mod tests {
     #[test]
     fn a_slot_asked_while_a_frame_is_owed_is_lent_once_the_stream_takes_it() {
         let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let (base, _) = link.tx_slot_storage(grant.slot);
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
+        let base = lent.base;
         // SAFETY: the slot was just granted to this test, 32 bytes long, and five bytes past its
         // headroom are inside it.
-        unsafe { core::ptr::copy_nonoverlapping(b"owed!".as_ptr(), base.add(grant.headroom), 5) };
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"owed!".as_ptr(), base.add(lent.grant.headroom), 5)
+        };
         link.pipe().takes.set(Some(3));
         assert_eq!(
             link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
+                lent.grant.slot,
+                lent.grant.headroom,
                 5,
                 Reliability::Reliable,
                 Priority::DEFAULT
@@ -5697,25 +5683,25 @@ mod tests {
             LinkSendOutcome::Sent
         );
         let other = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the other slot is free");
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
             "the stream takes nothing, so the owed frame keeps its slot"
         );
         link.pipe().takes.set(None);
         let freed = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the owed frame is written and its slot lent");
-        assert_eq!(freed.slot, grant.slot);
+        assert_eq!(freed.grant.slot, lent.grant.slot);
         assert_eq!(link.pipe().writes.borrow().concat(), batch(b"owed!"));
         assert_eq!(
             link.pipe().waited_writes.get(),
             0,
             "written without waiting"
         );
-        link.tx_slot_abort(other.slot);
-        link.tx_slot_abort(freed.slot);
+        link.tx_slot_abort(other.grant.slot);
+        link.tx_slot_abort(freed.grant.slot);
     }
 
     /// A link that has ended refuses a frame of either kind as gone, writes nothing, and gives
@@ -5724,14 +5710,12 @@ mod tests {
     #[test]
     fn an_ended_link_refuses_either_kind_of_frame_and_gives_back_its_slot() {
         let link = trying();
-        let grant = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
+        let lent = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
         link.end(LostCause::PeerClosed);
         assert_eq!(
             link.tx_slot_send(
-                grant.slot,
-                grant.headroom,
+                lent.grant.slot,
+                lent.grant.headroom,
                 5,
                 Reliability::Reliable,
                 Priority::DEFAULT
@@ -5744,13 +5728,11 @@ mod tests {
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
         let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the refused frame's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A stream that fails a write while the link owes it the rest of a frame ends the link with
@@ -5761,13 +5743,13 @@ mod tests {
         let link = trying();
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         let other = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("CONTROL: the other slot is free");
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
             "CONTROL: the owed frame holds its slot"
         );
-        link.tx_slot_abort(other.slot);
+        link.tx_slot_abort(other.grant.slot);
         link.pipe().write_fails.set(true);
         link.service();
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
@@ -5784,14 +5766,10 @@ mod tests {
             batch(b"first")[..3].to_vec(),
             "only what the stream took before it failed"
         );
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A link closed while it owes the stream the rest of a frame tries it once more without
@@ -5811,14 +5789,10 @@ mod tests {
         assert!(link.pipe().shut.get());
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
         assert!(!link.owes());
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A frame the session hands over as bytes is copied into a slot the link lends and sent from
@@ -5832,7 +5806,7 @@ mod tests {
     fn a_frame_handed_as_bytes_is_sent_from_a_slot_or_refused_when_none_is_free() {
         let link = trying();
         let held = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the session holds one slot");
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         assert_eq!(
@@ -5857,15 +5831,13 @@ mod tests {
             [batch(b"first"), batch(b"next")].concat(),
             "the rest first, then the frame of bytes"
         );
-        link.tx_slot_abort(held.slot);
+        link.tx_slot_abort(held.grant.slot);
         let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the copy's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A frame of another conduit never cuts into one the stream took in part: offered while the
@@ -5951,7 +5923,7 @@ mod tests {
         );
         assert!(link.owes());
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
             "CONTROL: both slots held, the owed frame's and the waiting one's"
         );
         link.pipe().takes.set(None);
@@ -5962,14 +5934,10 @@ mod tests {
             [batch(b"first"), batch(b"hs")].concat(),
             "the whole owed frame, then the one that waited"
         );
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A KeepAlive behind a frame that waits already is answered sent and its slot given back: the
@@ -6014,11 +5982,10 @@ mod tests {
             [batch(b"first"), batch(b"waits"), batch(b"other")].concat(),
             "no KeepAlive: the owed frame, the waiting one and the other behind it"
         );
-        let slots: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let slots: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(slots.len(), 4, "every slot is back");
-        for grant in slots {
-            link.tx_slot_abort(grant.slot);
+        for lent in slots {
+            link.tx_slot_abort(lent.grant.slot);
         }
     }
 
@@ -6052,11 +6019,10 @@ mod tests {
             batch(b"first")[..3].to_vec(),
             "nothing more written"
         );
-        let slots: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let slots: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(slots.len(), 4, "every slot is back");
-        for grant in slots {
-            link.tx_slot_abort(grant.slot);
+        for lent in slots {
+            link.tx_slot_abort(lent.grant.slot);
         }
     }
 
@@ -6140,9 +6106,7 @@ mod tests {
         assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
         assert_eq!(send_lent(&link, b"waits", Some(0)), LinkSendOutcome::Sent);
         let third = lend(&link, b"third");
-        let other = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a fourth slot");
+        let other = link.tx_lend(16, Priority::DEFAULT).expect("a fourth slot");
         link.pipe().sleeps.set(true);
         let (sending, sent) = (AtomicBool::new(false), AtomicBool::new(false));
         let ((outcome, sender_cpu, waited), (held_after, holder_cpu, still_waiting)) =
@@ -6168,7 +6132,7 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(LEASE_MS / 4));
                 let (cpu, at) = (cpu_time(), Instant::now());
-                link.tx_slot_abort(other.slot);
+                link.tx_slot_abort(other.grant.slot);
                 let held = (at.elapsed(), cpu_time() - cpu, !sent.load(Ordering::SeqCst));
                 (sender.join().expect("the sending thread"), held)
             });
@@ -6198,11 +6162,10 @@ mod tests {
             sender_cpu < waited / 4,
             "the waiting send slept through its wait: {sender_cpu:?} of {waited:?}"
         );
-        let slots: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let slots: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(slots.len(), 4, "every slot is back");
-        for grant in slots {
-            link.tx_slot_abort(grant.slot);
+        for lent in slots {
+            link.tx_slot_abort(lent.grant.slot);
         }
     }
 
@@ -6222,11 +6185,10 @@ mod tests {
             LinkSendOutcome::Sent,
             "the owed frame speaks for the KeepAlive"
         );
-        let free: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let free: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(free.len(), 3, "the KeepAlive's slot is back");
-        for grant in free {
-            link.tx_slot_abort(grant.slot);
+        for lent in free {
+            link.tx_slot_abort(lent.grant.slot);
         }
         assert_eq!(
             send_lent(&link, b"other", Some(0)),
@@ -6249,11 +6211,10 @@ mod tests {
             [batch(b"first"), batch(b"other")].concat(),
             "the owed frame, then the frame behind it, and no KeepAlive"
         );
-        let slots: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let slots: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(slots.len(), 4, "every slot is back");
-        for grant in slots {
-            link.tx_slot_abort(grant.slot);
+        for lent in slots {
+            link.tx_slot_abort(lent.grant.slot);
         }
     }
 
@@ -6289,11 +6250,10 @@ mod tests {
             [batch(b"first"), batch(b"waits"), batch(&close)].concat(),
             "the owed frame, the waiting one, then the Close once"
         );
-        let slots: Vec<_> =
-            core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
+        let slots: Vec<_> = core::iter::from_fn(|| link.tx_lend(16, Priority::DEFAULT)).collect();
         assert_eq!(slots.len(), 4, "every slot is back");
-        for grant in slots {
-            link.tx_slot_abort(grant.slot);
+        for lent in slots {
+            link.tx_slot_abort(lent.grant.slot);
         }
     }
 
@@ -6370,14 +6330,10 @@ mod tests {
             [batch(b"first"), batch(b"close")].concat()
         );
         assert!(link.pipe().shut.get());
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A link that owes nothing has room at once however full its stream is, also while every
@@ -6393,12 +6349,8 @@ mod tests {
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
             RoomAnswer::at_once(LinkRoom::Free)
         );
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("a free slot");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the other");
+        let one = link.tx_lend(16, Priority::DEFAULT).expect("a free slot");
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("the other");
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
             RoomAnswer::at_once(LinkRoom::Free),
@@ -6414,8 +6366,8 @@ mod tests {
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A droppable message does not wait for a send that holds the send half: it is congested at
@@ -6454,10 +6406,10 @@ mod tests {
     fn a_link_whose_one_slot_holds_its_sessions_open_batch_has_room() {
         let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
         let open = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the one slot, for the session's open batch");
         assert!(
-            link.tx_slot_acquire(16, Priority::DEFAULT).is_none(),
+            link.tx_lend(16, Priority::DEFAULT).is_none(),
             "CONTROL: the open batch holds the link's one slot"
         );
         for wait in [
@@ -6474,7 +6426,7 @@ mod tests {
             link.pipe().room_waits.borrow().is_empty(),
             "the stream was never asked"
         );
-        link.tx_slot_abort(open.slot);
+        link.tx_slot_abort(open.grant.slot);
     }
 
     /// A link of a pool whose one slot another link's open batch holds is congested at once,
@@ -6486,7 +6438,7 @@ mod tests {
     fn a_link_of_a_pool_with_no_slot_left_is_congested_at_once() {
         let (tables, links) = pooled_tx_links(2, 1);
         let held = links[0]
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the pool's one slot");
         assert_eq!(tables.tx_in_use(), 1);
         for wait in [
@@ -6499,7 +6451,7 @@ mod tests {
                 "{wait:?}"
             );
         }
-        links[0].tx_slot_abort(held.slot);
+        links[0].tx_slot_abort(held.grant.slot);
         assert_eq!(
             links[1].wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 }),
             RoomAnswer::at_once(LinkRoom::Free),
@@ -6532,13 +6484,11 @@ mod tests {
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
         let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
+            .tx_lend(16, Priority::DEFAULT)
             .expect("the frame's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
+        let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
+        link.tx_slot_abort(one.grant.slot);
+        link.tx_slot_abort(two.grant.slot);
     }
 
     /// A session of this engine over the stream link, and what a droppable and a blocking message
