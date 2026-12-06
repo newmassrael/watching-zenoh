@@ -120,7 +120,7 @@ pub struct SocketOps {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     input_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     #[cfg(all(
-        feature = "stream-unread",
+        feature = "secure-stream",
         feature = "alloc",
         not(feature = "session-slot")
     ))]
@@ -224,7 +224,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: stream_input_wait::<S>,
             #[cfg(all(
-                feature = "stream-unread",
+                feature = "secure-stream",
                 feature = "alloc",
                 not(feature = "session-slot")
             ))]
@@ -295,7 +295,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             input_wait: datagram_input_wait::<S>,
             #[cfg(all(
-                feature = "stream-unread",
+                feature = "secure-stream",
                 feature = "alloc",
                 not(feature = "session-slot")
             ))]
@@ -369,7 +369,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         input_wait: line_input_wait::<S>,
         #[cfg(all(
-            feature = "stream-unread",
+            feature = "secure-stream",
             feature = "alloc",
             not(feature = "session-slot")
         ))]
@@ -607,7 +607,7 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
 
     /// Whether the socket holds input no wait on it finds (`StreamSocket::holds_unread`).
     #[cfg(all(
-        feature = "stream-unread",
+        feature = "secure-stream",
         feature = "alloc",
         not(feature = "session-slot")
     ))]
@@ -884,7 +884,7 @@ unsafe fn stream_input_wait<S: StreamSocket>(place: &SocketPlace) -> Option<Wait
 }
 
 #[cfg(all(
-    feature = "stream-unread",
+    feature = "secure-stream",
     feature = "alloc",
     not(feature = "session-slot")
 ))]
@@ -894,7 +894,7 @@ unsafe fn stream_holds_unread<S: StreamSocket>(place: &SocketPlace) -> bool {
 }
 
 #[cfg(all(
-    feature = "stream-unread",
+    feature = "secure-stream",
     feature = "alloc",
     not(feature = "session-slot")
 ))]

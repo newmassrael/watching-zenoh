@@ -283,7 +283,7 @@ pub trait StreamSocket: Sized {
     /// Whether the stream holds input it took off what it reads and no read has taken yet, where
     /// no wait on [`Self::input_wait`] finds it: a secure channel's records the stream below
     /// delivered and its session did not open, or bytes it opened. A link whose owner waits on
-    /// the stream reads it without a wait then, in a build that asks (`stream-unread`, which a
+    /// the stream reads it without a wait then, in a build that asks (`secure-stream`, which a
     /// crate that makes such a stream turns on). The provided form holds none.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn holds_unread(&self) -> bool {
@@ -479,13 +479,16 @@ pub trait StreamListen {
     /// finds it ready, as a port's is asked for (`LinkListener::asked_when_ready`): `true`, the
     /// provided form, for a listener whose accept takes what a queue holds. One whose accept has
     /// work of its own under way at times (a secure channel's handshake, a QUIC endpoint's)
-    /// answers `false` while it has.
+    /// answers `false` while it has. Only a build with such a listener asks (`secure-stream`):
+    /// every listener of one other is asked once its wait found it ready.
+    #[cfg(feature = "secure-stream")]
     fn asked_when_ready(&self) -> bool {
         true
     }
 
     /// Wake `waker` from now on whenever the listener's work moves where no wait on its input
     /// finds it (`LinkListener::wake_on_progress`). The provided form keeps nothing.
+    #[cfg(feature = "secure-stream")]
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }
@@ -515,10 +518,12 @@ impl<L: StreamListen + ?Sized> StreamListen for alloc::boxed::Box<L> {
         (**self).step_due_ms()
     }
 
+    #[cfg(feature = "secure-stream")]
     fn asked_when_ready(&self) -> bool {
         (**self).asked_when_ready()
     }
 
+    #[cfg(feature = "secure-stream")]
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         (**self).wake_on_progress(waker);
     }
@@ -1808,7 +1813,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // link that waits in its own loop leaves it to the stream's own wait. Only a build that
         // links a stream holding input of its own asks.
         #[cfg(all(
-            feature = "stream-unread",
+            feature = "secure-stream",
             feature = "alloc",
             not(feature = "session-slot")
         ))]
@@ -3016,7 +3021,7 @@ mod tests {
         room_after_wait: Cell<Option<usize>>,
         /// The stream holds input unread where no wait finds it, as a secure channel may.
         #[cfg(all(
-            feature = "stream-unread",
+            feature = "secure-stream",
             feature = "alloc",
             not(feature = "session-slot")
         ))]
@@ -3200,7 +3205,7 @@ mod tests {
     /// that does not ask the stream (`StreamSocket::holds_unread` unread in
     /// `StreamFlow::input_held`), or an erased socket that does not pass the question on.
     #[cfg(all(
-        feature = "stream-unread",
+        feature = "secure-stream",
         feature = "alloc",
         not(feature = "session-slot")
     ))]

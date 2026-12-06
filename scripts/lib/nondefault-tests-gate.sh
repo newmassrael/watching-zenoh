@@ -1906,8 +1906,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
     # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
     #
-    # `stream-unread` joins: a link its owner waits on asks its stream for input of the stream's
-    # own (a secure channel's) only with it, and so does the test stream that holds some.
+    # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
+    # own (a secure channel's), and a stream port asks its listener whether a handshake is under
+    # way, only with it, and so do the test stream that holds some and the test listener.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1927,11 +1928,11 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         reassembly-slots,\
         resource-snapshot,\
         scouting-static,\
+        secure-stream,\
         serial,\
         session-unicast,\
         session-unicast-accept,\
         session-unicast-open,\
-        stream-unread,\
         switchboard,\
         transport-batching,\
         transport-keepalive,\

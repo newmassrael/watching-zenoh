@@ -898,6 +898,7 @@ where
 
     // A handshake under way is stepped by each accept, at the session's every step, so its
     // deadline is read on time; with none, a connection is taken once the queue's wait finds one.
+    #[cfg(feature = "secure-stream")]
     fn asked_when_ready(&self) -> bool {
         self.pending
             .try_borrow()

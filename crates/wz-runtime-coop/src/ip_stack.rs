@@ -1332,15 +1332,19 @@ where
     // while one is under way.
     fn asked_when_ready(&self) -> bool {
         match &self.listener {
-            PortListener::Tcp(listener) => listener.asked_when_ready(),
+            PortListener::Tcp(_) => true,
+            #[cfg(feature = "secure-stream")]
             PortListener::Tls(listener) => listener.asked_when_ready(),
+            // A build that links no secure channel cannot tell a handshake under way.
+            #[cfg(not(feature = "secure-stream"))]
+            PortListener::Tls(_) => false,
         }
     }
 
+    #[cfg(feature = "secure-stream")]
     fn wake_on_progress(&self, waker: &core::task::Waker) {
-        match &self.listener {
-            PortListener::Tcp(listener) => listener.wake_on_progress(waker),
-            PortListener::Tls(listener) => listener.wake_on_progress(waker),
+        if let PortListener::Tls(listener) = &self.listener {
+            listener.wake_on_progress(waker);
         }
     }
 }
@@ -4930,6 +4934,7 @@ mod tests {
             Ok(self.0.accept()?.map(Channel))
         }
         // As a secure channel's whose handshake is under way.
+        #[cfg(feature = "secure-stream")]
         fn asked_when_ready(&self) -> bool {
             false
         }
