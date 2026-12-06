@@ -359,6 +359,9 @@ pub mod time_base;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
+/// The thread that runs those turns beside the read, on a host with `std`.
+#[cfg(all(feature = "lease-beside-read", feature = "std"))]
+pub use engine::LeaseTask;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
