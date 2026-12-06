@@ -222,7 +222,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
 
     /// Whether [`Self::owed_on`] looks at the link before any write: its holder marks the face's
     /// send place as a look from before it takes it (`CoopEngine::write_leg`). Not by default.
-    #[cfg(feature = "lease-beside-read")]
+    #[cfg(all(feature = "lease-beside-read", wz_plans))]
     fn looks_first(&self) -> bool {
         false
     }
