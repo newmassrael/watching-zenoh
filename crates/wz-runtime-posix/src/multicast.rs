@@ -1151,6 +1151,7 @@ pub fn bind_scout_answer<S: MulticastSocket>(
         true,
         Loopback::OsDefault,
         hops,
+        Told::Nothing,
     )?;
     if let IpAddr::V4(group) = group {
         for iface in beside {
