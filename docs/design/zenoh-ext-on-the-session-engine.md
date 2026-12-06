@@ -1,0 +1,165 @@
+# zenoh-ext over the zenoh crate, on the session's own engine
+
+Status: design, 2026-12-07, on `1ed5a3dede`. The coordinator's decision of 2026-12-07 on the first
+row of the cooperative sessions run's refusals (`docs/design/tokio-engine-exit.md`, T9, the table
+"What the cooperative sessions run refuses"): wz ships a crate under upstream's name `zenoh-ext` that
+hosts `wz-ext-pubsub` over the zenoh crate (`wz-zenoh`), and the demo's `advanced_publish` and
+`advanced_subscribe` roles are written over it, so the row "the role is written over the port, its
+entity carried by the zenoh crate's cooperative arm" can go. It is row 20 of section 3.8 of that note.
+The steps are: (1) this note, (2) the publisher, (3) the subscriber, (4) the demo's two roles. Nothing
+here was built or run; every fact is read from the tree at the base, cited where it lies, and upstream
+is the pinned 1.10.2 checkout.
+
+## 1. What decides the shape
+
+- **The zenoh crate's session is an engine of the port on both arms.** The tokio arm reaches its
+  registry as the port's engine, `state.shared.as_engine()` (`crates/wz-zenoh/src/api/session.rs:879`,
+  `:924`), an `Arc<wz_capi_port::PortEngine>` (`crates/wz-capi-core/src/engine_port.rs:42`); its
+  router arm the same (`crates/wz-capi-core/src/drive/router_node/engine.rs:325`). The cooperative arm
+  holds a `wz_capi_coop::EngineHold<CoopEngine<host::Links, host::Clock>>`
+  (`crates/wz-zenoh/src/api/session/coop_engine.rs:498`).
+- **The zenoh-c ABI already hosts both advanced entities on exactly these two holders.** Its tokio
+  engine is `Arc<PortEngine>` (`crates/wz-capi-c/src/session/tokio_engine.rs:28-31`), its cooperative
+  one `wz_capi_coop::EngineHold<Engine>` (`crates/wz-capi-c/src/session/coop_engine.rs:483`); the
+  subscriber is `EngineSubscriber<EngineHold>` (`crates/wz-capi-c/src/advanced.rs:1350`), the
+  publisher's entities are declared by `CPlane` (`crates/wz-capi-c/src/advanced_plane.rs:49-276`).
+- **The subscriber's host is written over `SessionApi` alone** (`wz_ext_pubsub::advanced_subscriber::host`,
+  2,075 lines: the declaration order, the gets and their ends, the two periodic jobs, the teardown), and
+  the cooperative engine names it in every build (`crates/wz-capi-coop/Cargo.toml:1179`).
+- **The cache answers in the port's shapes:** `CacheStore::query_handler` is a
+  `Fn(&QueryRef, &mut dyn ReplyOut)` (`crates/wz-ext-pubsub/src/advanced_cache.rs:696`), which the
+  engine's queryable row calls as `CPlane` declares it.
+- **Upstream's zenoh-ext is written over the zenoh API** and reads the plain builders' fields
+  (`zenoh-ext/src/advanced_publisher.rs:152`, `zenoh-ext/src/advanced_subscriber.rs:198`). The zenoh
+  crate makes those fields public under `internal` as upstream does
+  (`crates/wz-zenoh/src/api/builders/publisher.rs:385`, `crates/wz-zenoh/src/api/builders/subscriber.rs:51`).
+
+## 2. The subscriber's host is not detached from the port
+
+The question was how to detach the subscriber's host from `SessionApi` so that two hosts share one
+rule. Section 1 answers it without a detachment: the zenoh crate's session is a `SessionApi` engine
+on both of its arms, so `zenoh-ext` asks the session for its engine through one internal seam
+(section 3) and runs the host the pico and zenoh-c ABIs run. One host, three doors (the pico ABI, the
+zenoh-c ABI, the Rust API), and no second copy of anything. When the narrower trait of the host lands
+(`docs/design/u1-one-session-core.md`, step P2), `zenoh-ext` follows with no change of its own,
+because it names the host and not the trait.
+
+Two other shapes were read and not taken:
+
+- **A third host of the machine over the zenoh API's public entities.** The machine and the plans are
+  shared already (`wz_ext_pubsub::advanced_subscriber::{state, plans}`), but the host's 2,075 lines of
+  orchestration would be written a third time beside the port's and the tokio runtime's
+  (`crates/wz-runtime-tokio/src/advanced_subscriber.rs`), which is the copy the decision forbids.
+- **Upstream's own zenoh-ext over the zenoh crate.** It builds over the family and is measured so by
+  Z8b (`docs/zenoh-api-on-the-engine.md:1253-1290`), which stays the oracle. As the product it would be a
+  second set of rules beside `wz-ext-pubsub`, which the C ABIs read.
+
+## 3. The seam in the zenoh crate
+
+A hidden module, `zenoh::internal::advanced_host`, under `internal` and a new feature
+`advanced-host`, with what `zenoh-ext` cannot reach through the public API:
+
+- `pub type EngineHold`: the holder of this build's engine, `Arc<PortEngine>` on the tokio engine and
+  the cooperative engine's `EngineHold` on the other. One type per build, because a build runs one
+  engine (`crates/wz-zenoh/Cargo.toml:50-53`).
+- `pub fn engine_of(session: &Session) -> ZResult<EngineHold>`: refused for a session that is closed.
+- `pub fn with_node_clock<R>(session: &Session, f: impl FnOnce(NodeHlcRef<'_>) -> R) -> R`: the node
+  clock the session stamps with, lent for one call, which the publisher's block stamps by
+  (`PublisherBlock::put_with`).
+- `pub fn sample_of(view: &SampleRef<'_>) -> ZResult<Sample>`: the conversion the crate's own
+  subscribers deliver with (`crates/wz-zenoh/src/api/session/port_glue.rs:410`).
+
+`advanced-host` turns on `internal` and, on the engine the build takes, what the zenoh-c ABI's
+`advanced` turns on for it (`crates/wz-capi-c/Cargo.toml:330-356`): the engine's `advanced`, its
+requesting end (`query`) and, on the cooperative engine, its periodic jobs (`ticker`).
+`coop_engine.rs` gains one accessor of its engine's holder and of its clock and nothing else: rows 2
+and 13 of section 3.8 edit that file.
+
+## 4. The crate
+
+- `crates/wz-zenoh-ext`, package `zenoh-ext` 1.10.2, library `zenoh_ext`, a member of the
+  workspace. Its public items reproduce upstream's names and documentation, so it is licensed as the
+  family is, `EPL-2.0 OR Apache-2.0`, each file with upstream's notice and the statement of what changed
+  (`THIRD_PARTY.md:288-300`); it is added to that section's list of crates.
+- Features as upstream's (`zenoh-ext/Cargo.toml`: `default = ["zenoh/default"]`, `internal`,
+  `unstable`). `unstable` turns on `zenoh/unstable`, `zenoh/internal`, `zenoh/advanced-host` and
+  `wz-ext-pubsub` with the features the zenoh-c ABI's `advanced` names: `engine-host`,
+  `advanced-publisher`, `contract-zenoh`, `periodic-jobs-per-source`, `number-after-time`,
+  `ext-pubsub-sample-miss-detection`. Without `unstable` the crate has none of section 5's items, as
+  upstream's has none (`zenoh-ext/src/lib.rs:39-58`).
+- The facade names it in the family's list of `wz/Cargo.toml` (optional, by path), in
+  `api-compat-rust`, and in a feature of its own that a build with `zenoh-engine-coop` takes
+  (`zenoh-ext-advanced`); it is re-exported as `wz::zenoh_family::zenoh_ext`.
+- It is not put in Z8b's map of the family (`scripts/lib/z8_upstream_suite.py`), which goes on
+  building upstream's zenoh-ext against the family, nor in `scripts/lib/rust_api_surface.py`'s
+  `MEMBERS` until the items section 5 leaves out are carried.
+
+## 5. The API, against upstream 1.10.2
+
+Carried (all `unstable`, as upstream's):
+
+| upstream item | where upstream has it | here |
+|---|---|---|
+| `CacheConfig`, `RepliesConfig` | `zenoh-ext/src/advanced_cache.rs:97`, `zenoh-ext/src/advanced_cache.rs:46` | upstream's builders over `wz-ext-pubsub`'s `CacheConfig` and `RepliesConfig` |
+| `MissDetectionConfig` | `zenoh-ext/src/advanced_publisher.rs:71` | over `wz-ext-pubsub`'s |
+| `AdvancedPublisherBuilder` and its setters | `zenoh-ext/src/advanced_publisher.rs:112` | made from a `PublisherBuilder` as upstream's `new` (`zenoh-ext/src/advanced_publisher.rs:152`) |
+| `AdvancedPublisher`: `id`, `key_expr`, `encoding`, `congestion_control`, `priority`, `put`, `delete`, `matching_status`, `matching_listener`, `undeclare` | `zenoh-ext/src/advanced_publisher.rs:341`, `:568`, `:610`, `:650`, `:680`, `:702` | section 5.1 |
+| `AdvancedPublicationBuilder`, `AdvancedPublisherPutBuilder`, `AdvancedPublisherDeleteBuilder` | `zenoh-ext/src/advanced_publisher.rs:712`, `:720` | encoding, attachment, timestamp setters as upstream's |
+| `AdvancedPublisherBuilderExt` on `PublisherBuilder` | `zenoh-ext/src/publisher_ext.rs:20` | the same four methods |
+| `HistoryConfig`, `RecoveryConfig<CONFIGURED>` | `zenoh-ext/src/advanced_subscriber.rs:60`, `zenoh-ext/src/advanced_subscriber.rs:101` | upstream's builders over `wz-ext-pubsub`'s options |
+| `AdvancedSubscriberBuilder` and its setters, `callback`, `callback_mut`, `with`, `background` | `zenoh-ext/src/advanced_subscriber.rs:161` | section 5.2 |
+| `AdvancedSubscriber`: `id`, `key_expr`, `handler`, `sample_miss_listener`, `detect_publishers`, `undeclare`, `set_background`, `Deref` to its receiver | `zenoh-ext/src/advanced_subscriber.rs:568`, `:1455`, `:1467`, `:1477`, `:1496` | section 5.2 |
+| `Miss`, `SampleMissListener`, `SampleMissListenerBuilder`, `SampleMissHandlerUndeclaration` | `zenoh-ext/src/advanced_subscriber.rs:1663`, `:1693`, `:1818`, `:1772` | over the host's miss listeners |
+| `AdvancedSubscriberBuilderExt` on `SubscriberBuilder` | `zenoh-ext/src/subscriber_ext.rs:136` | the same four methods |
+
+Not carried by this lane, each its own row when a consumer asks:
+
+- Serialization (`z_serialize`, `z_deserialize`, `ZSerializer` and the rest,
+  `zenoh-ext/src/lib.rs:63`, and `VarInt` under `internal`, `zenoh-ext/src/lib.rs:62`): stable surface,
+  the codec is `wz_session_core::serde_codec`'s.
+- The group (`zenoh-ext/src/group.rs:174`): row 22 of section 3.8.
+- What upstream deprecates for the advanced entities: the publication cache
+  (`zenoh-ext/src/publication_cache.rs:35`), the querying and fetching subscribers
+  (`zenoh-ext/src/subscriber_ext.rs:52`) and `SessionExt` (`zenoh-ext/src/session_ext.rs:44`).
+
+### 5.1 The publisher
+
+The plain publisher is the zenoh API's own `Publisher`, declared from the builder's fields as
+upstream declares it (`zenoh-ext/src/advanced_publisher.rs:381`), so its id, its QoS (the
+`qos/publication` overwrite included), its matching and its undeclaration are the publisher's, and the
+entity id the block stamps is the publisher's (`zenoh-ext/src/advanced_publisher.rs:389`).
+`PublisherPlan` refuses what it refuses before anything is declared; `PublisherBlock` numbers, stamps and
+keeps each sample, and the sample goes out through the publisher's put with the block's source info and
+timestamp given to the put's builder. The cache's queryable, the `@adv` token and the beacon's job are
+declared on the session's engine by the body that moves out of `CPlane`
+(`crates/wz-capi-c/src/advanced_plane.rs:151-224`, `:272-302`) into `wz_ext_pubsub::advanced_publisher::host`,
+generic over the engine's holder, so the zenoh-c ABI and this crate call one body. They are retracted
+in the reference library's order, as `SessionPublisher` retracts them.
+
+### 5.2 The subscriber
+
+`EngineSubscriber<EngineHold>` on the session's engine, with the options upstream's builder states
+mapped onto `AdvancedSubscriberOptions`. Each sample it delivers is converted by the seam's
+`sample_of` and handed to the handler's callback, the handler made as upstream makes it
+(`IntoHandler<Sample>`, `zenoh-ext/src/advanced_subscriber.rs:851`). Its miss listeners are the host's,
+each `Miss` given upstream's type. `detect_publishers` is the session's liveliness subscriber on the
+publishers' `@adv` key, as upstream's (`zenoh-ext/src/advanced_subscriber.rs:1467`).
+
+### 5.3 Where the rules differ from upstream's
+
+These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate adds none:
+
+- A sample of a publisher whose node holds no clock is stamped with the wall clock
+  (`proposed_stamp`), where upstream sends it unstamped (`zenoh-ext/src/advanced_publisher.rs:585`):
+  every sample the cache keeps is stamped.
+- The subscriber's query target is `All` on every get, as upstream's default
+  (`zenoh-ext/src/advanced_subscriber.rs:205`); upstream has no setter of it either
+  (`zenoh-ext/src/advanced_subscriber.rs:312`).
+
+## 6. Steps and their tests
+
+| step | what lands | tests |
+|---|---|---|
+| (2) the publisher | the seam's `EngineHold`, `engine_of` and `with_node_clock`; the publisher host moved out of `CPlane`, `wz-capi-c` calling it; the crate with section 5's publisher items | the builder's mapping onto the plan's options; on each engine, a publisher's cache answering a plain get on its `@adv` key with its samples, stamped and numbered, and its token answering a liveliness get |
+| (3) the subscriber | the seam's `sample_of`; section 5's subscriber items | the options' mapping and the refusals upstream makes (a zero bound); on each engine, a late subscriber's history, and a miss told and recovered between two sessions |
+| (4) the demo | `advanced_publish` and `advanced_subscribe` written over the session port and played by both engines, the row of the refusals table removed | one document key read into the same options on both engines, and the same lines |
