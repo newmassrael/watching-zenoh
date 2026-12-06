@@ -107,6 +107,11 @@ engine-coop = [
     "wz-session-core/carries-listen-in-background",
     "wz-capi-coop/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
+    # What a remote peer adds grows on the allocator, as upstream's runtime holds it: a message
+    # rejoins up to `transport/link/rx/max_message_size` and a group admits members up to its
+    # `transport/multicast/max_sessions`, 1000 by default, where the fixed rows of the build would
+    # refuse that cap as the group is joined.
+    "wz-capi-coop/grow-with-peers",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",

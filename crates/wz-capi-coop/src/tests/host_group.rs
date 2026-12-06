@@ -122,14 +122,37 @@ fn open_member_with(
         .expect("the member joins the group on the host's sockets")
 }
 
-/// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, opens
-/// under zenoh-pico's group terms and under each of zenoh's, as a session of the Rust API opens
-/// one on the host's sockets: zenoh's rule of the JOIN, its QoS lanes, its group batch, its cap
-/// of sessions and the subscribers it announces on the group. The CONTROL is zenoh-pico's terms.
-/// Turned red by a group whose first step ends its session under any of them.
+/// A peer on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as the
+/// Rust API's session tests name one, opens under zenoh-pico's group terms and under each of
+/// zenoh's but its cap of sessions: zenoh's rule of the JOIN, its QoS lanes, its group batch and
+/// the subscribers it announces on the group. zenoh's cap of 1000 members opens only where the
+/// member table grows past its fixed rows (`grow-with-peers`); a build that holds a group to them
+/// refuses a cap above them as the group is joined. The CONTROL is zenoh-pico's terms. Turned red
+/// by a group whose first step ends its session under any of the terms, or by a cap above the
+/// rows held to them where the table grows.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
+    let open = |profile: GroupProfile, declarations| {
+        let config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            groups: vec![GroupJoin {
+                endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+                profile,
+                is_shm: false,
+                declarations,
+            }],
+            ..client_config()
+        };
+        let policy = SessionPolicy::defaults();
+        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+            .waited_by_owner()
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed();
+        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+            .map(|member| wz_capi_port::SessionDrive::close(&*member))
+    };
     let pico = profile();
     let terms = [
         ("CONTROL: zenoh-pico's", pico, GroupDeclarations::Entities),
@@ -158,43 +181,29 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             GroupDeclarations::Entities,
         ),
         (
-            "a cap of sessions",
-            GroupProfile {
-                max_sessions: Some(1_000),
-                ..pico
-            },
-            GroupDeclarations::Entities,
-        ),
-        (
             "subscribers announced",
             pico,
             GroupDeclarations::Subscribers,
         ),
     ];
-    let mut refused = Vec::new();
-    for (named, profile, declarations) in terms {
-        let config = CoopConfig {
-            whatami: WhatAmI::Peer,
-            zid: config_zid(1),
-            groups: vec![GroupJoin {
-                endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
-                profile,
-                is_shm: false,
-                declarations,
-            }],
-            ..client_config()
-        };
-        let policy = SessionPolicy::defaults();
-        let links = host_links([0, 0, 0, 0], PosixTcpDial)
-            .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
-            .closed();
-        match Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy) {
-            Ok(member) => wz_capi_port::SessionDrive::close(&*member),
-            Err(why) => refused.push(format!("{named}: {why:?}")),
-        }
-    }
+    let refused: Vec<_> = terms
+        .into_iter()
+        .filter_map(|(named, profile, declarations)| {
+            open(profile, declarations)
+                .err()
+                .map(|why| format!("{named}: {why:?}"))
+        })
+        .collect();
     assert!(refused.is_empty(), "refused under {refused:?}");
+    let capped = GroupProfile {
+        max_sessions: Some(1_000),
+        ..pico
+    };
+    assert_eq!(
+        open(capped, GroupDeclarations::Entities).is_ok(),
+        cfg!(feature = "grow-with-peers"),
+        "zenoh's cap of sessions opens where the member table grows"
+    );
 }
 
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
