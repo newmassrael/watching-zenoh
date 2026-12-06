@@ -3,61 +3,64 @@
 # balance only: a member with no row is planned at the median, and a row for a crate that is no
 # member is ignored. Both are named on the census job's stderr.
 #
-# Source: run 47129797247 (62f0c70d7a), the `(Ns)` the census printed after each member. A
-# member that printed no figure there (its census failed, or the job was cancelled at its
-# timeout) is read from the newest run whose census reached it, and a row names that run. A
-# member that printed no figure in any run read is the time from the line before it to the
-# line after it, less the figures that line prints ("interval"). wz-session-core's job was
-# cancelled while it listed, so its row is the time it had run then, a lower bound; run
-# 46879923897 read it at 1023 by interval. wz-tls-mbedtls has no row: its census failed in
-# every run read, before it listed, and the plan takes it at the median.
+# Source: run 47633449680 (0ca30c09ff), the `(Ns)` the census printed after each member. A
+# member whose census failed printed no figure; its row is the time from the member before it
+# to the member after it ("interval"), which a failure that stops early makes short. A member
+# that no shard of that run reached keeps the row of the run it names. wz-capi-coop and
+# wz-capi-pico were each the only member of their shard and were cancelled at the job's
+# timeout while they listed, so their rows are the time they had run then, a lower bound.
 #
 # crate                        seconds
-lwip-sys                        29
+lwip-sys                         8
 wz                               0   # excluded from all-features
-wz-admin                        39
-wz-ap-demo                     122
-wz-app-frame                    29
-wz-app-schema                    5
-wz-capi-c                      220
-wz-capi-coop                  1098   # run 47030057856, interval
-wz-capi-core                   252
-wz-capi-pico                   963   # run 46932458400, interval
+wz-admin                        57
+wz-ap-demo                     145
+wz-app-frame                    30
+wz-app-schema                   12
+wz-auth                         30
+wz-capi-c                      734   # interval: its census failed
+wz-capi-coop                  1625   # at least: cancelled at the timeout
+wz-capi-core                   204   # interval: its census failed
+wz-capi-pico                  1584   # at least: cancelled at the timeout
 wz-capi-pico-ext                 0
-wz-capi-port                    40   # run 46932458400
-wz-capture                     147
-wz-codecs-test-support           5
-wz-ext-pubsub                   28   # run 46932458400
-wz-host-net                      3
-wz-host-sync                     3
+wz-capi-port                    48
+wz-capture                      91
+wz-codecs-test-support           3
+wz-ext-pubsub                   40
+wz-host-net                      2
+wz-host-sync                     2
 wz-link-cause                    1
-wz-link-lwip                    23
-wz-mcu-multicast-e2e            29
-wz-mcu-session-acceptor         28
-wz-node-time                    18
-wz-packet-socket                28
-wz-platform                      1
+wz-link-lwip                    24
+wz-mcu-multicast-e2e            21
+wz-mcu-session-acceptor         37
+wz-node-time                    47
+wz-open-plan                    38
+wz-packet-socket                20
+wz-platform                      2
 wz-rest                         29
-wz-runtime-coop                 20   # not re-measured
+wz-router-core                 135   # interval: its census failed
+wz-runtime-coop                378   # interval: its census failed
 wz-runtime-core                  1
-wz-runtime-posix                69
-wz-runtime-tokio               810
-wz-runtime-tokio-test-support   28
-wz-runtime-zephyr               19
-wz-session-core               1045   # at least: cancelled at the timeout
-wz-session-lwip                226
-wz-session-mcu                  40   # not re-measured
-wz-storage                      24
-wz-tls-record                   25
-zenoh                          159   # run 46879923897
-zenoh-buffers                    1   # run 46879923897
-zenoh-codec                     54
+wz-runtime-posix                53   # interval: its census failed
+wz-runtime-tokio               728
+wz-runtime-tokio-test-support   35
+wz-runtime-zephyr               15
+wz-session-core               1045   # run 47129797247, at least: cancelled at the timeout
+wz-session-lwip                243
+wz-session-mcu                 140
+wz-shm-host                     44
+wz-storage                      15
+wz-tls-mbedtls                  25   # interval: its census failed
+wz-tls-record                   31
+zenoh                          190
+zenoh-buffers                    2
+zenoh-codec                     46
 zenoh-collections                1
-zenoh-config                    26   # run 46879923897
-zenoh-core                       8
-zenoh-keyexpr                    8   # run 46879923897
+zenoh-config                    44
+zenoh-core                       1
+zenoh-keyexpr                   10
 zenoh-protocol                  18
-zenoh-runtime                    1   # run 46879923897
-zenoh-shm                       32
+zenoh-runtime                    2
+zenoh-shm                       27
 zenoh-task                       5
 zenoh-util                       7   # run 46879923897
