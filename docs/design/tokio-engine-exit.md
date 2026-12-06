@@ -961,6 +961,11 @@ folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
 `plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
 and the dev edge goes; that is (b).
 
+`wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
+`wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their
+sessions from. The zenoh crate runs the tokio engine where a build turns both on, so E7m holds what
+its build resolved (`zenoh::FEATURES`), not what the manifests say.
+
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
 This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/session.rs`, `impl` for
@@ -977,7 +982,7 @@ lands alone.
 | 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | done: a document that enables it opens, read through the process's reader or the clients the application gave; a put, a publisher's put, a query value and a reply that are buffers go as their descriptors to a peer that negotiated it and as their bytes to any other, a put to all of its faces or none among them, and a large one is copied into the session's provider from the threshold for each message the document lists (`port_glue::put_buffer`, `query_glue::shm_buffer_of`, one reading for both engines); `coop_engine::tests::shared_memory` (7) and `wz-capi-coop`'s `tests::shared_memory` |
 | 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
 | 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |
-| 6 | admin space (`runtime_admin`) | tokio-only | this lane, split with the admin bridge lane where they overlap | |
+| 6 | admin space (`runtime_admin`) | tokio-only | this lane | done: the `config/**` writes on either engine; on this engine the engine's own queryable (`wz_capi_coop::admin_space`), answered under what the configuration states at each query (`AdminStated`), so a write under `config/plugins/**` is read by the next answer of the `config` leg, which answers the whole document on both engines (`runtime_admin::StatedNow`); the root's `plugins` is `null` on both engines, as upstream's is without `unstable` and `plugins`; the plugins a host supplies (`AdminStated::plugins`) follow with the bridge's record, 3.7 (b) |
 | 7 | `zenoh::scout` | refused: no engine to scout with | the scouting lane | done: a survey on the group, the interfaces and the hop limit the configuration states, on a thread of its own until the scout is dropped |
 | 8 | the node's clock and the interception source (`unstable`) | no clock, no routing record, interception a no-op | the QoS and clock lane | done: a role `timestamping/enabled` names lends the engine's node clock as the session's (`Session::hlc`) and its timestamp source reads it, reached for each use without keeping the engine standing; the engine routes for its one session, so the session records the routing of what it sends itself, and no node beside it records an interception (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn route_data(`); `a_session_whose_role_stamps_lends_the_engines_clock`, `the_clock_a_session_stamps_with_is_the_engines` |
 | 10 | namespace | refused at the open | the scouting lane | done: `routing-namespace` prefixes what the session sends and strips what it hears |

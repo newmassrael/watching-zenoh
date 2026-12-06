@@ -3076,7 +3076,7 @@ pub(crate) struct SessionInner {
     /// The configuration the session was opened with, as the application reads it
     /// ([`Session::config`]), and as the runtime admin space reads and writes it, which every
     /// build on the engine hosts ([`WeakSession::config_notifier`]).
-    #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+    #[cfg(any(feature = "unstable", wz_engine))]
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     /// What a node records on a message it intercepts: its role, the callback of the user if the
     /// session was opened with one, and the clock of a node that holds none.
@@ -4046,7 +4046,7 @@ impl Session {
         // The runtime's admin space first, as upstream's runtime starts it before the session's
         // own is declared (`zenoh/src/net/runtime/mod.rs` @
         // `let start_admin_space = *config.adminspace.enabled();`).
-        #[cfg(feature = "engine-tokio")]
+        #[cfg(wz_engine)]
         crate::api::runtime_admin::start(&session.downgrade());
         #[cfg(feature = "unstable")]
         crate::api::admin::init(session.downgrade());
@@ -4074,7 +4074,7 @@ impl Session {
             queries_default_timeout: core.queries_default_timeout,
             #[cfg(feature = "open-policies")]
             policies: core.policies,
-            #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+            #[cfg(any(feature = "unstable", wz_engine))]
             config: core.config,
             #[cfg(feature = "unstable")]
             timestamps: core.timestamps,
@@ -4117,7 +4117,7 @@ pub(crate) struct RuntimeCore {
     /// The policies the node was opened under, with the layer each value came from.
     #[cfg(feature = "open-policies")]
     policies: wz_session_core::policy_document::Resolved,
-    #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+    #[cfg(any(feature = "unstable", wz_engine))]
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
@@ -4219,7 +4219,7 @@ impl RuntimeCore {
             queries_default_timeout,
             #[cfg(feature = "open-policies")]
             policies,
-            #[cfg(any(feature = "unstable", feature = "engine-tokio"))]
+            #[cfg(any(feature = "unstable", wz_engine))]
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
@@ -4431,7 +4431,7 @@ impl WeakSession {
 
     /// The configuration the session was opened with, as the session itself reads and writes it,
     /// which the admin space reads the permissions from and applies the writes to.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     pub(crate) fn config_notifier(
         &self,
     ) -> crate::api::config::Notifier<zenoh_config::ExpandedConfig> {
@@ -4591,6 +4591,16 @@ impl WeakSession {
         self.0.engine.host_admin_queryable(key, handler)
     }
 
+    /// Host the session's runtime admin space as `whatami` on the cooperative engine, which
+    /// answers it off its own tables under what the session's configuration states at each query.
+    #[cfg(wz_engine_coop)]
+    pub(crate) fn host_coop_admin_space(&self, whatami: zenoh_config::WhatAmI) -> ZResult<()> {
+        self.0
+            .engine
+            .coop()
+            .host_admin_space(whatami, self.config_notifier())
+    }
+
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or
     /// at close.
     #[cfg(feature = "unstable")]
@@ -4606,7 +4616,7 @@ impl WeakSession {
 
     /// Take the samples for `key_expr` into `callback` as [`Session::declare_subscriber_inner`]
     /// does, for an entity of the session that holds it by this reference.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     pub(crate) fn declare_subscriber_inner(
         &self,
         key_expr: &KeyExpr,
@@ -11439,6 +11449,7 @@ mod tests {
                 is_multicast: false,
                 is_shm: false,
                 links,
+                closed_whole: false,
             }
         }
 

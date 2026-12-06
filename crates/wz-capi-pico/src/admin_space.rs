@@ -757,6 +757,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: Vec::new(),
+            closed_whole: false,
         })
     }
 

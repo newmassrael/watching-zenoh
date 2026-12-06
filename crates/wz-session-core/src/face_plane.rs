@@ -565,6 +565,7 @@ mod tests {
             kind: None,
             mtu: 0,
             group: None,
+            closed_whole: false,
         }
     }
 
