@@ -426,7 +426,9 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
         config
     };
     let network = Arc::new(Network::default());
-    let mut retried = with(&group_on(7448), &group_on(7447));
+    // [`GROUP`]'s port under another endpoint: the same endpoint again is a join of the same
+    // group, which the links do not refuse.
+    let mut retried = with(&group_on(7448), &format!("{GROUP};pad=2"));
     // Past what the assertion below admits, so a refusal tried again is red, not a hang.
     retried.persistence.listen = OpenRetry::For { ms: 10_000 };
     let started = Instant::now();
