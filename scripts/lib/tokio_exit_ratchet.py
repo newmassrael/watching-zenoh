@@ -77,7 +77,7 @@ a build turns the feature on is cargo's answer (`feature_closure.closure_by_pack
 resolver: unlike the features rows, this needs the dependency graph resolved, which is why it is not
 read off `cargo metadata --no-deps`. It is read `--locked`: a gate does not write the tree it
 judges, so an image whose lockfile its manifests have moved past is a FAIL to write the lockfile, not
-a lockfile written. A preset that reaches the router is a growth; the list only falls, and is empty.
+a lockfile written, and the FAIL names the command that writes them all (`REFRESH_LOCKS`). A preset that reaches the router is a growth; the list only falls, and is empty.
 
 ## The rules of --check
 
@@ -144,6 +144,9 @@ ROUTER = ("wz-router-core", "router")
 ROUTER_FREE_CASES = ("pico-client-coop-nostd", "pico-default", "pico-api-coop-nostd")
 # The MCU images, each a workspace of its own, as globs from the repository root.
 MCU_IMAGES = ("deploy/mcu-*/Cargo.toml", "deploy/zephyr-*/rust/Cargo.toml")
+# The one command that writes the images' lockfiles as cargo resolves them, which a reading that
+# found one stale names: a change to a dependency of a path crate the images build moves them all.
+REFRESH_LOCKS = "bash scripts/refresh-image-locks.sh"
 
 
 class Malformed(ValueError):
@@ -221,6 +224,12 @@ def cargo_closure(build: Build) -> Mapping[str, frozenset[str]]:
         return feature_closure.closure_by_package(build.package, build.features,
                                                   no_default=build.no_default,
                                                   workspace=build.workspace, locked=True)
+    except feature_closure.StaleLock as err:
+        where = (build.workspace.relative_to(ROOT).as_posix()
+                 if build.workspace.is_relative_to(ROOT) else build.workspace)
+        raise Malformed(f"the lockfile of {where} is behind its manifests, and a gate "
+                        f"does not write it: run `{REFRESH_LOCKS}` and commit the lockfiles it "
+                        f"writes\n{err}") from None
     except RuntimeError as err:
         raise Malformed(str(err)) from None
 
@@ -682,6 +691,28 @@ def selftest() -> int:
     bad = json.loads(held)
     del bad["router_reach"]
     expect("a table without router_reach is refused", refused(json.dumps(bad)))
+
+    import feature_closure
+
+    def failed_reading(raised: Exception) -> str:
+        def closure_by_package(*_args, **_kwargs):
+            raise raised
+        asked = feature_closure.closure_by_package
+        feature_closure.closure_by_package = closure_by_package
+        try:
+            cargo_closure(builds["deploy/mcu-z"])
+            return ""
+        except Malformed as err:
+            return str(err)
+        finally:
+            feature_closure.closure_by_package = asked
+
+    stale = failed_reading(feature_closure.StaleLock("cannot update the lock file"))
+    expect("a stale lockfile fails the reading and names the command that writes the lockfiles",
+           REFRESH_LOCKS in stale and "cannot update the lock file" in stale)
+    other = failed_reading(RuntimeError("no such package"))
+    expect("another failure of cargo fails the reading without sending one to write lockfiles",
+           "no such package" in other and REFRESH_LOCKS not in other)
 
     if failures:
         for label in failures:

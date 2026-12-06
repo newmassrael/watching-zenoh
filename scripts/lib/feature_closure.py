@@ -103,6 +103,17 @@ def closure(package: str, features: tuple[str, ...] = ()) -> frozenset[str]:
     return frozenset().union(*closure_by_package(package, features).values())
 
 
+class StaleLock(RuntimeError):
+    """A `locked` reading cargo refused because the build's lockfile is behind its manifests: the
+    lockfile is what is to be written, not the reading that is wrong."""
+
+
+#: What cargo says, on stderr, when `--locked` stops it writing a lockfile it would change or
+#: create (cargo 1.8x: "cannot update the lock file <path> because --locked was passed to
+#: prevent this").
+LOCKED_REFUSAL = "because --locked was passed"
+
+
 @lru_cache(maxsize=None)
 def closure_by_package(package: str | None, features: tuple[str, ...] = (), *,
                        no_default: bool = False, workspace: Path = CRATES_DIR,
@@ -116,7 +127,8 @@ def closure_by_package(package: str | None, features: tuple[str, ...] = (), *,
     reading as `closure`, kept by package, for a question about one package's feature that a
     union of names cannot answer (another package may have a feature of the same name).
     `locked` is cargo's `--locked`: a lockfile its manifests have moved past fails the reading
-    instead of being written, for a gate that must not change the tree it judges."""
+    instead of being written, for a gate that must not change the tree it judges, and that
+    failure is a `StaleLock`."""
     cmd = ["cargo", "tree"]
     if package is not None:
         cmd += ["-p", package]
@@ -129,8 +141,9 @@ def closure_by_package(package: str | None, features: tuple[str, ...] = (), *,
         cmd.append("--locked")
     r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError("cargo tree failed for %s in %s: %s"
-                           % (package or "the root package", workspace, r.stderr.strip()))
+        failed = StaleLock if locked and LOCKED_REFUSAL in r.stderr else RuntimeError
+        raise failed("cargo tree failed for %s in %s: %s"
+                     % (package or "the root package", workspace, r.stderr.strip()))
     out: dict[str, set[str]] = {}
     for line in r.stdout.splitlines():
         m = WZ_ROW_RE.match(line.strip())
