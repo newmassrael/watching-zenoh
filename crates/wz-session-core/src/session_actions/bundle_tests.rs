@@ -2910,8 +2910,7 @@ mod lent_handshake {
 /// Under `tx-lend-only` a frame the link lends no slot for is refused before a byte of it is
 /// written, and takes no sequence number: the next frame of the conduit carries the one it would
 /// have, so the reliable channel has no gap no frame fills. Turned red by an SN taken before the
-/// slot is lent (`write_n_msg` minting before its room is asked or its slot lent), whose next
-/// frame carries SN 1.
+/// slot is lent (a send place minting before its claim), whose next frame carries SN 1.
 #[cfg(all(feature = "tx-lend-only", feature = "codec-push", feature = "alloc"))]
 mod lent_frame_refusal {
     use alloc::sync::Arc;
@@ -2985,15 +2984,16 @@ mod lent_frame_refusal {
             class: Reliability,
             priority: Priority,
             wait: RoomWait,
-        ) -> (RoomAnswer, Option<TxSlotGrant>) {
-            let grant = self
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self
                 .lends_with_room
                 .load(Ordering::SeqCst)
                 .then_some(TxSlotGrant {
                     slot: TxSlot(0),
                     headroom: 0,
-                });
-            (self.wait_for_room_for(class, priority, wait), grant)
+                })
+                .and_then(|grant| crate::link::TxLent::of(self, grant));
+            (self.wait_for_room_for(class, priority, wait), lent)
         }
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
@@ -3047,9 +3047,9 @@ mod lent_frame_refusal {
 
     /// A frame is written in the slot its link lent with the room, and asks for no slot apart:
     /// between a room that only looked and an acquire after it, another link of a pool takes the
-    /// slot and the frame told it had room is refused. Turned red by `write_n_msg` leasing
-    /// through `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends
-    /// no slot apart and refuses the put for one.
+    /// slot and the frame told it had room is refused. Turned red by a claim leasing through
+    /// `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends no slot
+    /// apart and refuses the put for one.
     #[test]
     fn a_frame_is_written_in_the_slot_lent_with_its_room() {
         let link = DryLink::of_width(512, false);
@@ -3298,7 +3298,7 @@ mod lent_frame_refusal {
 
     /// A frame sent whole asks its link for the whole batch budget, as a window does: nothing
     /// measures the message before it is written into the slot. Turned red by a send that asks
-    /// for a size it counted first (`write_n_msg` asking for anything but `emit.mtu`).
+    /// for a size it counted first (a frame's claim asking for anything but `emit.mtu`).
     #[test]
     fn a_frame_sent_whole_asks_for_the_batch_budget() {
         let link = DryLink::of_width(512, true);
@@ -3320,9 +3320,9 @@ mod lent_frame_refusal {
 
     /// A put its link has no room for is dropped before its frame asks for a slot or takes an SN:
     /// nothing reaches the link, and the next frame carries the SN the dropped one left untaken.
-    /// Turned red by `write_n_msg` lending its frame before it asks for room
-    /// (`room_within` after `lease_on`), whose dropped put asks for a slot and takes SN 0,
-    /// or by the room not asked at all, whose put is sent while the link is full.
+    /// Turned red by a send place claiming its frame's slot before it asks for room, whose
+    /// dropped put asks for a slot, or by the room not asked at all, whose put is sent while the
+    /// link is full.
     #[test]
     fn a_put_its_link_has_no_room_for_asks_no_slot_and_takes_no_sequence_number() {
         let link = DryLink::of_width(512, true);
@@ -3356,8 +3356,8 @@ mod lent_frame_refusal {
     }
 
     /// Without fragmentation a put past the batch budget is refused as oversize, and the SN its
-    /// frame was written with is given back: the next frame of the conduit carries it. Turned red
-    /// by the `unmint` of `write_n_msg`'s `FrameLend::PastMtu` arm taken out, whose next frame
+    /// frame was written with is not taken: the next frame of the conduit carries it. Turned red
+    /// by a send place minting a frame's SN before the frame is written whole, whose next frame
     /// carries SN 1.
     #[cfg(not(feature = "transport-fragmentation"))]
     #[test]
@@ -3395,10 +3395,10 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A slot lent short of the frame took the SN the frame was written with, and gives it back
-    /// with the refusal: the next frame of the conduit carries it. Turned red by the
-    /// `unmint` of `write_n_msg`'s `FrameLend::Heap` arm taken out, whose next frame
-    /// carries SN 1.
+    /// A frame that does not fit the slot lent short of the batch is refused for want of a slot,
+    /// counted, and takes no SN: the next frame of the conduit carries it. Turned red by a
+    /// lend-only claim that refuses a frame's slot shorter than the budget (the second put
+    /// refused too), by a frame past a short slot cut into a chain, or by an SN taken for it.
     #[test]
     fn a_frame_refused_in_a_short_slot_gives_its_sequence_number_back() {
         let link = DryLink::of_width(4, true);
@@ -3420,6 +3420,82 @@ mod lent_frame_refusal {
             sent[0][1], 0,
             "the second frame carries the SN the refused one gave back"
         );
+    }
+}
+
+/// Without fragmentation a put past the batch budget is refused as a message its batch cannot
+/// hold: nothing reaches the link, no frame larger than the batch is sent, and the next frame of
+/// the conduit carries the SN the refused one left untaken. Turned red by a build without a chain
+/// sending such a frame whole, or numbering it before it is refused.
+#[cfg(all(
+    not(feature = "transport-fragmentation"),
+    not(feature = "tx-lend-only"),
+    feature = "codec-push",
+    feature = "alloc"
+))]
+mod heap_past_the_budget {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    use super::{params, PlainRuntime, StillClock};
+    use sce_forge_runtime::codec::CodecError;
+
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_wire_error::SendWireError;
+    use crate::session_actions::SessionLinkActions;
+
+    /// A link that lends nothing and keeps each frame it is handed.
+    #[derive(Default)]
+    struct Plain {
+        sent: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl BoxedLinkDriver for Plain {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.sent.lock().expect("the sends").push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    #[test]
+    fn a_put_past_the_budget_is_refused_and_takes_no_sequence_number() {
+        let link = Arc::new(Plain::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let key = crate::named_key::NamedKey::literal("home/past").expect("a key");
+        let send = super::super::SendAs {
+            reliable: true,
+            express: false,
+            priority: Priority::DEFAULT,
+        };
+        let past = alloc::vec![0x5a; budget + 1];
+        assert_eq!(
+            actions.send_plain_put_qos(key, &past, None, send),
+            Some(Err(SendWireError::Codec(CodecError::BufferOverflow)))
+        );
+        assert!(link.sent.lock().expect("the sends").is_empty());
+        assert_eq!(
+            actions.send_plain_put_qos(key, b"v", None, send),
+            Some(Ok(())),
+            "CONTROL: a put within the budget leaves"
+        );
+        let sent = link.sent.lock().expect("the sends");
+        assert_eq!(sent.len(), 1, "only the second put reached the link");
+        // A frame's second byte is its SN, one byte while it is below 128; `params` starts at 0.
+        assert_eq!(sent[0][1], 0, "the refused put took no SN");
     }
 }
 
@@ -3688,8 +3764,8 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain whose link lends no slot for its second fragment ends there: the put is refused
     /// for want of a slot, nothing follows the first fragment, and the number the second fragment
-    /// took is given back, so the next frame carries it. Turned red by the `unmint` of a chain
-    /// cut without its stop fragment taken out (the next frame on SN 2), or by a stop fragment
+    /// took is not taken, so the next frame carries it. Turned red by a chain that mints a
+    /// fragment's number before its slot is lent (the next frame on SN 2), or by a stop fragment
     /// written on this queue.
     #[test]
     fn a_chain_cut_for_want_of_a_slot_gives_the_cut_fragments_number_back() {
@@ -3755,9 +3831,9 @@ mod chain_cut_without_a_stop_fragment {
 
     /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
     /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of `admit_chain` (the chain
-    /// leaves), or by the chain's `unmint` at its first fragment taken out (the next frame on
-    /// SN 1).
+    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
+    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
+    /// frame on SN 1).
     #[test]
     fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
         let link = CuttingLink::new(usize::MAX, usize::MAX);
@@ -3954,6 +4030,23 @@ mod lent_control_order {
     }
 }
 
+/// The channel an encoded frame was sent on, read from its header's R flag.
+#[cfg(all(
+    feature = "transport-batching",
+    feature = "transport-tx-lend",
+    feature = "codec-push"
+))]
+fn frame_reliability(bytes: &[u8]) -> crate::reliability::Reliability {
+    let reliable = bytes
+        .first()
+        .is_some_and(|h| h & wz_codecs::wire_const::FLAG_T_FRAME_R != 0);
+    if reliable {
+        crate::reliability::Reliability::Reliable
+    } else {
+        crate::reliability::Reliability::BestEffort
+    }
+}
+
 /// Under `tx-lend-only` a window's messages are written into the frame their conduit holds open
 /// in a lent slot: messages of one reliability share the frame, one of the other reliability sends
 /// it and opens the next, and one the frame has no room left for sends it once and is written whole
@@ -4070,10 +4163,9 @@ mod lent_window {
     }
 
     /// Two reliable puts share the window's frame, and a best-effort put sends that frame and
-    /// opens one of its own. Turned red by `write_n_msg` not comparing the open frame's
-    /// reliability (its `open_channel == reliability` taken as true), whose best-effort put rides the reliable frame, or by a window's opening that
-    /// does not keep its frame open (`write_n_msg` sending the slot it should keep), whose first
-    /// put leaves alone.
+    /// opens one of its own. Turned red by a send place that joins a frame of another lane, whose
+    /// best-effort put rides the reliable frame, or by a window's opening that does not keep its
+    /// frame open (the slot sent that it should keep), whose first put leaves alone.
     #[test]
     fn puts_of_one_reliability_share_a_frame_and_the_other_opens_its_own() {
         let (actions, link) = windowed();
@@ -4099,14 +4191,8 @@ mod lent_window {
             3,
             "the two frames of the window, then the one of a put"
         );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&sent[0]),
-            Reliability::Reliable
-        );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&sent[1]),
-            Reliability::BestEffort
-        );
+        assert_eq!(super::frame_reliability(&sent[0]), Reliability::Reliable);
+        assert_eq!(super::frame_reliability(&sent[1]), Reliability::BestEffort);
         // A frame is its header byte, its SN (one byte below 128) and its messages.
         assert_eq!(
             sent[0].len() - 2,
@@ -4117,7 +4203,7 @@ mod lent_window {
 
     /// A put the window's frame has no room left for sends that frame once and is written whole
     /// into the next. Turned red by an append that answers a put it did not write as written
-    /// (`write_n_msg` keeping the frame after its encoder was refused), whose second put is
+    /// (a send place keeping the frame after its encoder was refused), whose second put is
     /// lost, or by an overflow that does not send the open frame, whose second put finds no slot.
     #[test]
     fn a_put_the_open_frame_has_no_room_for_sends_it_once_and_opens_the_next() {
@@ -4153,7 +4239,7 @@ mod lent_window {
 
     /// The frame a put of the other reliability sends and the frame the flush sends are each
     /// handed to the link, and no slot is given back. Turned red by a send of the open frame that
-    /// gives its slot back as well as or instead of handing it over (`send_lent_batch` settling the
+    /// gives its slot back as well as or instead of handing it over (the lend's offer settling the
     /// lease before its emit, or letting it go unsent), which this link counts as an abort.
     #[test]
     fn a_frame_the_window_sends_is_handed_over_and_never_given_back() {
@@ -4178,7 +4264,7 @@ mod lent_window {
     /// answers it as the writer's, with nothing sent and the number the frame took given back.
     /// The writer refuses a field past its bound before it writes a byte, and refuses for room
     /// only with `BufferOverflow`, so a key past its bound is the push that reaches the chain
-    /// with the writer's refusal. Turned red by `send_fragment` answering a write refused for
+    /// with the writer's refusal. Turned red by a chain answering a write refused for
     /// another reason than room as want of a slot (a refusal counted, `NoTxSlot`), or by the
     /// number kept (the next frame on SN 1).
     #[cfg(feature = "transport-fragmentation")]
@@ -4315,11 +4401,10 @@ mod heap_window {
 
     /// A window's frame the link lends no whole-batch slot for is staged on the heap, counted as
     /// a short slot, and the next put of its reliability joins it there without a slot asked; a
-    /// best-effort put sends it once and opens its own. Turned red by `write_n_msg`'s heap arm not
-    /// comparing the open frame's R flag (the best-effort put joins the reliable frame and
-    /// nothing is written before the flush), by that arm skipped (the second put opens a frame of
-    /// its own and the first leaves alone), or by the short slot counted as no slot (its
-    /// `heap_why = HeapStage::ShortSlot` taken out).
+    /// best-effort put sends it once and opens its own. Turned red by a send place that joins a
+    /// frame of another lane (the best-effort put joins the reliable frame and nothing is written
+    /// before the flush), by a join skipped (the second put opens a frame of its own and the
+    /// first leaves alone), or by the short slot counted as no slot (`Lent::ShortSlot` taken out).
     #[test]
     fn a_window_frame_no_whole_slot_holds_is_staged_and_joined_on_the_heap() {
         let link = Arc::new(ShortSlotLink {
@@ -4359,12 +4444,9 @@ mod heap_window {
         assert_eq!(actions.batch_flush(), Ok(()));
         let written = link.written.lock().expect("the writes");
         assert_eq!(written.len(), 2, "the two frames of the window");
+        assert_eq!(super::frame_reliability(&written[0]), Reliability::Reliable);
         assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&written[0]),
-            Reliability::Reliable
-        );
-        assert_eq!(
-            crate::frame_encode::frame_wire_reliability(&written[1]),
+            super::frame_reliability(&written[1]),
             Reliability::BestEffort
         );
         drop(written);
@@ -7209,8 +7291,7 @@ mod group_tx_tests {
         fn close_blocking(&self) {}
     }
 
-    /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS, waiting as the
-    /// default policy waits.
+    /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS.
     fn limits() -> GroupTxLimits {
         GroupTxLimits {
             frame_budget: 1024,
@@ -7218,26 +7299,23 @@ mod group_tx_tests {
             max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
-            tx_queue: TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         }
     }
 
+    /// The waits of a group that waits as the default policy waits.
+    fn waits() -> TxQueueConf {
+        TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        )
+    }
+
     /// A group's limits are read off its parameters: the frame budget its batch leaves past the
-    /// compression header, the ring its resolution names, its conduits, its compression and the
-    /// waits of its queue, and no bound on a chain. Turned red by a field of
+    /// compression header, the ring its resolution names, its conduits and its compression, and
+    /// no bound on a chain. Turned red by a field of
     /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
     #[test]
     fn a_groups_limits_are_read_off_its_parameters() {
-        let tx_queue = TxQueueConf {
-            wait_before_drop_us: 1_234,
-            ..TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            )
-        };
         let params = crate::multicast_params::MulticastParams {
             whatami: crate::WhatAmI::Peer,
             zid: [1, 2, 3, 4].into(),
@@ -7248,7 +7326,7 @@ mod group_tx_tests {
             batch_size: 512,
             is_qos: true,
             compression: true,
-            tx_queue,
+            tx_queue: waits(),
             link_rx: crate::session_init_params::LinkRxConf::default(),
             join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
@@ -7264,7 +7342,6 @@ mod group_tx_tests {
         assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
-        assert_eq!(limits.tx_queue, tx_queue);
     }
 
     /// A group of [`limits`] numbered from 7.
@@ -7337,7 +7414,48 @@ mod group_tx_tests {
     fn group_of(limits: GroupTxLimits) -> (GroupTx<PlainRuntime>, Arc<Socket>) {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
-        (GroupTx::new(sink, 7, limits), socket)
+        (GroupTx::new(sink, 7, limits, waits()), socket)
+    }
+
+    /// Under a window each conduit holds a frame of its own: a RealTime message sent after a Data
+    /// one joins no frame of the Data conduit and closes none, and the drain sends the more urgent
+    /// conduit's frame first, each numbered on its own conduit. Turned red by conduits that share
+    /// one frame, a message that sends a less urgent conduit's frame on its way in, or a drain that
+    /// walks the conduits out of their bands' order.
+    #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
+    #[test]
+    fn a_more_urgent_message_sent_later_leaves_first_from_its_own_conduit() {
+        use crate::inbound::{parse_inbound, InboundFrame};
+
+        let urgent = Outbound {
+            conduit: Conduit {
+                priority: Priority::RealTime,
+                ..PUT.conduit
+            },
+            ..PUT
+        };
+        let (group, socket) = group_of(GroupTxLimits {
+            qos: true,
+            ..limits()
+        });
+        let route = group.route();
+        route.tx.conduits.set_active(true);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(group.send(urgent, &body), Ok(PushOutcome::Pushed)));
+        assert!(
+            socket.sent().is_empty(),
+            "both wait in their conduits' frames"
+        );
+        route.drain_conduits(&|_| true, true);
+        let frames: Vec<_> = socket
+            .sent()
+            .iter()
+            .map(|datagram| match parse_inbound(datagram) {
+                Ok(InboundFrame::Frame { priority, sn, .. }) => (priority, sn),
+                _ => panic!("a Frame"),
+            })
+            .collect();
+        assert_eq!(frames, [(Priority::RealTime, 7), (Priority::DEFAULT, 7)]);
     }
 
     /// On a group that runs QoS a message of another priority than the default leaves in a frame
@@ -7486,6 +7604,27 @@ mod group_tx_tests {
         assert!(socket.sent().is_empty());
     }
 
+    /// A message its body refuses is answered refused, as the group's send place answered it:
+    /// nothing leaves and no number is taken, so the next message leaves as the group's first.
+    /// Turned red by a send that answers the place's refusal as another outcome (an error of the
+    /// transport, or a message sent).
+    #[test]
+    fn a_message_its_body_refuses_is_answered_as_the_place_refused_it() {
+        let (group, socket) = group();
+        let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
+        assert!(matches!(
+            group.send(PUT, &refuses),
+            Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
+        ));
+        assert!(socket.sent().is_empty(), "nothing of it left");
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x07, 0xAA, 0xBB]],
+            "the next message takes the number the refused one did not"
+        );
+    }
+
     /// A link whose queue stays full: each ask for room is answered congested, the wait it was
     /// made with noted.
     #[derive(Default)]
@@ -7530,9 +7669,9 @@ mod group_tx_tests {
     fn a_message_sent_at_once_asks_for_room_with_no_wait() {
         let full = Arc::new(Full::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = full.clone();
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert!(close_us > 0, "the default policy waits before it closes");
-        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits());
+        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(
             group.send_at_once(PUT, &body),
             Ok(PushOutcome::Congested)
@@ -7553,7 +7692,8 @@ mod group_tx_tests {
     fn a_group_over_a_placed_link_sends_through_the_place_until_it_is_retired() {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
-        let group = GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits());
+        let group =
+            GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits(), waits());
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
@@ -7647,6 +7787,7 @@ mod group_tx_tests {
                 qos: true,
                 ..limits()
             },
+            waits(),
         );
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(
@@ -7675,7 +7816,7 @@ mod group_tx_tests {
     fn a_message_sent_under_reserved_room_asks_the_link_for_none() {
         let full = Arc::new(Full::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = full.clone();
-        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits());
+        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(group.try_reserve(PUT, 1), Ok(None)));
         assert!(matches!(
             group.send_reserved(PUT, &body),
@@ -7729,9 +7870,11 @@ mod group_tx_tests {
     fn fillable_group(held_drop: HeldDrop) -> (GroupTx<PlainRuntime>, Arc<Fillable>) {
         let link = Arc::new(Fillable::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-        let mut limits = limits();
-        limits.tx_queue.held_drop = held_drop;
-        (GroupTx::new(sink, 7, limits), link)
+        let tx_queue = TxQueueConf {
+            held_drop,
+            ..waits()
+        };
+        (GroupTx::new(sink, 7, limits(), tx_queue), link)
     }
 
     /// A message that may be dropped, sent while another send holds its conduit (from inside that
@@ -7764,7 +7907,7 @@ mod group_tx_tests {
         let (waited, at_once) = sent_behind_a_holder(&group, &link);
         assert!(matches!(waited, Some(PushOutcome::Held)));
         assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [close_us],
@@ -7799,13 +7942,11 @@ mod group_tx_tests {
                     reserved: false,
                 },
                 FrameEmit {
-                    ext_qos: None,
-                    sn: 0,
                     reliable: true,
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
                     max_reassembly_bytes: usize::MAX,
-                    deadline: PushDeadline::new(true, &limits().tx_queue),
+                    deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
                 &probe_body,
@@ -7819,7 +7960,7 @@ mod group_tx_tests {
             Some((true, false)),
             "not taken, and its body not written"
         );
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [close_us],
@@ -7838,7 +7979,7 @@ mod group_tx_tests {
         let (waited, at_once) = sent_behind_a_holder(&group, &link);
         assert!(matches!(waited, Some(PushOutcome::Congested)));
         assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let conf = limits().tx_queue;
+        let conf = waits();
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [conf.wait_before_close_us, conf.wait_before_drop_us]
@@ -8306,6 +8447,107 @@ mod room_ask {
     }
 }
 
+/// A link's own transport messages leave by its own door (`TxRoute::send_unframed`), each on
+/// its lane: a KeepAlive overtakes what the link holds, on the carriage it is sent for; a Close
+/// queues at Background behind what the link holds; the Close of a link taken down at once
+/// overtakes it. Turned red by a KeepAlive handed over in the queue, a Close sent ahead of the
+/// data before it, or a carriage the KeepAlive does not keep.
+#[cfg(all(
+    feature = "transport-keepalive",
+    feature = "codec-close",
+    not(feature = "tx-lend-only")
+))]
+mod unframed_door {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use super::{params, PlainRuntime, StillClock};
+    use crate::close_reason::CloseReason;
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::session_actions::SessionLinkActions;
+    use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_KEEP_ALIVE};
+
+    /// One write the link was handed: its lane, its carriage, whether it overtakes the queue, and
+    /// its transport message's id.
+    type Write = (Priority, Reliability, bool, Option<u8>);
+
+    /// A link that notes how each write was handed to it.
+    #[derive(Default)]
+    struct LaneLink {
+        writes: std::sync::Mutex<Vec<Write>>,
+    }
+
+    impl LaneLink {
+        fn note(&self, write: Write) -> LinkSendOutcome {
+            self.writes.lock().expect("no write panicked").push(write);
+            LinkSendOutcome::Sent
+        }
+    }
+
+    impl BoxedLinkDriver for LaneLink {
+        fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+            self.send_prioritized(bytes, reliability, Priority::DEFAULT)
+        }
+
+        fn send_prioritized(
+            &self,
+            bytes: &[u8],
+            reliability: Reliability,
+            priority: Priority,
+        ) -> LinkSendOutcome {
+            let id = bytes.first().map(|header| header & 0x1f);
+            self.note((priority, reliability, false, id))
+        }
+
+        fn send_urgent(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+            let id = bytes.first().map(|header| header & 0x1f);
+            self.note((Priority::Control, reliability, true, id))
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+    }
+
+    #[test]
+    fn a_links_own_messages_leave_by_its_door_on_their_lanes() {
+        let link = Arc::new(LaneLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.send_keep_alive_apart(Reliability::BestEffort);
+        actions.write_close_on_this_link(CloseReason::Generic as u8);
+        actions.close_and_take_down(CloseReason::Expired);
+        let writes = link.writes.lock().expect("no write panicked").clone();
+        assert_eq!(
+            writes,
+            [
+                (
+                    Priority::Control,
+                    Reliability::BestEffort,
+                    true,
+                    Some(T_MID_KEEP_ALIVE)
+                ),
+                (
+                    Priority::Background,
+                    Reliability::Reliable,
+                    false,
+                    Some(T_MID_CLOSE)
+                ),
+                (
+                    Priority::Control,
+                    Reliability::Reliable,
+                    true,
+                    Some(T_MID_CLOSE)
+                ),
+            ]
+        );
+    }
+}
+
 /// A lease that expires on an established session, run through the session's own timers. Where the
 /// preset tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) the machine leaves
 /// for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
@@ -8675,15 +8917,16 @@ mod link_place {
             _class: Reliability,
             _priority: Priority,
             _wait: RoomWait,
-        ) -> (RoomAnswer, Option<TxSlotGrant>) {
-            let grant = self.with_room.then(|| {
+        ) -> (RoomAnswer, Option<crate::link::TxLent>) {
+            let lent = self.with_room.then(|| {
                 self.acquired.fetch_add(1, Ordering::SeqCst);
                 TxSlotGrant {
                     slot: TxSlot(0),
                     headroom: 0,
                 }
             });
-            (RoomAnswer::at_once(LinkRoom::Free), grant)
+            let lent = lent.and_then(|grant| crate::link::TxLent::of(self, grant));
+            (RoomAnswer::at_once(LinkRoom::Free), lent)
         }
 
         #[cfg(feature = "transport-tx-lend")]
@@ -8733,12 +8976,12 @@ mod link_place {
             max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
-            tx_queue: TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         };
-        GroupTx::new(sink, 7, limits)
+        let tx_queue = TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        );
+        GroupTx::new(sink, 7, limits, tx_queue)
     }
 
     /// A reliable frame on the default conduit.
@@ -8748,7 +8991,8 @@ mod link_place {
         kind: BatchKind::Frame,
     };
 
-    /// Claim four bytes as `what`, write them, and offer them: what the link was offered.
+    /// Claim four bytes as `what`, write them as the batch's first frame, and offer them: what
+    /// the link was offered.
     fn send_four<'r, 'a>(
         lend: &mut LinkLend,
         wire: &LinkWire<'r, 'a, PlainRuntime>,
@@ -8756,6 +9000,7 @@ mod link_place {
     ) -> PlaceOffer {
         assert!(lend.claim(wire, 4, what), "the claim is granted");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        lend.began();
         assert_eq!(
             lend.written(4),
             [1, 2, 3, 4],
@@ -8773,8 +9018,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
-        assert_eq!(lend.capacity(), 1024);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.from_slot().is_empty());
@@ -8804,7 +9048,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.as_bytes().is_empty(), "nothing was copied out");
@@ -8828,7 +9072,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(
             link.aborted.load(Ordering::SeqCst),
@@ -8859,7 +9103,7 @@ mod link_place {
         let group = group(&link);
         let route = group.route();
         let wire = LinkWire::new(&route);
-        let mut lend = LinkLend::new(0, 1024);
+        let mut lend = LinkLend::new();
         assert!(lend.claim(&wire, 4, FRAME));
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
@@ -8867,6 +9111,41 @@ mod link_place {
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
         assert_eq!(link.from_slot().len(), 1);
+    }
+
+    /// A batch claimed on a conduit other than the default one has its slot recorded on its link
+    /// at that conduit's row, the row the route takes the conduit by, and is given back and sent
+    /// from there. Turned red by a lender that records, gives back or sends the slot at another
+    /// row than the claim's conduit's.
+    #[cfg(all(feature = "transport-tx-lend", feature = "transport-qos"))]
+    #[test]
+    fn a_batch_claimed_on_another_conduit_is_recorded_at_that_conduits_row() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        let high = BatchFor {
+            priority: Priority::DataHigh,
+            ..FRAME
+        };
+        let row = usize::from(Priority::DataHigh.wire_byte());
+        let default_row = usize::from(Priority::DEFAULT.wire_byte());
+        assert_ne!(row, default_row);
+        let held = |at: usize| route.own.batch_slots[at].holds(TxSlot(0));
+        assert!(lend.claim(&wire, 4, high), "the claim is granted");
+        assert!(held(row), "recorded at the claim's conduit");
+        assert!(!held(default_row), "and at no other");
+        lend.release(&wire);
+        assert!(!held(row), "given back from there");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert_eq!(send_four(&mut lend, &wire, high), PlaceOffer::Sent);
+        assert_eq!(
+            link.from_slot(),
+            [alloc::vec![1, 2, 3, 4]],
+            "sent as the slot"
+        );
+        assert!(!held(row), "the record cleared as it left");
     }
 
     /// A link that lends its slot with its room has the frame that asked written in that slot,
@@ -8882,7 +9161,7 @@ mod link_place {
         let route = group.route();
         {
             let wire = LinkWire::new(&route);
-            let mut lend = LinkLend::new(0, 1024);
+            let mut lend = LinkLend::new();
             let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
             assert_eq!(room.room, LinkRoom::Free);
             assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
@@ -8903,6 +9182,57 @@ mod link_place {
             1,
             "the slot lent with a room no frame took went back with the wire"
         );
+    }
+
+    /// A window's batch open in the slot of a link that leaves the session is taken off it: copied
+    /// into the place's own bytes, the slot given back, counted moved, and handed over as bytes;
+    /// a link that did not lend the batch's slot takes nothing off it. Turned red by a move that
+    /// keeps the slot lent, sends it on the leaving link, or takes a batch off a link that did not
+    /// lend it.
+    #[cfg(all(
+        feature = "transport-tx-lend",
+        feature = "transport-batching",
+        feature = "session-unicast"
+    ))]
+    #[test]
+    fn a_batch_open_in_a_leaving_links_slot_moves_to_the_places_own_bytes() {
+        let other_link = Lender::new(64, false);
+        let other = group(&other_link);
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let batch = BatchFor {
+            kind: BatchKind::Batch,
+            ..FRAME
+        };
+        let mut lend = LinkLend::new();
+        assert!(lend.claim(&wire, 4, batch), "the claim is granted");
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        lend.began();
+        assert!(
+            lend.move_off(other.route().own, 4, route.tx),
+            "CONTROL: the batch is still the claim's"
+        );
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            0,
+            "CONTROL: a link that did not lend the slot takes nothing off it"
+        );
+        assert!(lend.move_off(route.own, 4, route.tx));
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the slot went back with its link"
+        );
+        assert_eq!(lend.written(4), [1, 2, 3, 4], "the batch kept its bytes");
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Sent
+        );
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty(), "nothing left in a slot");
+        assert_eq!(lend.batch_counts().moved_to_heap, 1);
     }
 }
 

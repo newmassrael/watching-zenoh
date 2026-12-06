@@ -3973,6 +3973,7 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-ext-pubsub",
+ "wz-host-net",
  "wz-host-sync",
  "wz-link-quic",
  "wz-node-time",

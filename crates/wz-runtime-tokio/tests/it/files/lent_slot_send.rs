@@ -649,10 +649,14 @@ fn a_frame_past_the_mtu_leaves_as_a_chain_of_lent_slots_the_heap_chain_byte_for_
         link.assert_every_slot_home();
         if control.len() > 1 {
             chains += 1;
-            // The one slot given back is the whole frame's: it was lent before
-            // the frame was known to be past the budget, and returned at the
-            // write that crossed it.
-            assert_eq!(link.aborts(), 1, "only the whole frame's slot came back");
+            // The whole frame's slot, lent before the frame was known to be
+            // past the budget, carries the chain's first fragment: no slot
+            // comes back.
+            assert_eq!(
+                link.aborts(),
+                0,
+                "the whole frame's slot was not given back"
+            );
             assert_eq!(
                 counts,
                 wz_session_core::transport_tx::FragmentLendCounts {
@@ -680,21 +684,21 @@ fn a_pool_that_runs_dry_mid_chain_sends_the_rest_from_the_heap_and_counts_it() {
     assert!(control.len() > 3, "CONTROL: a chain of {}", control.len());
 
     let link = LendingLink::new(true, 2, SLOT_LEN, HEADROOM);
-    // One grant for the whole frame (given back once it crosses the budget),
-    // then two fragments.
+    // One grant for the whole frame, whose slot carries the chain's first
+    // fragment, then two fragments.
     link.grants_left.store(3, Ordering::SeqCst);
     let (wire, sent, counts) = chain_over(link.clone(), &payload, usize::MAX);
     sent.expect("a dry pool is a fallback, not an error");
     assert_eq!(wire, control);
     let doors: Vec<bool> = link.doors().into_iter().map(|(lent, _)| lent).collect();
-    let mut expected = vec![true, true];
+    let mut expected = vec![true, true, true];
     expected.resize(control.len(), false);
-    assert_eq!(doors, expected, "two lent, then the heap");
+    assert_eq!(doors, expected, "three lent, then the heap");
     assert_eq!(
         counts,
         wz_session_core::transport_tx::FragmentLendCounts {
-            slot_fragments: 2,
-            heap_no_slot: control.len() as u32 - 2,
+            slot_fragments: 3,
+            heap_no_slot: control.len() as u32 - 3,
             heap_short_slot: 0,
         }
     );
@@ -717,8 +721,9 @@ fn a_slot_too_short_for_a_fragment_is_given_back_and_the_fragment_sent_from_the_
     assert_eq!(counts.heap_short_slot as usize, control.len());
     assert_eq!(
         link.aborts(),
-        control.len() + 1,
-        "each lent slot came back unsent: the whole frame's and one per fragment"
+        control.len(),
+        "each lent slot came back unsent: the whole frame's, and one per fragment after the \
+         first, which is written in the bytes the frame was"
     );
     link.assert_every_slot_home();
 }
@@ -985,19 +990,36 @@ fn consecutive_windows_number_their_frames_without_a_gap() {
 }
 
 /// A message past the batch budget in the middle of a window: the open frame
-/// leaves as its slot WITHOUT the message (its partial encode rolled back), the
-/// slot lent for the message alone goes back, and the message takes the
-/// oversize path from bytes. The wire, across both doors, is the heap stage's.
+/// leaves as its slot WITHOUT the message (its partial encode rolled back), and
+/// the message is answered as the heap stage answers it: with fragmentation a
+/// chain whose first fragment is written in the slot lent for the message, and
+/// without it a refusal as a message no batch holds, that slot given back. The wire,
+/// across both doors, is the heap stage's.
 #[cfg(feature = "transport-batching")]
 #[test]
 fn a_message_past_the_budget_mid_window_leaves_no_frame_half_built() {
     let big = [0x77u8; 300];
     let payloads: [&[u8]; 3] = [b"before", &big, b"after"];
-    let control = heap_window(&payloads);
+    let window = |link: Sink| {
+        let actions = batching_session(link);
+        actions.batch_start().expect("batch_start");
+        let answers: Vec<_> = payloads
+            .iter()
+            .map(|payload| actions.send_push_literal("home/batch", payload, true))
+            .collect();
+        actions.batch_stop().expect("batch_stop");
+        (actions, answers)
+    };
+    let heap = LendingLink::new(false, 0, 0, 0);
+    let (_, heap_answers) = window(heap.clone());
+    let control = heap.heap();
 
     let link = LendingLink::new(true, 1, BATCH_SLOT, HEADROOM);
-    let actions = batching_session(link.clone());
-    run_window(&actions, &payloads);
+    let (actions, answers) = window(link.clone());
+    assert_eq!(
+        answers, heap_answers,
+        "each push answered as the heap stage's"
+    );
     let wire: Vec<Vec<u8>> = link.doors().into_iter().map(|(_, bytes)| bytes).collect();
     assert_eq!(wire, control, "the same frames in the same order");
     let lent_doors: Vec<bool> = link.doors().into_iter().map(|(lent, _)| lent).collect();
@@ -1018,11 +1040,27 @@ fn a_message_past_the_budget_mid_window_leaves_no_frame_half_built() {
             actions.fragment_lend_counts().slot_fragments >= 2,
             "the 300-byte message left as a lent chain over a 200-byte budget"
         );
+        assert_eq!(
+            link.aborts(),
+            0,
+            "the slot lent for the oversize message carried its first fragment"
+        );
     }
-    assert!(
-        link.aborts() >= 1,
-        "the slot lent for the oversize message came back"
-    );
+    #[cfg(not(feature = "transport-fragmentation"))]
+    {
+        let _ = &actions;
+        assert_eq!(
+            answers[1],
+            Err(wz_session_core::send_wire_error::SendWireError::Codec(
+                sce_forge_runtime::codec::CodecError::BufferOverflow
+            )),
+            "no frame past the batch is sent"
+        );
+        assert!(
+            link.aborts() >= 1,
+            "the slot lent for the oversize message came back"
+        );
+    }
     link.assert_every_slot_home();
 }
 

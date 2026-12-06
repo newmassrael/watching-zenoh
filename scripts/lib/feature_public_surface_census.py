@@ -544,7 +544,13 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`scout-survey` gates `scout::survey`, zenoh's scout that asks again each window and "
         "lends each Hello as it arrives, and `scout::AskSockets`, the interfaces, hop limit and "
         "loopback its sockets are opened with, which the C ABI crate's `scout` runs `z_scout` "
-        "and a client's lookup on and `scout::tests` runs against a responder on loopback",
+        "and a client's lookup on and `scout::tests` runs against a responder on loopback; "
+        "`scout-answer` gates `scout_answer` (`ScoutAnswerAsk`, `ScoutAnswerCounts`) and "
+        "`CoopEngine::scout_answers`, a session's answering of the Scouts of its scouting group "
+        "(`ScoutAnswerAsk` is an empty enum of the same name without it, so "
+        "`CoopConfig::scout_answer` is named in either build), a capability the zenoh-pico "
+        "preset leaves off, which the zenoh-c ABI's peer turns on and the crate's own "
+        "`tests::scout_answer` runs against the engine's own scout over loopback",
         frozenset(
             {
                 "advanced-cache",
@@ -570,6 +576,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "routing-namespace",
                 "runtime-plan",
                 "scout",
+                "scout-answer",
                 "scout-datagram",
                 "scout-survey",
                 "serial-host",

@@ -1532,6 +1532,7 @@ fn client_config() -> CoopConfig {
         max_links: None,
         traffic_policy: None,
         shared_memory: None,
+        scout_answer: None,
     }
 }
 
@@ -1709,20 +1710,20 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .open_acceptor(0)
         .expect("bind the router's end")
         .into_sink();
-    let grant = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+    let lent = sink
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("the stand-in's link lends its session a slot");
-    let (base, len) = sink.tx_slot_storage(grant.slot);
+    let (grant, base, len) = (lent.grant, lent.base, lent.len);
     assert!(!base.is_null(), "the slot is memory");
     assert!(
         len >= grant.headroom + usize::from(batch),
         "a slot of {len} bytes holds a batch of {batch} after its headroom"
     );
     let second = sink
-        .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+        .tx_lend(usize::from(batch), Priority::DEFAULT)
         .expect("a second slot while the first is out");
     sink.tx_slot_abort(grant.slot);
-    sink.tx_slot_abort(second.slot);
+    sink.tx_slot_abort(second.grant.slot);
 
     #[cfg(not(wz_on_use))]
     assert!(
@@ -1738,24 +1739,24 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
         .into_sink();
     let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
         plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+            .tx_lend(usize::from(batch), Priority::DEFAULT)
             .expect("CONTROL: a link given no storage lends its session's slots")
     });
-    for grant in &held {
+    for lent in &held {
         assert_eq!(
-            plain.tx_slot_storage(grant.slot).1,
+            lent.len,
             plain.link_rx_capacity(),
             "CONTROL: each as long as its receive buffer"
         );
     }
     assert!(
         plain
-            .tx_slot_acquire(usize::from(batch), Priority::DEFAULT)
+            .tx_lend(usize::from(batch), Priority::DEFAULT)
             .is_none(),
         "CONTROL: and none past them while they are out"
     );
-    for grant in held {
-        plain.tx_slot_abort(grant.slot);
+    for lent in held {
+        plain.tx_slot_abort(lent.grant.slot);
     }
 }
 
@@ -5541,6 +5542,9 @@ mod gossip;
 // The router role: the engine's router over two faces routes a put one reads to the other.
 #[cfg(feature = "router")]
 mod router_role;
+// A peer found by the engine's own scout over the host's loopback multicast.
+#[cfg(feature = "scout-answer")]
+mod scout_answer;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",

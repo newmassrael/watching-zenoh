@@ -1525,8 +1525,13 @@ where
                 // is dropped rather than turned into a different outcome.
                 // R2929 — queued on the Control lane; the transmission side
                 // is finished before the outcome is reported, so the Close is
-                // written first.
-                tx.enqueue_control(|_| wz_session_core::handshake_encode::encode_multicast_close());
+                // written first. A compressing group's Close leaves in a batch,
+                // as its JOIN does: its members drop a datagram without one.
+                tx.enqueue_control(|_| {
+                    params.unframed_datagram(
+                        wz_session_core::handshake_encode::encode_multicast_close(),
+                    )
+                });
                 // Drive the transition rather than just returning: its
                 // `release_multicast_link` clears the peer table and closes the
                 // link on the way out, exactly as the link-loss arm above does.
@@ -5142,6 +5147,65 @@ mod tests {
             0,
             "and acting on that classification must free the departing peer",
         );
+    }
+
+    /// A member of a compressing group reads another's departure from its Close, before any lease
+    /// runs out, as a member of a plain group does (CONTROL): the stop arm's Close leaves in a
+    /// batch, as the group's JOIN does. Turned red by a Close a compressing group sends bare,
+    /// which its members drop.
+    #[cfg(feature = "transport-compression")]
+    #[tokio::test]
+    async fn a_compressing_groups_member_reads_a_departure_from_its_close() {
+        for compression in [false, true] {
+            let leaving = MulticastParams {
+                compression,
+                ..params(&[0xAA, 0xBB, 0xCC, 0xDD])
+            };
+            let (mut link, sent) = FakeDriver::with([]).into_link();
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            let (tx, mut rx) = tokio::sync::watch::channel(false);
+            tx.send(true).expect("receiver alive");
+            let outcome = drive_multicast_session_with_shutdown(
+                &mut dispatcher,
+                MulticastDriveConfig {
+                    params: &leaving,
+                    tick_ms: 5,
+                    max_iters: Some(5),
+                },
+                &mut link,
+                &TokioTime::new(),
+                |_| {},
+                &MulticastTxProducer::new(),
+                &mut rx,
+            )
+            .await;
+            assert_eq!(outcome, MulticastOutcome::Stopped);
+
+            let member = MulticastParams {
+                compression,
+                ..params(&[0x01, 0x02, 0x03, 0x04])
+            };
+            let mut reader = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(reader.create().open());
+            assert!(!reader.notify_link_ready().release());
+            let sent = sent.sent();
+            let Some((close, beacons)) = sent.split_last() else {
+                panic!("compression {compression}: the stop sent nothing");
+            };
+            for beacon in beacons {
+                dispatch_multicast_inbound_under_test(&mut reader, &member, beacon, src(2), 0);
+            }
+            assert_eq!(
+                reader.active_peers(),
+                1,
+                "compression {compression}: the member is admitted from its JOIN"
+            );
+            assert_eq!(
+                dispatch_multicast_inbound_under_test(&mut reader, &member, close, src(2), 0),
+                wz_session_core::multicast_rx::MulticastRxNext::Close,
+                "compression {compression}: the departure is read as a Close, at once"
+            );
+        }
     }
 
     /// The bare classify, whichever RX SSOT this build compiles. The

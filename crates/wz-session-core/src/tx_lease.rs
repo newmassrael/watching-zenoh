@@ -4,7 +4,7 @@
 //! A slot a link lent for one outbound frame, as a [`TxBuf`].
 //!
 //! ARCHITECTURE section 9.1: the codec writes directly into a pool slot and the
-//! link sends that slot. [`BoxedLinkDriver::tx_slot_acquire`] is the link
+//! link sends that slot. [`BoxedLinkDriver::tx_lend`] is the link
 //! lending the slot; [`TxLease`] is the session holding it. The lease's frame
 //! ([`TxLease::frame_mut`]) is a [`TxBuf`] over the slot's memory after the
 //! headroom the link reserved, so every outbound encoder that writes to a
@@ -32,7 +32,7 @@
 //! [`OpenSlot::frame_mut`]: crate::tx_lease::OpenSlot::frame_mut
 //! [`OpenSlot`]: crate::tx_lease::OpenSlot
 //! [`TxLease::pick_up`]: crate::tx_lease::TxLease::pick_up
-//! [`BoxedLinkDriver::tx_slot_acquire`]: crate::link::BoxedLinkDriver::tx_slot_acquire
+//! [`BoxedLinkDriver::tx_lend`]: crate::link::BoxedLinkDriver::tx_lend
 //! [`BoxedLinkDriver::tx_slot_abort`]: crate::link::BoxedLinkDriver::tx_slot_abort
 
 use core::ptr;
@@ -40,7 +40,7 @@ use core::slice;
 
 use sce_forge_runtime::codec::CodecError;
 
-use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
 use crate::tx_buf::TxBuf;
@@ -70,7 +70,7 @@ struct FrameCursor {
 impl FrameCursor {
     /// How many frame bytes the slot can hold after its headroom.
     fn capacity(&self) -> usize {
-        // The headroom is never past the slot: `TxLease::acquire` refuses one that is.
+        // The headroom is never past the slot: a lent slot's lies in it (`TxLent`).
         self.total.wrapping_sub(self.headroom)
     }
 
@@ -94,7 +94,7 @@ impl FrameCursor {
 }
 
 // Every access below reads or writes the slot's memory, which is the session's alone while the
-// slot is lent (`BoxedLinkDriver::tx_slot_acquire`'s contract: the slot is the session's until
+// slot is lent (`BoxedLinkDriver::tx_lend`'s contract: the slot is the session's until
 // it is sent or aborted), and a cursor is reached only through a holder that knows the slot is
 // still lent: a live lease, or an open slot whose holder vouches for it.
 impl TxBuf for FrameCursor {
@@ -106,8 +106,8 @@ impl TxBuf for FrameCursor {
 
     fn as_slice(&self) -> &[u8] {
         // SAFETY: `base` points at a slot of `total` bytes lent to the session alone (see
-        // above). `headroom + len <= total` holds by construction: `acquire` refuses
-        // `headroom > total` and no write passes `total`.
+        // above). `headroom + len <= total` holds by construction: a lent slot's headroom lies in
+        // it (`TxLent`) and no write passes `total`.
         unsafe { slice::from_raw_parts(self.base.add(self.headroom), self.len) }
     }
 
@@ -195,7 +195,7 @@ pub struct TxLease<'a, D: BoxedLinkDriver + ?Sized = dyn BoxedLinkDriver> {
 /// so it can be kept where a lease cannot be.
 ///
 /// A batch is filled one message per call. The slot's memory does not move while the slot is
-/// lent ([`BoxedLinkDriver::tx_slot_storage`]: valid from the grant to the slot's send or abort),
+/// lent ([`BoxedLinkDriver::tx_lend`]: the session's from the lend to the slot's send or abort),
 /// so a holder that knows the slot is still lent writes the next message where the frame lies
 /// ([`Self::frame_mut`]) and picks the frame up as a lease ([`TxLease::pick_up`]) only to send
 /// it, asking the driver nothing either way. Knowing it is the holder's part, which is why both
@@ -213,7 +213,7 @@ pub struct OpenSlot {
 }
 
 // SAFETY: the frame's memory is what the link lent to the session alone, from the grant until
-// the slot is sent or aborted (`BoxedLinkDriver::tx_slot_storage`), and an `OpenSlot` is the only
+// the slot is sent or aborted (`BoxedLinkDriver::tx_lend`), and an `OpenSlot` is the only
 // handle to it while it exists: it is made by consuming the lease ([`TxLease::keep_open`]) and
 // ends by being consumed. Moving it to another thread moves the only access with it; nothing is
 // shared, so it is `Send` and not `Sync`.
@@ -268,8 +268,8 @@ impl OpenSlot {
     /// The slot has been neither sent nor aborted since it was lent, as for [`TxLease::pick_up`].
     pub unsafe fn room_mut(&mut self) -> &mut [u8] {
         let frame = &self.frame;
-        // SAFETY: `[headroom, headroom + capacity)` lies in the slot (`TxLease::lent` refuses a
-        // headroom past it), the slot is the session's alone while it is lent (the caller's part),
+        // SAFETY: `[headroom, headroom + capacity)` lies in the slot (a lent slot's headroom lies
+        // in it, `TxLent`), the slot is the session's alone while it is lent (the caller's part),
         // and the borrow of the bytes is the borrow of `self`.
         unsafe { slice::from_raw_parts_mut(frame.base.add(frame.headroom), frame.capacity()) }
     }
@@ -299,44 +299,45 @@ impl OpenSlot {
 }
 
 impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
-    /// Ask `driver` to lend a slot for a frame of up to `want` bytes.
+    /// Ask `driver` to lend a slot for a frame of up to `want` bytes
+    /// ([`BoxedLinkDriver::tx_lend`]).
     ///
     /// `None` means encode on the heap: the link lends nothing (the default),
-    /// every slot is in flight, or the grant did not describe usable memory. A
-    /// grant that does not (a null pointer, or headroom past the slot) is handed
-    /// straight back, so a misbehaving driver costs a heap frame and not a slot.
+    /// every slot is in flight, or the grant did not describe usable memory.
     // Out of line: every lend path asks here, and a copy inlined into each of them cost more
     // than the call.
     #[inline(never)]
     pub fn acquire(driver: &'a D, want: usize, priority: Priority) -> Option<Self> {
-        Self::lent(driver, driver.tx_slot_acquire(want, priority)?)
+        let lent = driver.tx_lend(want, priority)?;
+        // SAFETY: `driver` lent the slot just now, and it is neither sent nor aborted.
+        Some(unsafe { Self::lent(driver, lent) })
     }
 
-    /// The lease of a slot `driver` has already granted, as [`Self::acquire`] makes one of what
-    /// it is granted: the slot a link lent with its answer of room
-    /// ([`BoxedLinkDriver::wait_for_room_lent`]). A grant that does not describe usable memory is
-    /// handed straight back, and `None` is a heap frame, as there.
-    pub fn lent(driver: &'a D, grant: TxSlotGrant) -> Option<Self> {
-        let (base, total) = driver.tx_slot_storage(grant.slot);
-        if base.is_null() || grant.headroom > total {
-            driver.tx_slot_abort(grant.slot);
-            return None;
-        }
-        Some(Self {
+    /// The lease of a slot `driver` has already lent, as [`Self::acquire`] makes one of what it
+    /// is lent: the slot a link lent with its answer of room
+    /// ([`BoxedLinkDriver::wait_for_room_lent`]).
+    ///
+    /// # Safety
+    ///
+    /// `driver` lent `lent` ([`BoxedLinkDriver::tx_lend`] or
+    /// [`BoxedLinkDriver::wait_for_room_lent`]), and the slot has been neither sent nor aborted
+    /// since: its memory is then the session's alone, as `lent` says where it is.
+    pub(crate) unsafe fn lent(driver: &'a D, lent: TxLent) -> Self {
+        Self {
             driver,
-            slot: grant.slot,
+            slot: lent.grant.slot,
             frame: FrameCursor {
-                base,
-                total,
-                headroom: grant.headroom,
+                base: lent.base,
+                total: lent.len,
+                headroom: lent.grant.headroom,
                 len: 0,
             },
             sent: false,
-        })
+        }
     }
 
     /// Put the lease down unwritten and keep its slot lent: the grant it was made of, for a
-    /// holder that writes the slot over again from its front ([`Self::lent`]). What was written
+    /// holder that writes the slot over again from its front. What was written
     /// in the slot is let go of.
     pub fn into_grant(mut self) -> TxSlotGrant {
         self.sent = true;
@@ -384,6 +385,25 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
     /// Frame bytes written after the headroom.
     pub fn len(&self) -> usize {
         self.frame.len
+    }
+
+    /// The slot's bytes past the frame written so far, up to the lease's budget
+    /// ([`Self::hold_to`]), to write the frame's next bytes into where they lie; how many of them
+    /// were written is told after ([`Self::advance`]). A writer that holds a buffer type of its
+    /// own writes the slot through this.
+    pub fn rest_mut(&mut self) -> &mut [u8] {
+        let frame = &self.frame;
+        // SAFETY: `[headroom + len, headroom + capacity)` lies in the slot (`len` never passes the
+        // capacity, which ends at the budget), the slot is the session's alone while the lease
+        // holds it, and the borrow of the bytes is the borrow of `self`.
+        unsafe { slice::from_raw_parts_mut(frame.base.add(frame.write_at()), frame.room()) }
+    }
+
+    /// `len` more bytes of the frame were written into [`Self::rest_mut`]: no more than its
+    /// room is counted.
+    pub fn advance(&mut self, len: usize) {
+        let len = core::cmp::min(len, self.frame.room());
+        self.frame.len = self.frame.len.wrapping_add(len);
     }
 
     /// Nothing written yet.
@@ -616,7 +636,9 @@ mod tests {
             "putting the lease down aborts nothing"
         );
         assert_eq!(grant.headroom, HEADROOM);
-        let mut again = TxLease::lent(&link, grant).expect("the granted slot is usable");
+        let lent = TxLent::of(&link, grant).expect("the granted slot is usable");
+        // SAFETY: `link` lent the slot, and it was neither sent nor aborted since.
+        let mut again = unsafe { TxLease::lent(&link, lent) };
         assert!(again.is_empty(), "the slot is written again from its front");
         again.frame_mut().append(&[1]).unwrap();
         assert_eq!(
@@ -628,11 +650,11 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_that_describes_no_memory_is_given_back_by_its_lease() {
+    fn a_grant_that_describes_no_memory_is_given_back_unlent() {
         let mut link = LendingLink::new();
         link.null_storage = true;
         let grant = link.tx_slot_acquire(8, Priority::DEFAULT).unwrap();
-        assert!(TxLease::lent(&link, grant).is_none());
+        assert!(TxLent::of(&link, grant).is_none());
         assert_eq!(
             *link.aborts.borrow(),
             1,
@@ -729,6 +751,24 @@ mod tests {
             lease.frame_mut().append_byte(8),
             Err(CodecError::BufferOverflow)
         );
+    }
+
+    /// What is written into the rest of a lease and told after joins its frame, from where the
+    /// frame stood and up to the lease's budget. Turned red by a rest that starts at the headroom
+    /// or runs past the budget, or an advance that counts past the room.
+    #[test]
+    fn bytes_written_into_the_rest_of_a_lease_join_its_frame() {
+        let link = LendingLink::new();
+        let mut lease = TxLease::acquire(&link, 8, Priority::DEFAULT).unwrap();
+        lease.hold_to(6);
+        lease.frame_mut().append(&[1, 2]).unwrap();
+        let rest = lease.rest_mut();
+        assert_eq!(rest.len(), 4, "from where the frame stands to the budget");
+        rest[..2].copy_from_slice(&[3, 4]);
+        lease.advance(2);
+        assert_eq!(lease.as_slice(), &[1, 2, 3, 4]);
+        lease.advance(9);
+        assert_eq!(lease.len(), 6, "no more than the room is counted written");
     }
 
     /// The rest of a lease is the room up to its budget, one window from where the frame stands,
@@ -905,5 +945,53 @@ mod tests {
             fn close_blocking(&self) {}
         }
         assert!(TxLease::acquire(&Plain, 8, Priority::DEFAULT).is_none());
+    }
+
+    /// A link that lends its slot and the slot's memory in one answer (`tx_lend`) is asked that
+    /// alone: it grants nothing through the two parts, and the lease is still made, written and
+    /// sent from its memory. Turned red by a lease that asks `tx_slot_acquire` or
+    /// `tx_slot_storage` instead of `tx_lend`.
+    #[test]
+    fn a_link_that_lends_in_one_answer_is_asked_nothing_else() {
+        struct OneAnswer(LendingLink);
+        impl BoxedLinkDriver for OneAnswer {
+            fn send_blocking(&self, _b: &[u8], _r: Reliability) -> LinkSendOutcome {
+                LinkSendOutcome::Sent
+            }
+            fn open_blocking(&self) {}
+            fn close_blocking(&self) {}
+            fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+                let grant = self.0.tx_slot_acquire(want, priority)?;
+                let mut storage = self.0.storage.borrow_mut();
+                Some(TxLent {
+                    grant,
+                    base: storage[grant.slot.0 as usize].as_mut_ptr(),
+                    len: SLOT_LEN,
+                })
+            }
+            fn tx_slot_send(
+                &self,
+                slot: TxSlot,
+                start: usize,
+                len: usize,
+                reliability: Reliability,
+                priority: Priority,
+            ) -> LinkSendOutcome {
+                self.0.tx_slot_send(slot, start, len, reliability, priority)
+            }
+        }
+        let link = OneAnswer(LendingLink::new());
+        let mut lease = TxLease::acquire(&link, 8, Priority::DEFAULT).expect("lent in one answer");
+        lease.frame_mut().append(&[4, 2]).unwrap();
+        assert_eq!(
+            lease.send(Reliability::Reliable, Priority::DEFAULT),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            *link.0.sent.borrow(),
+            alloc::vec![(HEADROOM, alloc::vec![4, 2])]
+        );
+        assert_eq!(link.0.storage_queries.load(Ordering::Relaxed), 0);
+        assert_eq!(link.0.free(), SLOTS);
     }
 }
