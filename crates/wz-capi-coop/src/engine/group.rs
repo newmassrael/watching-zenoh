@@ -498,15 +498,18 @@ impl<
         }
     }
 
-    /// Keep the UDP port the plan of the group of `row` states, and name the first earlier row
-    /// that kept the same: two groups on one port, which links that do not read where each
-    /// datagram was sent cannot tell apart. Port 0 asks the host for a port of its own, so it is
-    /// shared with no row. The open asks it of each group in the config's order, so each earlier
-    /// row's port is kept, 0 for one whose plan was refused. Out of the open's body.
+    /// Keep the UDP port the plan of the group of `row` states, and refuse the group where an
+    /// earlier row kept the same, naming the first such row: two groups on one port, which links
+    /// that do not read where each datagram was sent cannot tell apart. Port 0 asks the host for a
+    /// port of its own, so it is shared with no row. The open asks it of each group in the
+    /// config's order, so each earlier row's port is kept, 0 for one whose plan was refused. Out
+    /// of the open's body, the refusal made here too, so the open only passes it on.
     #[cfg(feature = "multicast-beside-unicast")]
     #[inline(never)]
-    pub(super) fn keep_port(&self, row: usize) -> Option<usize> {
-        let (slot, earlier) = self.rows.get(..=row)?.split_last()?;
+    pub(super) fn keep_port(&self, row: usize) -> Result<(), super::Refusal> {
+        let Some((slot, earlier)) = self.rows.get(..=row).and_then(<[_]>::split_last) else {
+            return Ok(());
+        };
         // SAFETY: as in `Self::plan`: the plan is written only with the table borrowed unique.
         let port = unsafe { &*slot.plan.get() }
             .as_ref()
@@ -514,9 +517,12 @@ impl<
             .map_or(0, |group| group.group().port());
         slot.port.set(port);
         if port == 0 {
-            return None;
+            return Ok(());
         }
-        earlier.iter().position(|slot| slot.port.get() == port)
+        match earlier.iter().position(|slot| slot.port.get() == port) {
+            Some(with) => Err(super::Refusal::GroupsNotToldApart { with }),
+            None => Ok(()),
+        }
     }
 
     /// The handle on the row of the config's group `row`; `None` past the table.
