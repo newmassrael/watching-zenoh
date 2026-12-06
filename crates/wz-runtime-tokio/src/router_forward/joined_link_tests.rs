@@ -20,9 +20,9 @@
 //! link), and the counter a receiver lowers is the one its peer named in the Open message of
 //! the link the slice came in on.
 
-use super::test_engine::TestRouter as RouterForwarder;
 use super::*;
 use crate::multilink::{join_link, JoinOutcome};
+use crate::session_glue::SessionLinkActions;
 use crate::test_fixtures::recording_actions_over;
 use wz_session_core::link::LinkKind;
 

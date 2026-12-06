@@ -5,9 +5,10 @@
 //! (`docs/peer-region-hats.md`, section 15). Each test states one rule of the hat and, where the
 //! rule is the client hat's own, the peer node beside it as the control.
 
-use super::test_engine::TestRouter as RouterForwarder;
+use super::test_session::SessionLinkActions;
+use super::test_session::TestRouter as RouterForwarder;
+use super::test_session::{recording_actions, RecordingLinkDriver};
 use super::*;
-use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
 use wz_session_core::network_message::parse_frame_payload;
 

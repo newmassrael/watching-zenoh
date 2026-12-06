@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
-use super::test_engine::{TestLocks, TestRouter as RouterForwarder};
+use super::test_engine::TestLocks;
+use super::test_session::fixture_session_init_params;
+use super::test_session::SessionLinkActions;
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use crate::sync::PlainCell;
 use crate::Reliability;
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -184,7 +186,7 @@ pub(super) fn established_face(
     driver: Arc<dyn BoxedLinkDriver + Send + Sync>,
     peer: Zid,
 ) -> Arc<SessionLinkActions> {
-    let actions = crate::test_fixtures::established_actions(driver, fixture_session_init_params());
+    let actions = super::test_session::established_actions(driver, fixture_session_init_params());
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
             wz_session_core::session_zid::SessionZid::new(peer.as_slice())

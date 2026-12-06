@@ -9,7 +9,9 @@
 //! returned. A run whose population failed measured something other than the sharing of the
 //! tables, and fails instead of printing a number.
 
-use super::test_engine::{TestLocks, TestRouter as RouterForwarder};
+use super::test_engine::TestLocks;
+use super::test_session::TestRouter as RouterForwarder;
+use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
 use crate::route_cache::TEST_KEYS;
 use crate::Reliability;
@@ -980,7 +982,7 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let faces: Vec<HeldFace<TokioFace, TestLocks>> = ids
+            let faces: Vec<HeldFace<TestFace, TestLocks>> = ids
                 .iter()
                 .map(|id| HeldFace::of(*id, &tables.faces[id]))
                 .collect();

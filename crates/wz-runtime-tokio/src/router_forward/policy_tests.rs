@@ -4,7 +4,7 @@
 //! A forwarder's machines read the snapshot its creator handed [`RouterForwarder::for_node`], not
 //! the build: each test selects every value the build's domain allows and observes it.
 
-use super::test_engine::TestRouter as RouterForwarder;
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 use wz_session_core::link_admission::judge_second_link_by;
 use wz_session_core::policy::{LinkTieOrder, SessionPolicy};

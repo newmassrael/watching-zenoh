@@ -27,7 +27,7 @@ use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
 use wz_session_core::region_partition::SouthPartition;
 use wz_session_core::session_actions::SessionLinkActions;
 
-use super::{FaceId, FaceRouter, Tables, TokioFace};
+use super::{FaceId, FaceRouter, Tables};
 
 /// The standard library's locks, threads and channels as a router's engine. A lock a panic left is
 /// taken as it was left, as the engines' own locks are: the router's tests panic inside the tables
@@ -155,7 +155,7 @@ impl RouterEngine for TestLocks {
     type OffloadRefused = io::Error;
     #[cfg(feature = "router-multicast-faces")]
     type GroupTx = mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
-    type Runtime = crate::runtime_impl::TokioRuntime;
+    type Runtime = super::test_session::TestRuntime;
 
     const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
 
@@ -360,6 +360,3 @@ where
         RouterInbound::south_partition(self)
     }
 }
-
-/// The router the tests run: the tokio engine's sessions as faces, over [`TestLocks`].
-pub(crate) type TestRouter = FaceRouter<TokioFace, TestLocks>;

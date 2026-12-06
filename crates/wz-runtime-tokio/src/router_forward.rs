@@ -403,6 +403,8 @@ use wz_session_core::wireexpr_resolve::{
 use crate::accept_loop::FaceForwarder;
 #[cfg(test)]
 mod test_engine;
+#[cfg(test)]
+mod test_session;
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
@@ -450,8 +452,6 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{PendingQueries, QueryFan};
-#[cfg(test)]
-use crate::session_glue::SessionLinkActions;
 use wz_router_core::face_io::FaceIo;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
@@ -16457,9 +16457,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSi
 
 #[cfg(test)]
 mod tests {
-    use super::test_engine::{TestLocks, TestRouter as RouterForwarder};
+    use super::test_engine::TestLocks;
+    use super::test_session::TestRouter as RouterForwarder;
+    use super::test_session::{recording_actions, RecordingLinkDriver};
+    use super::test_session::{SessionLinkActions, TestFace};
     use super::*;
-    use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
     use std::cell::Cell;
     #[cfg(feature = "access-acl")]
     use wz_access_control::{
@@ -16497,9 +16499,9 @@ mod tests {
     #[test]
     fn the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
-        shared::<Tables<TokioFace, TestLocks>>();
-        shared::<PlainRwLock<Tables<TokioFace, TestLocks>>>();
-        shared::<TablesCell<TokioFace, TestLocks>>();
+        shared::<Tables<TestFace, TestLocks>>();
+        shared::<PlainRwLock<Tables<TestFace, TestLocks>>>();
+        shared::<TablesCell<TestFace, TestLocks>>();
         shared::<RouterForwarder>();
         shared::<Hosted<HostedQueryHandler, TestLocks>>();
         shared::<Hosted<HostedSubscriberHandler, TestLocks>>();
@@ -19678,7 +19680,7 @@ mod tests {
         let (good, sink_good) = face(zid(0xCC), WIRE_CLIENT);
         let (bad, sink_bad) = face_without_zid(WIRE_CLIENT);
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&bad))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&bad))),
             None,
             "the face is unattributable"
         );
@@ -19739,7 +19741,7 @@ mod tests {
         let (good, sink_good) = face(zid(0xCC), WIRE_CLIENT);
         let (bad, sink_bad) = face_without_zid(WIRE_CLIENT);
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&bad))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&bad))),
             None,
             "the face is unattributable"
         );
@@ -20854,7 +20856,7 @@ mod tests {
     #[cfg(all(feature = "config-mutate-runtime", feature = "access-acl"))]
     #[test]
     fn wzconfig_one_instance_drives_forwarder_and_serves_admin_read() {
-        use wz_runtime_tokio_test_support::fixture_session_init_params;
+        use super::test_session::fixture_session_init_params;
 
         let (fwd, sink) = typed_config_topology();
         // ONE typed config, populated from the handshake params (so to_admin_json
@@ -21984,17 +21986,17 @@ mod tests {
                 .faces
                 .get(&FaceId(3))
                 .map(|f| f.peer_zid),
-            Some(peer_zid_routing(&TokioFace::new(Arc::clone(&client)))),
+            Some(peer_zid_routing(&TestFace::new(Arc::clone(&client)))),
             "stored at register, equal to what the session reports"
         );
         assert_eq!(
-            peer_zid_routing(&TokioFace::new(Arc::clone(&client))),
+            peer_zid_routing(&TestFace::new(Arc::clone(&client))),
             Some(zid(0xCC))
         );
     }
 
     /// Face `id` as a route of `fwd`'s current tables holds it.
-    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TokioFace, TestLocks> {
+    fn held(fwd: &RouterForwarder, id: FaceId) -> HeldFace<TestFace, TestLocks> {
         let on = fwd.on_tables();
         let state = on.tables.faces.get(&id).expect("the face is held");
         HeldFace::of(id, state)
@@ -30588,7 +30590,7 @@ mod tests {
              could not detect a pass-through of the missing one(s)",
             source_aliases.len()
         );
-        let inspected = crate::test_fixtures::assert_emits_no_alias_of_its_own(
+        let inspected = super::test_session::assert_emits_no_alias_of_its_own(
             &sink_c,
             &source_aliases,
             "the linkstate router",

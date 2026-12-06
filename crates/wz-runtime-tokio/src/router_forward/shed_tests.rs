@@ -4,7 +4,8 @@
 //! The router closing the newest sessions when it holds more than it can keep ([`super::shed`]).
 
 use super::egress_tests::{client_over, zid, RoomLink};
-use super::test_engine::TestRouter as RouterForwarder;
+use super::test_session::SessionLinkActions;
+use super::test_session::TestRouter as RouterForwarder;
 use super::*;
 
 /// A router holding `faces` sessions, ids 0 to `faces - 1`, and the actions of each.
