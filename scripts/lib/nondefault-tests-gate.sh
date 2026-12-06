@@ -1562,6 +1562,9 @@ tests::traffic_rules::"
     "wz-capi-coop|hook|connectivity,listen,query,queryable,transport-shm|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it"
     "wz-capi-coop|hook|local-queryable,transport-shm|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer"
     "wz-capi-coop|hook|app-transport,group,query,queryable,threads,transport-shm|tests::group::shared_memory::"
+    # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
+    # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
+    "wz-capi-coop|hook|app-transport,group,transport-shm|tests::group::shared_memory::"
     "wz-capi-coop|hook|open-plan,transport-shm|open_plan::tests::the_documents_shared_memory_is_the_sessions"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
