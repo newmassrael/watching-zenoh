@@ -425,8 +425,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// the per-link keepalive and close), so every TX path stamps the link it actually used.
     ///
     /// Whether the link wrote the frame, or `None` where a frame in `lent` could not begin yet
-    /// ([`crate::tx_lease::TxLease::offer`]): nothing of it read or counted, and the slot still
-    /// the lease's.
+    /// ([`crate::tx_lease::TxLease::offer`]), the slot still the lease's, or one handed over as
+    /// bytes to begin only now ([`Handover::Offered`]) could not: nothing of it read or counted.
     ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
@@ -464,9 +464,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         lent: Option<&mut crate::tx_lease::TxLease<'_, R::Driver>>,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-        // The frame carries no sequence number and may overtake what the link has queued
-        // (`BoxedLinkDriver::send_urgent`); only the keepalive says so.
-        urgent: bool,
+        hand: Handover,
     ) -> Option<bool> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
@@ -626,15 +624,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             }
             // transport-stats — count the ACTUAL wire bytes (post-compression).
             let outcome = match link.hold() {
-                Some(driver) if urgent => {
-                    crate::link::BoxedLinkDriver::send_urgent(&*driver, &wrapped, reliability)
-                }
-                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
-                    &*driver,
-                    &wrapped,
-                    reliability,
-                    priority,
-                ),
+                Some(driver) => hand.to(&*driver, &wrapped, reliability, priority)?,
                 None => {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
@@ -651,15 +641,7 @@ impl<R: SessionRuntime> TransportTx<R> {
             // Resolved per send: a link retired under the half answers as one whose writer is
             // gone, which the disposal below takes as it takes a driver's own.
             None => match link.hold() {
-                Some(driver) if urgent => {
-                    crate::link::BoxedLinkDriver::send_urgent(&*driver, bytes, reliability)
-                }
-                Some(driver) => crate::link::BoxedLinkDriver::send_prioritized(
-                    &*driver,
-                    bytes,
-                    reliability,
-                    priority,
-                ),
+                Some(driver) => hand.to(&*driver, bytes, reliability, priority)?,
                 None => {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
@@ -1321,6 +1303,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// the slot guard drops before the blocking send so the
     /// non-reentrant MCU mutex never spans link IO.
     ///
+    /// Handed over as `hand` says: whether the link wrote the frame, or `None` where one
+    /// offered ([`Handover::Offered`]) was not begun ([`TransportTx::emit_on_link`]).
+    ///
     /// cfg = the union of the routed emit bodies (the `Reliability`
     /// import union above): the handshake / close encoders, the
     /// frame_encode consumer-plane union, whose send places flush their
@@ -1374,7 +1359,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         bytes: &[u8],
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-    ) -> bool {
+        hand: Handover,
+    ) -> Option<bool> {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
@@ -1397,12 +1383,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if let Some(target) = self.select_link(reliability, priority) {
             return self
                 .tx
-                .emit_on_link(&target.tx, bytes, None, reliability, priority, false)
-                == Some(true);
+                .emit_on_link(&target.tx, bytes, None, reliability, priority, hand);
         }
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, false)
-            == Some(true)
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand)
     }
 
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
@@ -1423,9 +1407,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         )
     ))]
     pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) {
-        let (reliability, priority, urgent) = match message {
+        let (reliability, priority, hand) = match message {
             #[cfg(feature = "transport-keepalive")]
-            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, true),
+            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
             #[cfg(all(
                 feature = "codec-close",
                 any(not(feature = "tx-lend-only"), feature = "transport-multilink")
@@ -1433,7 +1417,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             Unframed::Close => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Background,
-                false,
+                Handover::Queued,
             ),
             #[cfg(all(
                 feature = "codec-close",
@@ -1443,11 +1427,11 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             Unframed::CloseAtOnce => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Control,
-                true,
+                Handover::Urgent,
             ),
         };
         self.tx
-            .emit_on_link(self.own, bytes, None, reliability, priority, urgent);
+            .emit_on_link(self.own, bytes, None, reliability, priority, hand);
     }
 
     /// Put `close`, the Close of this binding's own link, in the batch of the conduit `priority`
@@ -1909,8 +1893,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         slot.advance(written);
         // A link still writing the rest of an earlier frame cannot begin this one: the lease gives
         // the slot back as it goes, and the message is lost, as one the link had no room for is.
-        self.tx
-            .emit_on_link(link, &[], Some(slot), reliability, priority, false);
+        self.tx.emit_on_link(
+            link,
+            &[],
+            Some(slot),
+            reliability,
+            priority,
+            Handover::Queued,
+        );
         Lend::Sent
     }
 
@@ -4994,6 +4984,93 @@ pub(crate) enum Unframed {
         not(feature = "tx-lend-only")
     ))]
     CloseAtOnce,
+}
+
+/// How a frame handed over as bytes reaches its link ([`TransportTx::emit_on_link`]).
+#[cfg(any(
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-interest",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token",
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handover {
+    /// Behind what the link holds.
+    Queued,
+    /// Ahead of what the link has queued: the frame carries no sequence number
+    /// ([`BoxedLinkDriver::send_urgent`](crate::link::BoxedLinkDriver::send_urgent)).
+    #[cfg(feature = "transport-keepalive")]
+    Urgent,
+    /// Only where the link can begin it now, its sender keeping it otherwise
+    /// ([`BoxedLinkDriver::tx_offer_copied`](crate::link::BoxedLinkDriver::tx_offer_copied)).
+    #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
+    Offered,
+}
+
+#[cfg(any(
+    all(
+        feature = "session-unicast",
+        any(
+            all(
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            feature = "codec-close",
+            feature = "transport-keepalive",
+        )
+    ),
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "codec-response",
+    feature = "codec-response-final",
+    feature = "declare-interest",
+    feature = "declare-keyexpr",
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token",
+    feature = "liveliness-token",
+))]
+impl Handover {
+    /// Hand `bytes` to `driver` as this says: what the link made of them, or `None` where an
+    /// offered frame was not begun.
+    fn to<D: crate::link::BoxedLinkDriver + ?Sized>(
+        self,
+        driver: &D,
+        bytes: &[u8],
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<crate::link::LinkSendOutcome> {
+        use crate::link::BoxedLinkDriver;
+        match self {
+            Self::Queued => Some(BoxedLinkDriver::send_prioritized(
+                driver,
+                bytes,
+                reliability,
+                priority,
+            )),
+            #[cfg(feature = "transport-keepalive")]
+            Self::Urgent => Some(BoxedLinkDriver::send_urgent(driver, bytes, reliability)),
+            #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
+            Self::Offered => BoxedLinkDriver::tx_offer_copied(driver, bytes, reliability, priority),
+        }
+    }
 }
 
 /// How a sender takes the lock of the conduit its message rides ([`TxRoute::push`]).

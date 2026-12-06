@@ -77,13 +77,33 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
 
 impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
-    /// counted there, and one whose writer went closes the link's send gate.
+    /// counted there, and one whose writer went closes the link's send gate. Where the link
+    /// cannot begin it now ([`crate::link::BoxedLinkDriver::tx_offer_copied`]) it is
+    /// [`PlaceOffer::Full`], nothing of it taken, for the place to keep and offer again with the
+    /// batches its conduits keep ([`super::TxRoute::offer_kept`]), as upstream's batch waits in
+    /// its queue for the link (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `self.s_out.move_batch(batch);`): no batch is lost for want of room to write it.
     ///
     /// A build that only lends has no door for bytes built outside a slot: the datagram is
     /// refused and the refusal counted, as its send of a frame with no slot is.
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
-        #[cfg(not(feature = "tx-lend-only"))]
-        let sent = self.route.send_wire(datagram, channel(reliable), priority);
+        #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
+        let Some(sent) = self.route.send_wire(
+            datagram,
+            channel(reliable),
+            priority,
+            super::Handover::Offered,
+        ) else {
+            self.route.tx.conduits.keeps_batch();
+            return PlaceOffer::Full;
+        };
+        #[cfg(all(not(wz_link_keeps), not(feature = "tx-lend-only")))]
+        let sent = self.route.send_wire(
+            datagram,
+            channel(reliable),
+            priority,
+            super::Handover::Queued,
+        ) == Some(true);
         #[cfg(feature = "tx-lend-only")]
         let sent = {
             let _ = (datagram, priority, reliable);
@@ -571,7 +591,9 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// The slot handed to the link that lent it where the conduit still routes there, and the
     /// buffer to the link it routes to: what that link made of it. A slot the link cannot begin
     /// yet stays the claim's, on the link's record as before, and the batch is answered
-    /// [`PlaceOffer::Full`], for the place to keep and offer again.
+    /// [`PlaceOffer::Full`], for the place to keep and offer again. A slot whose conduit routes
+    /// elsewhere now is copied into the place's own buffer and leaves from there, as a batch
+    /// written there does, kept there where the link it routes to cannot begin it yet.
     fn offer(
         &mut self,
         wire: &LinkWire<'r, 'a, R>,
@@ -589,7 +611,11 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         if let Some(mut open) = self.slot.take() {
             open.wrote(len);
             let conduit = conduit_of::<R>(what.priority);
-            let (sent, led) = match wire.send_slot(conduit, open, priority, reliable) {
+            #[cfg(not(feature = "tx-lend-only"))]
+            let sent = wire.send_slot(conduit, open, priority, reliable, &mut self.own);
+            #[cfg(feature = "tx-lend-only")]
+            let sent = wire.send_slot(conduit, open, priority, reliable);
+            let (sent, led) = match sent {
                 Ok(sent) => sent,
                 Err(kept) => {
                     self.slot = Some(kept);
@@ -600,7 +626,10 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
             match led {
                 Led::ByLender => {}
                 #[cfg(not(feature = "tx-lend-only"))]
-                Led::Moved => self.count_unled(true),
+                Led::Moved => {
+                    self.count_unled(true);
+                    return self.offer_own(wire, len, priority, reliable, (what, Lent::NoSlot));
+                }
                 Led::Lost => self.count_unled(false),
             }
             return if sent {
@@ -611,7 +640,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         }
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            wire.offer(self.own.get(..len).unwrap_or_default(), priority, reliable)
+            self.offer_own(wire, len, priority, reliable, (what, lent))
         }
         #[cfg(feature = "tx-lend-only")]
         {
@@ -672,6 +701,27 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     }
 }
 
+#[cfg(not(feature = "tx-lend-only"))]
+impl LinkLend {
+    /// Hand the batch's `len` bytes, written in the place's own buffer, to the link its conduit
+    /// routes to: what that link made of them, the batch kept under `claim` where the link cannot
+    /// begin it yet.
+    fn offer_own<R: SessionRuntime>(
+        &mut self,
+        wire: &LinkWire<'_, '_, R>,
+        len: usize,
+        priority: Priority,
+        reliable: bool,
+        claim: (BatchFor, Lent),
+    ) -> PlaceOffer {
+        let offered = wire.offer(self.own.get(..len).unwrap_or_default(), priority, reliable);
+        if offered == PlaceOffer::Full {
+            self.claim = Some(claim);
+        }
+        offered
+    }
+}
+
 #[cfg(feature = "transport-tx-lend")]
 impl LinkLend {
     /// Hold `open`, lent for a batch opened as `what` says; a link whose pool has no other slot
@@ -713,7 +763,8 @@ enum SlotAnswer {
 enum Led {
     /// The link that lent its slot, which took the slot itself.
     ByLender,
-    /// The link its conduit routes to now, as a copy: the lender's slot went back.
+    /// The link its conduit routes to now: copied into the place's own buffer to leave from
+    /// there, the lender's slot back.
     #[cfg(not(feature = "tx-lend-only"))]
     Moved,
     /// None: the lender went with the slot, or the batch could not follow its conduit.
@@ -774,8 +825,9 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
 
     /// Send `open`, conduit `conduit`'s batch of `reliable`'s channel on `priority`, found on the
     /// link that records it: as the slot where the conduit still routes to that link, and copied
-    /// to the link it routes to otherwise, except in a build with no heap, where it is lost and
-    /// the refusal counted. Whether a link wrote it, and which; or, `Err`, the slot back where the
+    /// into `own` otherwise ([`Led::Moved`]), for the caller to hand to the link it routes to,
+    /// except in a build with no heap, where it is lost and the refusal counted. Whether a link
+    /// wrote it, and which; or, `Err`, the slot back where the
     /// lender cannot begin it yet ([`crate::tx_lease::TxLease::offer`]), recorded on it for the
     /// conduit again and the transport told that a place keeps a batch
     /// ([`super::TxRoute::offer_kept`]).
@@ -785,6 +837,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         open: crate::tx_lease::OpenSlot,
         priority: Priority,
         reliable: bool,
+        #[cfg(not(feature = "tx-lend-only"))] own: &mut alloc::vec::Vec<u8>,
     ) -> Result<(bool, Led), crate::tx_lease::OpenSlot> {
         let reliability = channel(reliable);
         self.route.with_batch_holder(conduit, open.slot(), |found| {
@@ -808,7 +861,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                     Some(&mut lease),
                     reliability,
                     priority,
-                    false,
+                    super::Handover::Queued,
                 );
                 return match sent {
                     Some(sent) => Ok((sent, Led::ByLender)),
@@ -836,12 +889,10 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
             }
             #[cfg(not(feature = "tx-lend-only"))]
             {
-                let bytes = lease.as_slice().to_vec();
+                own.clear();
+                own.extend_from_slice(lease.as_slice());
                 lease.give_back();
-                Ok((
-                    self.route.send_wire(&bytes, reliability, priority),
-                    Led::Moved,
-                ))
+                Ok((false, Led::Moved))
             }
         })
     }

@@ -660,7 +660,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
             None,
             Reliability::Reliable,
             crate::qos::Priority::Data,
-            false,
+            crate::transport_tx::Handover::Queued,
         );
     };
     emit();
@@ -6344,9 +6344,14 @@ mod link_stamps {
         ];
         for (n, (class, priority)) in frames.into_iter().enumerate() {
             actions.link.tx.spoke.store(false, Ordering::Relaxed);
-            actions
-                .tx
-                .emit_on_link(&actions.link.tx, &[0x04], None, class, priority, false);
+            actions.tx.emit_on_link(
+                &actions.link.tx,
+                &[0x04],
+                None,
+                class,
+                priority,
+                crate::transport_tx::Handover::Queued,
+            );
             assert!(
                 actions.link.tx.spoke.load(Ordering::Relaxed),
                 "frame {n} marks the line"
@@ -6428,9 +6433,14 @@ mod link_stamps {
         let interval = actions.keepalive_interval_ms();
         let marks = |class, priority| {
             actions.link.tx.spoke.store(false, Ordering::Relaxed);
-            actions
-                .tx
-                .emit_on_link(&actions.link.tx, &[0x04], None, class, priority, false);
+            actions.tx.emit_on_link(
+                &actions.link.tx,
+                &[0x04],
+                None,
+                class,
+                priority,
+                crate::transport_tx::Handover::Queued,
+            );
             actions.link.tx.spoke.load(Ordering::Relaxed)
         };
         assert!(
@@ -8872,6 +8882,8 @@ mod link_place {
     struct Lender {
         width: usize,
         with_room: bool,
+        /// Whether the link begins no frame handed over as bytes to be kept.
+        busy: core::sync::atomic::AtomicBool,
         slot: Mutex<Vec<u8>>,
         acquired: AtomicUsize,
         aborted: AtomicUsize,
@@ -8964,6 +8976,18 @@ mod link_place {
         #[cfg(feature = "transport-tx-lend")]
         fn tx_slot_abort(&self, _slot: TxSlot) {
             self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn tx_offer_copied(
+            &self,
+            bytes: &[u8],
+            reliability: Reliability,
+            priority: Priority,
+        ) -> Option<LinkSendOutcome> {
+            if self.busy.load(Ordering::SeqCst) {
+                return None;
+            }
+            Some(self.send_prioritized(bytes, reliability, priority))
         }
     }
 
@@ -9182,6 +9206,31 @@ mod link_place {
             1,
             "the slot lent with a room no frame took went back with the wire"
         );
+    }
+
+    /// A batch in the place's own buffer that its link cannot begin yet is kept, not lost: the
+    /// offer answers `Full`, nothing reaches the link, and the claim keeps the bytes, which the
+    /// offer once the link can begin them hands over whole. Turned red by an offer that hands
+    /// the bytes over whether or not the link can begin them (`LinkWire::offer` through
+    /// `send_wire`), which writes them at once, or by a `Full` that lets the claim go.
+    #[cfg(wz_link_keeps)]
+    #[test]
+    fn a_batch_in_the_places_own_buffer_its_link_cannot_begin_is_kept_whole() {
+        let link = Lender::new(0, false);
+        link.busy.store(true, Ordering::SeqCst);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new();
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Full);
+        assert!(link.as_bytes().is_empty(), "nothing reached the link");
+        assert_eq!(lend.written(4), [1, 2, 3, 4], "the batch kept its bytes");
+        link.busy.store(false, Ordering::SeqCst);
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Sent
+        );
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
     }
 
     /// A window's batch open in the slot of a link that leaves the session is taken off it: copied

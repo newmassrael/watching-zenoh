@@ -5925,10 +5925,16 @@ mod tests {
         /// A link over a stream that writes without waiting, as much as it takes.
         #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
         fn trying_link() -> crate::link_cells::CellRc<Heap> {
+            trying_link_of(4)
+        }
+
+        /// [`trying_link`] with `slots` outbound slots.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn trying_link_of(slots: usize) -> crate::link_cells::CellRc<Heap> {
             crate::link_cells::CellRc::try_boxed(Heap::from(StreamFlow::with_buffers(
                 Pipe::<true>::default(),
                 STREAM_RX_CAPACITY,
-                TxRegion::heap(4, 2048),
+                TxRegion::heap(slots, 2048),
             )))
             .expect("the heap has room")
         }
@@ -6174,8 +6180,18 @@ mod tests {
             sent: impl FnOnce(&SessionHandle<Stopped, Heap, Shared>),
             mids: &[u8],
         ) {
+            wait_behind_a_frame_taken_in_part_on(trying_link(), sent, mids);
+        }
+
+        /// [`wait_behind_a_frame_taken_in_part`] over `link`.
+        #[cfg(any(feature = "transport-keepalive", feature = "codec-close"))]
+        fn wait_behind_a_frame_taken_in_part_on(
+            link: crate::link_cells::CellRc<Heap>,
+            sent: impl FnOnce(&SessionHandle<Stopped, Heap, Shared>),
+            mids: &[u8],
+        ) {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(trying_link(), &runtime);
+            let (actions, held) = established(link, &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             pipe(&link).takes.set(Some(3));
@@ -6248,6 +6264,33 @@ mod tests {
                 return;
             }
             wait_behind_a_frame_taken_in_part(
+                |actions| {
+                    actions.send_keep_alive();
+                    actions
+                        .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
+                },
+                &[
+                    wz_session_core::wire_const::T_MID_KEEP_ALIVE,
+                    wz_session_core::wire_const::T_MID_CLOSE,
+                ],
+            );
+        }
+
+        /// A Close whose conduit's place finds no slot free, the link holding its two for a data
+        /// frame the stream took in part and a KeepAlive waiting behind it, is written into the
+        /// place's own buffer and kept there, not lost: it leaves behind the KeepAlive once the
+        /// stream takes the rest and the drive offers what the conduits keep. Asked of a build
+        /// whose places keep what the link refuses. Turned red by a batch of the place's own
+        /// buffer handed over whether or not the link can begin it (`LinkWire::offer` through
+        /// `send_wire`), which the link refuses for want of a slot.
+        #[cfg(all(feature = "transport-keepalive", feature = "codec-close"))]
+        #[test]
+        fn a_close_its_link_has_no_slot_for_waits_in_its_place() {
+            if !wz_session_core::link::SESSION_KEEPS_REFUSED {
+                return;
+            }
+            wait_behind_a_frame_taken_in_part_on(
+                trying_link_of(2),
                 |actions| {
                     actions.send_keep_alive();
                     actions

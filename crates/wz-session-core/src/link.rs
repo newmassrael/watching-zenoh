@@ -1484,6 +1484,23 @@ pub trait BoxedLinkDriver {
         Some(self.tx_slot_send(slot, start, len, reliability, priority))
     }
 
+    /// [`Self::send_prioritized`] of a frame its sender can keep, handed over as bytes: `None`
+    /// where the link has no slot to copy it into or cannot begin it now, nothing of `bytes`
+    /// taken, for the sender to offer again; otherwise what `send_prioritized` answers. A send
+    /// place offers through this a batch it built in a buffer of its own, and keeps one the link
+    /// answers `None` for, as it keeps a lent batch [`Self::tx_offer`] answers `None` for.
+    ///
+    /// The default takes every frame: a link that queues bytes, or writes them whole, has no
+    /// frame of its own to finish first.
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<LinkSendOutcome> {
+        Some(self.send_prioritized(bytes, reliability, priority))
+    }
+
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
     fn tx_slot_abort(&self, slot: TxSlot) {

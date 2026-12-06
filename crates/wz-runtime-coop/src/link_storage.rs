@@ -576,6 +576,45 @@ pub fn copied_send(
     send_copied(link, bytes, reliability, priority)
 }
 
+/// [`send_copied`] of a frame its sender can keep ([`BoxedLinkDriver::tx_offer_copied`]): the
+/// bytes copied into a slot `link` lends and the slot offered as a lent one is
+/// ([`BoxedLinkDriver::tx_offer`]), or `None`, nothing taken, where the link has no slot free or
+/// cannot begin the frame yet, as a stream still writing an earlier one cannot. A frame is kept in
+/// a slot only once the link has begun it, and until then in its sender's buffer.
+pub(crate) fn offer_copied<D: BoxedLinkDriver + ?Sized>(
+    link: &D,
+    bytes: &[u8],
+    reliability: Reliability,
+    priority: Priority,
+) -> Option<LinkSendOutcome> {
+    let lent = link.tx_lend(bytes.len(), priority)?;
+    let grant = lent.grant;
+    let fits = grant
+        .headroom
+        .checked_add(bytes.len())
+        .is_some_and(|end| end <= lent.len);
+    if !fits {
+        link.tx_slot_abort(grant.slot);
+        return Some(LinkSendOutcome::Dropped(LinkDropCause::Oversize));
+    }
+    // SAFETY: as `send_copied`'s: the slot was lent to this call alone, and the bytes go behind
+    // its headroom, which with them is inside it (`fits`).
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), lent.base.add(grant.headroom), bytes.len());
+    }
+    let offered = link.tx_offer(
+        grant.slot,
+        grant.headroom,
+        bytes.len(),
+        reliability,
+        priority,
+    );
+    if offered.is_none() {
+        link.tx_slot_abort(grant.slot);
+    }
+    offered
+}
+
 /// The slot entries a frame handed over as bytes is sent through ([`send_copied`]): every link's
 /// ([`BoxedLinkDriver`]), and each flow's a link body is made of
 /// (`crate::link_body::LinkBody`), which is no link of its own and answers them for the body.

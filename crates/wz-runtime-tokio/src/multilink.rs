@@ -659,6 +659,8 @@ mod tests {
         slots: std::sync::Mutex<Vec<Option<Box<[u8]>>>>,
         by_slot: std::sync::atomic::AtomicUsize,
         aborts: std::sync::atomic::AtomicUsize,
+        /// Whether the link begins no frame handed over as bytes to be kept.
+        busy: std::sync::atomic::AtomicBool,
     }
 
     #[cfg(all(
@@ -674,6 +676,7 @@ mod tests {
                 slots: std::sync::Mutex::new(Vec::new()),
                 by_slot: Default::default(),
                 aborts: Default::default(),
+                busy: Default::default(),
             })
         }
         fn outstanding(&self) -> usize {
@@ -755,6 +758,17 @@ mod tests {
                 .expect("a lent slot");
             self.aborts
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn tx_offer_copied(
+            &self,
+            bytes: &[u8],
+            r: wz_session_core::reliability::Reliability,
+            p: wz_session_core::qos::Priority,
+        ) -> Option<wz_session_core::link::LinkSendOutcome> {
+            if self.busy.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            Some(self.inner.send_prioritized(bytes, r, p))
         }
     }
 
@@ -906,6 +920,58 @@ mod tests {
         );
         assert_eq!((high.outstanding(), low.outstanding()), (0, 0));
         assert_eq!(primary.batch_lend_counts().moved_to_heap, 1);
+    }
+
+    /// A frame whose conduit moved while it was open in the first link's slot, and which the
+    /// link its conduit routes to now cannot begin yet, is kept in its place, not lost: nothing
+    /// reaches either link, the lender's slot is back, and the session's offer of what its
+    /// conduits keep hands the frame to the new route once that link can begin it. Turned red by
+    /// a moved frame handed to the new link whether or not it can begin it (`send_wire`), which
+    /// that link writes at once.
+    #[cfg(all(
+        feature = "transport-qos",
+        feature = "codec-push",
+        feature = "codec-close",
+        feature = "transport-batching"
+    ))]
+    #[test]
+    fn a_moved_frame_the_new_link_cannot_begin_yet_is_kept_for_it() {
+        use wz_session_core::qos::Priority;
+        use wz_session_core::session_actions::LinkPriorityRange;
+        let (primary, secondary, high, low) = joined_lending_pair();
+        primary.batch_start().expect("batch_start");
+        primary
+            .send_push_literal_qos("b/kept", b"K", true, Priority::RealTime)
+            .expect("batched send");
+        assert_eq!(
+            high.outstanding(),
+            1,
+            "CONTROL: opened in the high link's slot"
+        );
+        primary.set_link_priority_range(Some(LinkPriorityRange::new(
+            Priority::DataHigh,
+            Priority::Background,
+        )));
+        secondary.set_link_priority_range(Some(LinkPriorityRange::new(
+            Priority::Control,
+            Priority::InteractiveLow,
+        )));
+        low.busy.store(true, std::sync::atomic::Ordering::SeqCst);
+        primary.batch_stop().expect("batch_stop");
+        assert_eq!(
+            (high.inner.frame_count(), low.inner.frame_count()),
+            (0, 0),
+            "kept: on neither link yet"
+        );
+        assert_eq!((high.outstanding(), low.outstanding()), (0, 0));
+        assert_eq!(primary.batch_lend_counts().moved_to_heap, 1);
+        low.busy.store(false, std::sync::atomic::Ordering::SeqCst);
+        primary.offer_kept();
+        assert_eq!(
+            (high.inner.frame_count(), low.inner.frame_count()),
+            (0, 1),
+            "the kept frame took the new route"
+        );
     }
 
     /// ARCHITECTURE section 9.1 -- the link that lent an open frame's slot leaves

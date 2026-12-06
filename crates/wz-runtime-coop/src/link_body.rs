@@ -305,6 +305,21 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // Copied into a slot and offered as a lent frame is, through this body's own entries, so a
+    // stream still writing an earlier frame answers `None` and the sender keeps the bytes.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn tx_offer_copied(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> Option<LinkSendOutcome> {
+        if let LinkBody::Added(link) = self {
+            return link.tx_offer_copied(bytes, reliability, priority);
+        }
+        crate::link_storage::offer_copied(self, bytes, reliability, priority)
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
         on_flow!(self, flow => flow.tx_slot_abort(slot))
