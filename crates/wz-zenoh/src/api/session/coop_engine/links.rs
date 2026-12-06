@@ -125,17 +125,37 @@ fn material(plan: &OpenPlan) -> ZResult<std::borrow::Cow<'_, CapiTlsConfig>> {
             ..plan.tls.clone()
         }));
     };
-    match (listen_half_refused(&plan.tls), secure) {
-        (None, _) => Ok(std::borrow::Cow::Borrowed(&plan.tls)),
+    let Some(why) = listen_half_refused(&plan.tls) else {
+        return Ok(std::borrow::Cow::Borrowed(&plan.tls));
+    };
+    let addr = resolved(secure, address)?;
+    match secure {
         #[cfg(feature = "transport_tls")]
-        (Some(why), Secure::Tls) => {
-            Err(zerror!("Cannot create a new TLS listener on {address}. {why}").into())
-        }
+        Secure::Tls => Err(zerror!("Cannot create a new TLS listener on {addr}. {why}").into()),
         #[cfg(feature = "transport_quic")]
-        (Some(why), Secure::Quic) => {
-            Err(zerror!("Cannot create a new QUIC listener on {address}: {why}").into())
-        }
+        Secure::Quic => Err(zerror!("Cannot create a new QUIC listener on {addr}: {why}").into()),
     }
+}
+
+/// The address upstream names a `secure` listener at `address` by: the first the host resolves it
+/// to, which it does before it reads the material, so a name that resolves to nothing refuses in
+/// those words first (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+/// `None => bail!("Couldn't resolve TLS locator address: {}", address),`,
+/// `io/zenoh-link-commons/src/quic/utils.rs` @
+/// `None => bail!("Couldn't resolve QUIC locator address: {}", address),`), and a lookup that fails
+/// refuses with the host's own error, as upstream's `?` on it does.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+fn resolved(secure: Secure, address: &str) -> ZResult<std::net::SocketAddr> {
+    let found = std::net::ToSocketAddrs::to_socket_addrs(address)?.next();
+    found.ok_or_else(|| {
+        let scheme = match secure {
+            #[cfg(feature = "transport_tls")]
+            Secure::Tls => "TLS",
+            #[cfg(feature = "transport_quic")]
+            Secure::Quic => "QUIC",
+        };
+        zerror!("Couldn't resolve {scheme} locator address: {address}").into()
+    })
 }
 
 /// Why upstream's server makes no listener of `tls`'s listener half, in its words and in the
@@ -446,6 +466,48 @@ mod tests {
         let refused = refusal(peer(&endpoint, "", &chain_for_key));
         assert!(
             refused.contains(&said("No private key found for TLS server.")),
+            "{refused}"
+        );
+    }
+
+    /// A listener named by a host is refused at the first address the host resolves the name to,
+    /// as upstream names it, and a name that resolves to nothing is refused before the material is
+    /// read at all; the same listener at its numeric address is the control. Turned red by a
+    /// refusal that names the locator's text (`material`'s `resolved`), or one that reads the
+    /// material of a listener whose name does not resolve.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_listener_named_by_a_host_is_refused_at_the_address_it_resolves_to() {
+        let material = Material::issued("tls-named");
+        let chain_alone = format!(r#"listen_certificate: "{}""#, material.path("chain.pem"));
+        let port = free_port();
+        let refused = refusal(peer(
+            &format!(r#""tls/127.0.0.1:{port}""#),
+            "",
+            &chain_alone,
+        ));
+        assert!(
+            refused.contains(&format!(
+                "Cannot create a new TLS listener on 127.0.0.1:{port}. "
+            )),
+            "CONTROL: {refused}"
+        );
+        let first = std::net::ToSocketAddrs::to_socket_addrs(&("localhost", port))
+            .expect("the host resolves its own name")
+            .next()
+            .expect("an address");
+        let refused = refusal(peer(
+            &format!(r#""tls/localhost:{port}""#),
+            "",
+            &chain_alone,
+        ));
+        assert!(
+            refused.contains(&format!("Cannot create a new TLS listener on {first}. ")),
+            "{refused}"
+        );
+        let refused = refusal(peer(r#""tls/nowhere.invalid:7447""#, "", &chain_alone));
+        assert!(
+            !refused.contains("Cannot create a new TLS listener"),
             "{refused}"
         );
     }
