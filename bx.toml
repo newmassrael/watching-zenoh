@@ -457,10 +457,10 @@ capabilities = ["multicast-loopback"]
 # (`wz-runtime-posix`'s `vsock::`) and a session of the cooperative engine that reaches a peer over
 # one (`wz-capi-c`'s `a_client_reaches_a_peer_over_vsock`). A machine without the module refuses
 # every vsock socket and fails these by name, so they run only where it is loaded, and are no leg of
-# the gate the other machines run: `bx vsock-loopback`.
+# the gate the other machines run. A command table states no kernel module, so the run names it:
+# `bx --require module:vsock_loopback --command vsock-loopback`.
 [commands.vsock-loopback]
 run = "cargo test --manifest-path crates/Cargo.toml -p wz-runtime-posix --features vsock vsock:: && cargo test --manifest-path crates/Cargo.toml -p wz-capi-c --no-default-features --features os-host,transport_vsock a_client_reaches_a_peer_over_vsock"
-modules = ["vsock_loopback"]
 
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
