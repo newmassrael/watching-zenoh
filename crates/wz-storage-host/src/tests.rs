@@ -63,15 +63,15 @@ fn host(session: &Session, key_expr: &str) -> HostedStorage {
 
 /// One reply as the getter reads it.
 #[derive(Debug, Clone, PartialEq)]
-struct Answer {
-    key: String,
-    payload: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) key: String,
+    pub(crate) payload: Vec<u8>,
     encoding: Encoding,
     timestamp: Option<Timestamp>,
 }
 
 /// Every reply `session`'s get of `selector` is given, sorted by key.
-fn answers(session: &Session, selector: &str) -> Vec<Answer> {
+pub(crate) fn answers(session: &Session, selector: &str) -> Vec<Answer> {
     let replies = session
         .get(selector)
         .timeout(Duration::from_secs(2))
@@ -93,7 +93,7 @@ fn answers(session: &Session, selector: &str) -> Vec<Answer> {
 
 /// What `session`'s get of `selector` is answered once `settled` holds of it: a sample reaches
 /// the storage's subscriber after the put returns.
-fn answers_once(
+pub(crate) fn answers_once(
     session: &Session,
     selector: &str,
     settled: impl Fn(&[Answer]) -> bool,

@@ -10,7 +10,7 @@
 //! @ `pub(crate) fn spawn_digest_publisher(`) around them, on a thread of the host and a
 //! subscriber of the session.
 //!
-//! A replica is named by its session's zid ([`replica_zid`]), as upstream's is
+//! A replica is named by its session's zid ([`session_zid`](crate::session_zid)), as upstream's is
 //! (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 //! @ `zid = replication.zenoh_session.zid(),`), so the key a digest is published on and the
 //! aligner a peer then asks are the session's own.
@@ -24,7 +24,6 @@ use zenoh::sample::{Locality, Sample};
 use zenoh::{Session, Wait};
 
 use wz_node_time::timestamp_source::{wall_clock_ntp64, wall_clock_unix_ms};
-use wz_session_core::session_zid::SessionZid;
 use wz_storage::replica_exchange::{
     digest_frame, digest_keyexpr_zid_hex, digest_subscribe_keyexpr, peer_divergence,
 };
@@ -33,12 +32,7 @@ use wz_storage::storage_replication::{DigestDiff, JitterSequence, ReplicationCon
 use wz_storage::storage_service::SharedState;
 
 use crate::periodic::Periodic;
-
-/// The zid a replica on `session` is named by: the session's own.
-pub fn replica_zid(session: &Session) -> SessionZid {
-    let zid = zenoh_protocol::core::ZenohIdProto::from(session.zid());
-    SessionZid::new(&zid.to_le_bytes()[..zid.size()]).expect("a zid is one to sixteen bytes")
-}
+use crate::session_zid;
 
 /// The publication of a storage's digest every `interval` of its [`ReplicationConfig`], on a
 /// thread of the host. Dropping it ends the publications.
@@ -65,7 +59,7 @@ impl DigestPublisher {
         B: StorageBackend + Send + 'static,
     {
         let session = session.clone();
-        let zid = replica_zid(&session);
+        let zid = session_zid(&session);
         let storage = Arc::downgrade(&state);
         drop(state);
         let cycles = Periodic::spawn("wz-digest-pub", move |sleeper| {

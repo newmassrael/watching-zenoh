@@ -38,8 +38,8 @@ use wz_storage::storage_replication::{DigestDiff, ReplicationConfig};
 use wz_storage::storage_service::{Lock, SharedState};
 use wz_storage::storage_state::StorageState;
 
-use crate::replication::{replica_zid, DigestSubscriber};
-use crate::{answer_through, encoding_hint_of};
+use crate::replication::DigestSubscriber;
+use crate::{answer_through, encoding_hint_of, session_zid};
 
 /// The answer to the alignment queries of a storage's peers: a queryable of the session on this
 /// replica's aligner key. Dropping it undeclares the queryable.
@@ -64,7 +64,7 @@ impl AlignerService {
     where
         B: StorageBackend + Send + 'static,
     {
-        let zid = replica_zid(session);
+        let zid = session_zid(session);
         let keyexpr = aligner_keyexpr(&config, zid.as_slice());
         let storage = Arc::downgrade(&state);
         drop(state);

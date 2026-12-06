@@ -60,6 +60,8 @@ use wz_storage::storage_service::{StorageHost, StorageService, StorageServiceErr
 ))]
 mod periodic;
 
+pub mod manager;
+
 #[cfg(feature = "storage-mgr-garbage-collection")]
 pub mod garbage_collector;
 
@@ -75,6 +77,13 @@ pub type HostedStorage<B = MemoryStorage> = StorageService<Subscriber<()>, Query
 
 /// Why a storage could not be hosted on a [`Session`].
 pub type HostedStorageError = StorageServiceError<zenoh::Error, zenoh::Error>;
+
+/// The zid of `session` as the session core spells it: the identity a storage on it stamps an
+/// unstamped sample with, and the name a replica on it goes by.
+pub fn session_zid(session: &Session) -> SessionZid {
+    let zid = zenoh_protocol::core::ZenohIdProto::from(session.zid());
+    SessionZid::new(&zid.to_le_bytes()[..zid.size()]).expect("a zid is one to sixteen bytes")
+}
 
 /// The [`StorageHost`] seam on a [`Session`]: what a storage declares, and the clock it versions
 /// an unstamped sample with, are the session's.

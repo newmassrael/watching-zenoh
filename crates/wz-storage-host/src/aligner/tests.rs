@@ -26,12 +26,12 @@ fn held(state: &SharedState<MemoryStorage>, key: &str) -> Option<Vec<u8>> {
 fn two_replicas_converge_through_the_digest_and_the_aligner() {
     let (a, b) = open_peer_pair();
     let config = config();
-    let state_a = storage_holding(&[("demo/a", b"from a")], &replica_zid(&a));
+    let state_a = storage_holding(&[("demo/a", b"from a")], &session_zid(&a));
     let _answers =
         AlignerService::declare(&a, Arc::clone(&state_a), config.clone()).expect("a answers");
     let _publisher =
         DigestPublisher::spawn(&a, Arc::clone(&state_a), config.clone()).expect("a publishes");
-    let state_b = storage_holding(&[], &replica_zid(&b));
+    let state_b = storage_holding(&[], &session_zid(&b));
     let _aligner =
         DigestAligner::declare(&b, Arc::clone(&state_b), config.clone()).expect("b aligns");
 
@@ -56,11 +56,11 @@ fn a_discovery_pull_brings_everything_its_peer_holds() {
     let config = config();
     let state_a = storage_holding(
         &[("demo/a", b"first"), ("demo/b/c", b"second")],
-        &replica_zid(&a),
+        &session_zid(&a),
     );
     let _answers =
         AlignerService::declare(&a, Arc::clone(&state_a), config.clone()).expect("a answers");
-    let state_b = storage_holding(&[], &replica_zid(&b));
+    let state_b = storage_holding(&[], &session_zid(&b));
 
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -89,10 +89,10 @@ fn a_discovery_pull_brings_everything_its_peer_holds() {
 fn an_aligner_answers_no_query_of_its_own_session() {
     let session = open_peer();
     let config = config();
-    let state = storage_holding(&[("demo/a", b"1")], &replica_zid(&session));
+    let state = storage_holding(&[("demo/a", b"1")], &session_zid(&session));
     let _answers = AlignerService::declare(&session, Arc::clone(&state), config.clone())
         .expect("the session answers");
-    let empty = storage_holding(&[], &replica_zid(&session));
+    let empty = storage_holding(&[], &session_zid(&session));
     query_replica_aligner(
         &session,
         Arc::clone(&empty),

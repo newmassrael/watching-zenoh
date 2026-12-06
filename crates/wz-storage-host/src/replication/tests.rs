@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use wz_session_core::sample::TimestampHint;
+use wz_session_core::session_zid::SessionZid;
 use wz_storage::replica_exchange::digest_keyexpr;
 use wz_storage::storage_backend::MemoryStorage;
 use wz_storage::storage_replication::{wire, zid_to_zenoh_hex};
@@ -47,7 +48,7 @@ pub(crate) fn storage_holding(
 fn a_replica_is_named_by_its_sessions_zid() {
     let session = open_peer();
     assert_eq!(
-        zid_to_zenoh_hex(replica_zid(&session).as_slice()),
+        zid_to_zenoh_hex(session_zid(&session).as_slice()),
         session.zid().to_string()
     );
 }
@@ -62,7 +63,7 @@ fn a_publisher_puts_its_digest_where_a_peer_hears_it() {
         .declare_subscriber(digest_subscribe_keyexpr(&config))
         .wait()
         .expect("b subscribes");
-    let state = storage_holding(&[("demo/a", b"1")], &replica_zid(&a));
+    let state = storage_holding(&[("demo/a", b"1")], &session_zid(&a));
     let _publisher =
         DigestPublisher::spawn(&a, Arc::clone(&state), config.clone()).expect("a publishes");
     let sample = heard
@@ -71,7 +72,7 @@ fn a_publisher_puts_its_digest_where_a_peer_hears_it() {
         .expect("a digest within ten seconds");
     assert_eq!(
         sample.key_expr().as_str(),
-        digest_keyexpr(&config, replica_zid(&a).as_slice())
+        digest_keyexpr(&config, session_zid(&a).as_slice())
     );
     let digest = wire::decode(&sample.payload().to_bytes()).expect("the payload is a digest");
     assert_eq!(digest.configuration_fingerprint(), config.fingerprint());
@@ -83,19 +84,19 @@ fn a_publisher_puts_its_digest_where_a_peer_hears_it() {
 fn a_subscriber_reports_the_peer_it_diverges_from() {
     let (a, b) = open_peer_pair();
     let config = config();
-    let state_b = storage_holding(&[], &replica_zid(&b));
+    let state_b = storage_holding(&[], &session_zid(&b));
     let (diverged, divergences) = mpsc::channel();
     let _subscriber =
         DigestSubscriber::declare(&b, Arc::clone(&state_b), config.clone(), move |peer, _| {
             let _ = diverged.send(peer.to_string());
         })
         .expect("b subscribes");
-    let state_a = storage_holding(&[("demo/a", b"1")], &replica_zid(&a));
+    let state_a = storage_holding(&[("demo/a", b"1")], &session_zid(&a));
     let _publisher = DigestPublisher::spawn(&a, Arc::clone(&state_a), config).expect("a publishes");
     let peer = divergences
         .recv_timeout(Duration::from_secs(10))
         .expect("a divergence within ten seconds");
-    assert_eq!(peer, zid_to_zenoh_hex(replica_zid(&a).as_slice()));
+    assert_eq!(peer, zid_to_zenoh_hex(session_zid(&a).as_slice()));
 }
 
 /// Turned red by a subscriber that hears its own session's digest. The session's own subscriber
@@ -108,7 +109,7 @@ fn a_replica_does_not_compare_itself_with_itself() {
         .declare_subscriber(digest_subscribe_keyexpr(&config))
         .wait()
         .expect("the session subscribes");
-    let empty = storage_holding(&[], &replica_zid(&session));
+    let empty = storage_holding(&[], &session_zid(&session));
     let (diverged, divergences) = mpsc::channel();
     let _subscriber = DigestSubscriber::declare(
         &session,
@@ -119,7 +120,7 @@ fn a_replica_does_not_compare_itself_with_itself() {
         },
     )
     .expect("the session subscribes");
-    let full = storage_holding(&[("demo/a", b"1")], &replica_zid(&session));
+    let full = storage_holding(&[("demo/a", b"1")], &session_zid(&session));
     let _publisher =
         DigestPublisher::spawn(&session, Arc::clone(&full), config).expect("it publishes");
     heard
@@ -140,7 +141,7 @@ fn a_dropped_publisher_publishes_no_more() {
         .declare_subscriber(digest_subscribe_keyexpr(&config))
         .wait()
         .expect("the session subscribes");
-    let state = storage_holding(&[("demo/a", b"1")], &replica_zid(&session));
+    let state = storage_holding(&[("demo/a", b"1")], &session_zid(&session));
     let publisher =
         DigestPublisher::spawn(&session, Arc::clone(&state), config).expect("it publishes");
     heard
