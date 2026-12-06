@@ -7959,6 +7959,221 @@ mod tests {
         }
     }
 
+    /// The switch doors' statements on a session opened as a router, which this engine opens as a
+    /// node whatever its south (`OpenPlan::node_role`): the session routes between its own
+    /// faces, so a stated set of links or a stated target is carried as on any session, where the
+    /// tokio engine's node refuses each (`switch_doors::node_tests`). The session states the two
+    /// policies on, and the bodies are handed statements those policies admitted. The
+    /// all-or-none form and a retry are left out: whether a build carries them is its face
+    /// places' (`wz_capi_coop::CARRIES_ATOMIC_TX`, `CARRIES_ADMISSION_RETRY`), not the
+    /// router's. Turned red by a router session that refuses a stated link or target, or
+    /// declares nothing for one.
+    #[cfg(all(feature = "router-node", feature = "switch-doors"))]
+    #[test]
+    fn a_router_session_carries_a_call_that_states_links_or_a_target() {
+        use crate::abi::{
+            z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_querier_t,
+            z_moved_queryable_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_liveliness_token_t, z_owned_publisher_t, z_owned_querier_t,
+            z_owned_queryable_t, z_owned_subscriber_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::statement::{PublishStatement, QueryStatement};
+        use wz_session_core::link_restriction::LinkRestriction;
+        use wz_session_core::session_zid::SessionZid;
+
+        let listen = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // The session's own policies, which the engine reads again of each call the doors
+        // admitted.
+        let policies =
+            r#"{ policies: { "entity-link-restriction": "on", "targeted-query": "on" } }"#;
+        let one_link = LinkRestriction::only([1]).expect("one slot");
+        let links = PublishStatement {
+            links: one_link,
+            ..PublishStatement::default()
+        };
+        let target = QueryStatement {
+            links: LinkRestriction::Any,
+            target_peer: Some(SessionZid::from([0x01])),
+        };
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
+        // each moved closure is a gravestone, which a declaration takes as no callback.
+        unsafe {
+            let (code, mut session) = open_stating(&[
+                ("mode", "\"router\"".to_owned()),
+                ("listen/endpoints", listen.clone()),
+                ("zext", policies.to_owned()),
+            ]);
+            if code != Z_OK {
+                let batch = wz_session_core::limits::SessionLimits::defaults()
+                    .pico_unicast_batch_bytes()
+                    .to_string();
+                let why = open_config(
+                    stating(&[
+                        ("mode", "\"router\""),
+                        ("listen/endpoints", &listen),
+                        ("zext", policies),
+                        ("scouting/multicast/enabled", "false"),
+                        ("transport/link/tx/batch_size", &batch),
+                    ]),
+                    NO_SHM_CLIENTS,
+                )
+                .err();
+                panic!("the router did not open ({code}): {why:?}");
+            }
+            let key = CString::new("wz/coop/switch/router").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let loaned = z_session_loan(&session);
+
+            let mut payload = payload_of(3);
+            assert_eq!(
+                crate::put::put_stated(
+                    loaned,
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                    Ok(links)
+                ),
+                Z_OK,
+                "a put that states a link"
+            );
+            assert_eq!(
+                crate::put::delete_stated(loaned, ke, std::ptr::null_mut(), Ok(links)),
+                Z_OK,
+                "a delete that states a link"
+            );
+
+            let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                crate::publisher::declare_publisher_stated(
+                    loaned,
+                    &mut publisher,
+                    ke,
+                    std::ptr::null_mut(),
+                    Ok(links)
+                ),
+                Z_OK,
+                "a publisher that states a link"
+            );
+            assert!(crate::publisher::z_internal_publisher_check(&publisher));
+            assert_eq!(
+                crate::publisher::z_undeclare_publisher(
+                    (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
+                ),
+                Z_OK
+            );
+
+            let mut querier: z_owned_querier_t = std::mem::zeroed();
+            assert_eq!(
+                crate::querier::declare_querier_stated(
+                    loaned,
+                    &mut querier,
+                    ke,
+                    std::ptr::null_mut(),
+                    Ok(target)
+                ),
+                Z_OK,
+                "a querier that states a target"
+            );
+            assert!(crate::querier::z_internal_querier_check(&querier));
+            assert_eq!(
+                crate::querier::z_undeclare_querier(
+                    (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
+                ),
+                Z_OK
+            );
+
+            let mut sample: crate::abi::z_moved_closure_sample_t = std::mem::zeroed();
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::declare_subscriber_on(
+                    loaned,
+                    &mut subscriber,
+                    ke,
+                    &mut sample,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a subscriber that states a link"
+            );
+            assert!(crate::sub::z_internal_subscriber_check(&subscriber));
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+
+            let mut handler: crate::abi::z_moved_closure_query_t = std::mem::zeroed();
+            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+            assert_eq!(
+                crate::query::declare_queryable_on(
+                    loaned,
+                    &mut queryable,
+                    ke,
+                    &mut handler,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a queryable that states a link"
+            );
+            assert!(crate::query::z_internal_queryable_check(&queryable));
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+
+            let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::declare_token_on(loaned, &mut token, ke, Ok(one_link)),
+                Z_OK,
+                "a token that states a link"
+            );
+            assert!(crate::liveliness::z_internal_liveliness_token_check(&token));
+            assert_eq!(
+                crate::liveliness::z_liveliness_undeclare_token(
+                    (&mut token as *mut z_owned_liveliness_token_t)
+                        .cast::<z_moved_liveliness_token_t>()
+                ),
+                Z_OK
+            );
+
+            let mut live: crate::abi::z_moved_closure_sample_t = std::mem::zeroed();
+            let mut watcher: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::liveliness::declare_subscriber_on(
+                    loaned,
+                    &mut watcher,
+                    ke,
+                    &mut live,
+                    std::ptr::null_mut(),
+                    Ok(one_link)
+                ),
+                Z_OK,
+                "a liveliness subscriber that states a link"
+            );
+            assert!(crate::sub::z_internal_subscriber_check(&watcher));
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut watcher as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+
+            z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A session's own get reaches its own queryable as zenoh's does, which hands a get to the
     /// session's queryables beside sending it (`zenoh/src/api/session.rs` @
     /// `if destination != Locality::Remote {`), under the zenoh-c original's `local-queryable`
