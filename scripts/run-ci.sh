@@ -1503,14 +1503,16 @@ layer_0_preflight_lints() {
     # dirty workspace costs one full hosted round-trip PER dirty workspace;
     # reporting all of them is one push instead of N.
     #
-    # READ THE OUTPUT AS FILES, NOT AS A WORKSPACE COUNT. These seven
-    # workspaces OVERLAP: every deploy/* one path-depends on crates/, and
-    # `cargo fmt --all` follows that, so ONE dirty file under crates/ makes
-    # all seven report FAIL (measured at R311y415). That is not seven
-    # problems — the fail-fast form simply hid the redundancy by returning
-    # on the first. The `Diff in <path>` lines cargo prints above each FAIL
-    # are the actual defect list. The unique reach of the six deploy lanes
-    # is their OWN sources, which nothing else in the repo fmt-checks.
+    # EACH WORKSPACE ITS OWN MEMBERS, NOT `--all`. `cargo fmt --all` also
+    # formats every path dependency, and runs `cargo metadata` again for each:
+    # every deploy/* workspace path-depends on crates/, so each of the
+    # twenty-odd workspaces re-checked crates/ and vendor/sce (4,939 distinct
+    # files and 10,698 visits for deploy/host-slot-node, whose own are 7;
+    # 70.7 s against 0.3 s, measured 2026-12-07). On the hosted runner that was
+    # 650 s of Layer 0 with no output. Each member is now checked by its own
+    # workspace, a tracked source no member holds by 0.1b below, and
+    # vendor/sce, a submodule outside the index, is not wz's to format
+    # (scripts/lib/rust-fmt-scope.sh): the same population, once.
     local fdir fmt_rc=0 owed owed_here fmt_log fmt_reached
     fmt_reached="$(mktemp)"
     for owed in "${fmt_owed[@]}"; do
@@ -1529,7 +1531,7 @@ layer_0_preflight_lints() {
             [[ "$fdir" == "$owed" ]] && owed_here=1
         done
         if (( owed_here == 1 )); then
-            if (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never >/dev/null 2>&1); then
+            if (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never >/dev/null 2>&1); then
                 echo "  Layer0 FAIL: ${fdir} is fmt-clean now; remove it from fmt_owed so it stays graded" >&2
                 fmt_rc=1
             else
@@ -1540,14 +1542,14 @@ layer_0_preflight_lints() {
         # --verbose names every file cargo fmt reaches, so 0.1b below can grade the
         # ones it does not.
         fmt_log="$(mktemp)"
-        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never --verbose) \
+        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never --verbose) \
             >"$fmt_log" 2>&1; then
             command grep -avE '^(Formatting |Spent )' "$fmt_log" || true
             # R311y415 — ` FAIL: ` exactly, not the older ` FAIL `: that is
             # the token y414's GitHub `::error` extractor lifts. With the
             # old spelling every Layer 0 red produced an EMPTY annotation
             # body, the same defect y414 fixed for the count guards.
-            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt --all)\`" >&2
+            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt)\`" >&2
             fmt_rc=1
         fi
         sed -n 's/^Formatting //p' "$fmt_log" >>"$fmt_reached"
@@ -14382,7 +14384,9 @@ layer_c1cn_nondefault_features() {
     # (93 percent) on run 40429162789 against 880 s for the first: the builds are
     # about 1400 s of it and the census slice is the rest, so moving census
     # positions between shards cannot balance them, and the builds get a job of
-    # their own.
+    # their own. `join` runs the census's verdict alone, over the units the census
+    # shards wrote and the job gathered into `WZ_CENSUS_JOIN_DIR`: a sharded census
+    # lists units and judges nothing, because a member's units may lie in two shards.
     local _part="${WZ_C1CN_PART:-all}"
     local _shard0=0 _census=1
     case "$_part" in
@@ -14391,8 +14395,12 @@ layer_c1cn_nondefault_features() {
             ;;
         census) ;;
         builds) _shard0=1; _census=0 ;;
+        join)
+            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            return 0
+            ;;
         *)
-            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds" >&2
+            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds, join" >&2
             return 1
             ;;
     esac

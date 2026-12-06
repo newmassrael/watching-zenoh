@@ -525,6 +525,9 @@ def check_prune(doc: dict | None) -> list[str]:
 
 EVICT_JOB = "evict-superseded"
 EVICTING_WORKFLOWS = ("ci.yml", "platform.yml")
+#: The events whose run on the default branch the eviction job may take: a push, or a workflow's
+#: schedule (platform.yml runs on a schedule alone). Neither reaches a pull request.
+MAIN_EVENTS = ("push", "schedule")
 SPEC_OUTPUT = "${{ steps.cache-series.outputs.spec }}"
 
 
@@ -533,7 +536,7 @@ def check_evict(docs: dict[str, dict], rows: list[dict]) -> list[str]:
 
     It is the one job of its workflow holding `actions: write`, so what makes that
     safe is held here rather than in a comment: it waits for exactly the jobs that
-    save, runs only for a push to the default branch, checks out and runs nothing
+    save, runs only for a push or a scheduled run on the default branch, checks out and runs nothing
     of the repository (no `uses`, one inline script), and that script is the same
     in every workflow that carries the job. Each saver names its series through
     `cache_prune.py --saver-spec`, the pruner's own definition.
@@ -568,10 +571,11 @@ def check_evict(docs: dict[str, dict], rows: list[dict]) -> list[str]:
                 f"found {job.get('permissions')!r}"
             )
         cond = str(job.get("if") or "")
-        if "github.event_name == 'push'" not in cond or MAIN_ONLY not in cond:
+        if not any(f"github.event_name == '{e}'" in cond for e in MAIN_EVENTS) or MAIN_ONLY not in cond:
             fails.append(
-                f"{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` and "
-                f"`{MAIN_ONLY}`; a pull request, a fork's included, must never get this token"
+                f"{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` or "
+                f"`== 'schedule'`, and `{MAIN_ONLY}`; a pull request, a fork's included, must "
+                "never get this token"
             )
         steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
         if len(steps) != 1 or "uses" in steps[0] or not steps[0].get("run"):
@@ -944,6 +948,20 @@ def selftest() -> int:
             "an eviction job that also runs on a pull request",
             lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB].update(
                 **{"if": "always() && github.ref == 'refs/heads/main'"}
+            ),
+            "must never get this token",
+        ),
+        (
+            "an eviction job that takes its workflow's scheduled run on the default branch",
+            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
+                **{"if": "always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"}
+            ),
+            None,
+        ),
+        (
+            "an eviction job that takes a manual dispatch",
+            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
+                **{"if": "always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"}
             ),
             "must never get this token",
         ),

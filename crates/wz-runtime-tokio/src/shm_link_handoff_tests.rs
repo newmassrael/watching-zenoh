@@ -63,8 +63,6 @@ fn a_session_declares_counters_on_a_stream_link_and_none_on_a_datagram_link() {
 #[test]
 fn a_second_link_opening_leaves_the_chunks_the_first_link_is_owed_alone() {
     use crate::multilink::{join_link, JoinOutcome};
-    use crate::runtime_impl::TokioRuntime;
-    use wz_runtime_core::Runtime;
     use wz_session_core::link::LinkKind;
 
     let (primary, _) = crate::test_fixtures::recording_actions_over(LinkKind::Tcp);
@@ -86,7 +84,10 @@ fn a_second_link_opening_leaves_the_chunks_the_first_link_is_owed_alone() {
     primary
         .shm_send_open_ack()
         .expect("the first link's Open declares the counters");
-    let first = TokioRuntime::with_mutex_mut(&primary.link.tx.shm_tx, |slot| slot.clone())
+    let first = primary
+        .link
+        .tx
+        .shm_handoff()
         .expect("the first link keeps the handoff its Open declared");
     let payload = IssuedBuffer::alloc(16).expect("alloc");
     let chunk = sent_descriptor(&payload);
@@ -108,7 +109,10 @@ fn a_second_link_opening_leaves_the_chunks_the_first_link_is_owed_alone() {
         1,
         "and the second link's Open does not zero what the first link's peer was told of"
     );
-    let second = TokioRuntime::with_mutex_mut(&second_link.link.tx.shm_tx, |slot| slot.clone())
+    let second = second_link
+        .link
+        .tx
+        .shm_handoff()
         .expect("the second link keeps a handoff of its own");
     assert_ne!(
         first.counters(),
@@ -116,9 +120,7 @@ fn a_second_link_opening_leaves_the_chunks_the_first_link_is_owed_alone() {
         "with counters of its own, which the first link's peer does not lower"
     );
     assert_eq!(
-        TokioRuntime::with_mutex_mut(&primary.link.tx.shm_tx, |slot| slot
-            .as_ref()
-            .map(|kept| kept.counters())),
+        primary.link.tx.shm_handoff().map(|kept| kept.counters()),
         Some(first.counters()),
         "while the first link still holds the counters its peer was told of"
     );
@@ -129,8 +131,6 @@ fn a_second_link_opening_leaves_the_chunks_the_first_link_is_owed_alone() {
 /// released, because the peer they were declared to is gone.
 #[test]
 fn a_link_that_opens_again_lets_go_of_the_handoff_it_kept() {
-    use crate::runtime_impl::TokioRuntime;
-    use wz_runtime_core::Runtime;
     use wz_session_core::link::LinkKind;
 
     let (actions, _) = crate::test_fixtures::recording_actions_over(LinkKind::Tcp);
@@ -141,7 +141,10 @@ fn a_link_that_opens_again_lets_go_of_the_handoff_it_kept() {
     actions.negotiate_shm_against_peer(true);
 
     actions.shm_send_open_ack().expect("the first Open");
-    let first = TokioRuntime::with_mutex_mut(&actions.link.tx.shm_tx, |slot| slot.clone())
+    let first = actions
+        .link
+        .tx
+        .shm_handoff()
         .expect("the link keeps a handoff");
     let first_counters = first.counters();
     let watching_first = Arc::downgrade(&first);
@@ -156,7 +159,10 @@ fn a_link_that_opens_again_lets_go_of_the_handoff_it_kept() {
         watching_first.upgrade().is_none(),
         "the second Open replaced it, and nothing else held it"
     );
-    let second = TokioRuntime::with_mutex_mut(&actions.link.tx.shm_tx, |slot| slot.clone())
+    let second = actions
+        .link
+        .tx
+        .shm_handoff()
         .expect("and the link keeps the new one");
     assert_ne!(
         second.counters(),
@@ -172,8 +178,6 @@ fn a_link_that_opens_again_lets_go_of_the_handoff_it_kept() {
 #[test]
 fn the_links_of_a_session_declare_by_their_own_reliability() {
     use crate::multilink::{join_link, JoinOutcome};
-    use crate::runtime_impl::TokioRuntime;
-    use wz_runtime_core::Runtime;
     use wz_session_core::link::LinkKind;
 
     let (primary, _) = crate::test_fixtures::recording_actions_over(LinkKind::Tcp);
@@ -197,11 +201,11 @@ fn the_links_of_a_session_declare_by_their_own_reliability() {
         .shm_send_open_ack()
         .expect("the datagram link's Open");
     assert!(
-        TokioRuntime::with_mutex_mut(&primary.link.tx.shm_tx, |slot| slot.is_some()),
+        primary.link.tx.shm_handoff().is_some(),
         "the stream link keeps a handoff"
     );
     assert!(
-        TokioRuntime::with_mutex_mut(&datagram_link.link.tx.shm_tx, |slot| slot.is_none()),
+        datagram_link.link.tx.shm_handoff().is_none(),
         "and the datagram link joined to the same session keeps none"
     );
 }
@@ -216,9 +220,8 @@ fn the_links_of_a_session_declare_by_their_own_reliability() {
 fn a_shared_memory_publish_is_counted_on_the_link_it_leaves_on() {
     use crate::multilink::{join_link, JoinOutcome};
     use crate::observer::ApplicationLayerObserver;
-    use crate::runtime_impl::{TokioRuntime, TokioTime};
+    use crate::runtime_impl::TokioTime;
     use crate::session::{PublishOptions, TokioSession};
-    use wz_runtime_core::Runtime;
     use wz_session_core::link::LinkKind;
     use wz_session_core::reliability::Reliability;
 
@@ -244,7 +247,10 @@ fn a_shared_memory_publish_is_counted_on_the_link_it_leaves_on() {
     datagram_link
         .shm_send_open_ack()
         .expect("the datagram link's Open");
-    let ids = TokioRuntime::with_mutex_mut(&stream.link.tx.shm_tx, |slot| slot.clone())
+    let ids = stream
+        .link
+        .tx
+        .shm_handoff()
         .expect("the stream link keeps a handoff")
         .counters();
     let owed = || -> u32 { ids.iter().map(|&id| segment.owed(id)).sum() };
