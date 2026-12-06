@@ -31,15 +31,16 @@ pub type EngineHold = super::coop_engine::Hold;
 /// entity hosted on the session holds them for its life.
 pub struct SessionHost {
     engine: EngineHold,
-    /// The tokio engine's node clock, which its registry keeps beside the port; the cooperative
-    /// engine lends its own through its holder.
+    /// The tokio engine's node clock, which its registry or its node keeps beside the port; the
+    /// cooperative engine lends its own through its holder.
     #[cfg(feature = "engine-tokio")]
     clock: wz_node_time::node_clock::NodeHlc,
 }
 
 impl SessionHost {
-    /// The host of `session`: refused for a session that is closed, and for a router session,
-    /// which declares a program's entities in the node's own tables and not through the port.
+    /// The host of `session`, refused for a session that is closed. A node (a router, or a peer
+    /// that others route through) lends itself as the port's engine, as the C ABIs host their
+    /// advanced entities on a node.
     pub fn of(session: &Session) -> ZResult<Self> {
         if session.is_closed() {
             return Err(SessionClosedError.into());
@@ -51,11 +52,10 @@ impl SessionHost {
                 clock: state.shared.node_hlc().clone(),
             }),
             #[cfg(feature = "engine-tokio")]
-            Engine::Router(_) => Err(zerror!(
-                "`mode` = \"router\": the router session does not carry zenoh-ext's advanced \
-                 entities yet"
-            )
-            .into()),
+            Engine::Router(router) => Ok(Self {
+                engine: router.node.as_engine(),
+                clock: router.node.node_hlc(),
+            }),
             #[cfg(wz_engine_coop)]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),

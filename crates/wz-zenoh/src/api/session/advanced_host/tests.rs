@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The host a session lends `zenoh-ext`: refused for a closed session and for a router's, its
-//! clock stamping as the configuration says, and the readings of this crate's QoS in the engine's.
+//! The host a session lends `zenoh-ext`: refused for a closed session, lent by a node as by a
+//! peer, its clock stamping as the configuration says, and the readings of this crate's QoS in the
+//! engine's.
 
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::{CongestionControl as EngineCongestion, Priority as EnginePriority};
@@ -38,17 +39,16 @@ fn a_closed_session_is_refused() {
     assert!(SessionHost::of(&closed).is_err());
 }
 
+/// A router runs on the node engine, which lends itself as the port's engine with its own clock.
 #[cfg(feature = "engine-tokio")]
 #[test]
-fn a_router_session_is_refused_by_its_mode() {
+fn a_router_session_lends_its_node_and_the_nodes_clock() {
     let router = session("router", true);
-    let error = SessionHost::of(&router)
-        .err()
-        .expect("a router session is refused");
-    assert!(
-        error.to_string().starts_with("`mode` = \"router\""),
-        "{error}"
-    );
+    let host = SessionHost::of(&router).expect("a router is hosted");
+    assert!(host.clock().is_stamping());
+    let plain = session("router", false);
+    let host = SessionHost::of(&plain).expect("a router is hosted");
+    assert!(!host.clock().is_stamping());
 }
 
 #[test]
