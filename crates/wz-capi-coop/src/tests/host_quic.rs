@@ -299,3 +299,91 @@ fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
         "the second client was heard {took:?} after it began its open"
     );
 }
+
+/// A dialled `quic/` link's read whose wait is on the set it kept steps a face whose stack holds
+/// input a call over another user of the link's socket took off it. Each round, a put of the
+/// listener's holds the client's read in its subscriber's callback; meanwhile the listener puts
+/// again, and once that put lies on the client's socket a publish of the client's program drives
+/// the endpoint, which takes it into the connection's stack, where no wait on the socket finds
+/// it. The second put is then heard well within the read's wait bound. CONTROL: the client's read
+/// waited on its kept set. Turned red by a pass on the kept set that waits on the socket with
+/// input in the stack (`CoopEngine::stack_due_now` unread in `CoopEngine::pass_on_kept`): the
+/// put is heard only when the wait ends at its bound.
+#[cfg(feature = "threads")]
+#[test]
+fn input_another_call_took_is_read_without_waiting_out_the_kept_set() {
+    const ROUNDS: u32 = 12;
+    let material = tls();
+    let (listener, _endpoint, client, _at_lab) = kept_pair(&material, BOUND_MS, BOUND_MS);
+    let back = hear(&listener, "back/**");
+    let at_client = hear(&client, "lab/**");
+    let (held, held_rx) = std::sync::mpsc::channel::<()>();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = Mutex::new(go_rx);
+    client
+        .declare_entity_on_wire(
+            "hold/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _ = held.send(());
+                    let _ = go_rx.lock().unwrap().recv_timeout(STALL);
+                }),
+            },
+        )
+        .expect("the client declares");
+    put_until_heard(&listener, "lab/back", b"first", &at_client);
+    put_until_heard(&client, "back/first", b"first", &back);
+    let remote = PublishOptions::put().with_locality(Locality::Remote);
+    let kept_before = client.takes.kept_waits.load(Ordering::SeqCst);
+    let mut took = Vec::new();
+    for n in 0..ROUNDS {
+        let payload = n.to_le_bytes();
+        // Let the client's read come to its wait first.
+        std::thread::sleep(Duration::from_millis(20));
+        listener
+            .publish_on_wire_all("hold/n", &WireKey::literal(), &payload, &remote)
+            .expect("a put the link carries");
+        held_rx
+            .recv_timeout(STALL)
+            .expect("STALL: the hold was not heard");
+        listener
+            .publish_on_wire_all("lab/n", &WireKey::literal(), &payload, &remote)
+            .expect("a put the link carries");
+        std::thread::sleep(Duration::from_millis(20));
+        let began = std::thread::scope(|scope| {
+            let publish = scope.spawn(|| {
+                // Refused or carried, the publish drives the endpoint.
+                let _ =
+                    client.publish_on_wire_all("back/n", &WireKey::literal(), &payload, &remote);
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            let began = Instant::now();
+            go.send(()).expect("the callback waits");
+            publish.join().expect("the publish returns");
+            began
+        });
+        while !at_client
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(at, got)| at == "lab/n" && got[..] == payload)
+        {
+            assert!(began.elapsed() < STALL, "STALL: put {n} was not heard");
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        took.push(began.elapsed());
+    }
+    let kept = client.takes.kept_waits.load(Ordering::SeqCst) - kept_before;
+    assert!(
+        kept > 0,
+        "CONTROL: the client's read waited on its kept set"
+    );
+    let bound = Duration::from_millis(u64::from(BOUND_MS / 2));
+    assert!(
+        took.iter().all(|took| *took < bound),
+        "puts heard only near the wait's bound ({kept} kept waits): {took:?}"
+    );
+}
