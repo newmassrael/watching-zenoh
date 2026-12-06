@@ -142,20 +142,25 @@ Two bodies keep a second, tables-only copy of their work for a session a step en
 On the image of section 2.1, `CoopEngine::unwatch` reads 527 B. About 200 B of that is its ended
 path with `unreleased`'s lock, inlined.
 
-**A1e'.** One decision under either hold, `decided(|core, legs| ..)`. On a live session it is
-`begin_plan` as now. On an ended session it is the core `unreleased` holds, with `Legs::now`
-over a face send that reaches no face: no plan slot is taken and nothing is written. Then
-`Core::remove_row` and `Core::unwatch_filter` serve both holds, and each tables-only copy goes.
+**A1e'.** One body under either hold: `Core::take_entity` (the join, the owned filter,
+`Core::remove_row`, `Core::unwatch_filter`) and `Core::unwatch_filter`. On a live session they
+run under the operation's hold as now. On an ended session they run on the core `unreleased`
+holds, through `Legs::untold`: no plan slot is taken and nothing is told. Each tables-only copy
+goes.
 
-- **What a tell does on an ended session.** It walks the faces and groups the session no longer
-  has, so it tells nothing, as the copies do today.
-- **What the copies do that the live body does not.** They call
+- **What a tell does on an ended session.** Nothing. A step that ends the session does not end
+  its links (the close does, `Core::end_links`), so a face's link may still stand. The legs say
+  that no send reaches a link (`Legs::lends_no_link`) and tell no group. The replays' order is
+  still moved past the row.
+- **What the copies did that the live body does not.** They called
   `SessionTables::undeclare_row`, where the live body's `remove_row` calls `undeclare_entity`
-  (the kind check H6a added). They also give the key's hold back through the tables alone. Both
-  differences are read again against `tests/ended_session.rs` before the step is written.
+  (the kind check H6a added). An ended session now refuses a row of another kind than its table
+  says, as a live one does. The key's hold is given back by `let_go_of_keyexpr` in both, and
+  `undeclare_keyexpr` is that call.
 - **Estimate:** -200 to -450 on the twin. The client keeps both paths, so it should fall too.
 - **Tests:** the tests of `tests/ended_session.rs` and `tests/closure_drops.rs`, unchanged.
-- **New test:** `an_ended_sessions_filter_goes_with_its_key_given_back`, a filter undeclared after a
-  step ended the session, its key's declaration let go of.
+- **New tests:** `an_ended_sessions_filter_goes_with_its_key_given_back` (a filter undeclared after a
+  step ended the session, its key's declaration let go of) and
+  `an_undeclaration_after_a_step_ended_the_session_tells_no_link`.
 
 Section 4's A1e and A1g rows are replaced by this step.

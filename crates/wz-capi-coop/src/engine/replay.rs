@@ -2228,6 +2228,11 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     draft: Option<super::plan::Draft<'a>>,
     /// The operation's own message (`Self::own`), as its caller made it.
     own: Option<&'a dyn SendTo<C, SinkOf<L>>>,
+    /// Whether the faces and the groups are told anything ([`Self::untold`]). Where the dial
+    /// role's face is the only one and an operation holds its place, a hold of no wire says it
+    /// alone.
+    #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+    tells: bool,
 }
 
 impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
@@ -2244,6 +2249,26 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own,
+            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            tells: true,
+        }
+    }
+
+    /// Legs that tell no face and no group: what the program's undeclaration on a session a step
+    /// ended takes its rows out through, the replays' order moved past them, as that
+    /// undeclaration sends nothing (`CoopEngine::unreleased`), though a face's link may stand
+    /// until the close ends it. `tx` is a hold of no face's place
+    /// (`CoopEngine::unheld_tx`), which, where the dial role's face is the only one, lends no
+    /// link by itself.
+    pub(super) fn untold(tx: super::LinkTxOf<'a, C, L>) -> Self {
+        Self {
+            tx,
+            abi: core::marker::PhantomData,
+            #[cfg(wz_plans)]
+            draft: None,
+            own: None,
+            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            tells: false,
         }
     }
 
@@ -2256,6 +2281,8 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             abi: core::marker::PhantomData,
             draft: Some(draft),
             own: None,
+            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            tells: true,
         }
     }
 
@@ -2295,6 +2322,9 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         delta: &Delta<'_>,
         entry: &mut EntryAt,
     ) {
+        if !self.tells {
+            return;
+        }
         #[cfg(wz_plans)]
         if let Some(draft) = self.draft.as_mut() {
             if group.has_ended() || !delta.tells_groups() {
@@ -2334,8 +2364,12 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Whether no send through these legs reaches a link, as the hold the caller took says before
     /// any send ([`super::lends_no_link`]): never for a plan, whose legs are written after the
-    /// lock, each under its face's own place.
-    fn lends_no_link(&self) -> bool {
+    /// lock, each under its face's own place; always for legs that tell nothing.
+    pub(super) fn lends_no_link(&self) -> bool {
+        #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+        if !self.tells {
+            return true;
+        }
         #[cfg(wz_plans)]
         if self.draft.is_some() {
             return false;
