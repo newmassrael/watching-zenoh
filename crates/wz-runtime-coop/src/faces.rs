@@ -2981,8 +2981,10 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     #[cfg(feature = "listen")]
     ports_held: bool,
     /// What each port is given to wake when work of its own moves where no wait on it finds it
-    /// ([`Self::wake_ports_with`]): the session's wake, once its owner gave it.
-    #[cfg(feature = "listen")]
+    /// ([`Self::wake_ports_with`]): the session's wake, once its owner gave it. Only a port whose
+    /// own work moves apart from its wait (a QUIC endpoint's) takes it, so a build with none holds
+    /// no waker.
+    #[cfg(all(feature = "listen", feature = "quic"))]
     port_waker: Option<core::task::Waker>,
     next_face: FaceId,
     /// How often a face or a port was reached to be changed, or a port came to be asked: what a
@@ -3033,7 +3035,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             listeners: BoundedVec::counted(ENDPOINT_TEXT_ROWS),
             #[cfg(feature = "listen")]
             ports_held: false,
-            #[cfg(feature = "listen")]
+            #[cfg(all(feature = "listen", feature = "quic"))]
             port_waker: None,
             next_face: 1,
             moves: 0,
@@ -3357,6 +3359,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         endpoint: Option<usize>,
     ) -> Result<(), LinkOpenError> {
         self.moved();
+        #[cfg(feature = "quic")]
         if let Some(waker) = &self.port_waker {
             listener.wake_on_progress(waker);
         }
@@ -3398,7 +3401,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// when work of its own moves where no wait on the port finds it
     /// ([`LinkListener::wake_on_progress`]). The session's wake is what its owner gives: a wait
     /// that finds it gathers the session's wait anew, which asks each port how it stands.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     pub fn wake_ports_with(&mut self, waker: core::task::Waker) {
         for listening in self.listeners.iter() {
             listening.listener.wake_on_progress(&waker);
@@ -5974,10 +5977,10 @@ mod tests {
 
     /// A network whose ports count in `.0` each waker they are given
     /// (`LinkListener::wake_on_progress`), waking it once as they take it.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     struct WakingPorts(Rc<Cell<u32>>);
 
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     impl SessionLinks for WakingPorts {
         type Pump = OwnedHeapLink;
         type Dial = Answer;
@@ -6216,10 +6219,10 @@ mod tests {
     }
 
     /// A port of [`WakingPorts`].
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     struct WakingPort(Rc<Cell<u32>>);
 
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     impl LinkListener<OwnedHeapLink> for WakingPort {
         fn local(&self) -> Locator {
             Locator::tcp(core::net::SocketAddr::from(([127, 0, 0, 1], 7447)))
@@ -6236,10 +6239,10 @@ mod tests {
     }
 
     /// A waker that counts its wakes.
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     struct WakeTally(core::sync::atomic::AtomicU32);
 
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     impl alloc::task::Wake for WakeTally {
         fn wake(self: alloc::sync::Arc<Self>) {
             self.wake_by_ref();
@@ -6255,7 +6258,7 @@ mod tests {
     /// wake is given is handed none. Turned red by a supervisor that hands the wake only to the
     /// ports it holds then (`LinkSupervisor::keep_listener` handing none), or only to those it
     /// listens on after (`LinkSupervisor::wake_ports_with` walking no port).
-    #[cfg(feature = "listen")]
+    #[cfg(all(feature = "listen", feature = "quic"))]
     #[test]
     fn every_port_is_handed_the_session_s_wake_whenever_it_listens() {
         let handed = Rc::new(Cell::new(0));

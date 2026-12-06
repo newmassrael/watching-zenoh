@@ -288,6 +288,13 @@ unixsock-stream = ["alloc", "session-unicast"]
 # not carry.
 vsock = ["alloc", "session-unicast"]
 
+# A stream link its owner waits on asks its stream for input the stream holds of its own, where no
+# wait on its socket finds it (`stream_link::StreamSocket::holds_unread`): a secure channel's
+# records it opened and its session has not read. A crate that makes such a stream (a secure
+# channel's) turns it on; a build that links none asks no stream, and its links carry no part of
+# the question.
+stream-unread = []
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the

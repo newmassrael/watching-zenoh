@@ -1905,6 +1905,9 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # `posted-reads` joins: a read a socket posts into its link's buffer that completes there
     # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
     # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
+    #
+    # `stream-unread` joins: a link its owner waits on asks its stream for input of the stream's
+    # own (a secure channel's) only with it, and so does the test stream that holds some.
     "wz-runtime-coop|hook|\
         accept-cookie,\
         alloc,\
@@ -1928,6 +1931,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         session-unicast,\
         session-unicast-accept,\
         session-unicast-open,\
+        stream-unread,\
         switchboard,\
         transport-batching,\
         transport-keepalive,\
