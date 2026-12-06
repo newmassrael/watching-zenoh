@@ -1193,7 +1193,6 @@ dependencies = [
 name = "wz-router-core"
 version = "0.1.0"
 dependencies = [
- "log",
  "wz-codecs",
  "wz-routing-graph",
  "wz-session-core",
@@ -1204,11 +1203,11 @@ name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.15.5",
- "log",
  "petgraph",
  "sce-forge-runtime",
  "siphasher",
  "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]
