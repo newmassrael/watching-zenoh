@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
@@ -165,8 +166,11 @@ const SESSION_REACH: SessionReach = SessionReach {
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// thread that sends its keep-alives beside its read.
 pub(super) struct CoopSession {
-    /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
+    /// What the session finds over the host's sockets for its life: declared first, so its
+    /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
     /// session.
+    _scouted: Scouted,
+    /// Dropped before the drive: the keep-alives stop before the drive closes the session.
     lease: LeaseTask,
     drive: CoopDrive<host::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
@@ -221,6 +225,10 @@ impl CoopSession {
         let dialled =
             (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode));
+        // What the session's scouting reads of the plan once the session is open: the nodes it
+        // autoconnects to and the window its open waits for them, as upstream's runtime starts
+        // its scouting beside the open.
+        let scouting = ScoutedPlan::of(&plan);
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -270,10 +278,18 @@ impl CoopSession {
         let lease = drive
             .start_lease_task()
             .ok_or_else(|| zerror!("the session's keep-alive thread did not start"))?;
+        let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+            host::clock(),
+            scouting,
+            &policy,
+            drive.engine_hold(),
+        )
+        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         Ok((
             Self {
+                _scouted: scouted,
                 lease,
                 drive,
                 policy,

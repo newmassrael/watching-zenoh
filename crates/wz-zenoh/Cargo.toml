@@ -76,6 +76,9 @@ engine-coop = [
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
+    # A peer's autoconnect to the nodes its scouting finds, and the window its open waits for
+    # them, as upstream's runtime starts its scouting beside the open.
+    "wz-capi-coop/scout-autoconnect",
     # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
     # the subscriber Interest a client of it asks, as upstream's peer does.
     "wz-capi-coop/local-subscriber",

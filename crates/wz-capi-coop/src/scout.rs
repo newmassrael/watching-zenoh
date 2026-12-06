@@ -483,6 +483,9 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
 
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;
+// What a session opened from its plan starts behind its open: its autoconnect and its start window.
+#[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
+pub mod scouted;
 
 // The tests run responders on threads of `std`.
 #[cfg(all(test, feature = "std", unix))]
