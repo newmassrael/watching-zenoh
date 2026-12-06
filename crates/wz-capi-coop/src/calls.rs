@@ -4,47 +4,28 @@
 //! The calls the engine's rows are made through, as the engine's build names them (`CoopCalls`):
 //! the one type the session core's queryables' plane ([`wz_session_core::query_plane`]) is of.
 
-use wz_session_core::round::{PlaneCalls, RoundCall, RoundCalls, SampleCall};
-use wz_session_core::sink::SampleRef;
+use wz_session_core::round::{PlaneCalls, RoundCalls};
 
-#[cfg(feature = "query")]
-use crate::engine::GetCall;
-#[cfg(feature = "liveliness")]
-use crate::engine::LivelinessCall;
 #[cfg(feature = "queryable")]
-use crate::engine::QueryableCall;
-use crate::engine::{CallEnd, SubscriberCall};
-#[cfg(feature = "liveliness")]
-use wz_capi_port::PortLiveliness;
-#[cfg(feature = "query")]
-use wz_capi_port::PortReply;
-use wz_capi_port::{EngineCallbacks, PortSample};
+use crate::engine::{CallEnd, QueryableCall};
+use wz_capi_port::EngineCallbacks;
 #[cfg(feature = "queryable")]
 use wz_session_core::callbacks::QueryableCallback;
-#[cfg(feature = "liveliness")]
-use wz_session_core::declare::liveliness_sample::LivelinessSample;
+#[cfg(feature = "queryable")]
+use wz_session_core::round::RoundCall;
 
-/// The calls the engine's rows are made through: each kind of row the engine's build keeps none of
-/// has the call [`Infallible`](core::convert::Infallible).
+/// The calls the engine's queryable rows are made through: a build that keeps no queryable has the
+/// call [`Infallible`](core::convert::Infallible).
 pub(crate) struct CoopCalls<Abi>(
     core::convert::Infallible,
     core::marker::PhantomData<fn() -> Abi>,
 );
 
 impl<Abi: EngineCallbacks> RoundCalls for CoopCalls<Abi> {
-    type Subscriber = SubscriberCall<Abi::Sample>;
-    #[cfg(feature = "liveliness")]
-    type Liveliness = LivelinessCall<Abi::Liveliness>;
-    #[cfg(not(feature = "liveliness"))]
-    type Liveliness = core::convert::Infallible;
     #[cfg(feature = "queryable")]
     type Queryable = QueryableCall<Abi::Queryable>;
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
-    #[cfg(feature = "query")]
-    type Get = GetCall<Abi::Reply>;
-    #[cfg(not(feature = "query"))]
-    type Get = core::convert::Infallible;
     type TablePolicy = crate::StatePolicy;
 }
 
@@ -57,56 +38,12 @@ impl<Abi: EngineCallbacks> PlaneCalls for CoopCalls<Abi> {
     type Keeps = wz_session_core::query_plane::Kept<crate::StatePolicy>;
 }
 
-/// Whether a call's end leaves its row to the walk of the rows whose last call ended: the
-/// walk takes a row no undeclaration joined, which the latch's drained mark reads, and wakes the
-/// undeclaration that joined one, whose row is that undeclaration's to let go of.
-fn walked(end: CallEnd) -> bool {
-    matches!(end, CallEnd::LetGo(_) | CallEnd::Joined)
-}
-
-impl<S: PortSample> RoundCall for SubscriberCall<S> {
-    fn end(self) -> bool {
-        walked(SubscriberCall::end(self))
-    }
-}
-
-impl<S: PortSample> SampleCall for SubscriberCall<S> {
-    fn hand(&self, sample: &SampleRef<'_>) {
-        SubscriberCall::hand(self, sample);
-    }
-}
-
-#[cfg(feature = "query")]
-impl<R: PortReply> RoundCall for GetCall<R> {
-    fn end(self) -> bool {
-        walked(GetCall::end(self))
-    }
-}
-
-#[cfg(feature = "query")]
-impl<R: PortReply> wz_session_core::round::ReplyCall for GetCall<R> {
-    fn hand(&self, reply: &wz_session_core::reply_sink::ReplyRef<'_>) {
-        GetCall::hand(self, reply);
-    }
-}
-
-#[cfg(feature = "liveliness")]
-impl<V: PortLiveliness> RoundCall for LivelinessCall<V> {
-    fn end(self) -> bool {
-        walked(LivelinessCall::end(self))
-    }
-}
-
-#[cfg(feature = "liveliness")]
-impl<V: PortLiveliness> wz_session_core::round::TokenCall for LivelinessCall<V> {
-    fn hand(&self, sample: LivelinessSample<'_>) {
-        LivelinessCall::hand(self, sample);
-    }
-}
-
 #[cfg(feature = "queryable")]
 impl<Q: QueryableCallback> RoundCall for QueryableCall<Q> {
     fn end(self) -> bool {
-        walked(QueryableCall::end(self))
+        matches!(
+            QueryableCall::end(self),
+            CallEnd::LetGo(_) | CallEnd::Joined
+        )
     }
 }

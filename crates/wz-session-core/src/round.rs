@@ -12,37 +12,14 @@ use core::convert::Infallible;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bounded::SeqsGrow;
-use crate::declare::liveliness_sample::LivelinessSample;
-use crate::reply_sink::ReplyRef;
 use crate::session_tables::Presence;
-use crate::sink::SampleRef;
 
 /// A call begun on a row of the session's tables under its lock and ended once, with no lock
 /// held, after the record was handed to it or refused.
 pub trait RoundCall: Sized {
-    /// End the call: `true` when it was the last call of a row undeclared while it ran, which
-    /// the session's walk of its tables then lets go of.
+    /// End the call: `true` when it was the last call of a row undeclared while it ran, which its
+    /// ender then lets go of.
     fn end(self) -> bool;
-}
-
-/// A call of a subscriber's callback, which a sample is handed to.
-pub trait SampleCall: RoundCall {
-    /// Hand `sample` to the row's callback.
-    fn hand(&self, sample: &SampleRef<'_>);
-}
-
-/// A call of a liveliness subscriber's callback, which a token's appearance or retraction is
-/// handed to.
-pub trait TokenCall: RoundCall {
-    /// Hand `sample` to the row's callback.
-    fn hand(&self, sample: LivelinessSample<'_>);
-}
-
-/// A call of a get's callback, begun on the get's row as a reply was let through to it, which the
-/// reply is handed to.
-pub trait ReplyCall: RoundCall {
-    /// Hand `reply` to the get's callback.
-    fn hand(&self, reply: &ReplyRef<'_>);
 }
 
 /// What a declaration watch is told.
@@ -76,20 +53,14 @@ pub struct DeclEvent<'a> {
     pub peer: Option<&'a [u8]>,
 }
 
-/// The calls an engine's rows are made through, in the engine's own types, as the rows of its
-/// tables begin them, and the policy of storage its tables are of. A kind of row the build keeps
-/// none of has the call [`Infallible`], of which none is ever made. This crate's features are
-/// unified across the workspace and the engine's are not, so the kinds follow the engine's build
-/// through these types and not a feature of this crate.
+/// The calls of an engine's queryable rows, in the engine's own type, as the planes begin them,
+/// and the policy of storage its tables are of. A build that keeps no queryable has the call
+/// [`Infallible`], of which none is ever made. This crate's features are unified across the
+/// workspace and the engine's are not, so the kind follows the engine's build through these types
+/// and not a feature of this crate.
 pub trait RoundCalls: 'static {
-    /// A call of a subscriber's callback.
-    type Subscriber: SampleCall;
-    /// A call of a liveliness subscriber's callback.
-    type Liveliness: TokenCall;
     /// A call of a queryable's callback.
     type Queryable: RoundCall;
-    /// A call of a get's callback.
-    type Get: ReplyCall;
     /// The policy of storage the planes' plain tables are of: the lent policy where the session's
     /// open lends or places their rows, and the on-use policy where each takes its rows at its
     /// first value ([`Taken::AtFirstUse`](crate::bounded::Taken::AtFirstUse)).
@@ -114,24 +85,6 @@ pub trait PlaneCalls: RoundCalls {
 impl RoundCall for Infallible {
     fn end(self) -> bool {
         match self {}
-    }
-}
-
-impl SampleCall for Infallible {
-    fn hand(&self, _sample: &SampleRef<'_>) {
-        match *self {}
-    }
-}
-
-impl TokenCall for Infallible {
-    fn hand(&self, _sample: LivelinessSample<'_>) {
-        match *self {}
-    }
-}
-
-impl ReplyCall for Infallible {
-    fn hand(&self, _reply: &ReplyRef<'_>) {
-        match *self {}
     }
 }
 

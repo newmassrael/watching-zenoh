@@ -7074,20 +7074,6 @@ impl<S: PortSample> SubscriberCall<S> {
         Self { call }
     }
 
-    /// Hand `sample` to the row's callback, unless the subscriber was undeclared since the call
-    /// was begun: a call a plane owes is made at a time of its own after the lock that
-    /// began it, so an undeclaration made meanwhile says the program wants nothing more of it.
-    #[cfg(feature = "queryable")]
-    #[inline]
-    pub(crate) fn hand(&self, sample: &SampleRef<'_>) {
-        // SAFETY: the row lies where the call began until its last call ended, and this one has
-        // not; nothing writes a row's sink or its timestamp choice after it is declared.
-        let row = unsafe { self.call.0.as_ref() };
-        if !row.latch.retired() {
-            row.hand(sample);
-        }
-    }
-
     /// Hand `sample` to the row's callback, whether or not the subscriber was undeclared since the
     /// call was begun: a call pinned in the one hold of the session that read or put the sample,
     /// beside every row that hold found, each of which is handed it as zenoh-pico calls each

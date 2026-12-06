@@ -507,9 +507,7 @@ pub trait RowCallback {
     /// of now.
     fn retire(&self) -> bool;
 
-    /// Whether the row, retired, has no call left running, with the tables held: the mark a walk
-    /// of a table's retired rows reads to find the ones whose last call ended, so whoever ends a
-    /// call keeps no list of them (`SessionTables::release_drained_row`). Asked only of a
+    /// Whether the row, retired, has no call left running, with the tables held. Asked only of a
     /// row its table keeps retired; a callback no call of which outlives the tables' hold is never
     /// kept so, and answers `true`. A row an undeclaration joined ([`Self::join`]) is that
     /// undeclaration's to let go of, and answers `false`.

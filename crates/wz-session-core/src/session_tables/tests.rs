@@ -112,15 +112,6 @@ fn released<F: RowCallbacks, P: Storage, K: DeclaredKind>(
     tables.release_entity(DeclaredRow::of(handle)).is_some()
 }
 
-/// The next drained row of the one table of entities from `cursor` on, taken out
-/// ([`SessionTables::release_drained_row`]).
-fn take_drained<F: RowCallbacks, P: Storage>(
-    tables: &mut SessionTables<F, P>,
-    cursor: &mut usize,
-) -> Option<TakenRow<F>> {
-    tables.release_drained_row(DeclaredTable::Subscribers, cursor)
-}
-
 /// Callbacks the tests can tell apart: a number each.
 enum Calls {}
 
@@ -458,186 +449,6 @@ fn a_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last_call() 
     assert!(released(&mut tables, sub.handle));
     assert!(!tables.subscribers().holds_slot(sub.handle));
     assert!(tables.subscribers().is_empty());
-}
-
-/// A walk of the tables takes out each row undeclared while a call of it ran once its last call
-/// ended, each once, of every kind a call of which may outlive the tables' hold; a live row is
-/// never taken. The CONTROL is the walk while the calls still run, which takes nothing.
-#[test]
-fn a_walk_lets_go_of_the_rows_whose_last_call_ended() {
-    let mut tables = latched_tables();
-    let kept = tables
-        .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
-        .unwrap();
-    let gone = tables
-        .declare_subscriber("g", Locality::Any, KeyForm::default(), latched(2))
-        .unwrap();
-    let qbl = tables
-        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(3))
-        .unwrap();
-    let live = tables
-        .declare_liveliness_subscriber("l", false, KeyForm::default(), latched(4))
-        .unwrap();
-    let calls = (
-        begun(&tables, kept.handle).unwrap(),
-        begun(&tables, gone.handle).unwrap(),
-        begun(&tables, qbl.handle).unwrap(),
-        begun(&tables, live.handle).unwrap(),
-    );
-    assert!(tables
-        .undeclare_subscriber(gone.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    assert!(tables
-        .undeclare_queryable(qbl.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    assert!(tables
-        .undeclare_liveliness_subscriber(live.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    assert!(
-        take_drained(&mut tables, &mut 0).is_none(),
-        "CONTROL: their calls still run"
-    );
-    assert!(
-        !ended::<CClosure<u32>>(calls.0),
-        "a live row's call marks nothing"
-    );
-    assert!(ended::<CClosure<u32>>(calls.1));
-    assert!(ended::<CClosure<u32>>(calls.2));
-    assert!(ended::<CClosure<u32>>(calls.3));
-    // Every kind of entity is a row of one table, walked once in its order.
-    let mut cursor = 0;
-    assert!(
-        matches!(
-            take_drained(&mut tables, &mut cursor),
-            Some(TakenRow::Subscriber(_))
-        ),
-        "the subscriber's drained row"
-    );
-    assert!(
-        matches!(
-            take_drained(&mut tables, &mut cursor),
-            Some(TakenRow::Queryable(_))
-        ),
-        "the queryable's drained row, of the same table"
-    );
-    assert!(
-        matches!(
-            take_drained(&mut tables, &mut cursor),
-            Some(TakenRow::LivelinessSubscriber(_))
-        ),
-        "the liveliness subscriber's drained row, of the same table"
-    );
-    assert!(
-        take_drained(&mut tables, &mut cursor).is_none(),
-        "each once"
-    );
-    assert!(!tables.subscribers().holds_slot(gone.handle));
-    assert!(!tables.queryables().holds_slot(qbl.handle));
-    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
-    assert!(
-        tables.subscribers().contains(kept.handle),
-        "the live row is not taken"
-    );
-    assert!(take_drained(&mut tables, &mut 0).is_none());
-}
-
-/// One walk over a table named as data takes out each drained row once, as its kind's variant.
-/// Every kind of entity with a callback is a row of one table, so any of their names walks every
-/// kind. The CONTROL is the walk while the calls still run, which takes nothing. Turned red by an
-/// arm of `release_drained_row` that walks a table of its own for a kind or wraps another kind's
-/// variant (`TakenRow::of_listener`), and by one that answers a table whose rows hold no callback
-/// with a row.
-#[test]
-fn one_walk_by_table_lets_go_of_each_kinds_drained_rows() {
-    let mut tables = latched_tables();
-    let sub = tables
-        .declare_subscriber("s", Locality::Any, KeyForm::default(), latched(1))
-        .unwrap();
-    let qbl = tables
-        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(2))
-        .unwrap();
-    let live = tables
-        .declare_liveliness_subscriber("l", false, KeyForm::default(), latched(3))
-        .unwrap();
-    let calls = (
-        begun(&tables, sub.handle).unwrap(),
-        begun(&tables, qbl.handle).unwrap(),
-        begun(&tables, live.handle).unwrap(),
-    );
-    assert!(tables
-        .undeclare_subscriber(sub.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    assert!(tables
-        .undeclare_queryable(qbl.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    assert!(tables
-        .undeclare_liveliness_subscriber(live.handle)
-        .unwrap()
-        .taken
-        .is_none());
-    let called = [
-        DeclaredTable::Subscribers,
-        DeclaredTable::Queryables,
-        DeclaredTable::LivelinessSubscribers,
-    ];
-    for table in called {
-        assert!(
-            tables.release_drained_row(table, &mut 0).is_none(),
-            "CONTROL: its call still runs"
-        );
-    }
-    assert!(ended::<CClosure<u32>>(calls.0));
-    assert!(ended::<CClosure<u32>>(calls.1));
-    assert!(ended::<CClosure<u32>>(calls.2));
-    for table in [
-        DeclaredTable::Keyexprs,
-        DeclaredTable::Tokens,
-        DeclaredTable::Interests,
-    ] {
-        assert!(
-            tables.release_drained_row(table, &mut 0).is_none(),
-            "a table whose rows call nothing"
-        );
-    }
-    let mut cursor = 0;
-    assert!(
-        matches!(
-            tables.release_drained_row(DeclaredTable::Queryables, &mut cursor),
-            Some(TakenRow::Subscriber(_))
-        ),
-        "the queryables' name walks the one table, its first drained row a subscriber's"
-    );
-    assert!(tables.queryables().holds_slot(qbl.handle));
-    assert!(matches!(
-        tables.release_drained_row(DeclaredTable::Subscribers, &mut cursor),
-        Some(TakenRow::Queryable(_))
-    ));
-    assert!(
-        matches!(
-            tables.release_drained_row(DeclaredTable::LivelinessSubscribers, &mut cursor),
-            Some(TakenRow::LivelinessSubscriber(_))
-        ),
-        "the same table's next drained row, as its kind's variant"
-    );
-    assert!(
-        tables
-            .release_drained_row(DeclaredTable::Subscribers, &mut cursor)
-            .is_none(),
-        "each once"
-    );
-    assert!(!tables.subscribers().holds_slot(sub.handle));
-    assert!(!tables.queryables().holds_slot(qbl.handle));
-    assert!(!tables.liveliness_subscribers().holds_slot(live.handle));
 }
 
 #[test]
@@ -1189,7 +1000,7 @@ fn a_slot_is_taken_again_only_after_its_last_call_and_a_kept_answer_never_names_
             "the last call of a retired row"
         );
     }
-    assert!(take_drained(&mut tables, &mut 0).is_some());
+    assert!(released(&mut tables, first.handle));
     assert!(!tables.subscribers().holds_slot(first.handle));
     // The answer now names the second row's slot alone; let go of, it is taken by a row on
     // another key.
@@ -1232,6 +1043,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
     let first = tables
         .declare_subscriber("k", Locality::Any, KeyForm::default(), latched(1))
         .unwrap();
+    let row = first.handle;
     let shared = Arc::new(Mutex::new(Shared(tables)));
     let undeclared = Arc::new(AtomicBool::new(false));
     let rounds = Arc::new(AtomicUsize::new(0));
@@ -1264,7 +1076,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
                     }
                     if ended::<CClosure<u32>>(call) {
                         let mut held = shared.lock().unwrap();
-                        assert!(take_drained(&mut held.0, &mut 0).is_some());
+                        assert!(held.0.release_entity(DeclaredRow::of(row)).is_some());
                         released += 1;
                     }
                 }
@@ -2396,11 +2208,11 @@ fn a_full_get_table_refuses_and_hands_the_callback_back() {
     assert_eq!(refused.callback, 5);
 }
 
-/// A get retired while a call of it ran keeps its slot until that call ends, and is then taken
-/// out by the walk, once, as the other rows a call may outlive are. The CONTROL is the walk while
-/// the call still runs, which takes nothing.
+/// A get retired while a call of it ran keeps its slot until that call ends, and is then let go
+/// of by its handle, as the other rows a call may outlive are. The CONTROL is the slot the get
+/// still holds while the call runs.
 #[test]
-fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() {
+fn a_get_retired_while_its_call_ran_is_let_go_once_the_call_ended() {
     let mut tables = latched_tables();
     let get = tables
         .begin_get(
@@ -2425,20 +2237,14 @@ fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() 
         "a retired get begins no call"
     );
     assert!(
-        tables.release_drained_get(&mut 0).is_none(),
+        tables.pending_gets().holds_slot(get.handle),
         "CONTROL: its call still runs"
     );
     assert!(
         ended::<CClosure<u32>>(call),
         "the last call of a retired get"
     );
-    let mut cursor = 0;
-    assert!(tables.release_drained_get(&mut cursor).is_some());
-    assert!(
-        tables.release_drained_get(&mut cursor).is_none(),
-        "each once"
-    );
-    assert!(tables.release_drained_get(&mut 0).is_none());
+    assert!(tables.release_get(get.handle).is_some());
     assert!(!tables.pending_gets().holds_slot(get.handle));
 }
 
@@ -2557,7 +2363,7 @@ fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
         ended::<CClosure<u32>>(call),
         "the last call of a retired get"
     );
-    assert!(held.release_drained_get(&mut 0).is_some());
+    assert!(held.release_get(get.handle).is_some());
 }
 
 /// One get is cancelled by its handle alone, with no walk: marked, then retired, the other gets
@@ -8240,7 +8046,7 @@ fn the_pinned_walk_of_the_sessions_own_message_reaches_the_rows_its_loopback_rea
 
 /// A row undeclared while a call pinned before it runs begins no call, so the walk passes it; a
 /// row undeclared while its own call runs keeps its slot until that call ends, which says so and
-/// lets the drained walk take it. Turned red by a walk that pins a retired row, or by a pin that
+/// lets it go. Turned red by a walk that pins a retired row, or by a pin that
 /// does not hold the row's latch up across its call.
 #[test]
 fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
@@ -8274,14 +8080,14 @@ fn a_row_undeclared_while_a_pinned_call_runs_is_passed_and_let_go_after() {
     assert!(!ended::<CClosure<u32>>(next));
     assert!(pin_one(&mut tables, &mut fan).is_none());
     assert!(
-        take_drained(&mut tables, &mut 0).is_none(),
+        tables.subscribers().holds_slot(one.handle),
         "CONTROL: the first call still runs"
     );
     assert!(
         ended::<CClosure<u32>>(first),
         "the last call of a retired row"
     );
-    assert!(take_drained(&mut tables, &mut 0).is_some());
+    assert!(released(&mut tables, one.handle));
     assert!(!tables.subscribers().holds_slot(one.handle));
     assert!(tables.subscribers().contains(three.handle));
 }
@@ -8430,12 +8236,8 @@ fn the_rows_one_pin_reaches_are_those_its_hold_of_the_tables_found() {
         std::vec![1, 2],
         "the row declared after the pin is not among its calls"
     );
-    assert!(
-        take_drained(&mut tables, &mut 0).is_none(),
-        "CONTROL: the pinned call has not ended"
-    );
     assert!(end_all(&mut calls), "the last call of the undeclared row");
-    assert!(take_drained(&mut tables, &mut 0).is_some());
+    assert!(released(&mut tables, two.handle));
     assert!(!tables.subscribers().holds_slot(two.handle));
     assert!(tables.subscribers().contains(one.handle));
     assert!(tables.subscribers().contains(three.handle));
@@ -8775,7 +8577,7 @@ fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
         "a row declared after the pin is not among its calls"
     );
     assert!(end_all(&mut calls), "the last call of the undeclared row");
-    assert!(take_drained(&mut tables, &mut 0).is_some());
+    assert!(released(&mut tables, asked.handle));
     assert!(!tables.liveliness_subscribers().holds_slot(asked.handle));
 }
 

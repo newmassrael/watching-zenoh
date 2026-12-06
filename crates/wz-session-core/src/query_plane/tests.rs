@@ -10,7 +10,6 @@ use crate::plane_lock::StdLocks;
 use crate::query_rows::tests::holds;
 use crate::round::RoundCall;
 use crate::session_tables::{Absent, Present};
-use core::convert::Infallible;
 use core::sync::atomic::AtomicUsize;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -37,10 +36,7 @@ impl RoundCall for Begun {
 enum Local {}
 
 impl RoundCalls for Local {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Get = Infallible;
     type TablePolicy = Lent;
 }
 
@@ -54,10 +50,7 @@ impl PlaneCalls for Local {
 enum Linked {}
 
 impl RoundCalls for Linked {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Get = Infallible;
     type TablePolicy = Lent;
 }
 
@@ -71,10 +64,7 @@ impl PlaneCalls for Linked {
 enum LinkedOnUse {}
 
 impl RoundCalls for LinkedOnUse {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Get = Infallible;
     type TablePolicy = OnUse;
 }
 
@@ -357,10 +347,7 @@ fn takes() -> (usize, bool) {
 enum Counted {}
 
 impl RoundCalls for Counted {
-    type Subscriber = Infallible;
-    type Liveliness = Infallible;
     type Queryable = Begun;
-    type Get = Infallible;
     type TablePolicy = Lent;
 }
 
