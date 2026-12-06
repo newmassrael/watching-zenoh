@@ -195,7 +195,7 @@ pub(super) struct Deliveries {
     deferred: Lock<Deferred>,
     /// The let-goes owed and not yet run, which a join of them waits for ([`Self::owes`]): each
     /// one deferred, counted in as its deferral begins, and each one owed ([`Self::owe`]). The
-    /// end of a delivery that reads none owed takes no lock ([`Active`]).
+    /// end of a delivery that reads none owed takes no lock ([`Self::leave`]).
     owed: AtomicUsize,
     /// Told each time something a wait of the session's calls waits on has been let go of outside
     /// the session's lock ([`Self::wait_let_go`]): a periodic job its runner let go of, or a row
@@ -213,7 +213,8 @@ pub(super) struct Deliveries {
 /// thread's frame of [`Deliveries::within`] and is taken out of the list before that frame ends.
 #[cfg(feature = "threads")]
 struct Beside {
-    word: usize,
+    /// The thread's word, written before the link is put in the list.
+    word: Cell<usize>,
     /// The next thread of the list, null for none; written only under the list's lock.
     next: Cell<*const Beside>,
 }
@@ -297,39 +298,116 @@ impl Deliveries {
     /// Run `f` as a delivery of this thread's, told whether it is one: `false` when this thread
     /// delivers for the engine already, which leaves what it would hand out to the delivery it is
     /// inside of. A thread that delivers beside the owner holds a free place for as long as `f`
-    /// runs, or, finding none, is linked into the list by a link in this frame.
+    /// runs, or, finding none, is linked into the list by a link in this frame. The entry and the
+    /// leave are out of line, so each delivery site holds two calls and not the walk of the places.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
+        let link = Beside {
+            word: Cell::new(NO_THREAD),
+            next: Cell::new(core::ptr::null()),
+        };
+        let entered = Entered {
+            set: self,
+            entry: self.enter(&link),
+            link: &link,
+        };
+        f(entered.entry != Entry::Inside)
+    }
+
+    /// Enter a delivery of this thread's: [`Entry::Inside`] where it delivers already; else
+    /// counted in, and holding the owner's place, a place beside it, or `link` in the list.
+    #[inline(never)]
+    fn enter(&self, link: &Beside) -> Entry {
         let word = os::current_word();
         if self.delivers(word) {
-            return f(false);
+            return Entry::Inside;
         }
-        // Dropped after the owner's place or the link below, so the deferred let-goes run once
-        // this thread delivers no more.
-        let _active = Active::enter(self);
+        // Counted out after the owner's place, a place or the link is let go of
+        // (`Self::leave`), so the deferred let-goes run once this thread delivers no more.
+        self.active.fetch_add(1, Ordering::SeqCst);
         if self
             .owner
             .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
             .is_ok()
         {
-            let _owner = Owning(self);
-            return f(true);
+            return Entry::Owner;
         }
-        if let Some(place) = self.places.iter().find(|place| {
+        if let Some(at) = self.places.iter().position(|place| {
             place
                 .compare_exchange(NO_THREAD, word, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
         }) {
-            let _placed = Placed(place);
-            return f(true);
+            return Entry::Place(at);
         }
-        let link = Beside {
-            word,
-            next: Cell::new(core::ptr::null()),
-        };
-        let _linked = Linked::link(self, &link);
-        f(true)
+        link.word.set(word);
+        self.with_others(|others| {
+            link.next.set(others.0);
+            others.0 = core::ptr::from_ref(link);
+        });
+        self.beside.fetch_add(1, Ordering::AcqRel);
+        Entry::Linked
     }
 
+    /// Leave the delivery `entry` entered, `link` its link where it was linked: what it held let
+    /// go of, then counted out; the last one out runs the let-goes deferred meanwhile, with no
+    /// lock held.
+    #[inline(never)]
+    fn leave(&self, entry: Entry, link: &Beside) {
+        match entry {
+            Entry::Inside => return,
+            Entry::Owner => self.owner.store(NO_THREAD, Ordering::Release),
+            Entry::Place(at) => {
+                if let Some(place) = self.places.get(at) {
+                    place.store(NO_THREAD, Ordering::Release);
+                }
+            }
+            Entry::Linked => self.unlink(link),
+        }
+        if self.active.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        // Read after the count went to none: a deferral counts itself owed before it reads that
+        // count (`Deliveries::defer`), so one this reads as none owed runs its let-go itself.
+        if !self.owes() {
+            return;
+        }
+        let head = self.with_deferred(|deferred| {
+            if self.active.load(Ordering::SeqCst) == 0 {
+                core::mem::replace(&mut deferred.0, core::ptr::null_mut())
+            } else {
+                core::ptr::null_mut()
+            }
+        });
+        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
+        // reach it, and each stands until it runs.
+        let ran = unsafe { run_deferred(head) };
+        self.paid(ran);
+    }
+
+    /// Take `link` out of the list of those beside the owner, counted out first.
+    fn unlink(&self, link: &Beside) {
+        self.beside.fetch_sub(1, Ordering::AcqRel);
+        let gone = core::ptr::from_ref(link);
+        self.with_others(|others| {
+            // Read under the lock: a thread taken out after this one in the list rewrites this
+            // link's `next` under it, so a `next` read before would relink a link already gone.
+            let after = link.next.get();
+            if others.0 == gone {
+                others.0 = after;
+                return;
+            }
+            let mut at = others.0;
+            while !at.is_null() {
+                // SAFETY: a link in the list stands until its own thread takes it out, under this
+                // lock (`Others`).
+                let link = unsafe { &*at };
+                if link.next.get() == gone {
+                    link.next.set(after);
+                    return;
+                }
+                at = link.next.get();
+            }
+        });
+    }
     /// Whether the thread of `word` delivers for the engine now.
     fn delivers(&self, word: usize) -> bool {
         self.owner.load(Ordering::Acquire) == word
@@ -351,7 +429,7 @@ impl Deliveries {
                 // SAFETY: a link in the list stands until its own thread takes it out, under this
                 // lock (`Others`).
                 let link = unsafe { &*at };
-                if link.word == word {
+                if link.word.get() == word {
                     return true;
                 }
                 at = link.next.get();
@@ -489,116 +567,33 @@ impl Drop for Owing<'_> {
     }
 }
 
-/// A delivery of this thread counted in, counted out as it drops; the last one out runs the
-/// let-goes deferred meanwhile, with no lock held.
+/// How a thread entered its delivery ([`Deliveries::enter`]).
 #[cfg(feature = "threads")]
-struct Active<'a>(&'a Deliveries);
-
-#[cfg(feature = "threads")]
-impl<'a> Active<'a> {
-    fn enter(set: &'a Deliveries) -> Self {
-        set.active.fetch_add(1, Ordering::SeqCst);
-        Self(set)
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// The thread delivers already: this entry holds nothing.
+    Inside,
+    /// It holds the owner's place.
+    Owner,
+    /// It holds the place beside the owner at this index.
+    Place(usize),
+    /// It is linked into the list of those beside the owner.
+    Linked,
 }
 
+/// A delivery of this thread's entered, left as it drops, so a callback that unwinds leaves it
+/// too, before the frame its link lies in ends.
 #[cfg(feature = "threads")]
-impl Drop for Active<'_> {
-    // Out of line: each delivery site inlined the count and the deferred run.
-    #[inline(never)]
-    fn drop(&mut self) {
-        if self.0.active.fetch_sub(1, Ordering::SeqCst) != 1 {
-            return;
-        }
-        // Read after the count went to none: a deferral counts itself owed before it reads that
-        // count (`Deliveries::defer`), so one this reads as none owed runs its let-go itself.
-        if !self.0.owes() {
-            return;
-        }
-        let head = self.0.with_deferred(|deferred| {
-            if self.0.active.load(Ordering::SeqCst) == 0 {
-                core::mem::replace(&mut deferred.0, core::ptr::null_mut())
-            } else {
-                core::ptr::null_mut()
-            }
-        });
-        // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
-        // reach it, and each stands until it runs.
-        let ran = unsafe { run_deferred(head) };
-        self.0.paid(ran);
-    }
-}
-
-/// The owner's place held by this thread, let go of as it drops.
-#[cfg(feature = "threads")]
-struct Owning<'a>(&'a Deliveries);
-
-#[cfg(feature = "threads")]
-impl Drop for Owning<'_> {
-    fn drop(&mut self) {
-        self.0.owner.store(NO_THREAD, Ordering::Release);
-    }
-}
-
-/// A place beside the owner held by this thread, let go of as it drops.
-#[cfg(feature = "threads")]
-struct Placed<'a>(&'a AtomicUsize);
-
-#[cfg(feature = "threads")]
-impl Drop for Placed<'_> {
-    fn drop(&mut self) {
-        self.0.store(NO_THREAD, Ordering::Release);
-    }
-}
-
-/// A thread's link in the list of those beside the owner, taken out as it drops, before the
-/// frame the link lies in ends.
-#[cfg(feature = "threads")]
-struct Linked<'a> {
+struct Entered<'a> {
     set: &'a Deliveries,
+    entry: Entry,
     link: &'a Beside,
 }
 
 #[cfg(feature = "threads")]
-impl<'a> Linked<'a> {
-    /// Put `link` first in `set`'s list, and count it in.
-    #[inline(never)]
-    fn link(set: &'a Deliveries, link: &'a Beside) -> Self {
-        set.with_others(|others| {
-            link.next.set(others.0);
-            others.0 = core::ptr::from_ref(link);
-        });
-        set.beside.fetch_add(1, Ordering::AcqRel);
-        Self { set, link }
-    }
-}
-
-#[cfg(feature = "threads")]
-impl Drop for Linked<'_> {
-    #[inline(never)]
+impl Drop for Entered<'_> {
     fn drop(&mut self) {
-        self.set.beside.fetch_sub(1, Ordering::AcqRel);
-        let gone = core::ptr::from_ref(self.link);
-        self.set.with_others(|others| {
-            // Read under the lock: a thread taken out after this one in the list rewrites this
-            // link's `next` under it, so a `next` read before would relink a link already gone.
-            let after = self.link.next.get();
-            if others.0 == gone {
-                others.0 = after;
-                return;
-            }
-            let mut at = others.0;
-            while !at.is_null() {
-                // SAFETY: a link in the list stands until its own thread takes it out, under this
-                // lock (`Others`).
-                let link = unsafe { &*at };
-                if link.next.get() == gone {
-                    link.next.set(after);
-                    return;
-                }
-                at = link.next.get();
-            }
-        });
+        self.set.leave(self.entry, self.link);
     }
 }
 
