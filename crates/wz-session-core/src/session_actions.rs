@@ -4687,7 +4687,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Let the frames this session's link is handed from now on take the slot it keeps for the
     /// frames its peer waits on, or stop letting them, and answer whether they were let before
-    /// ([`BoxedLinkDriver::tx_reserve`](crate::link::BoxedLinkDriver::tx_reserve)): what the
+    /// ([`BoxedLinkDriver::tx_reserve`]): what the
     /// session's owner sets around such a frame (a query's `Final`), under the hold it makes
     /// every send of the session under, and restores after it. A session with no link keeps
     /// nothing and answers `false`.
