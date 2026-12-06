@@ -878,6 +878,9 @@ pub enum Locator {
     /// A link over a Unix-domain stream socket on this host: `unixsock-stream/` to its path.
     #[cfg(feature = "unixsock-stream")]
     UnixsockStream(UnixsockLocator),
+    /// A link over a vsock socket: `vsock/` to a context and a port.
+    #[cfg(feature = "vsock")]
+    Vsock(VsockLocator),
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
@@ -898,6 +901,8 @@ pub enum LocatorKind {
     Unixpipe,
     /// A Unix-domain stream socket on this host.
     UnixsockStream,
+    /// A vsock socket, between a virtual machine and its host or another machine of the host.
+    Vsock,
     /// A QUIC connection over UDP.
     Quic,
 }
@@ -1117,6 +1122,42 @@ impl UnixsockLocator {
     }
 }
 
+/// The scheme of a link over a vsock socket, as zenoh names it
+/// (`io/zenoh-links/zenoh-link-vsock/src/lib.rs` @ `pub const VSOCK_LOCATOR_PREFIX: &str = "vsock";`).
+#[cfg(feature = "vsock")]
+pub const VSOCK_SCHEME: &str = wz_session_core::endpoint::Scheme::Vsock.as_str();
+
+/// The locator of a link over a vsock socket, as zenoh's vsock link reads one:
+/// `vsock/<cid>:<port>`, a context and a port, each a number or one of the kernel's names for one
+/// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @
+/// `pub fn get_vsock_addr(address: Address<'_>) -> ZResult<VsockAddr> {`). Written with both as
+/// numbers, so the text dials again what it names.
+#[cfg(feature = "vsock")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VsockLocator {
+    /// The context: a machine's id, or `VMADDR_CID_ANY` for any of this machine's.
+    pub cid: u32,
+    /// The port: a number, or `VMADDR_PORT_ANY` for one the kernel chooses.
+    pub port: u32,
+}
+
+#[cfg(feature = "vsock")]
+impl VsockLocator {
+    /// Write zenoh's text of the locator into `out`: the scheme and the address.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        out.push_str(VSOCK_SCHEME);
+        out.push_str("/");
+        self.write_address(out);
+    }
+
+    /// Write the address alone, `<cid>:<port>`, the name a link's end has after the scheme.
+    pub fn write_address<W: TextOut>(&self, out: &mut W) {
+        out.push_u64(u64::from(self.cid));
+        out.push_str(":");
+        out.push_u64(u64::from(self.port));
+    }
+}
+
 /// The locator of a QUIC link, as zenoh's QUIC links read one:
 /// `quic/<address>:<port>[?multistream=<v>;mixed_rel=<v>]` for a streamed link, the socket address
 /// the connection is made to and the two keys that choose the application protocols it offers
@@ -1286,6 +1327,8 @@ impl Locator {
             Self::Unixpipe(_) => LocatorKind::Unixpipe,
             #[cfg(feature = "unixsock-stream")]
             Self::UnixsockStream(_) => LocatorKind::UnixsockStream,
+            #[cfg(feature = "vsock")]
+            Self::Vsock(_) => LocatorKind::Vsock,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
         }
@@ -1304,6 +1347,8 @@ impl Locator {
             Self::Unixpipe(_) => None,
             #[cfg(feature = "unixsock-stream")]
             Self::UnixsockStream(_) => None,
+            #[cfg(feature = "vsock")]
+            Self::Vsock(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
         }
@@ -1345,6 +1390,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a vsock link, or `None` for a link of another kind.
+    #[cfg(feature = "vsock")]
+    pub const fn as_vsock(self) -> Option<VsockLocator> {
+        match self {
+            Self::Vsock(vsock) => Some(vsock),
+            _ => None,
+        }
+    }
+
     /// The locator of a QUIC link, or `None` for a link of another kind.
     #[cfg(feature = "quic")]
     pub const fn as_quic(self) -> Option<QuicLocator> {
@@ -1368,6 +1422,8 @@ impl Locator {
             Self::Unixpipe(unixpipe) => unixpipe.write(&mut text),
             #[cfg(feature = "unixsock-stream")]
             Self::UnixsockStream(unixsock) => unixsock.write(&mut text),
+            #[cfg(feature = "vsock")]
+            Self::Vsock(vsock) => vsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
         }
@@ -1406,6 +1462,10 @@ pub const LONGEST_UNIXPIPE_LOCATOR_LEN: usize =
 pub const LONGEST_UNIXSOCK_LOCATOR_LEN: usize =
     UNIXSOCK_STREAM_SCHEME.len() + 1 + UNIXSOCK_PATH_LEN;
 
+/// The longest vsock locator text: `vsock/` and two numbers of ten digits about a `:`.
+#[cfg(feature = "vsock")]
+pub const LONGEST_VSOCK_LOCATOR_LEN: usize = VSOCK_SCHEME.len() + 1 + 10 + 1 + 10;
+
 /// The longest text of a QUIC address, `quic/` and the widest IPv6 end: one letter longer than an
 /// IP link's, its scheme being four.
 #[cfg(feature = "quic")]
@@ -1434,6 +1494,8 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_UNIXPIPE_LOCATOR_LEN,
     #[cfg(feature = "unixsock-stream")]
     LONGEST_UNIXSOCK_LOCATOR_LEN,
+    #[cfg(feature = "vsock")]
+    LONGEST_VSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
 ]);
@@ -5707,5 +5769,28 @@ mod locator_kind_tests {
         );
         assert!(UnixsockPath::new(&std::format!("{longest}a")).is_none());
         assert!(UnixsockPath::new("").is_none());
+    }
+
+    /// A vsock locator is its own kind and no IP locator, written as its scheme and two numbers,
+    /// the widest of them as long as the bound says. Turned red by a bound shorter than the
+    /// widest text, or a writer that writes a name of the kernel's where its number is.
+    #[cfg(feature = "vsock")]
+    #[test]
+    fn a_vsock_locator_is_its_own_kind_and_its_widest_text_is_written_whole() {
+        use super::{VsockLocator, LONGEST_VSOCK_LOCATOR_LEN};
+        let at = Locator::Vsock(VsockLocator { cid: 1, port: 7447 });
+        assert_eq!(at.kind(), LocatorKind::Vsock);
+        assert_eq!(at.as_ip(), None);
+        assert_eq!(at.as_vsock(), Some(VsockLocator { cid: 1, port: 7447 }));
+        assert_eq!(at.text().finish(), Ok("vsock/1:7447"));
+        let widest = Locator::Vsock(VsockLocator {
+            cid: u32::MAX,
+            port: u32::MAX,
+        });
+        assert_eq!(widest.text().finish(), Ok("vsock/4294967295:4294967295"));
+        assert_eq!(
+            widest.text().finish().map(str::len),
+            Ok(LONGEST_VSOCK_LOCATOR_LEN)
+        );
     }
 }

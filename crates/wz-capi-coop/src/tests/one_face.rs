@@ -103,9 +103,13 @@ fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
     let watched = session.watch_faces(FaceEventSink::of_arc(Arc::new(
         move |kind: FaceEventKind, _: &FaceSnapshot| {
             let mut counts = into.lock().unwrap();
-            match kind {
-                FaceEventKind::Up => counts.0 += 1,
-                FaceEventKind::Down => counts.1 += 1,
+            // A link that joined a face, or left it, is no face that came or went.
+            if kind.of_face() {
+                if kind.is_arrival() {
+                    counts.0 += 1;
+                } else {
+                    counts.1 += 1;
+                }
             }
         },
     )));

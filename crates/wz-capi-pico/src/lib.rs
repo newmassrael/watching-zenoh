@@ -185,24 +185,19 @@ compile_error!(
      library is one without it, which no release library may become: name `host-std` beside it \
      to build a library with `std`, or drop the feature"
 );
-// The cooperative engine's serial lines are the host's ttys (`wz-runtime-posix`'s `serial`), which
-// it opens on Linux and Android; a host without them, and a Zephyr image, whose UARTs no module
-// opens yet, are refused by name rather than by the missing opener of `src/coop_host.rs`.
+// The cooperative engine's serial lines are the host's, composed as every ABI composes them
+// (`wz-capi-coop`'s `serial-host`), which refuses by name a host whose lines `wz-runtime-posix`
+// does not open. A Zephyr image, whose UARTs no module opens yet, is refused here by name rather
+// than by the missing opener of `src/coop_host.rs`.
 #[cfg(all(
     feature = "transport-link-serial",
-    any(
-        all(
-            feature = "os-host",
-            not(any(target_os = "linux", target_os = "android"))
-        ),
-        all(feature = "os-zephyr", not(feature = "os-host"))
-    )
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
-    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's ttys, \
-     which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no serial \
-     line in src/coop_host.rs: drop the feature from this library, or give that file the \
-     target's serial lines"
+    "wz-capi-pico: `transport-link-serial` on the cooperative engine opens the host's serial \
+     lines, and a Zephyr image has no serial line in src/coop_host.rs: drop the feature from this \
+     library, or give that file the target's serial lines"
 );
 // `link-tls` is the tls/ link zenoh-pico's `Z_FEATURE_LINK_TLS` names, and carries no code of its
 // own: a secure channel provides it. A build that names it with none would have the switch on and
@@ -234,29 +229,22 @@ compile_error!(
      wall clock, which a Zephyr image does not have: build the image's tls/ link with \
      `tls-mbedtls`"
 );
-// The cooperative engine's unixpipe links are the host's named FIFOs (`wz-runtime-posix`'s
-// `unixpipe`), which it opens on Linux and Android. Another Unix host has named FIFOs no module
-// opens yet, and a Zephyr image has none: both are refused by name rather than by the missing
-// opener of `src/coop_host.rs`. A host with no named FIFO at all (Windows) is not refused: there
-// the feature is inert, as upstream's unixpipe link compiles nothing off Unix
+// The cooperative engine's unixpipe links are the host's named FIFOs, composed as every ABI
+// composes them (`wz-capi-coop`'s `unixpipe-host`), which refuses by name a Unix host whose FIFOs
+// `wz-runtime-posix` does not open. A Zephyr image has none, and is refused here by name rather
+// than by the missing opener of `src/coop_host.rs`. A host with no named FIFO at all (Windows) is
+// not refused: there the feature is inert, as upstream's unixpipe link compiles nothing off Unix
 // (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`), so a `unixpipe/` endpoint is
 // a scheme the build has no link for.
 #[cfg(all(
     feature = "transport-link-unixpipe",
-    any(
-        all(
-            feature = "os-host",
-            unix,
-            not(any(target_os = "linux", target_os = "android"))
-        ),
-        all(feature = "os-zephyr", not(feature = "os-host"))
-    )
+    feature = "os-zephyr",
+    not(feature = "os-host")
 ))]
 compile_error!(
     "wz-capi-pico: `transport-link-unixpipe` on the cooperative engine opens the host's named \
-     FIFOs, which `wz-runtime-posix` opens on Linux and Android only, and a Zephyr image has no \
-     named FIFO in src/coop_host.rs: drop the feature from this library, or give that file the \
-     target's FIFOs"
+     FIFOs, and a Zephyr image has no named FIFO in src/coop_host.rs: drop the feature from this \
+     library, or give that file the target's FIFOs"
 );
 // The cooperative engine's WebSocket links run over the host's TCP (`wz-runtime-posix`'s `ws`,
 // on a POSIX host and on Windows); a Zephyr image has no opener in `src/coop_host.rs` yet and is

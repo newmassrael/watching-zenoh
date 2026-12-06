@@ -607,15 +607,9 @@ type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
@@ -644,15 +638,9 @@ type TtyLinks = NetLinks;
 /// (`transport-link-unixpipe`) on a host that opens them (`coop_host::WithUnixpipe`). On a host
 /// with no named FIFO (Windows) the feature is inert, so the fallback is negated with the feature
 /// AND its hosts together.
-#[cfg(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(all(feature = "transport-link-unixpipe", unix))]
 type PipeLinks = crate::coop_host::WithUnixpipe<TtyLinks>;
-#[cfg(not(all(
-    feature = "transport-link-unixpipe",
-    any(target_os = "linux", target_os = "android")
-)))]
+#[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipeLinks = TtyLinks;
 
 /// The links a cooperative session opens over the host: [`PipeLinks`], and its QUIC connections
@@ -4364,10 +4352,7 @@ unsafe fn open_on_coop(
     let links = crate::coop_host::with_serial(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
     // locator is dialled and listened on over them, on the hosts that open them.
-    #[cfg(all(
-        feature = "transport-link-unixpipe",
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
     // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
@@ -4565,6 +4550,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico judges nothing a peer sends.
                 traffic_policy: None,
                 shared_memory: None,
+                // zenoh-pico's peer answers no Scout.
+                scout_answer: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -7073,10 +7060,7 @@ mod socket_place_tests {
                 size_of::<crate::coop_host::SerialStream>(),
                 align_of::<crate::coop_host::SerialStream>(),
             ),
-            #[cfg(all(
-                feature = "transport-link-unixpipe",
-                any(target_os = "linux", target_os = "android")
-            ))]
+            #[cfg(all(feature = "transport-link-unixpipe", unix))]
             (
                 "unixpipe FIFOs",
                 size_of::<crate::coop_host::PipeStream>(),

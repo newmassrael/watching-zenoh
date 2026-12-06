@@ -22,7 +22,10 @@
 //! its INIT again after the peer's RESET, and releases or keeps the port when the link closes.
 //! Nothing here allocates: the line is a file descriptor.
 
-#![cfg(any(target_os = "linux", target_os = "android"))]
+// The termios calls, `TIOCEXCL` and `flock` a line is set and held with are every host's of this
+// crate but Neutrino's, whose terminal driver is not measured for them; Windows has its own
+// (`crate::windows::serial`).
+#![cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 
 use core::ffi::c_int;
 
@@ -310,7 +313,8 @@ wz_runtime_coop::with_heap_link_seams! {
         >;
 }
 
-#[cfg(test)]
+// The pseudo-terminals the tests open are Linux's (`ptsname_r`).
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
     use super::*;
     use wz_runtime_coop::locator_text::parse_locator;

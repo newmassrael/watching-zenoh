@@ -89,15 +89,8 @@ tokio_only!(
     "gossip",
     "multicast-transport",
     "router-node",
-    "transport_tls",
-    "identity-make",
     "transport_quic",
     "transport_quic_datagram",
-    "transport_ws",
-    "transport_multilink",
-    "transport_serial",
-    "transport_unixpipe",
-    "transport_vsock"
 );
 
 pub mod abi;
