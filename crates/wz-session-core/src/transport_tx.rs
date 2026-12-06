@@ -2210,8 +2210,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 }
 
-/// The limits a group's frames are cut, numbered and waited for by, settled when the group is
-/// joined: a group has no handshake, so its terms are its own and every member's
+/// The limits a group's frames are cut and numbered by, settled when the group is joined: a
+/// group has no handshake, so its terms are its own and every member's
 /// (`crate::multicast_params::MulticastParams`), where a link's are settled by its establishment.
 #[derive(Debug, Clone)]
 pub struct GroupTxLimits {
@@ -2228,15 +2228,13 @@ pub struct GroupTxLimits {
     /// Whether the group's batches are compressed. Read only where the build compresses
     /// (`transport-compression`).
     pub compresses: bool,
-    /// The waits a message may spend for room, by whether it may be dropped.
-    pub tx_queue: crate::session_init_params::TxQueueConf,
 }
 
 impl GroupTxLimits {
     /// The limits of the group `params` describes, which its JOIN states and every member frames
     /// by: its frames cut to the group's frame budget and numbered on its ring, its conduits and
-    /// compression as it runs them, the waits of its queue, and no bound on a chain, since a
-    /// member's reassembly cap is its own.
+    /// compression as it runs them, and no bound on a chain, since a member's reassembly cap is
+    /// its own. The waits of its queue are its sender's (`MulticastParams::tx_queue`).
     pub fn of_group(params: &crate::multicast_params::MulticastParams) -> Self {
         Self {
             frame_budget: params.frame_budget(),
@@ -2244,7 +2242,6 @@ impl GroupTxLimits {
             max_reassembly_bytes: usize::MAX,
             qos: params.is_qos,
             compresses: params.compression,
-            tx_queue: params.tx_queue,
         }
     }
 
@@ -2701,6 +2698,21 @@ pub struct GroupTx<R: SessionRuntime> {
     tx: TransportTx<R>,
     link: LinkTx<R>,
     limits: GroupTxLimits,
+    /// The waits a message of the group may spend for room, by whether it may be dropped. A
+    /// build that sends no network message sends nothing that waits.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    tx_queue: crate::session_init_params::TxQueueConf,
     /// The set an aggregated unicast session routes by: a group sends on its one link, so the set
     /// is empty and every frame leaves by `link`.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
@@ -2709,14 +2721,21 @@ pub struct GroupTx<R: SessionRuntime> {
 
 impl<R: SessionRuntime> GroupTx<R> {
     /// The transmit state of a group that sends on `driver`, every conduit and channel at
-    /// `initial_sn`, framed by `limits`. Its send gate is open at once: the limits a link waits
-    /// for its establishment to settle are the group's from the start. Its link has no cells in a
-    /// registry partition: what it hands over is counted in its wire counters alone.
-    pub fn new(driver: R::LinkSink, initial_sn: u64, limits: GroupTxLimits) -> Self {
+    /// `initial_sn`, framed by `limits`, its messages waiting for room as `tx_queue` says. Its
+    /// send gate is open at once: the limits a link waits for its establishment to settle are the
+    /// group's from the start. Its link has no cells in a registry partition: what it hands over
+    /// is counted in its wire counters alone.
+    pub fn new(
+        driver: R::LinkSink,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
+    ) -> Self {
         Self::made(
             R::place_link(driver),
             initial_sn,
             limits,
+            tx_queue,
             #[cfg(feature = "transport-stats")]
             crate::stats_registry::TransportMetrics::default(),
             #[cfg(feature = "transport-stats")]
@@ -2732,6 +2751,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         driver: R::LinkSink,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
@@ -2739,6 +2759,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             R::place_link(driver),
             initial_sn,
             limits,
+            tx_queue,
             metrics,
             Some(slot),
         )
@@ -2747,11 +2768,17 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// [`Self::new`] over a link its holder placed already: `place`, the handle the group's
     /// transmit half keeps on the link, which a holder that keeps the link in a row of its own
     /// made, and lets go of after the group's state.
-    pub fn placed(place: R::LinkPlace, initial_sn: u64, limits: GroupTxLimits) -> Self {
+    pub fn placed(
+        place: R::LinkPlace,
+        initial_sn: u64,
+        limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
+    ) -> Self {
         Self::made(
             place,
             initial_sn,
             limits,
+            tx_queue,
             #[cfg(feature = "transport-stats")]
             crate::stats_registry::TransportMetrics::default(),
             #[cfg(feature = "transport-stats")]
@@ -2765,19 +2792,34 @@ impl<R: SessionRuntime> GroupTx<R> {
         place: R::LinkPlace,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         metrics: crate::stats_registry::TransportMetrics,
         slot: crate::stats_registry::LinkSlot,
     ) -> Self {
-        Self::made(place, initial_sn, limits, metrics, Some(slot))
+        Self::made(place, initial_sn, limits, tx_queue, metrics, Some(slot))
     }
 
     fn made(
         place: R::LinkPlace,
         initial_sn: u64,
         limits: GroupTxLimits,
+        tx_queue: crate::session_init_params::TxQueueConf,
         #[cfg(feature = "transport-stats")] metrics: crate::stats_registry::TransportMetrics,
         #[cfg(feature = "transport-stats")] slot: Option<crate::stats_registry::LinkSlot>,
     ) -> Self {
+        #[cfg(not(any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )))]
+        let _ = tx_queue;
         let link = LinkTx::over_place(
             place,
             #[cfg(feature = "transport-stats")]
@@ -2794,6 +2836,19 @@ impl<R: SessionRuntime> GroupTx<R> {
             ),
             link,
             limits,
+            #[cfg(any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            ))]
+            tx_queue,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             no_links: crate::session_actions::LinkSet::<R>::default(),
         }
@@ -2875,7 +2930,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// conduit's lock on: the conduit locked, the frame opened or joined, its room asked within
     /// the message's wait, its sequence number minted and the frame handed to the group's link,
     /// or cut into a chain past the frame budget. A message that may be dropped and finds its
-    /// conduit held by another sender does what the queue profile of the group's limits says
+    /// conduit held by another sender does what the group's queue profile says
     /// (`TxQueueConf::held_drop`): zenoh's asks the link for room within its wait, pico's drops it
     /// at once (`PushOutcome::Held`), as zenoh-pico's dropping send fails its try of the transmit
     /// lock; one that may not be dropped waits for the lock. A control message is sent behind what
@@ -2898,13 +2953,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(
-            message,
-            body,
-            &self.limits.tx_queue,
-            message.droppable(),
-            false,
-        )
+        self.send_within(message, body, &self.tx_queue, message.droppable(), false)
     }
 
     /// [`Self::send`] of a message that may not wait, whatever its congestion control: its room is
@@ -2935,7 +2984,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             wait_before_close_us: 0,
             no_progress_us: None,
             held_drop: crate::session_init_params::HeldDrop::DropAtOnce,
-            ..self.limits.tx_queue
+            ..self.tx_queue
         };
         self.send_within(message, body, &at_once, true, false)
     }
@@ -2979,7 +3028,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         message: Outbound,
         body: &dyn crate::tx_buf::WireWrite,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
-        self.send_within(message, body, &self.limits.tx_queue, false, true)
+        self.send_within(message, body, &self.tx_queue, false, true)
     }
 
     /// Write into `on` the next number of every conduit and channel: what a JOIN the group sends
@@ -3282,7 +3331,6 @@ impl BatchTx {
                     max_reassembly_bytes: usize::MAX,
                     qos: true,
                     compresses: false,
-                    tx_queue: crate::session_init_params::TxQueueConf::upstream(),
                 },
                 false,
             ),
@@ -5221,10 +5269,6 @@ mod group_conduit_tests {
             max_reassembly_bytes: usize::MAX,
             qos,
             compresses: false,
-            tx_queue: crate::session_init_params::TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         }
     }
 

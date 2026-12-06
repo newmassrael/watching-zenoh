@@ -1357,7 +1357,7 @@ impl PlaceState {
 ))]
 impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
-    /// unless the window holds it.
+    /// unless the window holds it, its room waited for as the sender's `tx_queue` says.
     ///
     /// Answers [`PushOutcome::Pushed`] once the message is written (whatever the socket then made
     /// of its datagram, which the place settles), [`PushOutcome::Congested`] where a kept
@@ -1373,11 +1373,12 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         wire: &W,
         message: PlaceMessage,
         body: &dyn WireWrite,
+        tx_queue: &crate::session_init_params::TxQueueConf,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
     {
-        let deadline = PushDeadline::new(message.droppable, &self.state.limits.tx_queue);
+        let deadline = PushDeadline::new(message.droppable, tx_queue);
         let ride = self.state.own_ride();
         self.push_riding(wire, message, body, ride, deadline)
     }
@@ -1412,8 +1413,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         )
     }
 
-    /// [`Self::push`] with no wait for room: what a group sends from inside the wait its senders
-    /// wait with (a reply its dispatch answers), which a full socket drops at once.
+    /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
+    /// sends from inside the wait its senders wait with (a reply its dispatch answers), which a
+    /// full socket drops at once.
     ///
     /// # Errors
     ///
@@ -1423,6 +1425,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         wire: &W,
         message: PlaceMessage,
         body: &dyn WireWrite,
+        tx_queue: &crate::session_init_params::TxQueueConf,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
@@ -1432,7 +1435,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             max_wait_before_drop_fragments_us: 0,
             wait_before_close_us: 0,
             no_progress_us: None,
-            ..self.state.limits.tx_queue
+            ..*tx_queue
         };
         let ride = self.state.own_ride();
         self.push_riding(
@@ -2201,20 +2204,24 @@ mod tests {
         }
     }
 
-    /// A group whose batch is `batch` bytes, numbered on the 28-bit ring, whose droppable
-    /// messages wait `drop_wait_us` for room and whose blocking ones wait a second.
-    fn limits(batch: usize, drop_wait_us: u64) -> GroupTxLimits {
+    /// A group whose batch is `batch` bytes, numbered on the 28-bit ring.
+    fn limits(batch: usize) -> GroupTxLimits {
         GroupTxLimits {
             frame_budget: batch,
             sn_mask: mask_from_res(0x02),
             max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
-            tx_queue: TxQueueConf {
-                wait_before_drop_us: drop_wait_us,
-                wait_before_close_us: 1_000_000,
-                ..TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
-            },
+        }
+    }
+
+    /// The waits of a sender whose droppable messages wait `drop_wait_us` for room and whose
+    /// blocking ones wait a second.
+    fn waits(drop_wait_us: u64) -> TxQueueConf {
+        TxQueueConf {
+            wait_before_drop_us: drop_wait_us,
+            wait_before_close_us: 1_000_000,
+            ..TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
         }
     }
 
@@ -2222,7 +2229,7 @@ mod tests {
     type Place = SendPlace<OwnBatch<Vec<u8>>>;
 
     fn place(batch: usize, holds: bool) -> Place {
-        SendPlace::new(OwnBatch::new(vec![0; 256]), limits(batch, 0), holds)
+        SendPlace::new(OwnBatch::new(vec![0; 256]), limits(batch), holds)
     }
 
     fn message(reliable: bool, droppable: bool) -> PlaceMessage {
@@ -2245,9 +2252,20 @@ mod tests {
         message: PlaceMessage,
         bytes: &'static [u8],
     ) -> PushOutcome {
+        push_within(place, socket, message, bytes, &waits(0))
+    }
+
+    /// `bytes` pushed within the wait its message's class has in `tx_queue`.
+    fn push_within(
+        place: &mut SendPlace<impl BatchLend<Socket>, impl TxNumbers>,
+        socket: &Socket,
+        message: PlaceMessage,
+        bytes: &'static [u8],
+        tx_queue: &TxQueueConf,
+    ) -> PushOutcome {
         let body = body(bytes);
         place
-            .push(socket, message, &body as &dyn WireWrite)
+            .push(socket, message, &body as &dyn WireWrite, tx_queue)
             .expect("no chain is refused")
     }
 
@@ -2259,8 +2277,20 @@ mod tests {
         bytes: &'static [u8],
         ride: PlaceRide,
     ) -> Result<PushOutcome, SendWireError> {
+        ride_within(place, socket, message, bytes, ride, &waits(0))
+    }
+
+    /// [`ride`] within the wait its message's class has in `tx_queue`.
+    fn ride_within(
+        place: &mut Place,
+        socket: &Socket,
+        message: PlaceMessage,
+        bytes: &'static [u8],
+        ride: PlaceRide,
+        tx_queue: &TxQueueConf,
+    ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
-        let deadline = PushDeadline::new(message.droppable, &place.state.limits.tx_queue);
+        let deadline = PushDeadline::new(message.droppable, tx_queue);
         place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
     }
 
@@ -2362,7 +2392,7 @@ mod tests {
             SendPlace::numbered(
                 OwnBatch::new(vec![0; 256]),
                 TxSn::new(mask_from_res(0x02)),
-                limits(64, 0),
+                limits(64),
                 false,
             ),
             place(64, false),
@@ -2417,7 +2447,12 @@ mod tests {
         let mut place = place(64, false);
         let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
         assert_eq!(
-            place.push(&socket, message(true, false), &refuses as &dyn WireWrite),
+            place.push(
+                &socket,
+                message(true, false),
+                &refuses as &dyn WireWrite,
+                &waits(0)
+            ),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
         );
         assert!(socket.seen().is_empty());
@@ -2478,14 +2513,15 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     fn a_message_behind_a_kept_datagram_waits_within_its_wait() {
         let socket = Socket::with_room(0);
-        let mut place = SendPlace::new(OwnBatch::new(vec![0; 64]), limits(64, 500), true);
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 64]), limits(64), true);
+        let waits = waits(500);
         assert_eq!(
-            push(&mut place, &socket, message(true, false), b"a"),
+            push_within(&mut place, &socket, message(true, false), b"a", &waits),
             PushOutcome::Pushed
         );
         socket.frees.set(2);
         assert_eq!(
-            push(&mut place, &socket, message(false, true), b"b"),
+            push_within(&mut place, &socket, message(false, true), b"b", &waits),
             PushOutcome::Pushed
         );
         assert_eq!(socket.waits.get(), 1);
@@ -2578,8 +2614,14 @@ mod tests {
             PushOutcome::Pushed
         );
         let b = body(b"b");
+        let no_wait = waits(0);
         assert_eq!(
-            kept.push_at_once(&socket, message(true, false), &b as &dyn WireWrite),
+            kept.push_at_once(
+                &socket,
+                message(true, false),
+                &b as &dyn WireWrite,
+                &no_wait
+            ),
             Ok(PushOutcome::Congested)
         );
         assert_eq!(socket.waits.get(), 0);
@@ -2588,7 +2630,12 @@ mod tests {
         socket.frees.set(1);
         let mut waits = place(64, false);
         assert_eq!(
-            waits.push_at_once(&socket, message(true, false), &b as &dyn WireWrite),
+            waits.push_at_once(
+                &socket,
+                message(true, false),
+                &b as &dyn WireWrite,
+                &no_wait
+            ),
             Ok(PushOutcome::Pushed)
         );
         assert_eq!((socket.waits.get(), socket.given_up.get()), (0, 1));
@@ -2636,7 +2683,7 @@ mod tests {
         assert!(plain.send_unframed(&socket, &close));
         let compresses = GroupTxLimits {
             compresses: true,
-            ..limits(64, 0)
+            ..limits(64)
         };
         let mut compressing = SendPlace::new(OwnBatch::new(vec![0; 256]), compresses, false);
         assert!(compressing.send_unframed(&socket, &close));
@@ -2744,11 +2791,13 @@ mod tests {
 
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let socket = Socket::with_room(0);
-        let mut credited = limits(24, 5);
-        credited.tx_queue.fragment_credit = true;
-        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), credited, true);
+        let credited = TxQueueConf {
+            fragment_credit: true,
+            ..waits(5)
+        };
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), true);
         assert_eq!(
-            push(&mut place, &socket, message(true, true), LONG),
+            push_within(&mut place, &socket, message(true, true), LONG, &credited),
             PushOutcome::Congested
         );
         assert!(socket.seen().is_empty());
@@ -2879,13 +2928,13 @@ mod tests {
     #[test]
     fn each_claim_names_the_frame_it_opens_with() {
         let socket = Socket::with_room(16);
-        let mut place = SendPlace::new(Lender::new(true), limits(24, 0), false);
+        let mut place = SendPlace::new(Lender::new(true), limits(24), false);
         let windowed = PlaceRide {
             in_window: true,
             ..ALONE
         };
         let body = body(b"a");
-        let deadline = PushDeadline::new(true, &place.state.limits.tx_queue);
+        let deadline = PushDeadline::new(true, &waits(0));
         assert_eq!(
             place.push_riding(
                 &socket,
@@ -2945,7 +2994,7 @@ mod tests {
     #[test]
     fn a_lender_with_no_bytes_free_leaves_the_message_congested() {
         let socket = Socket::with_room(8);
-        let mut place = SendPlace::new(Lender::new(false), limits(64, 0), false);
+        let mut place = SendPlace::new(Lender::new(false), limits(64), false);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"a"),
             PushOutcome::Congested
@@ -2968,7 +3017,7 @@ mod tests {
     #[test]
     fn a_frame_past_bytes_lent_short_of_the_batch_is_the_lenders_to_answer() {
         let socket = Socket::with_room(8);
-        let mut place = SendPlace::new(Lender::new(true), limits(24, 0), false);
+        let mut place = SendPlace::new(Lender::new(true), limits(24), false);
         place.lend.lent = 8;
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"0123456789"),
@@ -2998,7 +3047,7 @@ mod tests {
     #[cfg(feature = "session-multicast")]
     fn each_claim_on_the_lenders_bytes_ends_once() {
         let socket = Socket::with_room(1);
-        let mut place = SendPlace::new(Lender::new(true), limits(64, 0), true);
+        let mut place = SendPlace::new(Lender::new(true), limits(64), true);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"a"),
             PushOutcome::Pushed
@@ -3010,7 +3059,12 @@ mod tests {
         );
         let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
         assert_eq!(
-            place.push(&socket, message(true, false), &refuses as &dyn WireWrite),
+            place.push(
+                &socket,
+                message(true, false),
+                &refuses as &dyn WireWrite,
+                &waits(0)
+            ),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
         );
         assert_eq!(
@@ -3032,7 +3086,7 @@ mod tests {
             "it left"
         );
 
-        let mut gives_up = SendPlace::new(Lender::new(true), limits(64, 0), false);
+        let mut gives_up = SendPlace::new(Lender::new(true), limits(64), false);
         assert_eq!(
             push(&mut gives_up, &socket, message(false, true), b"c"),
             PushOutcome::Pushed
@@ -3139,15 +3193,24 @@ mod tests {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let socket = Socket::with_room(64);
         // A chain cut where it found no room, with no stop fragment after it.
-        let mut uncredited = limits(24, 0);
-        uncredited.tx_queue.fragment_credit = false;
-        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), uncredited, false);
+        let uncredited = TxQueueConf {
+            fragment_credit: false,
+            ..waits(0)
+        };
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
         socket
             .rooms
             .borrow_mut()
             .extend([LinkRoom::Free, LinkRoom::Free, LinkRoom::Congested]);
         assert_eq!(
-            ride(&mut place, &socket, message(true, false), LONG, ALONE),
+            ride_within(
+                &mut place,
+                &socket,
+                message(true, false),
+                LONG,
+                ALONE,
+                &uncredited
+            ),
             Ok(PushOutcome::Congested)
         );
         assert_eq!(socket.seen().len(), 2, "the fragments before the cut");
@@ -3158,7 +3221,14 @@ mod tests {
             .borrow_mut()
             .extend([LinkRoom::Free, LinkRoom::Free, LinkRoom::Gone]);
         assert_eq!(
-            ride(&mut place, &socket, message(true, false), LONG, ALONE),
+            ride_within(
+                &mut place,
+                &socket,
+                message(true, false),
+                LONG,
+                ALONE,
+                &uncredited
+            ),
             Err(SendWireError::TransportUnavailable)
         );
         assert_eq!(
@@ -3169,7 +3239,7 @@ mod tests {
 
         let asks = socket.room_asks.get();
         let body = body(LONG);
-        let covered = PushDeadline::covered(false, &place.state.limits.tx_queue);
+        let covered = PushDeadline::covered(false, &uncredited);
         let reserved = PlaceRide {
             reserved: true,
             ..ALONE

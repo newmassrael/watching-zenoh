@@ -6566,8 +6566,7 @@ mod group_tx_tests {
         fn close_blocking(&self) {}
     }
 
-    /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS, waiting as the
-    /// default policy waits.
+    /// The limits of a group of 1,024-byte frames in the 28-bit ring, with no QoS.
     fn limits() -> GroupTxLimits {
         GroupTxLimits {
             frame_budget: 1024,
@@ -6575,26 +6574,23 @@ mod group_tx_tests {
             max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
-            tx_queue: TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         }
     }
 
+    /// The waits of a group that waits as the default policy waits.
+    fn waits() -> TxQueueConf {
+        TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        )
+    }
+
     /// A group's limits are read off its parameters: the frame budget its batch leaves past the
-    /// compression header, the ring its resolution names, its conduits, its compression and the
-    /// waits of its queue, and no bound on a chain. Turned red by a field of
+    /// compression header, the ring its resolution names, its conduits and its compression, and
+    /// no bound on a chain. Turned red by a field of
     /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
     #[test]
     fn a_groups_limits_are_read_off_its_parameters() {
-        let tx_queue = TxQueueConf {
-            wait_before_drop_us: 1_234,
-            ..TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            )
-        };
         let params = crate::multicast_params::MulticastParams {
             whatami: crate::WhatAmI::Peer,
             zid: [1, 2, 3, 4].into(),
@@ -6605,7 +6601,7 @@ mod group_tx_tests {
             batch_size: 512,
             is_qos: true,
             compression: true,
-            tx_queue,
+            tx_queue: waits(),
             link_rx: crate::session_init_params::LinkRxConf::default(),
             join_rule: crate::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
@@ -6621,7 +6617,6 @@ mod group_tx_tests {
         assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
-        assert_eq!(limits.tx_queue, tx_queue);
     }
 
     /// A group of [`limits`] numbered from 7.
@@ -6694,7 +6689,7 @@ mod group_tx_tests {
     fn group_of(limits: GroupTxLimits) -> (GroupTx<PlainRuntime>, Arc<Socket>) {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
-        (GroupTx::new(sink, 7, limits), socket)
+        (GroupTx::new(sink, 7, limits, waits()), socket)
     }
 
     /// Under a window each conduit holds a frame of its own: a RealTime message sent after a Data
@@ -6949,9 +6944,9 @@ mod group_tx_tests {
     fn a_message_sent_at_once_asks_for_room_with_no_wait() {
         let full = Arc::new(Full::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = full.clone();
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert!(close_us > 0, "the default policy waits before it closes");
-        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits());
+        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(
             group.send_at_once(PUT, &body),
             Ok(PushOutcome::Congested)
@@ -6972,7 +6967,8 @@ mod group_tx_tests {
     fn a_group_over_a_placed_link_sends_through_the_place_until_it_is_retired() {
         let socket = Arc::new(Socket::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
-        let group = GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits());
+        let group =
+            GroupTx::<PlainRuntime>::placed(PlainRuntime::place_link(sink), 7, limits(), waits());
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
@@ -7066,6 +7062,7 @@ mod group_tx_tests {
                 qos: true,
                 ..limits()
             },
+            waits(),
         );
         assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
         assert_eq!(
@@ -7094,7 +7091,7 @@ mod group_tx_tests {
     fn a_message_sent_under_reserved_room_asks_the_link_for_none() {
         let full = Arc::new(Full::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = full.clone();
-        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits());
+        let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(group.try_reserve(PUT, 1), Ok(None)));
         assert!(matches!(
             group.send_reserved(PUT, &body),
@@ -7148,9 +7145,11 @@ mod group_tx_tests {
     fn fillable_group(held_drop: HeldDrop) -> (GroupTx<PlainRuntime>, Arc<Fillable>) {
         let link = Arc::new(Fillable::default());
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
-        let mut limits = limits();
-        limits.tx_queue.held_drop = held_drop;
-        (GroupTx::new(sink, 7, limits), link)
+        let tx_queue = TxQueueConf {
+            held_drop,
+            ..waits()
+        };
+        (GroupTx::new(sink, 7, limits(), tx_queue), link)
     }
 
     /// A message that may be dropped, sent while another send holds its conduit (from inside that
@@ -7183,7 +7182,7 @@ mod group_tx_tests {
         let (waited, at_once) = sent_behind_a_holder(&group, &link);
         assert!(matches!(waited, Some(PushOutcome::Held)));
         assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [close_us],
@@ -7222,7 +7221,7 @@ mod group_tx_tests {
                     mtu: limits().frame_budget,
                     sn_mask: limits().sn_mask,
                     max_reassembly_bytes: usize::MAX,
-                    deadline: PushDeadline::new(true, &limits().tx_queue),
+                    deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
                 &probe_body,
@@ -7236,7 +7235,7 @@ mod group_tx_tests {
             Some((true, false)),
             "not taken, and its body not written"
         );
-        let close_us = limits().tx_queue.wait_before_close_us;
+        let close_us = waits().wait_before_close_us;
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [close_us],
@@ -7255,7 +7254,7 @@ mod group_tx_tests {
         let (waited, at_once) = sent_behind_a_holder(&group, &link);
         assert!(matches!(waited, Some(PushOutcome::Congested)));
         assert!(matches!(at_once, Some(PushOutcome::Held)));
-        let conf = limits().tx_queue;
+        let conf = waits();
         assert_eq!(
             *link.asked.lock().expect("no test thread panicked"),
             [conf.wait_before_close_us, conf.wait_before_drop_us]
@@ -8222,12 +8221,12 @@ mod link_place {
             max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
-            tx_queue: TxQueueConf::of_snapshot(
-                &crate::policy::SessionPolicy::defaults(),
-                &crate::limits::SessionLimits::BUILD,
-            ),
         };
-        GroupTx::new(sink, 7, limits)
+        let tx_queue = TxQueueConf::of_snapshot(
+            &crate::policy::SessionPolicy::defaults(),
+            &crate::limits::SessionLimits::BUILD,
+        );
+        GroupTx::new(sink, 7, limits, tx_queue)
     }
 
     /// A reliable frame on the default conduit.
