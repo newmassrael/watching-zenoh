@@ -114,17 +114,18 @@ const READ_WAIT_MS: u32 = 100;
 
 /// What a session of this crate applies itself of the keys only a session applies, on this
 /// engine: shared memory in a build with it, and, with the provider of the session as well
-/// (`unstable`), the copy of a large query value and reply (`api::shm::transport::Promoter`).
+/// (`unstable`), the copy of a large put, query value and reply
+/// (`api::shm::transport::Promoter`), each message the document lists.
 /// A document that states one of the others otherwise than its default is refused by the key
 /// (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a build
 /// without shared memory, as upstream's built so ignores it.
 const SESSION_REACH: SessionReach = SessionReach {
     publication_qos: false,
     shared_memory: cfg!(feature = "shared-memory"),
-    promotion: PromotedMessages {
-        put: false,
-        query: cfg!(all(feature = "shared-memory", feature = "unstable")),
-        reply: cfg!(all(feature = "shared-memory", feature = "unstable")),
+    promotion: if cfg!(all(feature = "shared-memory", feature = "unstable")) {
+        PromotedMessages::ALL
+    } else {
+        PromotedMessages::NONE
     },
 };
 
@@ -324,11 +325,31 @@ impl CoopSession {
     }
 
     /// Put or delete `publication` on every link and to the session's own subscribers its
-    /// destination allows, as the tokio engine's session does through the same port.
+    /// destination allows, as the tokio engine's session does through the same port. A put whose
+    /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
+    /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
+    /// other, and the buffer to a subscriber of the session.
     pub(super) fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
         let attachment = port_glue::attachment_bytes(publication);
         let options = port_glue::publish_options(publication, attachment.as_deref());
         let wire = port_glue::wire_key(publication);
+        #[cfg(feature = "shared-memory")]
+        if publication.kind == crate::api::sample::SampleKind::Put {
+            let engine = self.drive.engine_ref();
+            if let Some(handle) =
+                port_glue::put_buffer(publication, || SessionApi::has_shm_peer(engine))
+            {
+                return SessionApi::publish_shm_on_wire_all(
+                    engine,
+                    publication.key,
+                    &wire,
+                    handle,
+                    &options,
+                )
+                .map(|_delivered| ())
+                .map_err(|refusal| port_glue::publish_error(refusal, publication));
+            }
+        }
         let payload = publication.payload.to_bytes();
         SessionApi::publish_on_wire_all(
             self.drive.engine_ref(),
@@ -936,16 +957,16 @@ mod tests {
         }
 
         /// A peer that looks for nobody, listening on `listen` and dialling `connect`, whose
-        /// shared memory is `enabled` and copies a large message from `threshold` bytes.
-        fn peer(listen: &str, connect: &str, enabled: bool, threshold: usize) -> Config {
+        /// shared memory is `enabled` and copies a large message as `optimization`, the members of
+        /// `transport/shared_memory/transport_optimization`, say.
+        fn peer(listen: &str, connect: &str, enabled: bool, optimization: &str) -> Config {
             Config::from_json5(&format!(
                 r#"{{ mode: "peer",
                       listen: {{ endpoints: [{listen}] }},
                       connect: {{ endpoints: [{connect}] }},
                       scouting: {{ multicast: {{ enabled: false }} }},
                       transport: {{ shared_memory: {{ enabled: {enabled},
-                          transport_optimization: {{
-                              message_size_threshold: {threshold} }} }} }} }}"#
+                          transport_optimization: {{ {optimization} }} }} }} }}"#
             ))
             .expect("a configuration zenoh reads")
         }
@@ -954,17 +975,22 @@ mod tests {
         /// `enabled` and copying from `threshold` bytes; the listener reads through clients the
         /// application gave it.
         fn linked(enabled: bool, threshold: usize) -> (crate::Session, crate::Session) {
+            linked_over(enabled, &format!("message_size_threshold: {threshold}"))
+        }
+
+        /// `linked`, both sessions copying a large message as `optimization` says (`peer`).
+        fn linked_over(enabled: bool, optimization: &str) -> (crate::Session, crate::Session) {
             let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
             let clients = Arc::new(
                 zenoh_shm::api::client_storage::ShmClientStorage::builder()
                     .with_default_client_set()
                     .build(),
             );
-            let listener = crate::open(peer(&endpoint, "", enabled, threshold))
+            let listener = crate::open(peer(&endpoint, "", enabled, optimization))
                 .with_shm_clients(clients)
                 .wait()
                 .expect("the listening peer opens");
-            let dialler = crate::open(peer("", &endpoint, enabled, threshold))
+            let dialler = crate::open(peer("", &endpoint, enabled, optimization))
                 .wait()
                 .expect("the dialling peer opens");
             assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
@@ -1021,6 +1047,46 @@ mod tests {
                     "the get of {key} was never answered"
                 );
                 while told.try_recv().is_ok() {}
+            }
+        }
+
+        /// A subscriber of `session` on `key` that tells what it is handed, and the receiver it
+        /// tells.
+        fn telling_subscriber(
+            session: &crate::Session,
+            key: &'static str,
+        ) -> (crate::api::subscriber::Subscriber<()>, mpsc::Receiver<Told>) {
+            let (to, told) = mpsc::channel();
+            let to = Mutex::new(to);
+            let subscriber = session
+                .declare_subscriber(key)
+                .callback(move |sample: crate::sample::Sample| {
+                    let _ = to.lock().unwrap().send(seen(sample.payload()));
+                })
+                .wait()
+                .expect("declares");
+            (subscriber, told)
+        }
+
+        /// Put `payload()` on `key` from `from` until `told` hears it, and what it heard: the
+        /// subscription reaches the putting session a little after it is declared, and a put
+        /// before then has nobody to go to.
+        fn put_until_told(
+            from: &crate::Session,
+            key: &str,
+            payload: impl Fn() -> ZBytes,
+            told: &mpsc::Receiver<Told>,
+        ) -> Told {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                from.put(key, payload()).wait().expect("puts");
+                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
+                    return heard;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the put on {key} was never heard"
+                );
             }
         }
 
@@ -1095,9 +1161,65 @@ mod tests {
             }
         }
 
-        /// With shared memory disabled the link negotiates none, and a value and a reply that are
-        /// buffers of shared memory reach the other session as their bytes. Turned red by a
-        /// session that offers shared memory its document turned off.
+        /// A put whose payload is a buffer of shared memory reaches the subscriber of the other
+        /// session as one, each way across the link, and the putting session's own subscriber as
+        /// one. Turned red by a put that is sent as its bytes (`CoopSession::publish` passing
+        /// over `port_glue::put_buffer`), or a session's own subscriber handed a copy.
+        #[test]
+        fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
+            const BODY: &[u8] = b"a put in shared memory";
+            let (listener, dialler) = linked(true, 3072);
+            let provider = ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider");
+            let in_shm = move || {
+                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
+                buffer.copy_from_slice(BODY);
+                ZBytes::from(buffer)
+            };
+            for (who, from, to, key) in [
+                ("the dialler", &dialler, &listener, "lab/coop/shm/put/in"),
+                ("the listener", &listener, &dialler, "lab/coop/shm/put/out"),
+            ] {
+                let (_remote, told) = telling_subscriber(to, key);
+                let (_own, own_told) = telling_subscriber(from, key);
+                let heard = put_until_told(from, key, &in_shm, &told);
+                assert_eq!(
+                    heard,
+                    (BODY.to_vec(), true),
+                    "the put {who} sent, at its peer"
+                );
+                let own = own_told
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("the session's own subscriber was handed the put");
+                assert_eq!(own, (BODY.to_vec(), true), "the put {who} sent, at itself");
+            }
+        }
+
+        /// A large plain put, from the threshold the document states, reaches the other session in
+        /// shared memory: the putting session copies it into its provider for the link that
+        /// negotiated it. One below the threshold goes as its bytes. Turned red by a session that
+        /// copies no put, or copies one by another threshold than its document's.
+        #[test]
+        fn a_large_put_is_copied_into_shared_memory_from_the_threshold() {
+            let (listener, dialler) = linked(true, 1024);
+            providers_ready([&listener, &dialler]);
+            for (size, copied) in [(2048usize, true), (512, false)] {
+                let key: &'static str = if copied {
+                    "lab/coop/shm/put/large"
+                } else {
+                    "lab/coop/shm/put/small"
+                };
+                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+                let (_subscriber, told) = telling_subscriber(&listener, key);
+                let heard = put_until_told(&dialler, key, || ZBytes::from(body.clone()), &told);
+                assert_eq!(heard, (body.clone(), copied), "a put of {size} bytes");
+            }
+        }
+
+        /// With shared memory disabled the link negotiates none, and a put, a value and a reply
+        /// that are buffers of shared memory reach the other session as their bytes. Turned red by
+        /// a session that offers shared memory its document turned off.
         #[test]
         fn with_shared_memory_disabled_a_buffer_crosses_as_its_bytes() {
             const BODY: &[u8] = b"a buffer over a plain link";
@@ -1112,6 +1234,9 @@ mod tests {
                 buffer.copy_from_slice(BODY);
                 ZBytes::from(buffer)
             };
+            let (_subscriber, heard) = telling_subscriber(&listener, "lab/coop/shm/off/put");
+            let put = put_until_told(&dialler, "lab/coop/shm/off/put", &buffer, &heard);
+            assert_eq!(put, (BODY.to_vec(), false), "the put");
             let (to, told) = mpsc::channel();
             let _queryable = telling(&listener, "lab/coop/shm/off", to, buffer.clone());
             let (value, reply) = ask_until_answered(&dialler, "lab/coop/shm/off", buffer, &told);
@@ -1119,27 +1244,29 @@ mod tests {
             assert_eq!(reply, (BODY.to_vec(), false), "the reply");
         }
 
-        /// The engine copies a large query value and reply and not yet a put, so a document that
-        /// lists the messages to copy is refused by that key rather than opened with a put the
-        /// list names left uncopied.
+        /// A document that lists the messages to copy has the session copy those alone: listing
+        /// a put, a large put reaches the other session in shared memory, and a large query value
+        /// and reply reach it as their bytes. Turned red by a refusal of the list (the session's
+        /// reach naming fewer messages than it copies), or a copy of a message the list leaves
+        /// out.
         #[test]
-        fn a_list_of_messages_to_copy_is_refused_by_its_key() {
-            let listed = Config::from_json5(
-                r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                     scouting: { multicast: { enabled: false } },
-                     transport: { shared_memory: {
-                         transport_optimization: { messages: ["put"] } } } }"#,
-            )
-            .expect("a configuration zenoh reads");
-            let Err(refused) = crate::open(listed).wait() else {
-                panic!("a list of messages to copy is refused");
-            };
-            assert!(
-                refused
-                    .to_string()
-                    .contains("transport/shared_memory/transport_optimization/messages"),
-                "{refused}"
-            );
+        fn a_list_of_messages_to_copy_is_what_the_session_copies() {
+            const PUT: &str = "lab/coop/shm/listed/put";
+            const GET: &str = "lab/coop/shm/listed/get";
+            let (listener, dialler) =
+                linked_over(true, r#"message_size_threshold: 1024, messages: ["put"]"#);
+            providers_ready([&listener, &dialler]);
+            let body: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
+            let (_subscriber, heard) = telling_subscriber(&listener, PUT);
+            let put = put_until_told(&dialler, PUT, || ZBytes::from(body.clone()), &heard);
+            assert_eq!(put, (body.clone(), true), "a put the list names");
+            let (to, told) = mpsc::channel();
+            let answer = body.clone();
+            let _queryable = telling(&listener, GET, to, move || ZBytes::from(answer.clone()));
+            let (value, reply) =
+                ask_until_answered(&dialler, GET, || ZBytes::from(body.clone()), &told);
+            assert_eq!(value, (body.clone(), false), "a value the list leaves out");
+            assert_eq!(reply, (body.clone(), false), "a reply the list leaves out");
         }
     }
 
