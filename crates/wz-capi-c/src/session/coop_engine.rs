@@ -3859,6 +3859,65 @@ mod tests {
         }
     }
 
+    /// A queryable a client declares to a peer is listed under the peer's `queryable` leg, sourced
+    /// from the client among the clients and from the peer itself among the peers, as upstream's
+    /// peer lists what its client region sources. Turned red by a leg that lists no entity, a
+    /// source filed in another bucket, or a peer that does not name itself.
+    #[cfg(all(feature = "query", feature = "queryable", feature = "peer"))]
+    #[test]
+    fn a_peers_admin_space_lists_a_clients_queryable() {
+        use crate::abi::{
+            z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        static ANSWERS: usize = 1;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+                ("adminspace/enabled", "true".to_owned()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens with its admin space");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let key = CString::new("wz/coop/admin/entity").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let mut at_client = answer_on(&client, z_view_keyexpr_loan(&view), &ANSWERS);
+            let leg = format!("@/{}/peer/queryable/wz/coop/admin/**", zid_text(&peer));
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let mut answered = texts_of_get(&client, &leg);
+            while answered.is_empty() && std::time::Instant::now() < stall {
+                answered = texts_of_get(&client, &leg);
+            }
+            assert_eq!(
+                answered,
+                vec![format!(
+                    "{{\"routers\":[],\"peers\":[\"{}\"],\"clients\":[\"{}\"]}}",
+                    zid_text(&peer),
+                    zid_text(&client)
+                )]
+            );
+            assert_eq!(
+                crate::query::z_undeclare_queryable(
+                    (&mut at_client as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
+                ),
+                Z_OK
+            );
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// A peer whose admin space may not be read answers its root with nothing, and so does one
     /// whose config leaves it off, while an ordinary queryable of each answers the same client.
     /// Turned red by a space that answers past its permission, or one declared when not enabled.

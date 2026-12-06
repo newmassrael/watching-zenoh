@@ -3438,6 +3438,21 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
         let (table, keys) = self.parts();
         table.interest_count(keys)
     }
+
+    /// The keys of the FUTURE subscriber interests this peer asked and the side keeps a row of,
+    /// one per interest, in no stated order; one asked with no key is kept under `**`. What
+    /// upstream's admin space lists as the peer's publishers, read off the interests it keeps
+    /// per face (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`).
+    #[cfg(feature = "interest-future")]
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+    pub fn interest_keys(self) -> impl Iterator<Item = &'v str> + 'v {
+        let (table, keys) = self.parts();
+        table
+            .interests
+            .rows_ref(keys)
+            .into_rows()
+            .map(|row| &*row.keyexpr)
+    }
 }
 
 /// What its set lends of the peer's aliases and interests, to write: each operation lent the
@@ -10979,6 +10994,30 @@ mod heap_table_interest_answer_tests {
         let retracted = written.take();
         assert_eq!(retracted.len() as u64, INTERESTS, "one retraction each");
         assert!(retracted.iter().all(|line| line.starts_with("undecl ")));
+    }
+
+    /// The side lists the key of each FUTURE interest it keeps, a keyless one under `**`, and
+    /// none of an interest that asks only the CURRENT subscribers. Turned red by a key read off
+    /// another row or a CURRENT-only interest listed.
+    #[test]
+    fn the_kept_future_interests_are_listed_by_their_keys() {
+        let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
+        let written = Recorder::default();
+        reg.respond_to_subscriber_interest_borrowed(
+            SubInterestAsk {
+                interest_id: 1,
+                pattern: Some("demo/a"),
+                aggregate: false,
+                current: false,
+                future: true,
+            },
+            &written,
+        );
+        ask(&mut reg, 2, (false, false, true), &written);
+        ask(&mut reg, 3, (false, true, false), &written);
+        let mut keys: std::vec::Vec<&str> = reg.peer().interest_keys().collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["**", "demo/a"]);
     }
 }
 

@@ -16,13 +16,14 @@
 //! | `metrics` | the build's information | |
 //! | `linkstate/north` | the peer's graph, `graph {}` without gossip; none for a client | the session's gossip |
 //! | `config` | the document the session was opened with | the open |
+//! | `subscriber`, `queryable`, `token`, `publisher`, `querier` | the nodes each entity is sourced from | the session's own entities and its faces' peers' (`entities`) |
 //!
 //! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
 //! (@ `.filter(|(_, hat)| hat.mode().is_peer() || hat.mode().is_router())`); a peer's hat
 //! without gossip answers `graph {}` (`zenoh/src/net/routing/hat/peer/mod.rs` @
-//! `.unwrap_or_else(|| "graph {}".to_string())`). The entity legs (`subscriber/**` and its
-//! siblings), the plugins and a router's routes are not answered: this engine keeps no table of
-//! its peers' declarations by key, runs no plugin and is no router.
+//! `.unwrap_or_else(|| "graph {}".to_string())`). The plugins and a router's routes are not answered:
+//! this engine runs no plugin and is no router. The members of a group are left out of the entity
+//! legs: what they declared is held by the group, which the legs do not read yet.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -39,6 +40,8 @@ use wz_session_core::zid_hex::zid_to_zenoh_hex;
 use wz_session_core::WhatAmI;
 
 use crate::{ClockSource, CoopEngine, CoopLinks};
+
+pub(crate) mod entities;
 
 /// Whether the space's queryable is declared complete: not, as upstream's runtime declares it.
 pub const COMPLETE: bool = wz_admin::adminspace::ADMIN_QUERYABLE_COMPLETE;
@@ -98,6 +101,7 @@ impl AdminSpace {
         Abi: EngineCallbacks,
     {
         let (sessions, multicast_peers) = admin_rows(engine.admin_faces());
+        let declarations = engine.admin_declarations(&self.zid_hex);
         let locators = engine.listen_locators();
         let linkstate = self.linkstate(engine.linkstate_regions());
         let whatami = self.whatami.to_str();
@@ -119,8 +123,15 @@ impl AdminSpace {
             read: self.read,
         };
         engine.answer_query(row, query.keyexpr, &mut |out| {
-            let outcome =
-                answer_admin_query(query, out, &ctx, &sessions, &[], &[], &self.config_json);
+            let outcome = answer_admin_query(
+                query,
+                out,
+                &ctx,
+                &sessions,
+                &declarations,
+                &[],
+                &self.config_json,
+            );
             if outcome == AdminAnswerOutcome::DeniedRead {
                 wz_session_core::diag_warn!("{}", denied_read_diagnostic(query.keyexpr));
             }

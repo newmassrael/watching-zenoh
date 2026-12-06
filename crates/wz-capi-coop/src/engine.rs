@@ -12472,6 +12472,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The entities the session's admin space lists, each with the nodes it is sourced from, this
+    /// node named `own_zid_hex`: none once the session is closed.
+    #[cfg(feature = "admin-space")]
+    pub fn admin_declarations(
+        &self,
+        own_zid_hex: &str,
+    ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+        self.live()
+            .map_or_else(Vec::new, |core| core.0.admin_declarations(own_zid_hex))
+    }
+
     /// The faces the session stands on (`wz_capi_port::SessionApi::face_snapshots`), each face of
     /// a link beside the region this node places its peer in, as upstream's admin space reports
     /// it (`wz_session_core::extbound::admin_region`): read off this node's role, the peer's and

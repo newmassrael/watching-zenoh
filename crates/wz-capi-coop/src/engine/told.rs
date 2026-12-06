@@ -446,6 +446,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         faces
     }
 
+    /// The entities the admin space lists, as `admin_space::entities` merges them: what the
+    /// application declared beyond its own session, its filters' Interests as its publishers and
+    /// queriers, and what each face's peer declared and asked, the face placed by the role and the
+    /// bound its link came up with. A face in its handshake names no peer yet and is left out, and
+    /// so is a member of a group.
+    #[cfg(feature = "admin-space")]
+    pub(super) fn admin_declarations(
+        &self,
+        own_zid_hex: &str,
+    ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+        use crate::admin_space::entities::{sourced, Declared, FaceDeclared};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::row_callback::ListenerKind;
+
+        let app = tables(&self.session.app);
+        let mut own = Declared::default();
+        for (_, row) in app.entity_rows() {
+            if row.origin() == Locality::SessionLocal {
+                continue;
+            }
+            let key = row.key().as_str();
+            match row.callback().kind() {
+                ListenerKind::Samples => own.subscribers.push(key),
+                ListenerKind::Queries => own.queryables.push(key),
+                ListenerKind::Token => own.tokens.push(key),
+                ListenerKind::Tokens | ListenerKind::Matching => {}
+            }
+        }
+        for (_, filter) in app.kept_write_filters().into_iter().flat_map(|f| f.iter()) {
+            let Some(interest) = filter.interest().filter(|_| filter.is_entitys()) else {
+                continue;
+            };
+            match interest.kind {
+                wz_session_core::session_tables::InterestKind::Subscribers => {
+                    own.publishers.push(interest.key)
+                }
+                wz_session_core::session_tables::InterestKind::Queryables => {
+                    own.queriers.push(interest.key)
+                }
+            }
+        }
+        let faces: Vec<FaceDeclared<'_>> = self
+            .session
+            .faces
+            .placed()
+            .filter_map(|(_, place)| {
+                let facts = place.face.facts(place.row)?;
+                let zid = facts.peer.as_ref()?.to_padded();
+                let whatami = facts
+                    .whatami
+                    .and_then(wz_session_core::WhatAmI::from_wire)?;
+                let remote_bound = facts.remote_bound;
+                let peer = &(**place.row).peer;
+                let mut declared = Declared::default();
+                declared.subscribers.extend(
+                    peer.remote_subscribers()
+                        .iter_declared()
+                        .map(|(_, key)| key),
+                );
+                declared
+                    .queryables
+                    .extend(peer.remote_queryables().iter_declared().map(|(_, key)| key));
+                declared
+                    .tokens
+                    .extend(peer.tokens().iter().map(|(_, key)| key));
+                #[cfg(all(wz_interest_answer, wz_interest_future))]
+                declared
+                    .publishers
+                    .extend(peer.subscribers().interest_keys());
+                Some(FaceDeclared {
+                    zid,
+                    whatami,
+                    remote_bound,
+                    declared,
+                })
+            })
+            .collect();
+        sourced(self.engine.config.whatami, own_zid_hex, &own, &faces)
+    }
+
     /// Whether the table is full for `max_faces` only by the places taken faces keep for their
     /// departures untold: a face refused now is counted apart (`FacePlane::refused_for_untold`).
     /// The dial role's place is its own and counts in neither.

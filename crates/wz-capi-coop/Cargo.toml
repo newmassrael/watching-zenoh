@@ -731,7 +731,8 @@ connectivity = [
 ]
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
-# faces it stands on (`connectivity`) and the ports it listens on, through a queryable the ABI
+# faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
+# faces' peers declared (`adminspace-introspection-handlers`), through a queryable the ABI
 # declares (`queryable`). Without it an open whose plan enables the admin space is refused.
 admin-space = [
     "std",
@@ -740,6 +741,7 @@ admin-space = [
     "dep:wz-admin",
     "wz-admin/adminspace-core",
     "wz-admin/adminspace-router-linkstate",
+    "wz-admin/adminspace-introspection-handlers",
     "dep:wz-host-net",
 ]
 # What a connectivity reader is told of one link beside its row

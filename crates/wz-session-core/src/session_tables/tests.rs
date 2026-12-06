@@ -6977,6 +6977,31 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     assert_eq!(held_interests(&tables), 0);
 }
 
+/// A publisher's filter is an entity's and the filter a listener on a key owns is not, though both
+/// ask an Interest. Turned red by a listener's filter read as a publisher's or a publisher's read
+/// as a listener's.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_listeners_own_filter_is_no_entitys() {
+    let mut tables = Tables::new();
+    let listener = tables
+        .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
+        .unwrap();
+    let own = tables
+        .matching_listeners()
+        .get(listener.handle)
+        .unwrap()
+        .filter();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "m", false)
+        .unwrap();
+    let listeners = tables.write_filters().get(own).unwrap();
+    assert!(listeners.interest().is_some());
+    assert!(!listeners.is_entitys());
+    let publishers = tables.write_filters().get(filter.handle).unwrap();
+    assert!(publishers.is_entitys());
+}
+
 /// A matching listener declared on a key judges through a filter of its own, held to the key
 /// listeners' rows and not to the publishers' bound, and gone with the listener; one past those
 /// rows is refused with its callback, nothing opened. Turned red by a listener's filter counted as
