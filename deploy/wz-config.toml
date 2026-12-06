@@ -2568,7 +2568,7 @@ help = "A session's groups held beside its unicast links, and more than one grou
 # that port; with this, each group's link over the host's sockets reads the address each datagram
 # was sent to (IP_PKTINFO / IPV6_RECVPKTINFO, WSARecvMsg on Windows) and keeps its own group's. wz's
 # own, off in every original: zenoh-pico holds one group, and off a later group on an earlier one's
-# port is refused by its row, from the ports the plans already read, with no reading linked.
+# port is refused at its join, before its socket is bound, with no reading linked.
 [[capability]]
 id = "group-shared-port"
 kconfig = "WZ_CAP_GROUP_SHARED_PORT"
