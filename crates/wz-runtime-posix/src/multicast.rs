@@ -2920,6 +2920,43 @@ mod tests {
         assert_eq!(laid.write.local().ip(), bound.write.local().ip());
     }
 
+    /// A link of the all-hosts group named on port 0 and on the loopback by the interface's name,
+    /// as upstream's peers listen on one (`udp/224.0.0.1:0#iface=lo`), is bound on a port the
+    /// system gives, and a second link on that port hears what the first sends. Turned red by a
+    /// plan that does not find the loopback by its name, a membership the kernel refuses, or a
+    /// sender that does not reach the group's port.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_of_the_all_hosts_group_on_the_loopback_hears_another() {
+        let all_hosts = IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1));
+        let cfg = SocketConfig {
+            iface: Some("lo"),
+            ..SocketConfig::default()
+        };
+        let first = bind_link::<PosixUdpSocket>(all_hosts, 0, &cfg)
+            .unwrap_or_else(|e| panic!("the first link: {e:?}"));
+        let port = first.group.port();
+        assert_ne!(port, 0, "the system gave the group a port");
+        let second = bind_link::<PosixUdpSocket>(all_hosts, port, &cfg)
+            .unwrap_or_else(|e| panic!("the second link: {e:?}"));
+        first
+            .write
+            .send_to(first.group, b"hello")
+            .unwrap_or_else(|e| panic!("the send: {e:?}"));
+        let mut buf = [0u8; 16];
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let heard = loop {
+            second.read.wait_readable(100);
+            match second.read.try_recv(&mut buf) {
+                Ok(Some((len, _))) => break Some(len),
+                Ok(None) if std::time::Instant::now() < deadline => {}
+                Ok(None) => break None,
+                Err(e) => panic!("the receive: {e:?}"),
+            }
+        };
+        assert_eq!(heard.map(|len| &buf[..len]), Some(&b"hello"[..]));
+    }
+
     /// A link whose group is not one is not joined: the kernel refuses the membership, and the
     /// refusal is the socket's.
     #[test]
