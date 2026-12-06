@@ -736,3 +736,211 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
         );
     });
 }
+
+/// Queries a face's peer asks the routing session's own queryables, which the router hosts.
+#[cfg(all(feature = "queryable", feature = "query"))]
+mod routed_queries {
+    use super::*;
+
+    use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback, SessionApi};
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::AnswerParts;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+    use crate::EngineHold;
+
+    /// The key every query of these tests asks, and each queryable answers for.
+    const ASKED: &str = "demo/asked/**";
+
+    /// A queryable of `session` on [`ASKED`] taking what `origin` admits, answering each query
+    /// with its `name` under `demo/asked/{name}`: the row it is declared in.
+    fn answering_as(session: &HandedSession, name: &'static str, origin: Locality) -> EntityRow {
+        let key = format!("demo/asked/{name}");
+        session
+            .declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: origin,
+                    sink: crate::tests::answering(session.holder(), move |_query, out| {
+                        out.send(AnswerParts::keyed(&key, name.as_bytes()))
+                            .expect("a reply under the query's key");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build")
+            .id
+    }
+
+    /// The payloads of the replies a get of `session` on [`ASKED`] is handed, in the order it is
+    /// handed them, and whether the get has ended (its callback let go of).
+    fn asking(session: &IpEngine) -> (Heard, Arc<Mutex<bool>>) {
+        struct End(Arc<Mutex<bool>>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = true;
+            }
+        }
+        let replies = Heard::default();
+        let ended = Arc::new(Mutex::new(false));
+        let end = End(ended.clone());
+        let into = replies.clone();
+        session
+            .get(
+                wz_capi_port::GetAsk {
+                    keyexpr: ASKED,
+                    wire: &WireKey::literal(),
+                    // Unconsolidated, so each reply is handed as it comes and not at the get's end.
+                    of: wz_capi_port::GetOf::Query(
+                        &QueryOptions::get()
+                            .with_timeout_ms(60_000)
+                            .with_consolidation(ConsolidationMode::None),
+                    ),
+                },
+                None,
+                ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    let _held = &end;
+                    if reply.kind == ReplyKind::Put {
+                        into.lock().unwrap().push(reply.payload.to_vec());
+                    }
+                }),
+            )
+            .expect("the engine asks a get");
+        (replies, ended)
+    }
+
+    /// The payloads of the replies a get of `session` on [`ASKED`] was handed once it ended,
+    /// sorted.
+    fn asked(sim: &Sim, session: &IpEngine) -> Vec<Vec<u8>> {
+        let (replies, ended) = asking(session);
+        sim.turns_until("the get to end", || *ended.lock().unwrap());
+        let mut replies = replies.lock().unwrap().clone();
+        replies.sort();
+        replies
+    }
+
+    /// A query a face's peer asks reaches the routing session's own queryables through the
+    /// router, and their replies reach the peer: one the session declared before the router was
+    /// made and one it declared after each answer once, and one that answers the session's own
+    /// queries alone is not hosted and answers nothing. Once the later one is undeclared the
+    /// router hosts it no more and the next query is answered by the earlier one alone. C's reply
+    /// is the control that the router routed the query. Turned red by a router made without the
+    /// queryables the session holds (`CoopEngine::host_session_entities`), a queryable's
+    /// declaration the router is not told of (`HostAs::Queryable` in `CoopEngine::declare_row`),
+    /// a hand-out of what the router handed that never runs (`CoopEngine::hand_routed_query`), a
+    /// reply not written through the router's hold (`CoopEngine::reply_routed` in
+    /// `CoopEngine::reply_row`), a queryable hosted whatever its origin, or an undeclaration the
+    /// router keeps hosting (`Hosted::Queryable` in `CoopEngine::unhost_in_router`).
+    #[test]
+    fn a_query_a_face_asks_reaches_the_routing_sessions_own_queryables() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            answering_as(&hub, "early", Locality::Any);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let late = answering_as(&hub, "late", Locality::Remote);
+            answering_as(&hub, "own", Locality::SessionLocal);
+            answering_as(&c, "c", Locality::Any);
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(2),
+                "the router hosts the two queryables that answer other nodes"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &b),
+                [b"c".to_vec(), b"early".to_vec(), b"late".to_vec()],
+                "C's reply is the CONTROL; each hosted queryable answers once"
+            );
+            assert_eq!(
+                hub.undeclare_entity(late),
+                wz_capi_port::Retraction::Retracted
+            );
+            assert_eq!(
+                hub.router_hosted_queryables(),
+                Some(1),
+                "the router lets go of the undeclared queryable"
+            );
+            sim.turns_to_rest();
+            assert_eq!(
+                asked(&sim, &b),
+                [b"c".to_vec(), b"early".to_vec()],
+                "an undeclared queryable answers nothing more"
+            );
+        });
+    }
+
+    /// A query the router handed that the routing session's queryable keeps is answered after its
+    /// callback returned, and the get that asked it ends only once the program lets it go: the
+    /// reply made under the keep reaches the asker, and the router's Final follows the release.
+    /// C's reply, heard while the kept query holds the get open, is the control that the router
+    /// routed the query. Turned red by a keep the routed query does not take
+    /// (`CoopEngine::keep_routed` in `CoopEngine::keep_row`: the Final leaves with the callback),
+    /// a reply to a kept query refused (`CoopEngine::reply_routed`), or a release that does not
+    /// let the router's hold go (`CoopEngine::release_routed` in `CoopEngine::answer`: the get
+    /// never ends).
+    #[test]
+    fn a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let b = client(&sim, 3, 0xb2, &hub_at);
+            let c = client(&sim, 4, 0xc3, &hub_at);
+            sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+            assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+            let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+            let slot = kept.clone();
+            let session = EngineHold::downgrade(hub.holder());
+            hub.declare_entity_on_wire(
+                ASKED,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    complete: false,
+                    history: false,
+                    allowed_origin: Locality::Any,
+                    sink: QueryableSink::shared(move |_query, row| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        *slot.lock().unwrap() =
+                            engine.keep_query(row).expect("room to keep the query");
+                    }),
+                },
+            )
+            .expect("the engine has queryables in this build");
+            answering_as(&c, "c", Locality::Any);
+            sim.turns_to_rest();
+            let (replies, ended) = asking(&b);
+            sim.turns_until("C's reply and the hub's keep", || {
+                !replies.lock().unwrap().is_empty() && kept.lock().unwrap().is_some()
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                *replies.lock().unwrap(),
+                [b"c".to_vec()],
+                "CONTROL: C's reply is routed"
+            );
+            assert!(!*ended.lock().unwrap(), "the kept query holds the get open");
+            let row = kept.lock().unwrap().take().expect("the kept query");
+            let answered = hub.answer_query(row, "demo/asked/kept", &mut |out| {
+                out.send(AnswerParts::keyed("demo/asked/kept", b"kept"))
+                    .expect("a reply under the query's key");
+            });
+            assert_eq!(answered, Ok(()), "a kept query is answered");
+            sim.turns_until("the kept query's reply", || {
+                replies.lock().unwrap().len() == 2
+            });
+            sim.turns_to_rest();
+            assert!(!*ended.lock().unwrap(), "a reply lets go of no keep");
+            hub.release_query(row);
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            assert_eq!(*replies.lock().unwrap(), [b"c".to_vec(), b"kept".to_vec()]);
+        });
+    }
+}

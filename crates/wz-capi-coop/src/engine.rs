@@ -15723,7 +15723,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
         #[cfg(feature = "router")]
         let hosted = match unmade.as_ref() {
-            Some(RowOrder::Subscriber { origin, .. }) => Some(*origin),
+            Some(RowOrder::Subscriber { origin, .. }) => {
+                Some((*origin, router_role::HostAs::Subscriber))
+            }
+            #[cfg(feature = "queryable")]
+            Some(RowOrder::Queryable {
+                origin, complete, ..
+            }) => Some((
+                *origin,
+                router_role::HostAs::Queryable {
+                    complete: *complete,
+                },
+            )),
             _ => None,
         };
         let declared = self.planned_whole(|core, legs| {
@@ -15908,8 +15919,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Err(Declined::ExceedsCapacity);
         }
         #[cfg(feature = "router")]
-        if let (Some(origin), Some(row)) = (hosted, made) {
-            self.host_in_router(row, keyexpr, origin);
+        if let (Some((origin, kind)), Some(row)) = (hosted, made) {
+            self.host_in_router(row, keyexpr, origin, kind);
         }
         #[cfg(feature = "liveliness-to-self")]
         if let Some(token_id) = own_token {
@@ -17325,6 +17336,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         release: query::Release,
         replies: bool,
     ) {
+        #[cfg(feature = "router")]
+        if generation == router_role::ROUTED_QUERY {
+            self.release_routed(rid, release);
+            return;
+        }
         // Let go of the hold under the session's lock, the place the query came by read before,
         // as the last hold takes the row with it; or, with `keep`, leaves it leaving until the
         // link took the Final (`FinalHolds::keeping_finals`).

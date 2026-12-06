@@ -20,6 +20,13 @@
 //! router's tables nor the session's lock held, as a session collects the callbacks a sample
 //! reaches under its lock and calls them after it. The session's own put reaches its subscribers
 //! as it does without the router, and the router sends it to the faces.
+//!
+//! A queryable of the session that answers other nodes is a queryable the router hosts, in the
+//! same way: what the router hands it is a query it keeps (`FaceRouter::hold_current_query`),
+//! copied and handed by the session's own entry to that queryable's row alone, under a generation
+//! of its own that no link takes ([`ROUTED_QUERY`]). Its replies go to the router's hold, which
+//! routes them to the face that asked, and the router sends the query's Final once the callback
+//! has returned and the program let go of every keep of it.
 
 use super::*;
 use alloc::sync::Arc;
@@ -52,6 +59,8 @@ use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::pinned::Walk;
+#[cfg(feature = "queryable")]
+use wz_session_core::query_sink::ReplyOut;
 
 /// What this engine names to run the router over the host's family: its sessions' runtime, a send
 /// run where it is asked (no thread of the engine's waits for a link's room on the router's
@@ -131,7 +140,9 @@ pub(super) type CoopRouter<L, C, Abi> = FaceRouter<CoopFace<L, C, Abi>, HostRout
 /// engine's face loop runs them on its timer and its wake.
 pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 {
-    router: CoopRouter<L, C, Abi>,
+    /// Shared, as a query the router hands a hosted queryable is kept through it
+    /// (`FaceRouter::hold_current_query`).
+    router: Arc<CoopRouter<L, C, Abi>>,
     /// The router's wake (`RouterInbound::wake_signal`), which it rings when it holds a message
     /// for a link with no room, when a link it watches has room and when a chain it sent off the
     /// read is gone; each ring also owes the router a turn (`RouterOwed`).
@@ -148,16 +159,26 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
 }
 
 /// The session as the router's local face (`CoopEngine::host_in_router`): what the router's
-/// hosted subscribers were handed, kept for the session's own entry to hand out with nothing held
-/// (`CoopEngine::hand_routed`), since the router calls them under its tables' guard.
+/// hosted subscribers and queryables were handed, kept for the session's own entry to hand out
+/// with nothing held (`CoopEngine::hand_routed`), since the router calls them under its tables'
+/// guard.
 #[derive(Default)]
 struct LocalFace {
     /// Each sample the router handed a subscriber it hosts for the session, with that
     /// subscriber's row, oldest first.
     owed: Mutex<VecDeque<(DeclaredRow, Sample)>>,
-    /// The subscribers the router hosts for the session: each row's word
-    /// (`DeclaredRow::to_bits`), with the id the router hosts it by.
-    hosted: Mutex<Vec<(u64, u64)>>,
+    /// The entities the router hosts for the session: each row's word (`DeclaredRow::to_bits`),
+    /// with what the router hosts it as.
+    hosted: Mutex<Vec<(u64, Hosted)>>,
+    /// Each query the router handed a queryable it hosts for the session, oldest first.
+    #[cfg(feature = "queryable")]
+    queries: Mutex<VecDeque<RoutedQuery>>,
+    /// The queries handed to a queryable's callback that a callback runs on or the program keeps.
+    #[cfg(feature = "queryable")]
+    answering: Mutex<Vec<RoutedAnswer>>,
+    /// The request id the next query the router hands is answered under.
+    #[cfg(feature = "queryable")]
+    next_rid: core::sync::atomic::AtomicU32,
 }
 
 impl LocalFace {
@@ -165,9 +186,124 @@ impl LocalFace {
         self.owed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn hosted(&self) -> std::sync::MutexGuard<'_, Vec<(u64, u64)>> {
+    fn hosted(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Hosted)>> {
         self.hosted.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    #[cfg(feature = "queryable")]
+    fn queries(&self) -> std::sync::MutexGuard<'_, VecDeque<RoutedQuery>> {
+        self.queries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn answering(&self) -> std::sync::MutexGuard<'_, Vec<RoutedAnswer>> {
+        self.answering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the router hosts an entity of the session as, by the id it hosts it under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hosted {
+    Subscriber(u64),
+    #[cfg(feature = "queryable")]
+    Queryable(u64),
+}
+
+/// What an entity of the session is hosted as by the router (`CoopEngine::host_in_router`).
+#[derive(Clone, Copy)]
+pub(super) enum HostAs {
+    Subscriber,
+    /// A queryable, answering for the whole of its key when `complete`.
+    #[cfg(feature = "queryable")]
+    Queryable {
+        complete: bool,
+    },
+}
+
+/// The generation a query the router hands a hosted queryable is answered under: a value of the
+/// link generations' counter it reaches past no count of links a session makes, read whole by
+/// every answer that names it, so none of a link's queries is taken for one of these.
+#[cfg(feature = "queryable")]
+pub(super) const ROUTED_QUERY: u64 = u64::MAX;
+
+/// The router's hold of a query it handed a hosted queryable, as what answers it: each call writes
+/// one reply into a responder built as the router's handler's was, and the last drop of it lets
+/// the router send the query's Final.
+#[cfg(feature = "queryable")]
+type RoutedReply = Arc<dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)) + Send + Sync>;
+
+/// A query the router handed a queryable it hosts for the session, copied out of the router's
+/// call for the session's own entry to hand to the queryable's row (`CoopEngine::hand_routed`).
+#[cfg(feature = "queryable")]
+struct RoutedQuery {
+    row: DeclaredRow,
+    rid: wz_session_core::wire_id::RequestId,
+    keyexpr: String,
+    parameters: Option<Vec<u8>>,
+    payload: Option<Vec<u8>>,
+    encoding: Option<(u32, Option<Vec<u8>>)>,
+    attachment: Option<Vec<u8>>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
+    qos: wz_session_core::sample::QosLevel,
+    requester: Option<[u8; 16]>,
+    reply: RoutedReply,
+}
+
+#[cfg(feature = "queryable")]
+impl RoutedQuery {
+    /// `query`, as the router handed it to the queryable of `row`, answered under `rid` through
+    /// `reply`.
+    fn of(
+        row: DeclaredRow,
+        rid: wz_session_core::wire_id::RequestId,
+        query: &QueryRef<'_>,
+        reply: RoutedReply,
+    ) -> Self {
+        Self {
+            row,
+            rid,
+            keyexpr: query.keyexpr.to_owned(),
+            parameters: query.parameters.map(<[u8]>::to_vec),
+            payload: query.payload.map(<[u8]>::to_vec),
+            encoding: query
+                .encoding
+                .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
+            attachment: query.attachment.map(<[u8]>::to_vec),
+            source_info: query.source_info.cloned(),
+            qos: query.qos,
+            requester: query.requester,
+            reply,
+        }
+    }
+
+    /// The query as the queryable is shown it.
+    fn record(&self) -> QueryRef<'_> {
+        QueryRef {
+            parameters: self.parameters.as_deref(),
+            payload: self.payload.as_deref(),
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(|(id, schema)| (*id, schema.as_deref())),
+            attachment: self.attachment.as_deref(),
+            source_info: self.source_info.as_ref(),
+            requester: self.requester,
+            ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
+        }
+    }
+}
+
+/// A query the router handed that a queryable's callback runs on or the program keeps: how many
+/// of the two hold it, and how many of those are keeps. The last let go of drops the router's
+/// hold, which sends the query's Final.
+#[cfg(feature = "queryable")]
+struct RoutedAnswer {
+    rid: wz_session_core::wire_id::RequestId,
+    reply: RoutedReply,
+    holds: u32,
+    kept: u32,
 }
 
 /// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
@@ -196,7 +332,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
     /// `reader` (`CoopEngine::reader_wake`), `None` where the session's stack gives no wake: its
     /// reads then find the turn at their next pass.
     fn new(router: CoopRouter<L, C, Abi>, reader: Option<core::task::Waker>) -> Self {
-        let loop_wake = RouterInbound::wake_signal(&router);
+        let router = Arc::new(router);
+        let loop_wake = RouterInbound::wake_signal(&*router);
         let owed = Arc::new(RouterOwed {
             woken: AtomicBool::new(false),
             reader: std::sync::Mutex::new(reader),
@@ -206,7 +343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
         let told = loop_wake.tell_also(move || rouse.rouse());
         debug_assert!(told, "a router's wake is told by its role alone");
         let period_us =
-            u64::try_from(RouterInbound::tick_period(&router).as_micros()).unwrap_or(u64::MAX);
+            u64::try_from(RouterInbound::tick_period(&*router).as_micros()).unwrap_or(u64::MAX);
         Self {
             router,
             loop_wake,
@@ -230,6 +367,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
             .reader
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        // A query the router handed and the session did not hand out, or one a program still
+        // keeps, holds the router: let go of here, they would hold it for good through the
+        // handlers the router keeps of the local face.
+        #[cfg(feature = "queryable")]
+        {
+            let queries = core::mem::take(&mut *self.local.queries());
+            let answering = core::mem::take(&mut *self.local.answering());
+            drop((queries, answering));
+        }
     }
 }
 
@@ -566,30 +712,41 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role
         });
         if made {
-            self.host_session_subscribers();
+            self.host_session_entities();
         }
         self.turned().filter(|face| self.route_face(face)).count()
     }
 
     /// Have the router host each subscriber the session holds as the router is made
     /// (`Self::host_in_router`): read under one hold of the session's lock, hosted after it.
-    fn host_session_subscribers(&self) {
-        let rows: Vec<(DeclaredRow, String, Locality)> = match self.live() {
+    fn host_session_entities(&self) {
+        let rows: Vec<(DeclaredRow, String, Locality, HostAs)> = match self.live() {
             Some(held) => tables(&held.0.session.app)
                 .entity_rows()
-                .filter(|(_, row)| matches!(row.callback().kind(), ListenerKind::Samples))
-                .map(|(handle, row)| {
-                    (
-                        DeclaredRow::of(handle),
-                        row.key().as_str().to_owned(),
-                        row.origin(),
-                    )
+                .filter_map(|(handle, row)| {
+                    // Named by the table its declaration answered, as its undeclaration names it.
+                    let (kind, table) = match row.callback().kind() {
+                        ListenerKind::Samples => (HostAs::Subscriber, DeclaredTable::Subscribers),
+                        #[cfg(feature = "queryable")]
+                        ListenerKind::Queries => (
+                            HostAs::Queryable {
+                                complete: row.complete(),
+                            },
+                            DeclaredTable::Queryables,
+                        ),
+                        _ => return None,
+                    };
+                    let declared = DeclaredRow {
+                        table,
+                        ..DeclaredRow::of(handle)
+                    };
+                    Some((declared, row.key().as_str().to_owned(), row.origin(), kind))
                 })
                 .collect(),
             None => return,
         };
-        for (row, keyexpr, origin) in rows {
-            self.host_in_router(row, &keyexpr, origin);
+        for (row, keyexpr, origin, kind) in rows {
+            self.host_in_router(row, &keyexpr, origin, kind);
         }
     }
 
@@ -599,7 +756,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// subscribers without the router. What the router hands it is kept, and the session's reader
     /// woken to hand it out (`Self::hand_routed`). Nothing while no router is made, for a
     /// subscriber of the session's own puts alone, and for a row the router hosts already.
-    pub(super) fn host_in_router(&self, row: DeclaredRow, keyexpr: &str, origin: Locality) {
+    pub(super) fn host_in_router(
+        &self,
+        row: DeclaredRow,
+        keyexpr: &str,
+        origin: Locality,
+        kind: HostAs,
+    ) {
         let Some(role) = self.router.get() else {
             return;
         };
@@ -613,14 +776,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let local = Arc::clone(&role.local);
         let owed = Arc::clone(&role.owed);
-        let handler = Box::new(move |sample: &SampleRef<'_>| {
-            local.owed().push_back((row, Sample::from_record(sample)));
-            owed.rouse();
-        });
-        let id = role
-            .router
-            .host_subscriber_from(keyexpr, Locality::Remote, handler);
-        hosted.push((word, id));
+        let as_hosted = match kind {
+            HostAs::Subscriber => {
+                let handler = Box::new(move |sample: &SampleRef<'_>| {
+                    local.owed().push_back((row, Sample::from_record(sample)));
+                    owed.rouse();
+                });
+                Hosted::Subscriber(role.router.host_subscriber_from(
+                    keyexpr,
+                    Locality::Remote,
+                    handler,
+                ))
+            }
+            #[cfg(feature = "queryable")]
+            HostAs::Queryable { complete } => {
+                // Weak: the router keeps the handler, which would otherwise keep the router.
+                let router = Arc::downgrade(&role.router);
+                let handler = Box::new(move |query: &QueryRef<'_>, _: &mut dyn ReplyOut| {
+                    let Some(held) = router
+                        .upgrade()
+                        .and_then(|router| router.hold_current_query())
+                    else {
+                        return;
+                    };
+                    let rid = local.next_rid.fetch_add(1, Ordering::Relaxed);
+                    let reply: RoutedReply =
+                        Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
+                            held.reply(answer);
+                        });
+                    local
+                        .queries()
+                        .push_back(RoutedQuery::of(row, rid, query, reply));
+                    owed.rouse();
+                });
+                Hosted::Queryable(role.router.host_queryable_from(
+                    keyexpr,
+                    complete,
+                    Locality::Remote,
+                    handler,
+                ))
+            }
+        };
+        hosted.push((word, as_hosted));
     }
 
     /// Have the router let go of the session's subscriber `row` it hosts
@@ -637,7 +834,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             hosted.swap_remove(at).1
         };
-        role.router.unhost_subscriber(id);
+        match id {
+            Hosted::Subscriber(id) => {
+                role.router.unhost_subscriber(id);
+            }
+            #[cfg(feature = "queryable")]
+            Hosted::Queryable(id) => {
+                role.router.unhost_queryable(id);
+            }
+        }
     }
 
     /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
@@ -675,6 +880,140 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.hand_routed_sample(row, &sample);
         }
+        #[cfg(feature = "queryable")]
+        loop {
+            let next = role.local.queries().pop_front();
+            let Some(query) = next else {
+                break;
+            };
+            self.hand_routed_query(role, query);
+        }
+    }
+
+    /// Hand `query`, which the router handed the queryable it hosts for the row the query names,
+    /// to that row's callback, with nothing held, as a link's query is handed (`run_queryable`).
+    /// The query is answered while the call runs and while the program keeps it
+    /// (`Self::keep_routed`), its replies written through the router's hold
+    /// (`Self::reply_routed`). A row undeclared since answers nothing: the router's hold is let
+    /// go of, and the router sends the query's Final.
+    #[cfg(feature = "queryable")]
+    fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
+        role.local.answering().push(RoutedAnswer {
+            rid: query.rid,
+            reply: Arc::clone(&query.reply),
+            holds: 1,
+            kept: 0,
+        });
+        let call = self.live().and_then(|held| {
+            let handle =
+                wz_session_core::session_tables::SubscriberHandle::from_bits(query.row.row)?;
+            match tables(&held.0.session.app).subscriber(handle)?.callback() {
+                wz_session_core::row_callback::Listener::Queries(row) => {
+                    super::query::QueryableCall::begin(row)
+                }
+                _ => None,
+            }
+        });
+        match call {
+            Some(call) => {
+                self.run_queryable(&call, &query.record(), ROUTED_QUERY);
+                self.entity_call_ended(call.end());
+            }
+            None => self.release_routed(query.rid, super::query::Release::Hold),
+        }
+    }
+
+    /// Keep the query the router handed that `row` names, whose callback this thread runs: one
+    /// hold more of it, so its Final waits for the program's release. `None`, holding nothing,
+    /// when `row` is not the query this thread's innermost callback answers on this engine.
+    #[cfg(feature = "queryable")]
+    pub(super) fn keep_routed(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
+        let me = core::ptr::from_ref(self) as usize;
+        let answers = super::query::answering::HEADS
+            .with_innermost(|answer| answer.names(me, ROUTED_QUERY, row.rid))
+            .unwrap_or(false);
+        let Some(role) = self.router.get().filter(|_| answers) else {
+            return Ok(None);
+        };
+        let mut answering = role.local.answering();
+        let Some(answer) = answering.iter_mut().find(|answer| answer.rid == row.rid) else {
+            return Ok(None);
+        };
+        let (Some(holds), Some(kept)) = (answer.holds.checked_add(1), answer.kept.checked_add(1))
+        else {
+            return Err(wz_capi_port::Refusal::TableFull);
+        };
+        answer.holds = holds;
+        answer.kept = kept;
+        Ok(Some(row))
+    }
+
+    /// Write one reply to the query the router handed that `rid` names, by `write` into a
+    /// responder built as the router's handler's was, which routes it to the face that asked.
+    /// `Err(None)` for a query the router no longer answers (its querier gone, or its time out);
+    /// `Err(Some(ReplyError::NoQuery))` for one neither handed to a callback running now nor kept.
+    #[cfg(feature = "queryable")]
+    pub(super) fn reply_routed<R>(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        write: impl FnOnce(&mut dyn ReplyOut) -> R,
+    ) -> Result<R, Option<ReplyError>> {
+        let reply = self.router.get().and_then(|role| {
+            role.local
+                .answering()
+                .iter()
+                .find(|answer| answer.rid == rid)
+                .map(|answer| Arc::clone(&answer.reply))
+        });
+        let Some(reply) = reply else {
+            return Err(Some(ReplyError::NoQuery));
+        };
+        let mut write = Some(write);
+        let mut written = None;
+        // Out of the list's lock: the reply is routed, which takes the router's tables.
+        reply(&mut |out: &mut dyn ReplyOut| {
+            if let Some(write) = write.take() {
+                written = Some(write(out));
+            }
+        });
+        written.ok_or(None)
+    }
+
+    /// Let go of what `release` names of the query the router handed that `rid` names: its
+    /// callback's hold as the call returns, or one keep of it as the program lets it go. The last
+    /// let go of drops the router's hold, out of the list's lock, and the router sends the Final.
+    #[cfg(feature = "queryable")]
+    pub(super) fn release_routed(
+        &self,
+        rid: wz_session_core::wire_id::RequestId,
+        release: super::query::Release,
+    ) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let gone = {
+            let mut answering = role.local.answering();
+            let Some(at) = answering.iter().position(|answer| answer.rid == rid) else {
+                return;
+            };
+            let Some(answer) = answering.get_mut(at) else {
+                return;
+            };
+            match release {
+                super::query::Release::Hold => {}
+                // A keep given back twice lets go of no hold of its callback's.
+                super::query::Release::Kept if answer.kept > 0 => {
+                    answer.kept = answer.kept.saturating_sub(1);
+                }
+                super::query::Release::Kept | super::query::Release::Turn => return,
+            }
+            answer.holds = answer.holds.saturating_sub(1);
+            (answer.holds == 0).then(|| answering.swap_remove(at))
+        };
+        drop(gone);
     }
 
     /// Hand `sample` to the subscriber `row`, by the one hand-out every sample takes
@@ -706,7 +1045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The engine's router, `None` until one is made (`Self::route_faces`).
     pub(super) fn router(&self) -> Option<&CoopRouter<L, C, Abi>> {
-        self.router.get().map(|role| &role.router)
+        self.router.get().map(|role| &*role.router)
     }
 
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
@@ -752,10 +1091,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role.loop_wake.take(Duration::ZERO);
         }
         if turn.ticks {
-            RouterInbound::tick(&role.router);
+            RouterInbound::tick(&*role.router);
         }
         if woken || turn.ticks {
-            RouterInbound::woken(&role.router);
+            RouterInbound::woken(&*role.router);
         }
         // What the router handed the session's subscribers, handed out with the router's tables
         // let go of.
@@ -767,7 +1106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .turned()
                 .filter(|face| face.gated().load(Ordering::Acquire))
             {
-                if RouterInbound::read_gate(&role.router, Self::router_face_id(face)).is_none() {
+                if RouterInbound::read_gate(&*role.router, Self::router_face_id(face)).is_none() {
                     Self::ungate(role, face);
                 }
             }
@@ -792,7 +1131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let id = Self::router_face_id(face);
-        let Some(gate) = RouterInbound::read_gate(&role.router, id) else {
+        let Some(gate) = RouterInbound::read_gate(&*role.router, id) else {
             return;
         };
         let owed = Arc::clone(&role.owed);
@@ -802,7 +1141,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role.gated.fetch_add(1, Ordering::AcqRel);
         }
         // A gate let go of before its wake was told of the engine rang nothing this read takes.
-        if RouterInbound::read_gate(&role.router, id).is_none() {
+        if RouterInbound::read_gate(&*role.router, id).is_none() {
             Self::ungate(role, face);
         }
     }
@@ -835,7 +1174,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// while no router is made.
     #[cfg(test)]
     pub(crate) fn router_hosted_subscribers(&self) -> Option<usize> {
-        self.router.get().map(|role| role.local.hosted().len())
+        self.router.get().map(|role| {
+            role.local
+                .hosted()
+                .iter()
+                .filter(|(_, hosted)| matches!(hosted, Hosted::Subscriber(_)))
+                .count()
+        })
+    }
+
+    /// How many of the session's queryables the router hosts (`Self::host_in_router`); `None`
+    /// while no router is made.
+    #[cfg(all(test, feature = "queryable"))]
+    pub(crate) fn router_hosted_queryables(&self) -> Option<usize> {
+        self.router.get().map(|role| {
+            role.local
+                .hosted()
+                .iter()
+                .filter(|(_, hosted)| matches!(hosted, Hosted::Queryable(_)))
+                .count()
+        })
     }
 
     /// How many faces the router does not read now; `None` while no router is made.
