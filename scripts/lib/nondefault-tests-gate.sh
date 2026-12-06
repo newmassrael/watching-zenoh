@@ -994,6 +994,12 @@ session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_that_states
     # the policy off.
     "wz-capi-c|hook|-default,os-host,interest-answer,liveliness-get|\
 session::coop_engine::tests::a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy"
+    # A peer's gossip on the cooperative engine (`gossip`): two peers that each dial a third come
+    # to hold a face to each other; a leaf that listens nowhere is introduced to one that listens
+    # and dials it; with the hub's gossip off no leaf is introduced (the control).
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::two_peers_a_third_tells_of_each_other_connect"
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::a_leaf_is_introduced_to_another_by_the_hub_both_dialled"
+    "wz-capi-c|hook|-default,os-host,gossip|session::coop_engine::tests::a_hub_told_not_to_gossip_introduces_no_one"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"

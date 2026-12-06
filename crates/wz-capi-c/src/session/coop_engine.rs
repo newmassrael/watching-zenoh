@@ -2321,6 +2321,129 @@ mod tests {
         }
     }
 
+    /// Put on `key` from `session` every 50 ms until `heard` counts a sample or `within` has
+    /// passed: whether a sample arrived.
+    #[cfg(feature = "gossip")]
+    fn put_until_heard(
+        session: &z_owned_session_t,
+        key: *const crate::abi::z_loaned_keyexpr_t,
+        heard: &Heard,
+        within: std::time::Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + within;
+        while std::time::Instant::now() < deadline {
+            let mut payload = payload_of(3);
+            // SAFETY: the payload is a local handed on by move; the session and the key are the
+            // caller's, live for the call.
+            let code = unsafe {
+                crate::put::z_put(
+                    z_session_loan(session),
+                    key,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(code, Z_OK);
+            if heard.samples.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        heard.samples.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// A hub of this engine that listens on loopback and two leaves that each dial it and nothing
+    /// else, multicast scouting off on all three, the hub's config stating `hub` besides. The
+    /// leaf that subscribes listens on a loopback port of its own; the one that publishes listens
+    /// nowhere, and a peer forwards nothing it hears from one peer to another, so a sample of the
+    /// publishing leaf reaches the other only over a link it dialled to where the hub told it the
+    /// other is. Whether a sample arrived within `within`.
+    #[cfg(feature = "gossip")]
+    fn leaves_meet(key: &str, hub: &[(&str, String)], within: std::time::Duration) -> bool {
+        use crate::abi::{z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t};
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+        let at = |port: u16| format!("[\"tcp/127.0.0.1:{port}\"]");
+        let hub_port = wz_runtime_tokio_test_support::free_port();
+        let leaf_port = wz_runtime_tokio_test_support::free_port();
+        let node = |listen: String, connect: Option<String>| {
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("listen/endpoints", listen),
+            ];
+            entries.extend(connect.map(|connect| ("connect/endpoints", connect)));
+            entries
+        };
+        let heard: &'static Heard = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut hub_entries = node(at(hub_port), None);
+            hub_entries.extend(hub.iter().cloned());
+            let (code, mut hub) = open_stating(&hub_entries);
+            assert_eq!(code, Z_OK, "the hub listens");
+            let (code, mut listening) = open_stating(&node(at(leaf_port), Some(at(hub_port))));
+            assert_eq!(code, Z_OK, "the leaf that listens dials the hub");
+            let (code, mut silent) = open_stating(&node("[]".to_owned(), Some(at(hub_port))));
+            assert_eq!(code, Z_OK, "the leaf that listens nowhere dials the hub");
+
+            let key = CString::new(key).unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut subscriber = subscribe(&listening, ke, heard);
+            let arrived = put_until_heard(&silent, ke, heard, within);
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            for session in [&mut silent, &mut listening, &mut hub] {
+                z_session_drop((session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+            arrived
+        }
+    }
+
+    /// THE CONTROL of the introduction below: the same three sessions with the hub's config
+    /// turning gossip off, so nothing tells the publishing leaf where the other is, and no sample
+    /// of it arrives. Turned red by a path between the leaves that is not gossip (a hub that
+    /// forwards between its peers), or a hub that gossips whatever its config says.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn a_hub_told_not_to_gossip_introduces_no_one() {
+        assert!(
+            !leaves_meet(
+                "wz/coop/gossip/hub-off",
+                &[("scouting/gossip/enabled", "false".to_owned())],
+                std::time::Duration::from_secs(3),
+            ),
+            "the hub's gossip is off and the leaves met anyway"
+        );
+    }
+
+    /// A leaf that listens is introduced to one that does not by the hub both dialled, on this
+    /// engine: the hub tells the leaf that listens nowhere where the other listens, it dials it,
+    /// and what it puts the other hears. Turned red by a session whose gossip is not held under
+    /// its policy (`CoopConfig::gossip` left `None`), or whose told node is not dialled.
+    #[cfg(feature = "gossip")]
+    #[test]
+    fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
+        assert!(
+            leaves_meet(
+                "wz/coop/gossip/introduced",
+                &[],
+                std::time::Duration::from_secs(10),
+            ),
+            "the leaf that listens nowhere never reached the one that listens: the hub did not \
+             tell it where the other is, or it did not dial it"
+        );
+    }
+
     /// A client of this engine dials a peer listening on `udp/` and its put reaches the peer's
     /// subscriber whole, over the host's datagram links `link-udp` gives the engine. A build
     /// without it neither lists nor opens `udp/` (`the_scheme_door_lists_what_the_sessions_links_open`).
