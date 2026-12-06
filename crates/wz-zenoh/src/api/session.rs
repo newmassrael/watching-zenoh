@@ -5940,23 +5940,29 @@ mod tests {
     }
 
     /// An open that cannot bind the listener it was told of fails in the words of upstream's
-    /// link, which name the address. Turned red by an engine whose failure reaches the program as
-    /// its own refusal.
+    /// link, which name the address. The address is one a listener of the test holds, so no host
+    /// lets the session bind it. Turned red by an engine whose failure reaches the program as its
+    /// own refusal.
     #[test]
     fn an_open_that_cannot_bind_its_listener_names_it_in_the_words_of_its_link() {
-        let config = Config::from_json5(
-            r#"{ mode: "peer", listen: { endpoints: ["tcp/8.8.8.8:8"] },
-                 scouting: { multicast: { enabled: false }, gossip: { enabled: false } } }"#,
-        )
+        let held = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let address = held.local_addr().expect("the port the stack gave");
+        let config = Config::from_json5(&format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/{address}"] }},
+                  scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }} }}"#
+        ))
         .expect("a configuration zenoh reads");
         let Err(error) = open(config).wait() else {
-            panic!("a peer opened listening on an address of no interface of the host");
+            panic!("a peer opened listening on {address}, which a listener of the test holds");
         };
         let error = error.to_string();
         assert!(
-            error.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            error.starts_with(&format!(
+                "Can not create a new TCP listener bound to {address}"
+            )),
             "{error}"
         );
+        drop(held);
     }
 
     /// Set on a child process of this test binary that the clock-bound test starts: the child
