@@ -969,6 +969,12 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # The traffic policy on the cooperative engine: a config's access control is the session's
+    # through `z_open` (`interceptors`), and a build without it refuses the config by its key.
+    "wz-capi-c|hook|-default,os-host,interceptors|\
+session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber"
+    "wz-capi-c|hook|-default,os-host|\
+session::coop_engine::tests::a_build_without_interceptors_refuses_a_config_that_states_an_access_control"
     # Shared memory on the cooperative engine: a large put copied into the client's provider
     # reaches a peer opened over a client storage as shared memory.
     "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
@@ -1065,7 +1071,9 @@ files::decl_watch_doors::"
     # the pinned Mbed TLS from its submodules, which is why the feature is a leg of its own cost.
     # The sessions a host holds at once (`tests/tls_sessions.rs`, 1, compiled with the same
     # feature) starts the provider's own arena and so runs in a binary of its own.
-    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
+    # A session's own tokens answer its own liveliness get as zenoh's do (`liveliness-to-self`,
+    # `tests::snapshot::`), which the zenoh-pico preset's rows below leave off.
+    "wz-capi-coop|hook|advanced,connectivity,interest-answer,link-admission,listen,liveliness,liveliness-get,liveliness-to-self,local-queryable,local-subscriber,query,queryable,scout,ticker,tls-mbedtls,transport-stats,udp-listen|"
     # A peer's gossip (`gossip`, which brings `listen`): the session's core told of each face
     # and each OAM a face reads, what it answers kept until the session's turn carries it out
     # (`engine::gossip::tests::`, 6), and two peers that each dial a third coming to hold a face
@@ -1096,11 +1104,12 @@ files::decl_watch_doors::"
     # leaves out: its quota, its deadline and a reliable start left unread while the pool is empty
     # (`tests::face_routers::`).
     "wz-capi-coop|hook|-default,std,key-matching-listener,connectivity,listen,liveliness,liveliness-get,local-queryable,local-subscriber,query,queryable,reassembly-router,scout,ticker,transport-stats|tests::face_routers::"
-    # A scout window's two capabilities zenoh-pico's scout does not have (`scout::tests::`): the
-    # group socket asking where no other member can (`scout-group-socket`), and each datagram the
-    # window does not take counted under its own verdict (`scout-rx-verdicts`). The two rows
+    # A scout window's capabilities zenoh-pico's scout does not have (`scout::tests::`): the
+    # group socket asking where no other member can (`scout-group-socket`), each datagram the
+    # window does not take counted under its own verdict (`scout-rx-verdicts`), and zenoh's scout
+    # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
     # above scout without them, so the one-count arm runs there.
-    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts|scout::tests::"
+    "wz-capi-coop|hook|scout,scout-group-socket,scout-rx-verdicts,scout-survey|scout::tests::"
     # The window's verdicts in the core (`scouting_host::`), in the four features that build the
     # module; the core's other legs read the one count.
     "wz-session-core|hook|scouting-active,codec-scout,codec-hello,scout-rx-verdicts|scouting_host::"
@@ -1562,6 +1571,9 @@ tests::traffic_rules::"
     "wz-capi-coop|hook|connectivity,listen,query,queryable,transport-shm|tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it"
     "wz-capi-coop|hook|local-queryable,transport-shm|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer"
     "wz-capi-coop|hook|app-transport,group,query,queryable,threads,transport-shm|tests::group::shared_memory::"
+    # A group of shared memory in a build that asks no query: its puts go as their descriptor, and
+    # the group's send part keeps nothing only a query's send reads (`GroupPush::is_shm`).
+    "wz-capi-coop|hook|app-transport,group,transport-shm|tests::group::shared_memory::"
     "wz-capi-coop|hook|open-plan,transport-shm|open_plan::tests::the_documents_shared_memory_is_the_sessions"
     # The closed key set a session asks its declarations of (`key-set-closed`,
     # `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
@@ -1676,6 +1688,10 @@ tests::congestion::stalled_link::retried::a_retried_publish_is_asked_of_its_rate
     # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
     # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.
     "wz-runtime-posix|hook|unixpipe|"
+    # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
+    # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
+    # refused, the name drawn.
+    "wz-runtime-posix|hook|unixsock-stream|unixsock::"
     # The host's raw packet sockets (`raweth`): a name no interface has refused before the socket,
     # and the open answering as the kernel answers a bare `socket(AF_PACKET)`.
     "wz-runtime-posix|hook|raweth|"
@@ -1829,6 +1845,7 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         transport-qos,\
         udp-listen,\
         unixpipe,\
+        unixsock-stream,\
         ws\
         |"
     # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,

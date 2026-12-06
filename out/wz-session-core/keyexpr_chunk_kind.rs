@@ -18,6 +18,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0x9e8abcb33733cb47;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn keyexpr_chunk_kind(k: &[u8], s: u32, e: u32) -> u8 {
     if e > k.len() as u32 {
         return 0;

@@ -68,6 +68,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
+use wz_session_core::locator_grammar::{split_byte, split_once_byte};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
 use wz_session_core::text_out::{FixedText, PieceOut, SliceText};
@@ -287,9 +288,12 @@ struct TransportLink {
 
 impl TransportLink {
     /// `<protocol>/<address>[?metadata][#config]`, as pico splits an endpoint.
+    // Cut by bytes, as every reader of a locator's text cuts it: a search for a char links the
+    // char searcher and its `memchr` for these cuts alone.
     fn parse(endpoint: &str) -> Option<Self> {
-        let head = endpoint.split(['?', '#']).next().unwrap_or_default();
-        let (protocol, address) = head.split_once('/')?;
+        let head = split_once_byte(endpoint, b'#').map_or(endpoint, |(head, _)| head);
+        let head = split_once_byte(head, b'?').map_or(head, |(head, _)| head);
+        let (protocol, address) = split_once_byte(head, b'/')?;
         if protocol.is_empty() || address.is_empty() {
             return None;
         }
@@ -420,7 +424,7 @@ fn peers(faces: &dyn FaceRows) -> impl Iterator<Item = Peer> + '_ {
 
 /// Send each record of `records` ([`write_replies`]) into `out`, in order.
 fn send_records(out: &mut dyn ReplyOut, records: &str) {
-    let mut fields = records.split('\0');
+    let mut fields = split_byte(records, 0);
     while let (Some(key), Some(body)) = (fields.next(), fields.next()) {
         // Every key intersects the query, so a refusal is a full reply
         // stage, which pico logs and moves past to the next reply.
@@ -866,6 +870,50 @@ mod tests {
         );
     }
 
+    /// A [`ReplyOut`] that keeps the key and the payload of each answer it is handed.
+    #[derive(Default)]
+    struct KeyTap {
+        sent: Vec<(String, Vec<u8>)>,
+    }
+
+    impl ReplyOut for KeyTap {
+        fn send(
+            &mut self,
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let payload = parts.body.bytes().unwrap_or_default().to_vec();
+            self.sent
+                .push((parts.key.unwrap_or_default().to_owned(), payload));
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
+        }
+        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+    }
+
+    /// Each record is sent as its key and its document, in order, and a key with no document
+    /// after it sends nothing. Turned red by records cut anywhere but at their zero bytes.
+    #[test]
+    fn the_records_are_sent_as_their_keys_and_documents() {
+        let mut out = KeyTap::default();
+        send_records(&mut out, "@/a\0{\"x\":1}\0@/b\0{}\0@/c");
+        assert_eq!(
+            out.sent,
+            [
+                ("@/a".to_owned(), b"{\"x\":1}".to_vec()),
+                ("@/b".to_owned(), b"{}".to_vec()),
+            ]
+        );
+    }
+
     #[test]
     fn an_endpoint_splits_as_picos_does() {
         assert_eq!(
@@ -874,6 +922,14 @@ mod tests {
                 protocol: "udp".to_owned(),
                 address: "10.0.0.1:7447".to_owned(),
             })
+        );
+        assert_eq!(
+            TransportLink::parse("tcp/10.0.0.1:7447#rel=1?iface=lo"),
+            Some(TransportLink {
+                protocol: "tcp".to_owned(),
+                address: "10.0.0.1:7447".to_owned(),
+            }),
+            "the head ends at the first of the two, a config before a metadata"
         );
         assert_eq!(TransportLink::parse("no-separator"), None);
         assert_eq!(TransportLink::parse("/127.0.0.1:7447"), None);

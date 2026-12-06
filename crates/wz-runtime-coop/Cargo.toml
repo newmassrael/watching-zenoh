@@ -276,6 +276,12 @@ ws = ["session-unicast", "wz-session-core/transport-link-ws"]
 # endpoint is a scheme the build does not carry.
 unixpipe = ["alloc", "session-unicast"]
 
+# Links over a Unix-domain stream socket on this host (`unixsock-stream/` locators): the locator
+# of one, its path read and written as zenoh's grammar reads it. The link over the socket is the
+# heap profile's, so this takes `alloc` and the unicast session, as `unixpipe` does. Without it a
+# `unixsock-stream/` endpoint is a scheme the build does not carry.
+unixsock-stream = ["alloc", "session-unicast"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
@@ -546,6 +552,10 @@ wz-shm-host = { path = "../wz-shm-host", optional = true }
 # The lock of a face's place (`sync::FacePlace`: a flag of one thread, or the host's lock), with
 # `session-unicast`.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
+# The generational slot index the generated buffer pools re-export (`reassembly_pool_mcu`): SCE ADR 0195 moved
+# `SlotIndex` out of each emitted pool into the SCE portable runtime, so every crate that
+# includes a pool names that runtime itself. No allocator and no default features.
+sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
 
 # The profile's lock on a host (`sync::Mutex`): the host's, over its own calls, which a POSIX or
 # Windows target has whatever the features; an image's is its critical section.

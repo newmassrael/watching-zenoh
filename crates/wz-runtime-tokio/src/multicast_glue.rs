@@ -1627,7 +1627,14 @@ where
 /// router that forwards over a multicast group holds a `McastMux` egress face
 /// whose outbound is the group. Here the caller hands the returned
 /// [`MulticastTxProducer`] to
-/// [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);
+#[cfg_attr(
+    feature = "router-multicast-faces",
+    doc = " [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);"
+)]
+#[cfg_attr(
+    not(feature = "router-multicast-faces"),
+    doc = " `attach_mcast_group`;"
+)]
 /// a routed `Push` is then pushed onto the group's pipeline on the forwarder's
 /// own thread (R2937), minting the group channel SN (the `multicast_tx` SSOT).
 /// The loop runs on a SEPARATE `tokio::spawn` task — only the producer, which is
@@ -2694,7 +2701,14 @@ where
 /// What the fields carry:
 ///
 /// - `outbound` — the group's producer, what the caller hands to
-///   [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);
+#[cfg_attr(
+    feature = "router-multicast-faces",
+    doc = "   [`attach_mcast_group`](crate::router_forward::RouterForwarder::attach_mcast_group);"
+)]
+#[cfg_attr(
+    not(feature = "router-multicast-faces"),
+    doc = "   `attach_mcast_group`;"
+)]
 ///   a routed `Push` is pushed onto the group's pipeline through it, minting the
 ///   group SN (the `multicast_tx` SSOT, R2937).
 /// - `ingress` — each admitted `Push` and `Request` a member sent (R2734 says why

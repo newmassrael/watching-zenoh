@@ -3028,7 +3028,7 @@ mod tests {
                 .undeclare_subscriber(subscriber.handle)
                 .expect("the subscriber stood");
             assert_eq!(
-                undeclared.keyexpr,
+                undeclared.keyexpr.map(|gone| gone.id),
                 Some(declared.id),
                 "the declaration went with the row"
             );

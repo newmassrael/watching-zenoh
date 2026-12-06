@@ -20,6 +20,7 @@ pub const SCE_DOCUMENT_DIGEST: u64 = 0xe9274caab1e5b9d5;
 
 #[allow(clippy::all)]
 #[allow(unused_assignments)]
+#[inline]
 pub fn keyexpr_shape(k: &[u8]) -> keyexpr_shape_schema::KeyexprShapeSchemaPayload {
     let n: u32 = k.len() as u32;
     let mut chunks: u32 = 1;

@@ -31,7 +31,7 @@ use crate::session_drive::{
     HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
 };
 use crate::stream_link::StreamFlow;
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 use crate::{
     erased_socket::HoldsSocket,
     link_cells::CellSource,
@@ -151,7 +151,7 @@ pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
 /// What every stream link a wrapping stack makes over a stream of its own (a `unixpipe/` pair of
 /// FIFOs, a `quic/` connection) is given besides the stream: the session's tables and cells when it
 /// lent them, the slots its frames are encoded into, and whether its owner waits.
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 pub(crate) struct WrappedShape<N: CountKind> {
     pub(crate) lent: N::Buffers,
     pub(crate) cells: N::Cells,
@@ -161,17 +161,17 @@ pub(crate) struct WrappedShape<N: CountKind> {
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 impl<N: CountKind> Clone for WrappedShape<N> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 impl<N: CountKind> Copy for WrappedShape<N> {}
 
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 impl<N: CountKind> Default for WrappedShape<N> {
     fn default() -> Self {
         Self {
@@ -184,7 +184,7 @@ impl<N: CountKind> Default for WrappedShape<N> {
     }
 }
 
-#[cfg(any(feature = "unixpipe", feature = "quic"))]
+#[cfg(any(feature = "unixpipe", feature = "unixsock-stream", feature = "quic"))]
 impl<N: CountKind> WrappedShape<N> {
     /// The same shape for sessions that count the handles on a link as `M` does: what the links
     /// were told, and nothing lent yet, which a session lends after it is opened over them.
@@ -236,6 +236,7 @@ impl<N: CountKind> WrappedShape<N> {
         feature = "serial",
         feature = "ws",
         feature = "unixpipe",
+        feature = "unixsock-stream",
         feature = "quic"
     )
 ))]
@@ -290,6 +291,7 @@ macro_rules! places_behind_tables {
         feature = "serial",
         feature = "ws",
         feature = "unixpipe",
+        feature = "unixsock-stream",
         feature = "quic"
     )
 ))]
@@ -367,6 +369,7 @@ where
             feature = "serial",
             feature = "ws",
             feature = "unixpipe",
+            feature = "unixsock-stream",
             feature = "quic"
         )
     )
