@@ -386,6 +386,25 @@ impl<'a, D: BoxedLinkDriver + ?Sized> TxLease<'a, D> {
         self.frame.len
     }
 
+    /// The slot's bytes past the frame written so far, up to the lease's budget
+    /// ([`Self::hold_to`]), to write the frame's next bytes into where they lie; how many of them
+    /// were written is told after ([`Self::advance`]). A writer that holds a buffer type of its
+    /// own writes the slot through this.
+    pub fn rest_mut(&mut self) -> &mut [u8] {
+        let frame = &self.frame;
+        // SAFETY: `[headroom + len, headroom + capacity)` lies in the slot (`len` never passes the
+        // capacity, which ends at the budget), the slot is the session's alone while the lease
+        // holds it, and the borrow of the bytes is the borrow of `self`.
+        unsafe { slice::from_raw_parts_mut(frame.base.add(frame.write_at()), frame.room()) }
+    }
+
+    /// `len` more bytes of the frame were written into [`Self::rest_mut`]: no more than its
+    /// room is counted.
+    pub fn advance(&mut self, len: usize) {
+        let len = core::cmp::min(len, self.frame.room());
+        self.frame.len = self.frame.len.wrapping_add(len);
+    }
+
     /// Nothing written yet.
     pub fn is_empty(&self) -> bool {
         self.frame.len == 0
@@ -729,6 +748,24 @@ mod tests {
             lease.frame_mut().append_byte(8),
             Err(CodecError::BufferOverflow)
         );
+    }
+
+    /// What is written into the rest of a lease and told after joins its frame, from where the
+    /// frame stood and up to the lease's budget. Turned red by a rest that starts at the headroom
+    /// or runs past the budget, or an advance that counts past the room.
+    #[test]
+    fn bytes_written_into_the_rest_of_a_lease_join_its_frame() {
+        let link = LendingLink::new();
+        let mut lease = TxLease::acquire(&link, 8, Priority::DEFAULT).unwrap();
+        lease.hold_to(6);
+        lease.frame_mut().append(&[1, 2]).unwrap();
+        let rest = lease.rest_mut();
+        assert_eq!(rest.len(), 4, "from where the frame stands to the budget");
+        rest[..2].copy_from_slice(&[3, 4]);
+        lease.advance(2);
+        assert_eq!(lease.as_slice(), &[1, 2, 3, 4]);
+        lease.advance(9);
+        assert_eq!(lease.len(), 6, "no more than the room is counted written");
     }
 
     /// The rest of a lease is the room up to its budget, one window from where the frame stands,
