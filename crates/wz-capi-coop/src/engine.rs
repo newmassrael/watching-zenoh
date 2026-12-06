@@ -8708,7 +8708,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if transport.links.links().tells_groups_apart() {
                 return Ok(());
             }
-            groups.keep_port(at)
+            groups
+                .keep_port(at)
+                .map_or(Ok(()), |with| Err(Refusal::GroupsNotToldApart { with }))
         });
         planned
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
