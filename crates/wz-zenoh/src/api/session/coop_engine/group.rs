@@ -65,6 +65,43 @@ mod tests {
         )
     }
 
+    /// [`group()`], once the host is seen to deliver a datagram sent to that group on its loopback
+    /// to a socket joined to it there, by the standard library's sockets alone: the CONTROL that
+    /// tells a host that carries no multicast on its loopback from a session that joins nothing.
+    /// A host that does not fails the test with what its sockets answered, rather than let a
+    /// member's silence read as the engine's.
+    #[cfg(feature = "transport_udp")]
+    fn delivering_group() -> String {
+        use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+
+        let endpoint = group();
+        let address: SocketAddrV4 = endpoint
+            .trim_start_matches("udp/")
+            .split('#')
+            .next()
+            .and_then(|address| address.parse().ok())
+            .expect("the group's address");
+        let delivered = (|| -> std::io::Result<Vec<u8>> {
+            let joined = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, address.port()))?;
+            joined.join_multicast_v4(address.ip(), &Ipv4Addr::LOCALHOST)?;
+            joined.set_read_timeout(Some(Duration::from_secs(2)))?;
+            // Bound to the loopback's address, the datagram to the group leaves by the loopback.
+            let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+            sender.send_to(b"control", address)?;
+            let mut read = [0u8; 16];
+            let (len, _) = joined.recv_from(&mut read)?;
+            Ok(read[..len].to_vec())
+        })();
+        match delivered {
+            Ok(read) if read == b"control" => endpoint,
+            other => panic!(
+                "CONTROL: this host does not deliver a datagram sent to {address} on its \
+                 loopback to a socket joined there ({other:?}), so no member of a group on it \
+                 can hear another"
+            ),
+        }
+    }
+
     /// A TCP endpoint of the loopback no other test is handed.
     #[cfg(feature = "transport_udp")]
     fn tcp() -> String {
@@ -146,7 +183,7 @@ mod tests {
         dialler.close().wait().expect("closes");
         listener.close().wait().expect("closes");
 
-        let group = group();
+        let group = delivering_group();
         let first = opened(&[&group], &[]);
         let second = opened(&[&group], &[]);
         assert!(
@@ -278,7 +315,7 @@ mod tests {
             );
             listener.close().wait().expect("closes");
 
-            let group = group();
+            let group = delivering_group();
             let first = opened(&[&tcp(), &group], &[]);
             let second = opened(&[&tcp(), &group], &[]);
             assert!(
