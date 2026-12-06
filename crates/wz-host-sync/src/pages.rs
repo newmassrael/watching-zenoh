@@ -25,9 +25,9 @@ pub const ALIGN: usize = 4096;
 /// A block of `bytes` bytes of fresh pages, aligned to [`ALIGN`], every byte zero and no page
 /// resident until it is written; `None` for no bytes, or when the system has none to map.
 pub fn reserve(bytes: usize) -> Option<NonNull<u8>> {
-    if bytes == 0 {
-        return None;
-    }
+    // No bytes are refused by the system's own call on every host, so they are not asked about
+    // here again: POSIX's `mmap` fails with `EINVAL` for a length of zero (since its 2008 issue),
+    // and `VirtualAlloc` fails for a size of zero.
     sys::map_pages(bytes)
 }
 
@@ -85,7 +85,8 @@ mod tests {
         unsafe { release(base, bytes) };
     }
 
-    /// No block is mapped for no bytes. Turned red by a reservation of nothing that answers.
+    /// No block is mapped for no bytes, which the system's own call refuses. Turned red by a
+    /// system that maps a block of nothing, which `reserve` would then hand out.
     #[test]
     fn no_block_is_reserved_for_no_bytes() {
         assert_eq!(reserve(0), None);
