@@ -3329,6 +3329,7 @@ mod told_tests {
             kind: None,
             mtu: 0,
             group,
+            closed_whole: false,
         };
         (row, texts)
     }

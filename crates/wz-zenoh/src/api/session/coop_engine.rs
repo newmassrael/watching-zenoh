@@ -131,18 +131,19 @@ const READ_WAIT_MS: u32 = 100;
 
 /// What a session of this crate applies itself of the keys only a session applies, on this
 /// engine: the QoS `qos/publication` gives its publications
-/// ([`CoopSession::publisher_qos_overwrite`]), shared memory in a build with it, and, with the
-/// provider of the session as well (`unstable`), the copy of a large query value and reply
-/// (`api::shm::transport::Promoter`). A document that states one of the others otherwise than its
-/// default is refused by the key (`open_document::refuse_unmapped`); a shared-memory key is acted
-/// on by nothing in a build without shared memory, as upstream's built so ignores it.
+/// ([`CoopSession::publisher_qos_overwrite`]); shared memory in a build with it, and, with the
+/// provider of the session as well (`unstable`), the copy of a large put, query value and reply
+/// (`api::shm::transport::Promoter`), each message the document lists. A document that states
+/// one of the others otherwise than its default is refused by the key
+/// (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a build
+/// without shared memory, as upstream's built so ignores it.
 const SESSION_REACH: SessionReach = SessionReach {
     publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
-    promotion: PromotedMessages {
-        put: false,
-        query: cfg!(all(feature = "shared-memory", feature = "unstable")),
-        reply: cfg!(all(feature = "shared-memory", feature = "unstable")),
+    promotion: if cfg!(all(feature = "shared-memory", feature = "unstable")) {
+        PromotedMessages::ALL
+    } else {
+        PromotedMessages::NONE
     },
 };
 
@@ -363,11 +364,31 @@ impl CoopSession {
     }
 
     /// Put or delete `publication` on every link and to the session's own subscribers its
-    /// destination allows, as the tokio engine's session does through the same port.
+    /// destination allows, as the tokio engine's session does through the same port. A put whose
+    /// payload is a buffer of shared memory, or one its promotion copies into the provider, is sent
+    /// as the buffer: its descriptor to a peer that negotiated shared memory, its bytes to any
+    /// other, and the buffer to a subscriber of the session.
     pub(super) fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
         let attachment = port_glue::attachment_bytes(publication);
         let options = port_glue::publish_options(publication, attachment.as_deref());
         let wire = port_glue::wire_key(publication);
+        #[cfg(feature = "shared-memory")]
+        if publication.kind == crate::api::sample::SampleKind::Put {
+            let engine = self.drive.engine_ref();
+            if let Some(handle) =
+                port_glue::put_buffer(publication, || SessionApi::has_shm_peer(engine))
+            {
+                return SessionApi::publish_shm_on_wire_all(
+                    engine,
+                    publication.key,
+                    &wire,
+                    handle,
+                    &options,
+                )
+                .map(|_delivered| ())
+                .map_err(|refusal| port_glue::publish_error(refusal, publication));
+            }
+        }
         let payload = publication.payload.to_bytes();
         SessionApi::publish_on_wire_all(
             self.drive.engine_ref(),
@@ -505,6 +526,65 @@ impl CoopSession {
             port_glue::engine_locality(destination),
         )
         .ok_or_else(|| zerror!("the engine has no matching status for {kind:?}").into())
+    }
+
+    /// Host the session's runtime admin space as `whatami`: one queryable of the engine on
+    /// `@/<zid>/<whatami>/**`, incomplete as upstream's runtime declares it, answering each query
+    /// off the engine's tables under what `config` states as the query is answered: the read
+    /// permission, the `metadata` and the document, which a write under `config/**` changes while
+    /// the session runs (`zenoh/src/net/runtime/adminspace.rs` @
+    /// `if !conf.adminspace.permissions().read {`). The engine is held weakly, as the queryable
+    /// lives in it, and the queryable goes with the session's close.
+    pub(super) fn host_admin_space(
+        &self,
+        whatami: WhatAmI,
+        config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+    ) -> ZResult<()> {
+        use wz_capi_coop::admin_space::{AdminSpace, AdminStated, COMPLETE};
+        use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, WireKey};
+        use wz_session_core::query_sink::QueryRef;
+
+        // What the space states is read at each query: the ones given here are never read.
+        let space = AdminSpace::new(
+            self.drive.zid(),
+            open_document::role_of(whatami),
+            env!("CARGO_PKG_VERSION"),
+            false,
+            "null",
+            "{}",
+        );
+        let key = space.queryable_key();
+        type Hold = wz_capi_coop::EngineHold<CoopEngine<host::Links, host::Clock>>;
+        let session = <Hold as EngineHolder>::downgrade(self.drive.engine_hold());
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+            let Some(engine) = <Hold as EngineHolder>::upgrade(&session) else {
+                return;
+            };
+            let now = crate::api::runtime_admin::StatedNow::of(&config);
+            let stated = AdminStated {
+                read: now.read,
+                metadata_json: &now.metadata_json,
+                config_json: &now.config_json,
+                plugins: &[],
+            };
+            let _ = space.answer_stated(&*engine, query, row, &stated);
+        });
+        SessionApi::declare_entity_on_wire(
+            self.drive.engine_ref(),
+            &key,
+            WireKey::literal(),
+            None,
+            EntityOrder::Queryable {
+                history: false,
+                complete: COMPLETE,
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink,
+            },
+        )
+        .map(|_| ())
+        .map_err(|refused| {
+            zerror!("the engine refused the admin space's queryable: {refused}").into()
+        })
     }
 
     /// Answer the queries for what `queryable` says through the engine, until
@@ -1253,6 +1333,109 @@ mod tests {
             !matching(&remote_only),
             "a publisher to the peers alone counts no subscriber of its own session"
         );
+    }
+
+    /// The replies a get of `selector` from `session` is answered with within a couple of
+    /// seconds, as `(key, payload)`.
+    fn admin_answers(session: &crate::Session, selector: &str) -> Vec<(String, String)> {
+        let replies = session.get(selector).wait().expect("asks");
+        let mut found = Vec::new();
+        while let Ok(Some(reply)) = replies.recv_timeout(Duration::from_secs(2)) {
+            if let Ok(sample) = reply.result() {
+                found.push((
+                    sample.key_expr().to_string(),
+                    sample
+                        .payload()
+                        .try_to_string()
+                        .expect("a text payload")
+                        .into_owned(),
+                ));
+            }
+        }
+        found
+    }
+
+    /// A peer whose configuration enables its admin space answers its root to itself and to a
+    /// peer linked to it, with its zid, the port it listens on, its `metadata` and the peer as its
+    /// session; a write under `config/plugins/**`, the keys a running session lets be written, is
+    /// read by the next answer of the `config` leg; and a peer whose space may not be read, or that
+    /// leaves it off, answers nothing. Turned red by an admin space the session does not host on
+    /// this engine, a document kept as the open stated it, or a read permission not read.
+    #[test]
+    fn a_peers_admin_space_answers_its_root_and_reads_its_config_at_each_query() {
+        let admin = |endpoint: &str, read: bool, enabled: bool| {
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer",
+                      listen: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      metadata: {{ name: "before" }},
+                      adminspace: {{ enabled: {enabled},
+                                     permissions: {{ read: {read}, write: true }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads")
+        };
+        // The one answer `asker` is given for `selector` once `holds` it, or what it was last
+        // given: a peer that dialled is told of the space's queryable after its open.
+        let answered = |asker: &crate::Session, selector: &str, holds: &dyn Fn(&str) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let found = admin_answers(asker, selector);
+                let done = matches!(found.as_slice(), [(_, body)] if holds(body));
+                if done || Instant::now() >= deadline {
+                    return found;
+                }
+            }
+        };
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let listener = crate::open(admin(&endpoint, true, true))
+            .wait()
+            .expect("the peer opens with its admin space");
+        let dialler = crate::open(peer("", &format!(r#""{endpoint}""#)))
+            .wait()
+            .expect("a peer dials it");
+        let zid = listener.zid().to_string();
+        let root = format!("@/{zid}/peer");
+        let dialler_zid = dialler.zid().to_string();
+        for asker in [&listener, &dialler] {
+            let found = answered(asker, &root, &|body| body.contains(&dialler_zid));
+            let [(key, body)] = found.as_slice() else {
+                panic!("one root: {found:?}");
+            };
+            assert_eq!(key, &root);
+            assert!(body.contains(&zid), "{body}");
+            assert!(body.contains(&endpoint), "{body}");
+            assert!(body.contains(&dialler_zid), "{body}");
+            assert!(body.contains(r#""name":"before""#), "{body}");
+        }
+
+        let config = format!("{root}/config");
+        let probe = r#""probe":42"#;
+        let before = admin_answers(&dialler, &config);
+        assert!(
+            matches!(before.as_slice(), [(_, body)] if !body.contains(probe)),
+            "the document before the write: {before:?}"
+        );
+        listener
+            .put(format!("{config}/plugins/probe"), "42")
+            .wait()
+            .expect("writes the config");
+        let found = answered(&dialler, &config, &|body| body.contains(probe));
+        assert!(
+            matches!(found.as_slice(), [(key, body)] if key == &config && body.contains(probe)),
+            "the write is read: {found:?}"
+        );
+
+        for (read, enabled) in [(false, true), (true, false)] {
+            let session = crate::open(admin("tcp/127.0.0.1:0", read, enabled))
+                .wait()
+                .expect("opens");
+            let zid = session.zid();
+            assert_eq!(
+                admin_answers(&session, &format!("@/{zid}/peer/**")),
+                Vec::<(String, String)>::new(),
+                "read {read}, enabled {enabled}"
+            );
+        }
     }
 
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent
@@ -2081,16 +2264,16 @@ mod tests {
         }
 
         /// A peer that looks for nobody, listening on `listen` and dialling `connect`, whose
-        /// shared memory is `enabled` and copies a large message from `threshold` bytes.
-        fn peer(listen: &str, connect: &str, enabled: bool, threshold: usize) -> Config {
+        /// shared memory is `enabled` and copies a large message as `optimization`, the members of
+        /// `transport/shared_memory/transport_optimization`, say.
+        fn peer(listen: &str, connect: &str, enabled: bool, optimization: &str) -> Config {
             Config::from_json5(&format!(
                 r#"{{ mode: "peer",
                       listen: {{ endpoints: [{listen}] }},
                       connect: {{ endpoints: [{connect}] }},
                       scouting: {{ multicast: {{ enabled: false }} }},
                       transport: {{ shared_memory: {{ enabled: {enabled},
-                          transport_optimization: {{
-                              message_size_threshold: {threshold} }} }} }} }}"#
+                          transport_optimization: {{ {optimization} }} }} }} }}"#
             ))
             .expect("a configuration zenoh reads")
         }
@@ -2099,17 +2282,22 @@ mod tests {
         /// `enabled` and copying from `threshold` bytes; the listener reads through clients the
         /// application gave it.
         fn linked(enabled: bool, threshold: usize) -> (crate::Session, crate::Session) {
+            linked_over(enabled, &format!("message_size_threshold: {threshold}"))
+        }
+
+        /// `linked`, both sessions copying a large message as `optimization` says (`peer`).
+        fn linked_over(enabled: bool, optimization: &str) -> (crate::Session, crate::Session) {
             let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
             let clients = Arc::new(
                 zenoh_shm::api::client_storage::ShmClientStorage::builder()
                     .with_default_client_set()
                     .build(),
             );
-            let listener = crate::open(peer(&endpoint, "", enabled, threshold))
+            let listener = crate::open(peer(&endpoint, "", enabled, optimization))
                 .with_shm_clients(clients)
                 .wait()
                 .expect("the listening peer opens");
-            let dialler = crate::open(peer("", &endpoint, enabled, threshold))
+            let dialler = crate::open(peer("", &endpoint, enabled, optimization))
                 .wait()
                 .expect("the dialling peer opens");
             assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
@@ -2166,6 +2354,66 @@ mod tests {
                     "the get of {key} was never answered"
                 );
                 while told.try_recv().is_ok() {}
+            }
+        }
+
+        /// A subscriber of `session` on `key` that tells what it is handed, and the receiver it
+        /// tells.
+        fn telling_subscriber(
+            session: &crate::Session,
+            key: &'static str,
+        ) -> (crate::api::subscriber::Subscriber<()>, mpsc::Receiver<Told>) {
+            let (to, told) = mpsc::channel();
+            let to = Mutex::new(to);
+            let subscriber = session
+                .declare_subscriber(key)
+                .callback(move |sample: crate::sample::Sample| {
+                    let _ = to.lock().unwrap().send(seen(sample.payload()));
+                })
+                .wait()
+                .expect("declares");
+            (subscriber, told)
+        }
+
+        /// Put `payload()` on `key` from `from` until `told` hears it, and what it heard: the
+        /// subscription reaches the putting session a little after it is declared, and a put
+        /// before then has nobody to go to.
+        fn put_until_told(
+            from: &crate::Session,
+            key: &str,
+            payload: impl Fn() -> ZBytes,
+            told: &mpsc::Receiver<Told>,
+        ) -> Told {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                from.put(key, payload()).wait().expect("puts");
+                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
+                    return heard;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the put on {key} was never heard"
+                );
+            }
+        }
+
+        /// Put `payload()` through `publisher` until `told` hears it, and what it heard
+        /// (`put_until_told`).
+        fn publish_until_told(
+            publisher: &crate::api::publisher::Publisher<'_>,
+            payload: impl Fn() -> ZBytes,
+            told: &mpsc::Receiver<Told>,
+        ) -> Told {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                publisher.put(payload()).wait().expect("puts");
+                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
+                    return heard;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the publisher's put was never heard"
+                );
             }
         }
 
@@ -2240,9 +2488,105 @@ mod tests {
             }
         }
 
-        /// With shared memory disabled the link negotiates none, and a value and a reply that are
-        /// buffers of shared memory reach the other session as their bytes. Turned red by a
-        /// session that offers shared memory its document turned off.
+        /// A put whose payload is a buffer of shared memory reaches the subscriber of the other
+        /// session as one, each way across the link, and the putting session's own subscriber as
+        /// one. Turned red by a put that is sent as its bytes (`CoopSession::publish` passing
+        /// over `port_glue::put_buffer`), or a session's own subscriber handed a copy.
+        #[test]
+        fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
+            const BODY: &[u8] = b"a put in shared memory";
+            let (listener, dialler) = linked(true, 3072);
+            let provider = ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider");
+            let in_shm = move || {
+                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
+                buffer.copy_from_slice(BODY);
+                ZBytes::from(buffer)
+            };
+            for (who, from, to, key) in [
+                ("the dialler", &dialler, &listener, "lab/coop/shm/put/in"),
+                ("the listener", &listener, &dialler, "lab/coop/shm/put/out"),
+            ] {
+                let (_remote, told) = telling_subscriber(to, key);
+                let (_own, own_told) = telling_subscriber(from, key);
+                let heard = put_until_told(from, key, &in_shm, &told);
+                assert_eq!(
+                    heard,
+                    (BODY.to_vec(), true),
+                    "the put {who} sent, at its peer"
+                );
+                let own = own_told
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("the session's own subscriber was handed the put");
+                assert_eq!(own, (BODY.to_vec(), true), "the put {who} sent, at itself");
+            }
+        }
+
+        /// A declared publisher's put of a buffer of shared memory reaches the other session's
+        /// subscriber as one, and its large plain put, from the threshold the document states, is
+        /// copied into shared memory as a put of the session is: a publisher's data goes by the
+        /// put path's door. Turned red by a publisher's put sent as its bytes, or one the
+        /// session's copy passes over.
+        #[test]
+        fn a_publishers_put_reaches_the_subscriber_in_shared_memory() {
+            const BODY: &[u8] = b"a publisher's put in shared memory";
+            let (listener, dialler) = linked(true, 1024);
+            providers_ready([&listener, &dialler]);
+            let provider = ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider");
+            let in_shm = || {
+                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
+                buffer.copy_from_slice(BODY);
+                ZBytes::from(buffer)
+            };
+            let large: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
+            for (what, key, payload, expected) in [
+                (
+                    "a buffer",
+                    "lab/coop/shm/published/buffer",
+                    &in_shm as &dyn Fn() -> ZBytes,
+                    BODY.to_vec(),
+                ),
+                (
+                    "a large plain put",
+                    "lab/coop/shm/published/large",
+                    &|| ZBytes::from(large.clone()),
+                    large.clone(),
+                ),
+            ] {
+                let (_subscriber, told) = telling_subscriber(&listener, key);
+                let publisher = dialler.declare_publisher(key).wait().expect("declares");
+                let heard = publish_until_told(&publisher, payload, &told);
+                assert_eq!(heard, (expected, true), "{what} the publisher put");
+            }
+        }
+
+        /// A large plain put, from the threshold the document states, reaches the other session in
+        /// shared memory: the putting session copies it into its provider for the link that
+        /// negotiated it. One below the threshold goes as its bytes. Turned red by a session that
+        /// copies no put, or copies one by another threshold than its document's.
+        #[test]
+        fn a_large_put_is_copied_into_shared_memory_from_the_threshold() {
+            let (listener, dialler) = linked(true, 1024);
+            providers_ready([&listener, &dialler]);
+            for (size, copied) in [(2048usize, true), (512, false)] {
+                let key: &'static str = if copied {
+                    "lab/coop/shm/put/large"
+                } else {
+                    "lab/coop/shm/put/small"
+                };
+                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+                let (_subscriber, told) = telling_subscriber(&listener, key);
+                let heard = put_until_told(&dialler, key, || ZBytes::from(body.clone()), &told);
+                assert_eq!(heard, (body.clone(), copied), "a put of {size} bytes");
+            }
+        }
+
+        /// With shared memory disabled the link negotiates none, and a put, a value and a reply
+        /// that are buffers of shared memory reach the other session as their bytes. Turned red by
+        /// a session that offers shared memory its document turned off.
         #[test]
         fn with_shared_memory_disabled_a_buffer_crosses_as_its_bytes() {
             const BODY: &[u8] = b"a buffer over a plain link";
@@ -2257,6 +2601,9 @@ mod tests {
                 buffer.copy_from_slice(BODY);
                 ZBytes::from(buffer)
             };
+            let (_subscriber, heard) = telling_subscriber(&listener, "lab/coop/shm/off/put");
+            let put = put_until_told(&dialler, "lab/coop/shm/off/put", &buffer, &heard);
+            assert_eq!(put, (BODY.to_vec(), false), "the put");
             let (to, told) = mpsc::channel();
             let _queryable = telling(&listener, "lab/coop/shm/off", to, buffer.clone());
             let (value, reply) = ask_until_answered(&dialler, "lab/coop/shm/off", buffer, &told);
@@ -2264,27 +2611,29 @@ mod tests {
             assert_eq!(reply, (BODY.to_vec(), false), "the reply");
         }
 
-        /// The engine copies a large query value and reply and not yet a put, so a document that
-        /// lists the messages to copy is refused by that key rather than opened with a put the
-        /// list names left uncopied.
+        /// A document that lists the messages to copy has the session copy those alone: listing
+        /// a put, a large put reaches the other session in shared memory, and a large query value
+        /// and reply reach it as their bytes. Turned red by a refusal of the list (the session's
+        /// reach naming fewer messages than it copies), or a copy of a message the list leaves
+        /// out.
         #[test]
-        fn a_list_of_messages_to_copy_is_refused_by_its_key() {
-            let listed = Config::from_json5(
-                r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                     scouting: { multicast: { enabled: false } },
-                     transport: { shared_memory: {
-                         transport_optimization: { messages: ["put"] } } } }"#,
-            )
-            .expect("a configuration zenoh reads");
-            let Err(refused) = crate::open(listed).wait() else {
-                panic!("a list of messages to copy is refused");
-            };
-            assert!(
-                refused
-                    .to_string()
-                    .contains("transport/shared_memory/transport_optimization/messages"),
-                "{refused}"
-            );
+        fn a_list_of_messages_to_copy_is_what_the_session_copies() {
+            const PUT: &str = "lab/coop/shm/listed/put";
+            const GET: &str = "lab/coop/shm/listed/get";
+            let (listener, dialler) =
+                linked_over(true, r#"message_size_threshold: 1024, messages: ["put"]"#);
+            providers_ready([&listener, &dialler]);
+            let body: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
+            let (_subscriber, heard) = telling_subscriber(&listener, PUT);
+            let put = put_until_told(&dialler, PUT, || ZBytes::from(body.clone()), &heard);
+            assert_eq!(put, (body.clone(), true), "a put the list names");
+            let (to, told) = mpsc::channel();
+            let answer = body.clone();
+            let _queryable = telling(&listener, GET, to, move || ZBytes::from(answer.clone()));
+            let (value, reply) =
+                ask_until_answered(&dialler, GET, || ZBytes::from(body.clone()), &told);
+            assert_eq!(value, (body.clone(), false), "a value the list leaves out");
+            assert_eq!(reply, (body.clone(), false), "a reply the list leaves out");
         }
     }
 

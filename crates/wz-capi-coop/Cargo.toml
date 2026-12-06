@@ -827,6 +827,11 @@ connectivity = [
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
 ]
+# A face's departure tells whether its transport was closed whole rather than lost with its link
+# (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
+# link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
+# the session keeps no such fact and every departure is a lost link's.
+transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whole"]
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
