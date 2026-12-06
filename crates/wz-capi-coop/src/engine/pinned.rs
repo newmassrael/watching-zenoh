@@ -30,6 +30,8 @@ use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
 use wz_session_core::driver_loop::{InPlaceRecord, OwedToProjection};
+#[cfg(feature = "queryable")]
+use wz_session_core::query::pinned::PinnedQuery;
 use wz_session_core::row_callback::ListenerCall;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
@@ -117,7 +119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let class = super::registry::peer_class(&held.0.session.faces, face);
         let link = super::registry::peer_link(&held.0.session.faces, face);
         let mut fan = PinnedFanOut::new(sample.keyexpr, class).through(link);
-        let reached = self.pin_and_call(held, Handed::Sample(&sample), &mut fan, false);
+        let reached = self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false);
         #[cfg(test)]
         if reached > 0 {
             self.takes.pinned_samples.fetch_add(1, Ordering::Relaxed);
@@ -170,7 +172,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             opts.loopback_sample(keyexpr, payload)
         };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Handed::Sample(&sample.record()), &mut fan, false))
+        Ok(self.pin_and_call(held, Walk::Sample(&sample.record(), &mut fan), false))
     }
 
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
@@ -212,7 +214,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.pin_hold(past_close) else {
             return;
         };
-        self.pin_and_call(held, Handed::Token(sample), &mut fan, past_close);
+        self.pin_and_call(held, Walk::Token(sample, Some(&mut fan)), past_close);
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
@@ -279,29 +281,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr,
                 token_id,
             };
-            self.call_pinned(&mut calls, true, Handed::Token(sample), None, false);
+            self.call_pinned(&mut calls, true, Walk::Token(sample, None), false);
         }
     }
 
-    /// Pin under `held` every subscriber `fan` reaches, a call begun on each, let the lock go and
-    /// make the calls in the table's order with what `handed` names ([`Self::call_pinned`]): how
-    /// many subscribers were handed a sample.
+    /// Pin under `held` every subscriber `walk`'s fan reaches, a call begun on each, let the lock
+    /// go and make the calls in the table's order with what `walk` hands
+    /// ([`Self::call_pinned`]): how many subscribers were handed a sample.
     fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        handed: Handed<'_, '_>,
-        fan: &mut PinnedFanOut<'_>,
+        mut walk: Walk<'_, '_>,
         past_close: bool,
     ) -> usize {
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
-        let whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, &mut calls);
+        let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
         drop(held);
-        self.call_pinned(&mut calls, whole, handed, Some(fan), past_close)
+        self.call_pinned(&mut calls, whole, walk, past_close)
     }
 
-    /// Make the calls one pin of the subscribers' one table began, `calls`, with no lock held, in
-    /// the table's order, handing each what `handed` names: a sample to a subscriber's, a token to
-    /// a liveliness subscriber's. How many subscribers were handed a sample. As zenoh-pico's
+    /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
+    /// subscribers its fan reaches, or the queryables its query reaches, each with a hold taken on
+    /// the query's Final. Whether the walk reached the table's end; a walk of the rows it names
+    /// alone (a history's) pins none and has none left.
+    pub(super) fn pin_walk(
+        &self,
+        held: &mut LiveCore<'_, L, C, Abi>,
+        walk: &mut Walk<'_, '_>,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
+    ) -> bool {
+        match walk {
+            Walk::Sample(_, fan) => tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls),
+            #[cfg(feature = "liveliness")]
+            Walk::Token(_, Some(fan)) => {
+                tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls)
+            }
+            #[cfg(feature = "liveliness")]
+            Walk::Token(_, None) => true,
+            #[cfg(feature = "queryable")]
+            Walk::Query(query, from) => self.pin_queryables(held, query, from.generation, calls),
+        }
+    }
+
+    /// Make the calls one pin of the one table of entities began, `calls`, with no lock held, in
+    /// the table's order, handing each what `walk` hands: a sample to a subscriber's, a token to
+    /// a liveliness subscriber's, a query to a queryable's. How many subscribers were handed a
+    /// sample. As zenoh-pico's
     /// delivery takes the subscriptions a key reaches under its lock and calls each of them after
     /// it (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_get_infos` and
     /// `_z_trigger_subscriptions_impl`), a row a callback declares is handed the next record and
@@ -309,23 +334,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// let go of then with no lock held. A subscriber undeclared meanwhile is still handed the
     /// sample; a liveliness subscriber is not handed the token, as no call follows its
     /// undeclaration (`LivelinessCall::hand`). A callback that closes the session leaves the rows
-    /// after its own unhanded, unless `past_close`. `whole` says whether the pin reached the
-    /// table's end; a pin that did not is taken up again where it stopped, by `fan`, which a pin
-    /// of the rows it names alone (a history's) does not have.
+    /// after its own unhanded, unless `past_close`. A queryable is handed the query whether or
+    /// not the session closed meanwhile, as its call let go of the hold its pin took on the
+    /// query's Final (`run_queryable`), which hands an undeclared one nothing. `whole` says
+    /// whether the pin reached the table's end; a pin that did not is taken up again where it
+    /// stopped, by `walk` ([`Self::pin_walk`]).
     ///
-    /// The one hand-out of the engine's subscribers, whatever the source (a Push read where its
-    /// frame lies or under a group's hold, its owned projection, a put of the session's own, a
-    /// peer's token, a history's replay), as zenoh-pico's `_z_trigger_subscriptions_impl` is its
-    /// one: out of line, so each source's frame holds its own read and no copy of the calls.
+    /// The one hand-out of the engine's subscribers and queryables, whatever the source (a Push
+    /// read where its frame lies or under a group's hold, its owned projection, a put of the
+    /// session's own, a peer's token, a history's replay, a peer's query), as zenoh-pico's
+    /// `_z_trigger_subscriptions_impl` is its one: out of line, so each source's frame holds its
+    /// own read and no copy of the calls.
     #[inline(never)]
-    fn call_pinned(
+    pub(super) fn call_pinned(
         &self,
         // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
         // length of calls is made on the way (R4800).
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
-        handed: Handed<'_, '_>,
-        mut fan: Option<&mut PinnedFanOut<'_>>,
+        mut walk: Walk<'_, '_>,
         past_close: bool,
     ) -> usize {
         // Only a lost link's token retractions are handed past the session's end, so a build
@@ -341,7 +368,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let end = match call {
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
-                            if let (true, Handed::Sample(sample)) = (open, handed) {
+                            if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
                                 // A side row is walked through the column its route names, and a
                                 // row whose callbacks share a machine through that machine.
                                 #[cfg(feature = "advanced")]
@@ -371,7 +398,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "liveliness")]
                         ListenerCall::Tokens(call) => {
                             let call = LivelinessCall::new(call);
-                            if let (true, Handed::Token(sample)) = (open, handed) {
+                            if let (true, &Walk::Token(sample, _)) = (open, &walk) {
                                 self.tell_token(&call, sample);
                             }
                             call.end()
@@ -380,12 +407,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ListenerCall::Tokens(call) => match call {},
                         // A token's row begins no call.
                         ListenerCall::Token(call) => match call {},
-                        // A fan reaches no queryable's row: a call of one is ended unmade.
+                        // Only a query's walk pins a queryable's row.
                         #[cfg(feature = "queryable")]
                         ListenerCall::Queries(call) => {
-                            // SAFETY: the call was begun on its row by the pin and is ended once,
-                            // with no lock held.
-                            unsafe { call.finish() }
+                            let call = super::query::QueryableCall::of(call);
+                            if let Walk::Query(query, from) = &walk {
+                                let record = query.record();
+                                #[cfg(feature = "link-peer")]
+                                let record = QueryRef {
+                                    link_peer: from.link_peer,
+                                    ..record
+                                };
+                                self.run_queryable(&call, &record, from.generation);
+                                #[cfg(test)]
+                                self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
+                            }
+                            call.end()
                         }
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
@@ -402,15 +439,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if whole {
                     break;
                 }
-                let Some(fan) = fan.as_deref_mut() else {
-                    break;
-                };
                 // Room for a call on every row of a kind the table can hold, so only a table past
                 // its build's bound would leave rows to pin again.
                 let Some(mut held) = self.pin_hold(past_close) else {
                     break;
                 };
-                whole = tables_mut(&mut held.0.session.app).pin_subscribers(fan, calls);
+                whole = self.pin_walk(&mut held, &mut walk, calls);
             }
         });
         #[cfg(test)]
@@ -433,15 +467,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// What one pinned walk hands each call it makes: a sample to a subscriber's, or a peer token's
-/// news to a liveliness subscriber's.
-#[derive(Clone, Copy)]
-enum Handed<'h, 's> {
-    /// A sample, for the subscribers.
-    Sample(&'h SampleRef<'s>),
-    /// A token's news, for the liveliness subscribers.
+/// One pinned walk of the one table of entities: what it hands each call it makes, and what it
+/// pins the rows after a full room by (`CoopEngine::pin_walk`). The record and the walk are
+/// the caller's, borrowed for as long as the hand-out runs.
+pub(super) enum Walk<'w, 'r> {
+    /// A sample, for the subscribers `fan` reaches.
+    Sample(&'w SampleRef<'r>, &'w mut PinnedFanOut<'r>),
+    /// A token's news, for the liveliness subscribers a fan reaches, or, with none, for the rows
+    /// its pinner named alone (a history's).
     #[cfg(feature = "liveliness")]
-    Token(wz_session_core::declare::liveliness_sample::LivelinessSample<'h>),
+    Token(
+        wz_session_core::declare::liveliness_sample::LivelinessSample<'w>,
+        Option<&'w mut PinnedFanOut<'r>>,
+    ),
+    /// A peer's query, for the queryables it reaches.
+    #[cfg(feature = "queryable")]
+    Query(&'w mut PinnedQuery<'r>, QueryFrom),
+}
+
+/// What a query's walk reads of the face the query came over, read with the query: the
+/// generation it is answered under, and the node at the far end of that face's link.
+#[cfg(feature = "queryable")]
+#[derive(Clone, Copy)]
+pub(super) struct QueryFrom {
+    pub(super) generation: u64,
+    #[cfg(feature = "link-peer")]
+    pub(super) link_peer: Option<SessionZid>,
 }
 
 /// `sample`, read under the session's lock, held past it for as long as the read lends `_frame`.

@@ -7325,14 +7325,21 @@ pub struct PinnedFanOut<'k> {
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 
-/// The most rows of one kind the subscribers' one table holds: what one pin takes at once
+/// The most rows of one kind one pin reaches in the one table of entities: the subscribers a
+/// message reaches, the liveliness subscribers a token reaches, or the queryables a query reaches
+/// (`SessionTables::pin_queryables` fills the same room). What one pin takes at once
 /// ([`PinnedSubscribers`]).
-pub const PINNED_ROWS: usize =
-    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > caps::MAX_SUBSCRIPTIONS {
-        caps::MAX_LIVELINESS_SUBSCRIPTIONS
-    } else {
-        caps::MAX_SUBSCRIPTIONS
-    };
+pub const PINNED_ROWS: usize = {
+    let mut most = caps::MAX_SUBSCRIPTIONS;
+    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > most {
+        most = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
+    }
+    let queryables = caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES);
+    if QUERYABLE_ROWS_BUILT && queryables > most {
+        most = queryables;
+    }
+    most
+};
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
 /// intersects the key, and, of a historical token, only one that asked for history. Whether the
