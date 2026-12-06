@@ -22,8 +22,8 @@
 //! extension relays along the tree.
 
 use super::peer_differential_tests::{decode, make, zid, Mode, NodeSession, Seen, Wire};
+use super::test_session::{recording_actions, RecordingLinkDriver};
 use super::*;
-use crate::test_fixtures::{recording_actions, RecordingLinkDriver};
 use std::collections::BTreeMap;
 use wz_session_core::declare_build::build_declare_subscriber;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};

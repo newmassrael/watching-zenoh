@@ -1030,7 +1030,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "`engine-host` (the subscriber hosted on an engine's port, which the cooperative "
         "engine's C ABI turns on), and `callback-outlet` (the subscriber's machine handing its "
         "samples and holes to callbacks it holds itself, which the tokio runtime's subscriber "
-        "turns on and every test build of this crate keeps). `host-sync` is the one this "
+        "turns on and every test build of this crate keeps), and `group-events` (zenoh-ext's "
+        "group membership, `group`, whose `group-membership` adds the union and the host over "
+        "the engine's port inside it, which the tokio runtime's `ext-pubsub-group-membership` "
+        "and the C ABI's `group` turn on). `host-sync` is the one this "
         "crate's tests do not turn on: its "
         "one public item is `advanced_cache`, the module `std` gates, behind a cfg of either, and "
         "what it changes is the lock beneath it, the host's own calls in place of `std`'s, for the "
@@ -1049,6 +1052,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "engine-host",
                 "callback-outlet",
                 "ext-pubsub-sample-miss-detection",
+                "group-events",
+                "group-membership",
             }
         ),
     ),
@@ -1304,7 +1309,10 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "crate-root `pub mod shm_relay`, the router's relay of shared-memory chunks, which the "
         "tokio engine re-exports behind its `transport-shm`, and `session-extauth` the "
         "`SessionAuth` inside `session_auth`, which the tokio engine's accept loop re-exports "
-        "behind its `session-extauth`. Held to `AXIS_REACHABLE` below "
+        "behind its `session-extauth`. `transport-stats` gates the form of "
+        "`linkstate_routes::charge_interceptor_drop` that also counts the drop on the face's "
+        "statistics, at the path its twin without the feature has, which the tokio engine "
+        "re-exports behind its `transport-stats`. Held to `AXIS_REACHABLE` below "
         "rather than to this sentence",
         frozenset(
             {
@@ -1321,6 +1329,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "access-quota",
                 "session-extauth",
                 "transport-shm",
+                "transport-stats",
             }
         ),
     ),
@@ -2069,7 +2078,9 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
     # row is excused only while the axis could take it for free; `route-instruments` gates methods
     # inside the public `route_cache`, nested, as the `access-*` items are. `transport-shm`
     # gates the crate-root `pub mod shm_relay` behind `all(routing-peer, transport-shm)`, a
-    # compound, and `session-extauth` an item inside the public `session_auth`, nested.
+    # compound, `session-extauth` an item inside the public `session_auth`, nested, and
+    # `transport-stats` a function inside the public `linkstate_routes` behind
+    # `all(interceptors, transport-stats)`, a compound.
     "wz-router-core": frozenset(
         {
             "routing-peer",
@@ -2085,6 +2096,7 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "access-quota",
             "session-extauth",
             "transport-shm",
+            "transport-stats",
         }
     ),
     "wz-runtime-zephyr": frozenset({"session-slot"}),

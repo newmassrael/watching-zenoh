@@ -234,6 +234,14 @@ pub(crate) struct SessionHandle {
     /// opened with and holds fixed: what a door admits a statement a policy governs by.
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     policy: wz_session_core::policy::SessionPolicy,
+    /// The session's own provider of shared memory, as its configuration states it: made on its
+    /// first ask, as upstream's is (`z_obtain_shm_provider`), and what a large payload the
+    /// configuration names is copied into (`crate::shm::Promotion`).
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    shm: std::sync::Arc<crate::shm::SessionShm>,
     /// The limits the session runs under, as its open resolved them: what an entity declared on
     /// the session takes its own limits from.
     #[cfg(feature = "rx-callback-offload")]
@@ -272,6 +280,36 @@ impl SessionHandle {
     #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
     pub(crate) fn session_policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// The session's own provider of shared memory, as the tokio engine's session answers it:
+    /// every session has one, which its configuration may leave disabled.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    pub(crate) fn shm(&self) -> Option<&std::sync::Arc<crate::shm::SessionShm>> {
+        Some(&self.shm)
+    }
+
+    /// Whether some face of the session negotiated shared memory, so could read a copy of a
+    /// payload in the session's provider.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    pub(crate) fn has_shm_peer(&self) -> bool {
+        wz_capi_port::SessionApi::has_shm_peer(self.engine_ref())
+    }
+
+    /// What the session applies itself above its links, as its open compiled it from the
+    /// configuration.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    pub(crate) fn session_defaults(&self) -> &SessionDefaults {
+        &self.defaults
     }
 
     /// The limits the session runs under, as its open resolved them, as the tokio engine's session
@@ -358,7 +396,7 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
         Ok(cfg) => cfg,
         Err(code) => return code,
     };
-    match open_config(cfg) {
+    match open_config(cfg, NO_SHM_CLIENTS) {
         Ok(session) => {
             let handle = Box::into_raw(Box::new(session)) as Handle;
             // SAFETY: the caller's contract.
@@ -368,6 +406,53 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
         Err(refused) => refused.code(),
     }
 }
+
+/// [`open`], the session reading shared memory through `storage` and advertising its protocols,
+/// as the tokio engine's does: `z_open_with_custom_shm_clients`.
+///
+/// # Safety
+/// As `z_open`.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) unsafe fn open_with_shm_clients(
+    this_: *mut z_owned_session_t,
+    config: *mut z_moved_config_t,
+    storage: std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>,
+) -> ZResult {
+    // SAFETY: the caller's contract, delegated.
+    let cfg = match unsafe { take_config(this_, config) } {
+        Ok(cfg) => cfg,
+        Err(code) => return code,
+    };
+    match open_config(cfg, Some(storage)) {
+        Ok(session) => {
+            let handle = Box::into_raw(Box::new(session)) as Handle;
+            // SAFETY: the caller's contract.
+            unsafe { *this_ = z_owned_session_t::from_handle(handle) };
+            Z_OK
+        }
+        Err(refused) => refused.code(),
+    }
+}
+
+/// The client storage a session reads shared memory through where the program gave it one
+/// (`open_with_shm_clients`); `None` for the process's own.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+type ShmClients = Option<std::sync::Arc<wz_shm_host::shm_reader::ShmClientStorage>>;
+/// See the shared-memory spelling: a build without the provider's doors is given no storage.
+#[cfg(not(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+)))]
+type ShmClients = Option<core::convert::Infallible>;
+
+/// What `z_open` opens over: the process's own client storage.
+const NO_SHM_CLIENTS: ShmClients = None;
 
 /// Why the open of a config made no session.
 #[derive(Debug)]
@@ -380,6 +465,13 @@ enum NotOpened {
     Engine(OpenError),
     /// The session's read task did not start.
     ReadTask,
+    /// The client storage the program gave lists more protocols than an auth segment has slots
+    /// for, which upstream's `AuthUnicast::new` refuses.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    ShmClients,
     /// The thread that sends the session's keep-alives beside its read did not start.
     LeaseTask,
 }
@@ -412,6 +504,11 @@ impl NotOpened {
             )
             | Self::ReadTask
             | Self::LeaseTask => Z_ENETWORK,
+            #[cfg(all(
+                feature = "zenoh-c-shared-memory",
+                not(feature = "zenoh-c-no-unstable-api")
+            ))]
+            Self::ShmClients => Z_ENETWORK,
             Self::Engine(OpenError::Arena(ArenaRefused::Limit { .. })) => Z_EINVAL,
             Self::Engine(OpenError::Arena(_)) => Z_ENETWORK,
             Self::Engine(_) => Z_EINVAL,
@@ -421,14 +518,15 @@ impl NotOpened {
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled.
-fn open_config(cfg: Box<ConfigState>) -> Result<SessionHandle, NotOpened> {
-    open_keeping(cfg, Some(LeaseBesideRead))
+fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
+    open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
 }
 
 /// [`open_config`] with the keep-alives sent where `lease` says: beside the read, as zenoh-c's
 /// are, or by the read, as zenoh-pico's are, which a test opens to read the difference.
 fn open_keeping(
     cfg: Box<ConfigState>,
+    shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
@@ -448,6 +546,11 @@ fn open_keeping(
         .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?;
     #[cfg(not(feature = "time-base"))]
     let clock_moves = None;
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    let shm_keys = plan.shm;
     let choices = CoopChoices {
         // zenoh's own bounded queue and waits: the plan's snapshots, as the tokio engine's open
         // takes them.
@@ -468,6 +571,33 @@ fn open_keeping(
     let clock = SessionClock::of(time_base.as_ref(), host::clock());
     #[cfg(not(feature = "time-base"))]
     let clock = host::clock();
+    // A session opened over a client storage reads through it and advertises its protocols, so
+    // the list a peer's sender reads is never wider than what the session resolves.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    let config = match shm_clients {
+        Some(storage) if config.shared_memory.is_some() => wz_capi_coop::CoopConfig {
+            shared_memory: Some(
+                wz_capi_coop::SessionShm::over_clients(storage)
+                    .map_err(|_| NotOpened::ShmClients)?,
+            ),
+            ..config
+        },
+        _ => config,
+    };
+    #[cfg(not(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    )))]
+    let _ = shm_clients;
+    // The process's shared-memory subsystem made now where the document asks for it then, as the
+    // tokio engine's open makes it (`transport/shared_memory/mode`).
+    #[cfg(feature = "zenoh-c-shared-memory")]
+    if defaults.shm_init == wz_open_plan::session_defaults::ShmInit::Init {
+        wz_shm_host::shm_buffer::init();
+    }
     // The key ids the document's `zext/key-ids` states, which a link names keys by where its form
     // says so. A build without the capability hands none, and its engine refuses any form but
     // `declared` rather than open a session that names its keys otherwise than it was told.
@@ -500,6 +630,15 @@ fn open_keeping(
         defaults,
         #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
         policy: opened_policy,
+        #[cfg(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        ))]
+        shm: crate::shm::SessionShm::from_config(
+            shm_keys.enabled,
+            shm_keys.transport_optimization,
+            shm_keys.pool_size,
+        ),
         #[cfg(feature = "rx-callback-offload")]
         limits,
     })
@@ -569,7 +708,7 @@ mod tests {
             )
             .expect("the config is taken")
         };
-        let refused = open_config(cfg).err();
+        let refused = open_config(cfg, NO_SHM_CLIENTS).err();
         assert!(
             matches!(refused, Some(NotOpened::Engine(OpenError::Unreachable(_)))),
             "{refused:?}"
@@ -594,17 +733,20 @@ mod tests {
             let read = plan_of::<CoopBuild>(&peer()).err();
             assert_eq!(read, None, "a peer of a build that listens is read");
         } else {
-            let refused = open_config(peer()).err();
+            let refused = open_config(peer(), NO_SHM_CLIENTS).err();
             assert!(
                 matches!(refused, Some(NotOpened::Read(OpenRefusal::RoleNotInBuild))),
                 "{refused:?}"
             );
             assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
         }
-        let nothing = open_config(stating(&[
-            ("mode", "\"client\""),
-            ("scouting/multicast/enabled", "false"),
-        ]))
+        let nothing = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("scouting/multicast/enabled", "false"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
         .err();
         assert!(
             matches!(nothing, Some(NotOpened::Read(OpenRefusal::NothingToDial))),
@@ -826,11 +968,14 @@ mod tests {
     #[cfg(not(feature = "transport_compression"))]
     #[test]
     fn a_build_without_compression_refuses_a_config_that_asks_for_it() {
-        let refused = open_config(stating(&[
-            ("mode", "\"client\""),
-            ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
-            ("transport/unicast/compression/enabled", "true"),
-        ]))
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                ("transport/unicast/compression/enabled", "true"),
+            ]),
+            NO_SHM_CLIENTS,
+        )
         .err();
         assert!(
             matches!(
@@ -995,6 +1140,19 @@ mod tests {
         unsafe { open_config_of(config_stating(entries)) }
     }
 
+    /// [`open_stating`], the session opened by `open` from the config.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe fn open_stating_by(
+        entries: &[(&str, String)],
+        open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the config is a local of this function's, handed on by move.
+        unsafe { open_config_by(config_stating(entries), open) }
+    }
+
     /// A config stating `entries`, with the batch this build's links hold.
     unsafe fn config_stating(entries: &[(&str, String)]) -> z_owned_config_t {
         let batch = wz_session_core::limits::SessionLimits::defaults()
@@ -1023,14 +1181,26 @@ mod tests {
     }
 
     /// The session `z_open` opens from `cfg`, and the code it answered.
-    unsafe fn open_config_of(mut cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
+    unsafe fn open_config_of(cfg: z_owned_config_t) -> (ZResult, z_owned_session_t) {
+        // SAFETY: the config is handed on by move.
+        unsafe {
+            open_config_by(cfg, |session, config| {
+                z_open(session, config, std::ptr::null())
+            })
+        }
+    }
+
+    /// The session `open` opens from `cfg`, and the code it answered.
+    unsafe fn open_config_by(
+        mut cfg: z_owned_config_t,
+        open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
+    ) -> (ZResult, z_owned_session_t) {
         // SAFETY: the config and the session are locals of this function, handed on by move.
         unsafe {
             let mut session: z_owned_session_t = std::mem::zeroed();
-            let code = z_open(
+            let code = open(
                 &mut session,
                 (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-                std::ptr::null(),
             );
             (code, session)
         }
@@ -2927,6 +3097,114 @@ mod tests {
     /// sessions that could not be established, `Z_ENETWORK`, and the CONTROL, the right password,
     /// opens. Turned red by an open that leaves the document's dictionary or credential out of the
     /// engine's config (the CONTROL is refused, or every client is admitted).
+    /// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
+    /// joined through `wz_capi_c_group_join` to one group as two members, each come to see both
+    /// in its view: the client's join reaches the peer's event subscriber, and the peer, which
+    /// joined first, is learned by the client from its keep-alive and the get of its record. A
+    /// wildcard group id is refused, `Z_EINVAL`, before anything is declared. Turned red by a
+    /// host whose entities reach no face (neither view grows), whose unknown member is never asked
+    /// for its record or whose keep-alive never runs (the client's view stays at one), or by a
+    /// join that maps the id's refusal to another code.
+    #[cfg(all(feature = "group", not(feature = "zenoh-c-no-unstable-api")))]
+    #[test]
+    fn two_sessions_joined_to_one_group_see_each_other() {
+        use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
+        use crate::group::{
+            wz_capi_c_group_drop, wz_capi_c_group_join, wz_capi_c_group_loan, wz_capi_c_group_size,
+            wz_capi_c_group_wait_for_view_size, wz_capi_c_internal_member_check,
+            wz_capi_c_member_new, wz_capi_c_member_options_default, wz_capi_c_member_options_t,
+            wz_capi_c_moved_group_t, wz_capi_c_moved_member_t, wz_capi_c_owned_group_t,
+            wz_capi_c_owned_member_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::result::Z_EINVAL;
+
+        // SAFETY: every value is a local of the test's, handed on by move.
+        unsafe fn member(mid: &str) -> wz_capi_c_owned_member_t {
+            unsafe {
+                let text = CString::new(mid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut opts: wz_capi_c_member_options_t = std::mem::zeroed();
+                wz_capi_c_member_options_default(&mut opts);
+                // A lease of one second, so the peer's keep-alive reaches the client within half
+                // of it.
+                opts.lease_ms = 1_000;
+                opts.refresh_ratio = 0.5;
+                let mut out: wz_capi_c_owned_member_t = std::mem::zeroed();
+                assert_eq!(
+                    wz_capi_c_member_new(&mut out, z_view_keyexpr_loan(&ke), &mut opts),
+                    Z_OK
+                );
+                out
+            }
+        }
+        // SAFETY: as `member`'s.
+        unsafe fn join(
+            session: &z_owned_session_t,
+            gid: &str,
+            mid: &str,
+        ) -> (ZResult, wz_capi_c_owned_group_t) {
+            unsafe {
+                let mut who = member(mid);
+                let text = CString::new(gid).unwrap();
+                let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+                let mut out: wz_capi_c_owned_group_t = std::mem::zeroed();
+                let code = wz_capi_c_group_join(
+                    &mut out,
+                    z_session_loan(session),
+                    z_view_keyexpr_loan(&ke),
+                    (&mut who as *mut wz_capi_c_owned_member_t).cast::<wz_capi_c_moved_member_t>(),
+                );
+                assert!(
+                    !wz_capi_c_internal_member_check(&who),
+                    "the join consumes the member on every path"
+                );
+                (code, out)
+            }
+        }
+
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        // SAFETY: every session and group is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut peer) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", endpoint.clone()),
+            ]);
+            assert_eq!(code, Z_OK, "the peer listens");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            let (code, _) = join(&peer, "demo/*", "a");
+            assert_eq!(code, Z_EINVAL, "a wildcard group id");
+            let (code, mut at_peer) = join(&peer, "demo/group", "a");
+            assert_eq!(code, Z_OK, "the peer joins");
+            let (code, mut at_client) = join(&client, "demo/group", "b");
+            assert_eq!(code, Z_OK, "the client joins");
+            for (joined, what) in [(&at_peer, "the peer"), (&at_client, "the client")] {
+                let loaned = wz_capi_c_group_loan(joined);
+                assert!(
+                    wz_capi_c_group_wait_for_view_size(loaned, 2, 10_000),
+                    "{what} sees both members"
+                );
+                assert_eq!(wz_capi_c_group_size(loaned), 2, "{what}");
+            }
+            for group in [&mut at_client, &mut at_peer] {
+                wz_capi_c_group_drop(
+                    (group as *mut wz_capi_c_owned_group_t).cast::<wz_capi_c_moved_group_t>(),
+                );
+            }
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     #[cfg(feature = "auth_usrpwd")]
     #[test]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {
@@ -2979,12 +3257,15 @@ mod tests {
     #[cfg(not(feature = "auth_usrpwd"))]
     #[test]
     fn a_build_without_usrpwd_refuses_a_config_that_states_a_credential() {
-        let refused = open_config(stating(&[
-            ("mode", "\"client\""),
-            ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
-            ("transport/auth/usrpwd/user", "\"alice\""),
-            ("transport/auth/usrpwd/password", "\"secret\""),
-        ]))
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"client\""),
+                ("connect/endpoints", "[\"tcp/127.0.0.1:1\"]"),
+                ("transport/auth/usrpwd/user", "\"alice\""),
+                ("transport/auth/usrpwd/password", "\"secret\""),
+            ]),
+            NO_SHM_CLIENTS,
+        )
         .err();
         assert!(
             matches!(refused, Some(NotOpened::Read(OpenRefusal::Security))),
@@ -3655,6 +3936,167 @@ mod tests {
             ]);
             assert_eq!(code, Z_EINVAL);
             assert!(!crate::session::z_internal_session_check(&session));
+        }
+    }
+    /// What a subscriber's closure was handed: how many samples, how many bytes the last carried,
+    /// and whether the last was a buffer of shared memory (`z_bytes_as_loaned_shm`).
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[derive(Default)]
+    struct HeardShm {
+        heard: Heard,
+        in_shm: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    unsafe extern "C" fn hear_shm(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `HeardShm` of the test's; the sample is the door's,
+        // live for this call.
+        unsafe {
+            let heard = &*(context as *const HeardShm);
+            let mut loaned: *const crate::shm::z_loaned_shm_t = std::ptr::null();
+            let in_shm = crate::shm::z_bytes_as_loaned_shm(
+                crate::sample::z_sample_payload(sample),
+                &mut loaned,
+            ) == Z_OK;
+            heard
+                .in_shm
+                .store(in_shm, std::sync::atomic::Ordering::SeqCst);
+            hear(sample, (&heard.heard as *const Heard).cast_mut().cast());
+        }
+    }
+
+    /// A put larger than the session's threshold goes from a client of the engine to a peer that
+    /// reads shared memory as a buffer of the client's own provider, which the peer's subscriber
+    /// is handed as shared memory; the peer is opened over the process's client storage given
+    /// to it (`z_open_with_custom_shm_clients`), which it reads the buffer through. The CONTROL is
+    /// a put under the threshold, handed as its bytes. Turned red by a put door that sends a large
+    /// payload as its bytes on this engine (`crate::shm::promoted_put` reaching no provider), or
+    /// a peer opened over a storage whose session reads none of it.
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory() {
+        use crate::abi::{
+            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
+            z_owned_closure_sample_t, z_view_keyexpr_t,
+        };
+        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+        use crate::shm::{
+            z_obtain_shm_provider, z_owned_shared_shm_provider_t, z_owned_shm_client_storage_t,
+            z_ref_shm_client_storage_global, z_shared_shm_provider_drop, z_shm_client_storage_drop,
+            z_shm_client_storage_loan, Z_SHM_PROVIDER_STATE_READY,
+        };
+        use std::sync::atomic::Ordering::SeqCst;
+
+        /// Past the default `transport_optimization/message_size_threshold` (3072).
+        const LARGE: usize = 4096;
+        let endpoint = format!(
+            "[\"tcp/127.0.0.1:{}\"]",
+            wz_runtime_tokio_test_support::free_port()
+        );
+        let heard: &'static HeardShm = Box::leak(Box::default());
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let mut storage: z_owned_shm_client_storage_t = std::mem::zeroed();
+            z_ref_shm_client_storage_global(&mut storage);
+            let (code, mut peer) = open_stating_by(
+                &[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", endpoint.clone()),
+                ],
+                |session, config| {
+                    crate::shm::z_open_with_custom_shm_clients(
+                        session,
+                        config,
+                        z_shm_client_storage_loan(&storage),
+                    )
+                },
+            );
+            assert_eq!(code, Z_OK, "the peer listens over the storage it was given");
+            let (code, mut client) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint),
+            ]);
+            assert_eq!(code, Z_OK, "the client reaches the peer");
+            // The provider is made on its first ask; a put that finds it being made goes as its
+            // bytes, as upstream's does.
+            let mut provider: z_owned_shared_shm_provider_t = std::mem::zeroed();
+            let mut state = -1;
+            assert_eq!(
+                z_obtain_shm_provider(z_session_loan(&client), true, &mut provider, &mut state),
+                Z_OK
+            );
+            assert_eq!(state, Z_SHM_PROVIDER_STATE_READY);
+
+            let key = CString::new("wz/coop/shm").unwrap();
+            let mut view: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+            let ke = z_view_keyexpr_loan(&view);
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_shm),
+                None,
+                (heard as *const HeardShm).cast_mut().cast(),
+            );
+            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&peer),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            let put = |len: usize| {
+                let mut payload = payload_of(len);
+                crate::put::z_put(
+                    z_session_loan(&client),
+                    ke,
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(send_until_heard(&heard.heard, || put(16)), "a small put");
+            assert_eq!(heard.heard.bytes.load(SeqCst), 16);
+            assert!(!heard.in_shm.load(SeqCst), "CONTROL: under the threshold");
+            // A small put sent before the subscriber was heard may still be on its way: the large
+            // one is the sample of its length, and nothing sent before it follows it on the link.
+            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while heard.heard.bytes.load(SeqCst) != LARGE {
+                assert!(std::time::Instant::now() < stall, "a large put");
+                assert_eq!(put(LARGE), Z_OK);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(heard.in_shm.load(SeqCst), "past the threshold");
+
+            assert_eq!(
+                crate::sub::z_undeclare_subscriber(
+                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
+                        .cast::<z_moved_subscriber_t>()
+                ),
+                Z_OK
+            );
+            z_shared_shm_provider_drop(
+                (&mut provider as *mut z_owned_shared_shm_provider_t).cast(),
+            );
+            z_shm_client_storage_drop((&mut storage as *mut z_owned_shm_client_storage_t).cast());
+            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
     }
 }

@@ -540,6 +540,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/group.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/group/aggregate.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/lib.rs` | S6, S10 | |
 | `crates/wz-ext-pubsub/src/pico_time_range.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
@@ -669,6 +672,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_locks.rs` | S4 | |
 | `crates/wz-router-core/src/routing_region.rs` | S4 | |
 | `crates/wz-router-core/src/session_auth.rs` | S4 | |
+| `crates/wz-router-core/src/session_face.rs` | S4 | |
 | `crates/wz-router-core/src/shm_relay.rs` | S5 | |
 | `crates/wz-router-core/src/tables_hold.rs` | S4 | |
 | `crates/wz-router-core/src/tick.rs` | S4 | |
@@ -870,6 +874,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-tokio/src/router_forward/tables.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/router_forward/tables_cell.rs` | S4 | |
+| `crates/wz-runtime-tokio/src/router_forward/test_engine.rs` | excluded: test | The engine the router's own unit tests run it on, compiled only under `#[cfg(test)]` (`router_forward.rs:404-405`). |
+| `crates/wz-runtime-tokio/src/router_forward/test_session.rs` | excluded: test | The sessions the router's own unit tests hand it as faces, compiled only under `#[cfg(test)]` (`router_forward.rs:406-407`). |
 | `crates/wz-runtime-tokio/src/routing_policy.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/runtime_impl.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/runtime_pool.rs` | S5 | |

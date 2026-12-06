@@ -969,6 +969,9 @@ files::decl_watch_doors::"
     # build, which no other leg compiles, so a door whose engine calls moved to another port trait
     # fails here and not after a landing. One test of the engine's open stands for the build.
     "wz-capi-c|hook|-default,os-host|session::coop_engine::tests::a_config_the_engine_does_not_carry_is_refused_by_its_key"
+    # Shared memory on the cooperative engine: a large put copied into the client's provider
+    # reaches a peer opened over a client storage as shared memory.
+    "wz-capi-c|hook|-default,os-host,zenoh-c-shared-memory|session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory"
     # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
     # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
     # goes on (`coop_engine`'s offloaded test). The filter is the shared word.
@@ -1694,6 +1697,10 @@ ext-pubsub-sample-miss-detection|"
     # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
     "wz-ext-pubsub|hook|transport-shm,advanced-publisher,advanced-history,engine-host,pubsub-qos,\
 pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subscriber::host::tests::"
+    # zenoh-ext's group membership: the union a C session reads one group as, and its tests (one
+    # member seen through two copies, a copy gone, a retired copy, the leader, a callback that
+    # reads the view, a waiter), compiled only with `group-membership`. NOT YET MEASURED.
+    "wz-ext-pubsub|hook|group-membership|group::aggregate::tests::"
     # The node's time (the wall clock, the node HLC with its per-role switch, the stamper). The HLC,
     # the Push stamp and its tests are compiled only with the three features, which the tokio
     # runtime forwards; the leg is the crate's, with no filter. MEASURED: 6 passed with default
