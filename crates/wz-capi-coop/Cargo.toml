@@ -932,6 +932,7 @@ shared-key-ids = [
     "wz-runtime-coop/shared-key-ids",
     "wz-session-core/shared-key-ids",
     "wz-capi-port/shared-key-ids",
+    "wz-router-core?/shared-key-ids",
 ]
 # The session's transport counters (`CoopEngine::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core

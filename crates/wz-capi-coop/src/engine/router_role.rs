@@ -933,6 +933,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
         })
     }
 
+    // The link's key ids, installed as it was made (`LinkMaking::tell_made`), before the router
+    // holds its face.
+    #[cfg(wz_router_shared_key_ids)]
+    fn link_keys(&self) -> Option<wz_session_core::shared_key_ids::LinkKeys> {
+        self.read(|actions| actions.link_keys())
+    }
+
     #[cfg(wz_router_transport_shm)]
     fn is_shm(&self) -> bool {
         self.read(|actions| actions.is_shm()).unwrap_or(false)

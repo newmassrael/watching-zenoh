@@ -104,15 +104,19 @@ what it sends under `declared` is the literal. A router peer under `shared` is s
 (the module rule, `shared_key_ids.rs:32-33`), which is why `names_by_ids` folds the peer's role
 (`FaceIo::peer_whatami_wire`) in at `register`.
 
-**The read** is one new `FaceIo` method under the same cfg, `fn link_key_form(&self) ->
-(KeyWireForm, Option<SharedKeyIds>)`, which `SessionFace` (`session_face.rs:55`) answers from the
-link's `LinkKeys` in one hold. A test double answers `(Declared, None)`.
+**The read** is one new `FaceIo` method under `wz-router-core`'s `shared-key-ids`,
+`fn link_keys(&self) -> Option<LinkKeys>`: a copy of the link's `LinkKeys`
+(`SessionLinkActions::link_keys`), `None` while the face holds no link. `SessionFace`
+(`session_face.rs:55`) and the cooperative engine's `CoopFace` (`engine/router_role.rs`, under
+the cfg `wz_router_shared_key_ids` its `build.rs` reads from the router core's statement, as
+for the other items of a face) answer it. `FaceKeyForm::of` keeps what it needs of the copy:
+the dictionary in K1, the form and the peer's role as well in K2.
 
 ## 4. Inbound: how a peer's dictionary id resolves
 
 Each site of the inbound table above resolves in `MappingSpaces::peer_only(&s.keyexpr_table)
 .with_shared(ids)` (`wireexpr_resolve.rs:640`) when the face's runtime holds a dictionary, through
-one helper `RouterFaceState::spaces()`; the plain `resolve_wireexpr(body, table)` calls become
+one helper `RouterFaceState::key_spaces()`; the plain `resolve_wireexpr(body, table)` calls become
 `resolve_wireexpr_in` (819). The order is the session's: the peer's own declaration of an id is
 read first and the dictionary only for an id the named space does not hold, so a peer that
 declares as upstream does is read as before. An `M=0` id (a reply that mirrors a request the

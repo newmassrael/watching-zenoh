@@ -15438,6 +15438,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// What this link knows of the key ids every node shares, as it was last installed
+    /// ([`Self::install_link_keys`]): what a router that holds the link as a face reads the
+    /// peer's ids by, since the router resolves what the peer sends itself.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn link_keys(&self) -> crate::shared_key_ids::LinkKeys {
+        self.with_facts(|facts| facts.link_keys.clone())
+    }
+
     /// How this link names `keyexpr` to its peer, by its key-wire form: as the caller would
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told

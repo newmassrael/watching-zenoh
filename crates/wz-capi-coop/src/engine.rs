@@ -737,8 +737,8 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The node the session is (`router`): a session that holds one routes between its faces as
     /// a node of its role (`whatami`), its router made by the open before anything is bound,
     /// joined or dialled, so that the router speaks for the session on every face it ever holds
-    /// (`CoopEngine::route_faces`). A session handed key ids every node shares, or a key-wire form
-    /// other than `declared`, is refused one (`OpenError::NodeKeyIds`). `None` for a session
+    /// (`CoopEngine::route_faces`). A session whose links would name keys by the key ids every
+    /// node shares (`shared`) is refused one (`OpenError::NodeKeyIds`). `None` for a session
     /// that routes between none of its faces, and always in a build without `router`, whose
     /// [`NodeAsk`] has no value.
     pub node: Option<NodeAsk>,
@@ -1535,12 +1535,12 @@ pub enum OpenError {
     /// a peer's id of the dictionary for a key inside it.
     #[cfg(all(feature = "routing-namespace", feature = "shared-key-ids"))]
     NamespaceKeyIds,
-    /// A session that states a node ([`CoopConfig::node`]) handed key ids every node of the
-    /// deployment shares or a key-wire form other than `declared` ([`OpenKeyIds`], the policy's
-    /// `key-wire-form`). A node's faces are read and written by its router, which resolves a key
-    /// in the spaces its faces declared and names a key as upstream does: an id of the dictionary
-    /// a peer sent would be routed nowhere, and a form the session asked for would not be the
-    /// one its faces send. The tokio engine's node refuses the same.
+    /// A session that states a node ([`CoopConfig::node`]) whose links, or one of them, would
+    /// name keys by the key ids every node of the deployment shares (`shared`, the policy's
+    /// `key-wire-form` or an endpoint's own, [`OpenKeyIds`]). A node's faces are written by its
+    /// router, which reads a peer's id of the dictionary its face's link holds and names every key
+    /// it sends whole, so a node under `declared` or `literal`, with a dictionary or without,
+    /// sends what its form says, and under `shared` it would not.
     #[cfg(all(feature = "router", feature = "shared-key-ids"))]
     NodeKeyIds,
     /// The config's transport mode ([`CoopConfig::transport_mode`]) is one this build of the
@@ -1687,12 +1687,6 @@ impl OpenKeyIds {
     #[cfg(all(feature = "shared-key-ids", feature = "routing-namespace"))]
     fn holds_dictionary(&self) -> bool {
         self.at_open.ids.is_some()
-    }
-
-    /// Whether the open states anything of the key ids, a dictionary or an endpoint's own form.
-    #[cfg(all(feature = "shared-key-ids", feature = "router"))]
-    fn states_any(&self) -> bool {
-        self.at_open != KeyIdsAtOpen::default()
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
@@ -11657,14 +11651,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
         admit_carrier(&config)?;
-        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
-        if config.node.is_some()
-            && (key_ids.states_any() || policy.key_wire_form() != KeyWireForm::Declared)
-        {
-            return Err(OpenError::NodeKeyIds);
-        }
         #[cfg(feature = "shared-key-ids")]
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
+        #[cfg(all(feature = "router", feature = "shared-key-ids"))]
+        if config.node.is_some() && key_forms.names_any_by_ids() {
+            return Err(OpenError::NodeKeyIds);
+        }
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
         #[cfg(all(feature = "router", feature = "transport-multilink"))]

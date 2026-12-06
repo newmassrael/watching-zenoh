@@ -2837,53 +2837,253 @@ mod node_traffic_policy {
     }
 }
 
-/// A node is refused the key ids every node shares, and a key-wire form other than `declared`,
-/// before anything is bound (`OpenError::NodeKeyIds`): its router reads and writes its faces'
-/// keys as upstream names them and holds no copy of the dictionary. The CONTROLS are the same node
-/// opened with neither, and the same dictionary handed to the hub that states no node, each of
-/// which opens. Turned red by an open that admits either on a node (`CoopEngine::assemble`).
+/// A node is refused a key-wire form that names keys by the key ids every node shares, the
+/// session's or one endpoint's, before anything is bound (`OpenError::NodeKeyIds`): its router
+/// names every key it sends whole. A node under `declared` or `literal`, with the dictionary or
+/// without, opens. The CONTROLS are the node with neither, and `shared` with the dictionary on the
+/// session that states no node, which opens. Turned red by an open that refuses a dictionary or
+/// `literal` on a node, or admits `shared` on one (`CoopEngine::assemble`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
-fn a_node_handed_shared_key_ids_or_another_key_form_is_refused() {
+fn a_node_is_refused_only_a_form_that_names_keys_by_shared_ids() {
     use crate::{OpenError, OpenKeyIds};
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
-    use wz_session_core::shared_key_ids::KeyIds;
+    use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
     let sim = Sim::new(super::sim::SEEDS[0]);
-    let open = |config: CoopConfig, form: KeyWireForm, ids: bool| {
+    let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
+    let open = |config: CoopConfig, form: KeyWireForm, key_ids: OpenKeyIds| {
         let mut policy = SessionPolicy::defaults();
         policy
             .select_key_wire_form(form)
             .expect("a host build allows every value of the key-wire form");
-        let key_ids = if ids {
-            OpenKeyIds::shared(Arc::new(
-                KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
-            ))
-        } else {
-            OpenKeyIds::none()
-        };
         sim.open_ip_keyed(hub_host(), config, policy, key_ids).err()
     };
+    let shared = || OpenKeyIds::shared(dictionary());
     assert_eq!(
-        open(node_config(), KeyWireForm::Declared, false),
+        open(node_config(), KeyWireForm::Declared, OpenKeyIds::none()),
         None,
         "CONTROL: the node with neither opens"
     );
     assert_eq!(
-        open(hub_config(), KeyWireForm::Declared, true),
+        open(hub_config(), KeyWireForm::Shared, shared()),
         None,
-        "CONTROL: the dictionary on a session that states no node"
+        "CONTROL: `shared` on a session that states no node"
     );
     assert_eq!(
-        open(node_config(), KeyWireForm::Declared, true),
-        Some(OpenError::NodeKeyIds),
-        "a dictionary"
+        open(node_config(), KeyWireForm::Declared, shared()),
+        None,
+        "a dictionary under `declared`"
     );
     assert_eq!(
-        open(node_config(), KeyWireForm::Literal, false),
-        Some(OpenError::NodeKeyIds),
+        open(node_config(), KeyWireForm::Literal, OpenKeyIds::none()),
+        None,
         "the literal form"
     );
+    assert_eq!(
+        open(node_config(), KeyWireForm::Literal, shared()),
+        None,
+        "a dictionary under the literal form"
+    );
+    assert_eq!(
+        open(node_config(), KeyWireForm::Shared, shared()),
+        Some(OpenError::NodeKeyIds),
+        "the session's `shared`"
+    );
+    assert_eq!(
+        open(
+            node_config(),
+            KeyWireForm::Declared,
+            OpenKeyIds::new(KeyIdsAtOpen {
+                ids: Some(dictionary()),
+                links: vec![("tcp/10.0.0.9:7447".to_owned(), KeyWireForm::Shared)],
+            }),
+        ),
+        Some(OpenError::NodeKeyIds),
+        "`shared` stated for one endpoint"
+    );
+}
+
+/// A node's router reads a peer's id of the dictionary its face's link holds, on a face it took
+/// and on a face it dialled: the link's key ids are installed as the link is made, before the
+/// router holds its face (`LinkMaking::tell_made`, then `CoopEngine::route_faces`), and the
+/// router reads them as the face registers. The node is of role peer, since a session under
+/// `shared` names keys by the dictionary to no router.
+#[cfg(feature = "shared-key-ids")]
+mod node_shared_key_ids {
+    use super::*;
+    use crate::OpenKeyIds;
+    use wz_session_core::policy::{KeyWireForm, SessionPolicy};
+    use wz_session_core::shared_key_ids::{KeyIds, SharedKeyIds};
+
+    /// The dictionary every session of these worlds that holds one holds.
+    fn dictionary() -> SharedKeyIds {
+        Arc::new(KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("a valid dictionary"))
+    }
+
+    fn policy_of(form: KeyWireForm) -> SessionPolicy {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_key_wire_form(form)
+            .expect("a host build allows every value of the key-wire form");
+        policy
+    }
+
+    fn key_ids(held: bool) -> OpenKeyIds {
+        if held {
+            OpenKeyIds::shared(dictionary())
+        } else {
+            OpenKeyIds::none()
+        }
+    }
+
+    /// A node of role peer on [`hub_host`] under `declared`, dialling `endpoints`, holding the
+    /// dictionary when `held`, with the endpoint it listens on.
+    fn peer_node(sim: &Sim, held: bool, endpoints: Vec<String>) -> (HandedSession, String) {
+        let engine = sim
+            .open_ip_keyed(
+                hub_host(),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    endpoints,
+                    ..node_config()
+                },
+                policy_of(KeyWireForm::Declared),
+                key_ids(held),
+            )
+            .expect("a node under `declared` opens with or without the dictionary");
+        handed_hub(sim, engine)
+    }
+
+    /// A client on `10.0.0.{last}`, the node `id`, dialling `hub` under `shared` with the
+    /// dictionary.
+    fn shared_client(sim: &Sim, last: u8, id: u8, hub: &str) -> HandedSession {
+        sim.hand(
+            sim.open_ip_keyed(
+                host(last),
+                CoopConfig {
+                    zid: config_zid(id),
+                    endpoints: vec![hub.to_owned()],
+                    ..client_config()
+                },
+                policy_of(KeyWireForm::Shared),
+                key_ids(true),
+            )
+            .expect("the client opens"),
+        )
+    }
+
+    /// `from` puts on `lab/rig/alpha` by the dictionary's id, then on `lab/rig/gamma` by an id
+    /// of it and the rest, then on `lab/mark` whole: the literal, on the same reliable link,
+    /// is the mark that the two before it have arrived.
+    fn put_by_ids(from: &IpEngine) {
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        from.publish_on_wire_all(
+            "lab/rig/alpha",
+            &WireKey::aliased(41, None),
+            b"alpha",
+            &remote,
+        )
+        .expect("a put the link carries");
+        from.publish_on_wire_all(
+            "lab/rig/gamma",
+            &WireKey::aliased(40, Some("/gamma".to_owned())),
+            b"gamma",
+            &remote,
+        )
+        .expect("a put the link carries");
+        from.publish_on_wire_all("lab/mark", &WireKey::literal(), b"mark", &remote)
+            .expect("a put the link carries");
+    }
+
+    /// What the node's own subscriber and C's heard of B's puts by ids, through a node on a face
+    /// it took from B, read once both heard the mark.
+    fn heard_from_a_face_taken(seed: u64, held: bool) -> [Vec<Vec<u8>>; 2] {
+        let sim = Sim::new(seed);
+        let (node, node_at) = peer_node(&sim, held, Vec::new());
+        let b = shared_client(&sim, 3, 0xb2, &node_at);
+        let c = client(&sim, 4, 0xc3, &node_at);
+        sim.turns_until("the node to hold B and C", || node.faces_up() == 2);
+        let at_node = hearing(&node, "lab/**");
+        let at_c = hearing(&c, "lab/**");
+        sim.turns_to_rest();
+        put_by_ids(&b);
+        sim.turns_until("the node and C to hear the mark", || {
+            [&at_node, &at_c]
+                .iter()
+                .all(|at| heard(at).iter().any(|got| got == b"mark"))
+        });
+        sim.turns_to_rest();
+        [heard(&at_node), heard(&at_c)]
+    }
+
+    /// Turned red by a router that reads a face's ids in the peer's declarations alone
+    /// (`RouterFaceState::key_spaces` without the dictionary), or a face registered before its
+    /// link's key ids are installed (`FaceRuntime::new` reads none): the node and C hear the mark
+    /// alone.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_took_is_routed_as_its_key() {
+        each_seed(|seed| {
+            let [at_node, at_c] = heard_from_a_face_taken(seed, true);
+            let all = [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()];
+            assert_eq!(at_node, all, "the node's own subscriber hears all three");
+            assert_eq!(at_c, all, "C hears all three, routed to its face");
+        });
+    }
+
+    /// The CONTROL of the test above: the same world with a node that holds no dictionary reads
+    /// none of B's ids, and routes the literal alone.
+    #[test]
+    fn a_node_without_the_dictionary_routes_no_put_by_shared_ids() {
+        each_seed(|seed| {
+            let [at_node, at_c] = heard_from_a_face_taken(seed, false);
+            assert_eq!(
+                at_node,
+                [b"mark".to_vec()],
+                "the node hears the literal alone"
+            );
+            assert_eq!(at_c, [b"mark".to_vec()], "C hears the literal alone");
+        });
+    }
+
+    /// A put by ids from a peer the node dialled: L listens under `shared` with the dictionary,
+    /// the node dials it, and the node's own subscriber hears what L puts by ids. Turned red as
+    /// the test of a face the node took is, on the dialled path.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_dialled_is_read_as_its_key() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let listener = sim
+                .open_ip_keyed(
+                    host(3),
+                    CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xb2),
+                        listen: vec![format!("tcp/{}:0", host(3))],
+                        ..client_config()
+                    },
+                    policy_of(KeyWireForm::Shared),
+                    key_ids(true),
+                )
+                .expect("the listener opens");
+            let listener_at = listener.listening().pop().expect("one port is bound");
+            let listener = sim.hand(listener);
+            let (node, _) = peer_node(&sim, true, vec![listener_at]);
+            sim.turns_until("the node to hold its face to L", || node.faces_up() == 1);
+            let at_node = hearing(&node, "lab/**");
+            sim.turns_to_rest();
+            put_by_ids(&listener);
+            sim.turns_until("the node to hear the mark", || {
+                heard(&at_node).iter().any(|got| got == b"mark")
+            });
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&at_node),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+                "the node hears all three"
+            );
+        });
+    }
 }
 
 /// A node's own gossip on the cooperative engine (`gossip`): the peers its router's link-state
