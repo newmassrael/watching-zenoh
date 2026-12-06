@@ -3773,6 +3773,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// a link it holds. Beside `places_first`, in room the row's alignment leaves.
     #[cfg(feature = "router")]
     routed: AtomicBool,
+    /// Whether the engine's router does not read the face now (`RouterInbound::read_gate`): what
+    /// it fed waits for room. Its input is not taken and not waited for until the router lets it
+    /// go (`CoopEngine::gate_face`), its own time served all the same.
+    #[cfg(feature = "router")]
+    gated: AtomicBool,
     /// What the link of a face the router holds counted, kept as the look that lost the link let
     /// go of it, for the router's retiring of the face after the look (`CoopFace::message_reading`):
     /// the row holds no link by then. Cleared when the router is handed the row's next link.
@@ -4114,6 +4119,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self.routed
     }
 
+    /// Whether the engine's router does not read the face now (`Self::gated`), written by the
+    /// engine's gate of it alone (`CoopEngine::gate_face`).
+    #[cfg(feature = "router")]
+    pub(super) fn gated(&self) -> &AtomicBool {
+        &self.gated
+    }
+
     /// Keep `reading`, what the row's link counted, as the look that lost it lets go of it
     /// (`Self::last_reading`).
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
@@ -4248,6 +4260,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).places_first).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
+            #[cfg(feature = "router")]
+            addr_of_mut!((*at).gated).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).last_reading).write(std::sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
@@ -4384,6 +4398,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("places_first", offset_of!(Row, places_first)));
     #[cfg(feature = "router")]
     fields.push(("routed", offset_of!(Row, routed)));
+    #[cfg(feature = "router")]
+    fields.push(("gated", offset_of!(Row, gated)));
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fields.push(("last_reading", offset_of!(Row, last_reading)));
     #[cfg(wz_face_places)]
@@ -6054,7 +6070,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn settle_kept(&self, own: &mut ReaderOwn, led: LedPass) -> bool {
         let kept = &mut own.kept;
         let set = kept.set.take();
-        if kept.steady(Some(led.now_us), set.as_ref()) && !self.closed.load(Ordering::Acquire) {
+        if kept.steady(Some(led.now_us), set.as_ref())
+            && !self.faces_gated()
+            && !self.closed.load(Ordering::Acquire)
+        {
             kept.set = set;
             led.task && self.goes_on(kept)
         } else {
@@ -6396,6 +6415,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && own
                 .kept
                 .steady(pass.as_ref().map(|pass| pass.now_us), wait.as_ref())
+            && !self.faces_gated()
             && !self.closed.load(Ordering::Acquire);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let again = task && steady && self.goes_on(&own.kept);
@@ -6500,8 +6520,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         self.settle_pass(Some(pass.now_us));
-        let steady =
-            kept.steady(Some(pass.now_us), wait.as_ref()) && !self.closed.load(Ordering::Acquire);
+        let steady = kept.steady(Some(pass.now_us), wait.as_ref())
+            && !self.faces_gated()
+            && !self.closed.load(Ordering::Acquire);
         let again = task && steady && self.goes_on(kept);
         if steady {
             kept.set = wait.take();
@@ -6558,6 +6579,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.session_turn(room, back, told, read_us)
+    }
+
+    /// Whether the engine's router holds back the read of any face now (`CoopEngine::gate_face`):
+    /// a pass keeps no set of waits then, so the wait after the router lets a face go is gathered
+    /// anew, its input in it.
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn faces_gated(&self) -> bool {
+        #[cfg(feature = "router")]
+        {
+            self.router_gates_any()
+        }
+        #[cfg(not(feature = "router"))]
+        {
+            false
+        }
     }
 
     /// Whether the session's own entry (`SessionDue`) is owed at `now_us`: its due, as the
@@ -8491,6 +8528,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         back: &mut Option<IdleWait>,
     ) -> Option<IdleWait> {
         let WaitedRows { due_us, lent } = rows;
+        // A face the router does not read now is passed over as a lent one is: its input is not
+        // waited for, what its link holds is not read at once, and its time is its row's due.
+        #[cfg(feature = "router")]
+        let lent = self.gated_rows(lent);
         // Each face's read tells its facts outside the session (`SiteFacts`), and the faces'
         // records read the same facts under it: a face found holding input here answers the wait
         // with nothing of the session taken, a wait that is none needing no deadline. A group's
@@ -8672,10 +8713,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = pump_of(slot) else {
             return;
         };
-        let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
-            ReadInput::Due
-        } else {
+        let due = now_us >= face.read.due.pump_us() || pump.owes_out_of_band();
+        // A face the router does not read now has its own time served and nothing of its input
+        // taken: what it holds waits for the router to let it go.
+        #[cfg(feature = "router")]
+        let gated = face.gated.load(Ordering::Acquire);
+        #[cfg(feature = "router")]
+        if gated && !due {
+            return;
+        }
+        #[cfg(feature = "router")]
+        let serves = gated;
+        #[cfg(not(feature = "router"))]
+        let serves = false;
+        let input = if !due {
             ReadInput::Resume
+        } else if serves {
+            ReadInput::Serve
+        } else {
+            ReadInput::Due
         };
         let read = slot;
         read.rx_mut().sweep_chains(now_ms);
@@ -8753,6 +8809,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         if router.is_some() && owed_write && !face.site.facts().owes_write() {
             self.owe_router_room();
+        }
+        // The router may hold back what the face's walk fed it: the face is not read again until
+        // it is let go.
+        #[cfg(feature = "router")]
+        if router.is_some() && !gated {
+            self.gate_face(face);
         }
         let ended = walked == Walked::Ended;
         if ended {

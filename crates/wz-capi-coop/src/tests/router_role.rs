@@ -353,3 +353,97 @@ fn a_face_whose_link_went_keeps_its_count_in_the_routers_reading() {
         );
     });
 }
+
+/// At most how many puts B sends before the router stops reading it in the gate's test: more
+/// than the router holds for one face with no room (`EgressBudget`) before it stops reading the
+/// face that fed it.
+const GATED_PUTS: usize = 1024;
+
+/// A face whose puts fill what the router holds for a face with no room is not read until that is
+/// sent, and is read again once it is: while the hub's face to C has no room, B puts, a turn of
+/// the world after each, until the router stops reading B; then B puts more, which D, which has
+/// room, does not hear while B is held back, over more of the clock than B's own time at the hub
+/// takes to come due (within the lease). Once C has room, the router sends what it held, reads
+/// B again, and C and D hear every put, in order. That the router stopped reading B before
+/// `GATED_PUTS` is the control. Turned red by an engine that reads a face the router does not
+/// read on (`CoopEngine::gate_face`, or `CoopEngine::walk` as B's time comes: D hears the puts
+/// sent while B is held back), or one that never reads it again (`CoopEngine::carry_router`: C and D never hear the
+/// rest).
+#[test]
+fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
+    /// Turns of the world D's hearing is watched over while B is held back.
+    const HELD_TURNS: usize = 256;
+    /// The puts B sends once the router stopped reading it.
+    const HELD_PUTS: usize = 8;
+    /// The clock moved on after each turn while B's puts are held back: four seconds over the
+    /// turns, past the hub's keep-alive of B and short of the ten seconds of its lease.
+    const HELD_STEP_MS: u64 = 16;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        let d = client(&sim, 5, 0xd4, &hub_at);
+        sim.turns_until("the hub to hold B, C and D", || hub.faces_up() == 3);
+        assert_eq!(hub.route_faces(), 3, "the router holds the three faces");
+        let at_c = hearing(&c, KEY);
+        let at_d = hearing(&d, KEY);
+        sim.turns_to_rest();
+        let hub_addr: SocketAddr = hub_at
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the hub's endpoint names its address");
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
+        let mut sent = 0;
+        while hub.router_gated_faces() != Some(1) && sent < GATED_PUTS {
+            put_blocking(&b, KEY, &payload(sent));
+            sent += 1;
+            sim.turn();
+        }
+        assert_eq!(
+            hub.router_gated_faces(),
+            Some(1),
+            "CONTROL: the router stopped reading B within {GATED_PUTS} puts"
+        );
+        for _ in 0..HELD_TURNS {
+            sim.turn();
+        }
+        let heard = at_d.lock().unwrap().len();
+        for _ in 0..HELD_PUTS {
+            put_blocking(&b, KEY, &payload(sent));
+            sent += 1;
+        }
+        for _ in 0..HELD_TURNS {
+            sim.turn();
+            sim.advance_ms(HELD_STEP_MS);
+        }
+        assert_eq!(
+            at_d.lock().unwrap().len(),
+            heard,
+            "B is not read while the router holds it back"
+        );
+        sim.give_room(to_c);
+        sim.turns_until("C and D to hear every put", || {
+            at_c.lock().unwrap().len() == sent && at_d.lock().unwrap().len() == sent
+        });
+        let puts: Vec<Vec<u8>> = (0..sent).map(payload).collect();
+        assert_eq!(
+            *at_c.lock().unwrap(),
+            puts,
+            "C hears each put once, in order"
+        );
+        assert_eq!(
+            *at_d.lock().unwrap(),
+            puts,
+            "D hears each put once, in order"
+        );
+        assert_eq!(
+            hub.router_gated_faces(),
+            Some(0),
+            "the router reads B again"
+        );
+    });
+}

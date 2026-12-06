@@ -112,6 +112,8 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// The router's tick period (`RouterInbound::tick_period`), in microseconds; when the next
     /// tick is due is the session's (`EngineHalf::router_tick_us`), a due of its own entry.
     period_us: u64,
+    /// How many of the session's faces the router does not read now (`DirectFace::gated`).
+    gated: std::sync::atomic::AtomicUsize,
 }
 
 /// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
@@ -156,6 +158,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             loop_wake,
             owed,
             period_us,
+            gated: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -552,6 +555,73 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if woken || turn.ticks {
             RouterInbound::woken(&role.router);
         }
+        // A face the router lets go of is read again: its gate's wake rang this turn, which the
+        // offer of what the router holds above may have let go of too.
+        if role.gated.load(Ordering::Acquire) != 0 {
+            for face in self
+                .turned()
+                .filter(|face| face.gated().load(Ordering::Acquire))
+            {
+                if RouterInbound::read_gate(&role.router, Self::router_face_id(face)).is_none() {
+                    Self::ungate(role, face);
+                }
+            }
+        }
+    }
+
+    /// Whether the router does not read some face now (`DirectFace::gated`).
+    pub(super) fn router_gates_any(&self) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.gated.load(Ordering::Acquire) != 0)
+    }
+
+    /// Ask the router, after a walk of `face` it read, whether it reads the face on: a face whose
+    /// messages fill what the router holds for a link with no room is not read until that is sent
+    /// (`RouterInbound::read_gate`), as the router's own engine waits on the gate's wake before
+    /// it reads the face again. The face's input is then neither taken nor waited for
+    /// (`direct::CoopEngine::link_wait`), and the gate's wake owes the router the turn that lets
+    /// the face go (`Self::carry_router`).
+    pub(super) fn gate_face(&self, face: &direct::DirectFace<L, C, Abi>) {
+        let Some(role) = self.router.get() else {
+            return;
+        };
+        let id = Self::router_face_id(face);
+        let Some(gate) = RouterInbound::read_gate(&role.router, id) else {
+            return;
+        };
+        let owed = Arc::clone(&role.owed);
+        // Told once for the face's gate, whichever time it is raised: every ring owes one turn.
+        let _ = gate.tell_also(move || owed.rouse());
+        if !face.gated().swap(true, Ordering::AcqRel) {
+            role.gated.fetch_add(1, Ordering::AcqRel);
+        }
+        // A gate let go of before its wake was told of the engine rang nothing this read takes.
+        if RouterInbound::read_gate(&role.router, id).is_none() {
+            Self::ungate(role, face);
+        }
+    }
+
+    /// Read `face` again (`Self::gate_face`).
+    fn ungate(role: &RouterRole<L, C, Abi>, face: &direct::DirectFace<L, C, Abi>) {
+        if face.gated().swap(false, Ordering::AcqRel) {
+            role.gated.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// `lent`, the rows a read's wait passes over as lent to another read's step, with the faces
+    /// the router does not read now (`direct::CoopEngine::link_wait`).
+    pub(super) fn gated_rows<R: RowsLent>(&self, lent: R) -> GatedRows<'_, R, L, C, Abi> {
+        GatedRows {
+            lent,
+            engine: self.router_gates_any().then_some(self),
+        }
+    }
+
+    /// How many faces the router does not read now; `None` while no router is made.
+    #[cfg(test)]
+    pub(crate) fn router_gated_faces(&self) -> Option<usize> {
+        self.router().map(|router| router.egress_gated_faces())
     }
 
     /// Owe the router a turn that offers again what it holds: a link it holds was written what it
@@ -610,6 +680,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if routed.load(Ordering::Relaxed) && (!up || brought_up) {
             RouterInbound::deregister(router, id);
             routed.store(false, Ordering::Relaxed);
+            if let Some(role) = self.router.get() {
+                Self::ungate(role, face);
+            }
         }
         if up && !routed.load(Ordering::Relaxed) {
             #[cfg(wz_router_resource_snapshot)]
@@ -622,5 +695,54 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The id the router holds `face` by: its row.
     pub(super) fn router_face_id(face: &direct::DirectFace<L, C, Abi>) -> RouterFaceId {
         RouterFaceId(face.row() as u64)
+    }
+}
+
+/// The rows a read's wait passes over (`CoopEngine::gated_rows`): those lent to another read's
+/// step, and, while the router holds back some face's read, the faces it does.
+pub(super) struct GatedRows<
+    'e,
+    R,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
+    lent: R,
+    /// The engine whose faces' gates are read, `None` while it gates none.
+    engine: Option<&'e CoopEngine<L, C, Abi>>,
+}
+
+impl<R: Copy, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Clone
+    for GatedRows<'_, R, L, C, Abi>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R: Copy, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Copy
+    for GatedRows<'_, R, L, C, Abi>
+{
+}
+
+impl<
+        R: RowsLent,
+        L: CoopLinks + 'static,
+        C: ClockSource + Clone + 'static,
+        Abi: EngineCallbacks,
+    > RowsLent for GatedRows<'_, R, L, C, Abi>
+{
+    fn none(self) -> bool {
+        self.lent.none() && self.engine.is_none()
+    }
+
+    fn holds(self, at: usize) -> bool {
+        self.lent.holds(at)
+            || self.engine.is_some_and(|engine| {
+                engine
+                    .direct
+                    .get(at)
+                    .is_some_and(|face| face.gated().load(Ordering::Acquire))
+            })
     }
 }
