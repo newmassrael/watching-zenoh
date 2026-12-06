@@ -160,7 +160,10 @@ Out of scope:
   `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). There a
   batch is handed to the link to wait behind the owed frame (`waiting`), and a sender asks the
   link's room before it writes: a message that may not be dropped has room only while that cell
-  is free, and waits for the link otherwise.
+  is free, and waits for the link otherwise. A batch handed over with no room asked first (a
+  window's flush, the drain before a KeepAlive) that finds the cell taken waits in the link for
+  the stream to take what is before it (`StreamFlow::begin`), as pico's sender waits under its
+  lock; it is not dropped. A KeepAlive behind a waiting frame is still answered sent.
 - The drive offers the kept batches: `SessionLinkActions::offer_kept` walks the conduits in
   ascending band under a try of each lock, and only while the transport's `kept` mark is up. A
   pump step calls it after the link's service (`session_drive`), and so does every

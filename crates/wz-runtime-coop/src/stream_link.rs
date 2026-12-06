@@ -2281,9 +2281,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // priority, outside the transmit pipeline (`io/zenoh-transport/src/unicast/universal/link.rs`
     // @ `let message: TransportMessage = KeepAlive.into();`, written by
     // `link.send(&message, Some(Priority::Control))`), and the waiting frame is that write. One
-    // waits: a handshake sends one message at a time and waits for its answer, and a KeepAlive
-    // behind a frame that waits already is answered sent (`Self::begin`). A Close is kept apart
-    // as the link's last write (`Self::tx_last`).
+    // waits: a KeepAlive behind a frame that waits already is answered sent, and any other frame
+    // waits for the stream until that one is begun (`Self::begin`). A Close is kept apart as the
+    // link's last write (`Self::tx_last`).
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_send(
         &self,
@@ -2387,8 +2387,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Begin the frame `start .. start + len` of `slot` once nothing is owed before it, or, with
-    /// `wait`, seal it to wait behind what is owed where no other frame waits. `None` leaves
-    /// the slot its sender's, nothing of it read.
+    /// `wait`, seal it to wait behind what is owed, once no other frame waits there. `None`,
+    /// only without `wait`, leaves the slot its sender's, nothing of it read.
     fn begin(
         &self,
         slot: TxSlot,
@@ -2405,7 +2405,23 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         #[cfg(not(feature = "quic"))]
         let _ = reliability;
         let tx = self.tx.hold();
-        let clear = self.write_owed(&tx);
+        let mut clear = self.write_owed(&tx);
+        // A frame no place keeps, behind one that waits already, waits here for the stream to take
+        // what is before it: a window's batch the session flushes without asking for room first
+        // finds the cell taken, and is not to be lost there. zenoh-pico's sender writes its batch
+        // under the transmit lock until the stream took all of it
+        // (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), the lock a
+        // message that may not be dropped waits for
+        // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`).
+        while wait
+            && !clear
+            && tx.waiting().get().is_some()
+            && !Self::keep_alive(&tx, slot, start, len)
+        {
+            self.socket.wait_writable(SERVICE_WAIT_US);
+            clear = self.write_owed(&tx);
+        }
         if self.lost.get().is_some() {
             tx.region().release(slot);
             return Some(LinkSendOutcome::Dropped(LinkDropCause::WriterGone));
@@ -5721,9 +5737,9 @@ mod tests {
     }
 
     /// A KeepAlive behind a frame that waits already is answered sent and its slot given back: the
-    /// waiting frame speaks the line once written. A frame of any other kind behind it finds no
-    /// room. Turned red by a KeepAlive lost behind a waiting frame (`NoRoom`), or one written
-    /// twice.
+    /// waiting frame speaks the line once written. A frame of any other kind behind it waits for
+    /// the stream to take what is before it, and follows it. Turned red by a KeepAlive lost behind
+    /// a waiting frame (`NoRoom`), or one written twice, or by another frame lost there.
     #[test]
     fn a_keep_alive_behind_a_waiting_frame_is_answered_sent() {
         let link = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(4, 32));
@@ -5740,16 +5756,27 @@ mod tests {
             "the one that waits speaks for it"
         );
         assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            batch(b"first")[..3].to_vec(),
+            "nothing more written yet"
+        );
+        link.pipe().room_after_wait.set(Some(64));
+        assert_eq!(
             send_lent(&link, b"other", Some(0)),
-            LinkSendOutcome::Dropped(LinkDropCause::NoRoom),
-            "CONTROL: a frame of another kind behind the waiting one"
+            LinkSendOutcome::Sent,
+            "CONTROL: a frame of another kind waits for the stream behind the waiting one"
+        );
+        assert_eq!(
+            *link.pipe().room_waits.borrow(),
+            [SERVICE_WAIT_US],
+            "one wait for the stream"
         );
         link.pipe().takes.set(None);
         link.service();
         assert_eq!(
             link.pipe().writes.borrow().concat(),
-            [batch(b"first"), batch(&[keep])].concat(),
-            "one KeepAlive, behind the owed frame"
+            [batch(b"first"), batch(&[keep]), batch(b"other")].concat(),
+            "one KeepAlive, behind the owed frame, and the other frame behind it"
         );
         let slots: Vec<_> =
             core::iter::from_fn(|| link.tx_slot_acquire(16, Priority::DEFAULT)).collect();
@@ -6649,6 +6676,78 @@ mod tests {
                 })
                 .expect("the KeepAlive left");
             assert!(keep < second, "behind the KeepAlive: {wire:?}");
+        }
+
+        /// A window's batch flushed while the stream owes the rest of a frame and another frame
+        /// waits behind it is not lost in a build whose send places keep nothing the link refuses:
+        /// the batch waits in the link for the stream to take what is before it, and leaves behind
+        /// the frame that waited. The waiting frame is an express message of a more urgent
+        /// conduit, which leaves its own window and none other. The CONTROL is the wire before
+        /// the flush, which holds none of the window's message. Turned red by a link that answers
+        /// the flushed batch with no room (`NoRoom`) and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_window_flushed_behind_a_waiting_frame_waits_for_the_stream() {
+            if wz_session_core::link::SESSION_KEEPS_REFUSED {
+                return;
+            }
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            pipe(&link).takes.set(Some(3));
+            actions
+                .send_push_literal_qos("home/first", b"F", true, Priority::Data)
+                .expect("begun: the stream takes a part");
+            actions.batch_start().expect("a window opens");
+            let blocking = |key: &str, express: bool, priority: Priority| {
+                let mut push = wz_session_core::push_build::build_push_literal(key, b"B")
+                    .expect("a literal Put encodes");
+                wz_session_core::declare_ext_qos::set_push_qos(
+                    &mut push,
+                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+                )
+                .expect("a message's extension chain takes its QoS");
+                actions
+                    .send_network_message_qos(
+                        wz_session_core::network_message::NetworkMessage::Push(
+                            alloc::boxed::Box::new(push),
+                        ),
+                        true,
+                        express,
+                        priority,
+                    )
+                    .expect("the message is handed over");
+            };
+            blocking("home/second", false, Priority::Data);
+            blocking("home/third", true, Priority::DataHigh);
+            let has =
+                |wire: &[u8], what: &[u8]| wire.windows(what.len()).any(|bytes| bytes == what);
+            let control = pipe(&link).writes.borrow().concat();
+            assert!(
+                !has(&control, b"home/second"),
+                "CONTROL: in the window, {control:?}"
+            );
+            pipe(&link).room_after_wait.set(Some(4096));
+            actions.batch_flush().expect("the window is flushed");
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            let wire = pipe(&link).writes.borrow().concat();
+            let frames = frames_of(&wire);
+            let at = |key: &[u8]| frames.iter().position(|frame| has(&frame[..], key));
+            let second = at(b"home/second").expect("the window's message left");
+            let third = at(b"home/third").expect("the express message left");
+            assert!(third < second, "behind the frame that waited: {wire:?}");
+            assert!(!actions.take_congestion_close(), "nothing closes");
         }
 
         /// A blocking message of another conduit sent while the stream still owes a frame is
