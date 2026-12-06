@@ -2224,35 +2224,35 @@ mod routed_shared_memory {
             }
         }
 
-        /// Send `buffer` from `hub` on [`SENT`], to the other nodes alone.
-        fn send(self, hub: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
+        /// Send `buffer` from `from` on [`SENT`], to the other nodes alone.
+        fn send(self, from: &HandedSession, buffer: wz_session_core::extshm::ShmSendHandle) {
             match self {
                 Self::Put => {
                     let remote = PublishOptions::put().with_locality(Locality::Remote);
-                    hub.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
-                        .expect("the hub puts the buffer");
+                    from.publish_shm_on_wire_all(SENT, &WireKey::literal(), buffer, &remote)
+                        .expect("the node puts the buffer");
                 }
                 #[cfg(all(feature = "query", feature = "queryable"))]
-                Self::Get => Self::ask(hub, QueryOptions::get(), buffer),
+                Self::Get => Self::ask(from, QueryOptions::get(), buffer),
                 #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
                 Self::GetToB => {
-                    Self::ask(hub, QueryOptions::get().with_target_peer([B; 4]), buffer)
+                    Self::ask(from, QueryOptions::get().with_target_peer([B; 4]), buffer)
                 }
             }
         }
 
-        /// Ask from `hub` on [`SENT`] with `opts`, of the other nodes alone, with `buffer` for
+        /// Ask from `from` on [`SENT`] with `opts`, of the other nodes alone, with `buffer` for
         /// the value; its replies are not read.
         #[cfg(all(feature = "query", feature = "queryable"))]
         fn ask(
-            hub: &HandedSession,
+            from: &HandedSession,
             opts: QueryOptions,
             buffer: wz_session_core::extshm::ShmSendHandle,
         ) {
             let opts = opts
                 .with_allowed_destination(Locality::Remote)
                 .with_timeout_ms(60_000);
-            hub.get_shm_on_wire(
+            from.get_shm_on_wire(
                 SENT,
                 &WireKey::literal(),
                 &opts,
@@ -2262,7 +2262,7 @@ mod routed_shared_memory {
                     |_: &wz_session_core::reply_sink::ReplyRef<'_>| {},
                 ),
             )
-            .expect("the hub asks with the buffer");
+            .expect("the node asks with the buffer");
         }
     }
 
@@ -2454,6 +2454,74 @@ mod routed_shared_memory {
             assert_eq!(
                 route_buffer(seed, true, Sends::GetToB),
                 Routed::handed(false, false)
+            );
+        });
+    }
+
+    /// The hub, offering shared memory, and B, which offers it when `b_offers`, in the world of
+    /// `seed`; B then sends the hub a buffer holding [`IN_BUFFER`] once as `sends` says, which the
+    /// hub's own subscriber or queryable on [`KEPT`], hosted by its router, keeps. What the hub
+    /// was handed once the world rests, and whether B held its buffer alone meanwhile.
+    fn hub_handed(seed: u64, b_offers: bool, sends: Sends) -> (Vec<Vec<u8>>, bool) {
+        let sim = Sim::new(seed);
+        let [hub, b, _c] = hub_with_b_and_c(&sim, b_offers);
+        let kept: [Kept; 2] = Default::default();
+        sends.receive(&hub, &kept[0]);
+        let issued = in_buffer();
+        // B holds what the hub declared before the buffer is sent.
+        sim.turns_to_rest();
+        sends.send(&b, issued.send_handle());
+        sim.turns_until("the hub to be handed the buffer", || {
+            !kept[0].lock().unwrap().is_empty()
+        });
+        let Routed {
+            heard: [at_hub, _],
+            alone,
+        } = read_routed(&sim, &kept, &issued);
+        (at_hub, alone)
+    }
+
+    /// A face's put of a buffer of shared memory reaches the routing session's own subscriber,
+    /// which the router hosts, as the buffer: read through the session's reader where the face
+    /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold
+    /// its buffer alone. The CONTROL, run first, is the same put while B offers none, which the
+    /// hub is handed as the bytes, B holding its buffer alone. Turned red by a router given no
+    /// reader for the session (`CoopEngine::reading_shared_memory`: the subscriber is handed
+    /// nothing).
+    #[test]
+    fn a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer() {
+        assert_eq!(
+            hub_handed(SEEDS[0], false, Sends::Put),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Put),
+                (vec![IN_BUFFER.to_vec()], false)
+            );
+        });
+    }
+
+    /// A face's get whose value is a buffer of shared memory reaches the routing session's own
+    /// queryable, which the router hosts, with the buffer for its value: while the queryable
+    /// keeps what it was handed B does not hold its buffer alone. The CONTROL, run first, is the
+    /// same get while B offers none, whose value the hub is handed as the bytes. Turned red by a
+    /// router given no reader for the session (the query is handed to nobody), or a routed query
+    /// that copies the buffer the router lent (`RoutedQuery::of` passing over
+    /// `QueryRef::payload_shared`: B holds its buffer alone).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_faces_get_with_a_buffer_reaches_the_routing_sessions_queryable_as_the_buffer() {
+        assert_eq!(
+            hub_handed(SEEDS[0], false, Sends::Get),
+            (vec![IN_BUFFER.to_vec()], true),
+            "CONTROL: B offers no shared memory"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                hub_handed(seed, true, Sends::Get),
+                (vec![IN_BUFFER.to_vec()], false)
             );
         });
     }
