@@ -44,6 +44,19 @@ storage-replication = [
 ]
 # The alignment a replica answers and pulls (`aligner`), which a diverging digest starts.
 storage-aligner = ["storage-replication", "wz-storage/storage-aligner"]
+# The storage manager as a plugin of the node a session runs on (`plugin`): the storages its
+# document `plugins/storage_manager` declares, kept by a manager, and each change of the document
+# applied as its difference, which the node's admin space puts to the plugin. The plugin door is
+# the API's `plugins`, which upstream turns on with `unstable` and `internal`; the document and
+# its difference are wz-storage's.
+plugins = [
+    "zenoh/plugins",
+    "zenoh/internal",
+    "zenoh/unstable",
+    "wz-storage/adminspace-config-hotreload",
+    "dep:zenoh-util",
+    "dep:serde_json",
+]
 
 [dependencies]
 # The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The
@@ -65,6 +78,9 @@ wz-session-core = { path = "../wz-session-core" }
 # The wall clock a driver reads the cutoff of a sweep and the boundaries of a digest cycle from.
 wz-node-time = { path = "../wz-node-time", optional = true }
 log = { version = "0.4", optional = true }
+# The document a plugin's check is handed (`JsonKeyValueMap`), and its JSON text.
+zenoh-util = { path = "../wz-zenoh-util", optional = true }
+serde_json = { version = "1.0.145", optional = true }
 
 [dev-dependencies]
 # The sessions a test opens run on the cooperative engine and listen on the loopback.

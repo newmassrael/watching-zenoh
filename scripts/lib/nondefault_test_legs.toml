@@ -5826,9 +5826,11 @@
 
 # The drivers of a storage hosted on a session of the Rust API (`wz-storage-host`): the sweep of
 # its wildcard updates, the digest it publishes and reads, and the alignment it answers and pulls,
-# each behind the wz-storage feature of its name, which this crate forwards. No filter, so the
-# crate's default tests run beside them and a test added later is claimed without touching the row.
+# each behind the wz-storage feature of its name, which this crate forwards, and the storage
+# manager as a plugin of the node (`plugins`). No filter, so the crate's default tests run beside
+# them and a test added later is claimed without touching the row.
 "wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
+"wz-storage-host:*:8338adeb plugins" = ""
 "wz-storage-host:*:8338adeb storage-aligner" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
 

@@ -969,12 +969,15 @@ it, answers another document or refuses, and a refused write does not land
 `wz-zenoh` does the same on either engine under `plugins`: the runtime admin space hangs the
 check on the node's configuration, and an application starts a plugin by
 `Session::start_plugin` (`internal::plugins::RunningPluginTrait`), where upstream's plugins
-manager starts one from the configuration. The storage host's own plugin, which applies the
-storage manager's document difference (`wz_storage::storage_plugin_config::diffs`), is the
-storage lane's; wz's own action keys (`storage-add`, `volume-add` and their removals) reach it
-once they are read as writes of that document, which `wz-zenoh` cannot decode through `wz-admin`
-without the storage crate's cycle back to it. The plugins manager, the report of a plugin and its
-part of the admin space are (b)'s.
+manager starts one from the configuration. The storage host's own plugin
+(`wz_storage_host::plugin::StorageManagerPlugin`) applies the storage manager's document
+difference (`wz_storage::storage_plugin_config::diffs`) to a `HostedStorageManager` kept on a
+thread of its own, since a volume need not be `Send`. wz's storage intents (`storage-add`,
+`volume-add` and their removals) reach it as the writes of that document the runtime admin space
+makes of them (`write_storage_intent`), the one reader of the space's `config/**`. What the
+plugin does not carry yet is the tokio manager's report of its storages in the admin space
+(`admin_status_leaves`). The plugins manager, the report of a plugin and its part of the admin
+space are (b)'s.
 
 `wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
 `wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their

@@ -62,6 +62,9 @@ mod periodic;
 
 pub mod manager;
 
+#[cfg(feature = "plugins")]
+pub mod plugin;
+
 #[cfg(feature = "storage-mgr-garbage-collection")]
 pub mod garbage_collector;
 

@@ -4848,6 +4848,7 @@ name = "wz-storage-host"
 version = "0.1.0"
 dependencies = [
  "log",
+ "serde_json",
  "wz-node-time",
  "wz-platform",
  "wz-session-core",
@@ -4855,6 +4856,7 @@ dependencies = [
  "zenoh",
  "zenoh-buffers",
  "zenoh-protocol",
+ "zenoh-util",
 ]
 
 [[package]]
