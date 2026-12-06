@@ -7723,6 +7723,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.fact_multilink_pubkey(|slot| slot.clone())
     }
 
+    /// Whether this link ran the multilink extension with its peer: the peer's key is latched
+    /// ([`Self::multilink_pubkey`]), read without copying it.
+    #[cfg(feature = "transport-multilink")]
+    pub fn multilink_negotiated(&self) -> bool {
+        self.fact_multilink_pubkey(|slot| slot.is_some())
+    }
+
     /// R2943 — write this link's DECLARED reliability class, the egress twin of
     /// [`Self::set_link_priority_range`]: the negotiation's outcome is what
     /// writes it (`settle_qos_link`), and `None` returns the link to its
@@ -10329,7 +10336,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         wz_frame_admission
     ))]
     pub(crate) fn link_admitted(&self, remote_zid: Option<&SessionZid>) -> bool {
+        // A link that ran the multilink extension asks as one of the session's links: the
+        // extension's stages ran before this question at both ends (`drive::decide_admitted`).
+        #[cfg(feature = "transport-multilink")]
+        let joining = self.multilink_negotiated();
         R::with_mutex_mut(&self.link.link_lease, |slot| match slot {
+            #[cfg(feature = "transport-multilink")]
+            Some(lease) if joining => lease.reserve_joining(remote_zid),
             Some(lease) => lease.reserve(remote_zid),
             None => true,
         })

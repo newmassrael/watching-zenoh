@@ -10,9 +10,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{
-    EntityRow, FanoutError, FilterPlane, FilteredPut, SessionApi, SubscriberSink, WireKey,
-};
+use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -197,6 +195,60 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
         engine.put_plain_filtered(filter, b"v", &params),
         FilteredPut::Suppressed,
         "a plain put nothing the filter counts wants is held back"
+    );
+}
+
+/// Each matching listener owed a verdict is told it once, by the one hand-out, one pin at a time:
+/// two listeners on a key are each told the match a subscriber of the session's own makes and
+/// its end, a listener on another key is told nothing, and the subscriber is handed nothing by
+/// the verdicts' walk. The CONTROL is every log before the subscriber. Turned red by the hand-out
+/// ending a matching listener's call untold on a verdict's walk (`Walk::Verdict` in
+/// `CoopEngine::call_pinned`), a pin that stops after the first listener, or one that tells a
+/// listener twice.
+#[test]
+fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    let listen = |key: &str| {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let into = log.clone();
+        engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                key,
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    into.lock().unwrap().push(matching)
+                }),
+                true,
+            )
+            .expect("a session with rows left declares");
+        log
+    };
+    let heard = |log: &Arc<Mutex<Vec<bool>>>| log.lock().unwrap().clone();
+    let first = listen("demo/l/v");
+    let second = listen("demo/l/v");
+    let other = listen("demo/l/elsewhere");
+    assert_eq!(
+        (heard(&first), heard(&second), heard(&other)),
+        (vec![], vec![], vec![]),
+        "CONTROL: nothing matches before the subscriber"
+    );
+    let (id, count) = subscribe(&engine, "demo/l/v", Locality::Any);
+    assert_eq!(
+        (heard(&first), heard(&second), heard(&other)),
+        (vec![true], vec![true], vec![]),
+        "each listener on the key is told the match once"
+    );
+    engine.undeclare_entity(id);
+    assert_eq!(
+        (heard(&first), heard(&second), heard(&other)),
+        (vec![true, false], vec![true, false], vec![]),
+        "each listener on the key is told the end once"
+    );
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "the verdicts' walk hands the subscriber nothing"
     );
 }
 

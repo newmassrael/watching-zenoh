@@ -73,10 +73,14 @@ fn reaches(
     listener: &QuicHost<PosixUdpSocket>,
 ) -> Result<(), QuicError> {
     let listening = listener
-        .listen(LOOPBACK, QuicStreams::DEFAULT)
+        .listen(LOOPBACK, QuicStreams::DEFAULT.into())
         .expect("a listener");
     let mut dial = dialler
-        .dial(listening.local(), QuicStreams::DEFAULT, DialPeer::NONE)
+        .dial(
+            listening.local(),
+            QuicStreams::DEFAULT.into(),
+            DialPeer::NONE,
+        )
         .expect("a dial");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut taken = None;
@@ -115,7 +119,7 @@ fn a_role_the_config_gives_no_material_for_is_refused() {
     let ours = pem();
     let dial_only = host(&config(Some(&ours), None));
     assert!(matches!(
-        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT),
+        dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
         Err(LinkOpenError::Unsupported)
     ));
     let half = CapiTlsConfig {

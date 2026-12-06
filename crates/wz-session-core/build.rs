@@ -81,6 +81,12 @@ fn main() {
         && on("CARGO_FEATURE_SESSION_CLOSE_INGRESS")
         && on("CARGO_FEATURE_ALLOC");
     println!("cargo:session_close_ingress={}", u8::from(lifecycle_query));
+    // Whether the scheme of the link of QUIC datagrams is a tag of the grammar
+    // (`link-quic-datagram`), for a dependent whose match of the tags names each.
+    println!(
+        "cargo:quic_datagram={}",
+        u8::from(on("CARGO_FEATURE_LINK_QUIC_DATAGRAM"))
+    );
     // Which default the limits that a zenoh preset takes upstream's value of were compiled with
     // (`limits-zenoh`, `caps_generated.rs`), for a C ABI crate's conformance statement.
     println!(

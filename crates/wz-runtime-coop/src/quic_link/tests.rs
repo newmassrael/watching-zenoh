@@ -12,7 +12,7 @@ use core::cell::{Cell, RefCell};
 use core::net::Ipv4Addr;
 
 use wz_session_core::link::{LinkDropCause, LinkEndsText, LinkRoom, LinkSendOutcome, RoomWait};
-use wz_session_core::locator::QuicStreamChoice;
+use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -45,6 +45,8 @@ struct TestConnection {
     peer: SocketAddr,
     /// The companion's batch size, when the connection carries one.
     apart: Option<usize>,
+    /// Whether the connection carries its frames on its datagrams alone.
+    datagrams: bool,
     sent_apart: Apart,
     /// Whether the stream takes nothing now, and whether a send apart fails.
     full: Rc<Cell<bool>>,
@@ -62,6 +64,7 @@ impl StreamSocket for TestConnection {
         StreamEnds::Quic {
             local: self.local,
             peer: self.peer,
+            datagrams: self.datagrams,
         }
     }
 
@@ -80,6 +83,10 @@ impl StreamSocket for TestConnection {
 
     fn apart_mtu(&self) -> Option<usize> {
         self.apart
+    }
+
+    fn apart_only(&self) -> bool {
+        self.datagrams
     }
 
     fn send_apart(&self, frame: &[u8]) -> Result<bool, ()> {
@@ -136,14 +143,14 @@ impl StreamSocket for TestConnection {
 /// The connections waiting on a listener of the test.
 type Accepting = Rc<RefCell<VecDeque<TestConnection>>>;
 
-/// The host's QUIC stack, as the test keeps it: the listeners by address, the streams and the
+/// The host's QUIC stack, as the test keeps it: the listeners by address, the carriage and the
 /// endpoint each dial and listen was asked for, the frames the dialled ends wrote, and whether the
 /// next handshake is refused.
 #[derive(Default)]
 struct Host {
     listeners: RefCell<BTreeMap<SocketAddr, Accepting>>,
-    dialled: RefCell<Vec<(QuicStreams, String)>>,
-    listened: RefCell<Vec<QuicStreams>>,
+    dialled: RefCell<Vec<(QuicCarriage, String)>>,
+    listened: RefCell<Vec<QuicCarriage>>,
     written: Lanes,
     sent_apart: Apart,
     full: Rc<Cell<bool>>,
@@ -192,13 +199,13 @@ impl QuicOpen for TestOpen {
     fn dial(
         &self,
         at: SocketAddr,
-        streams: QuicStreams,
+        carriage: QuicCarriage,
         peer: DialPeer<'_>,
     ) -> Result<TestConnection, LinkOpenError> {
         self.0
             .dialled
             .borrow_mut()
-            .push((streams, String::from(peer.endpoint())));
+            .push((carriage, String::from(peer.endpoint())));
         let accepting = Rc::clone(
             self.0
                 .listeners
@@ -208,7 +215,15 @@ impl QuicOpen for TestOpen {
         );
         let (to_listener, to_dialler) = (Queue::default(), Queue::default());
         let refused = self.0.refuse.get();
-        let apart = (streams.mixed_rel == QuicStreamChoice::Enabled).then_some(APART_MTU);
+        // A connection of datagrams carries every frame apart, at the bound the companion's
+        // frames are held to here.
+        let datagrams = carriage.is_datagrams();
+        let apart = match carriage {
+            QuicCarriage::Streams(streams) => {
+                (streams.mixed_rel == QuicStreamChoice::Enabled).then_some(APART_MTU)
+            }
+            QuicCarriage::Datagrams => Some(APART_MTU),
+        };
         if !refused {
             accepting.borrow_mut().push_back(TestConnection {
                 inbound: Rc::clone(&to_listener),
@@ -219,6 +234,7 @@ impl QuicOpen for TestOpen {
                 local: at,
                 peer: DIALLER,
                 apart,
+                datagrams,
                 sent_apart: Apart::default(),
                 full: Rc::default(),
                 apart_fails: Rc::default(),
@@ -234,6 +250,7 @@ impl QuicOpen for TestOpen {
             local: DIALLER,
             peer: at,
             apart,
+            datagrams,
             sent_apart: Rc::clone(&self.0.sent_apart),
             full: Rc::clone(&self.0.full),
             apart_fails: Rc::clone(&self.0.apart_fails),
@@ -241,8 +258,12 @@ impl QuicOpen for TestOpen {
         })
     }
 
-    fn listen(&self, at: SocketAddr, streams: QuicStreams) -> Result<TestListener, LinkOpenError> {
-        self.0.listened.borrow_mut().push(streams);
+    fn listen(
+        &self,
+        at: SocketAddr,
+        carriage: QuicCarriage,
+    ) -> Result<TestListener, LinkOpenError> {
+        self.0.listened.borrow_mut().push(carriage);
         let mut listeners = self.0.listeners.borrow_mut();
         if listeners.contains_key(&at) {
             return Err(LinkOpenError::AddressInUse);
@@ -422,13 +443,83 @@ fn a_locator_s_streams_reach_the_host_as_written() {
         mixed_rel: QuicStreamChoice::Enabled,
     };
     let _required = links.begin_initiator(quic(required)).expect("a dial");
-    assert_eq!(open.0.listened.borrow().as_slice(), [asked]);
+    assert_eq!(open.0.listened.borrow().as_slice(), [asked.into()]);
     assert_eq!(
         open.0.dialled.borrow().as_slice(),
         [
-            (asked, String::from("quic/host.example:7447")),
-            (required, String::new()),
+            (asked.into(), String::from("quic/host.example:7447")),
+            (required.into(), String::new()),
         ]
+    );
+}
+
+/// A link over a connection of datagrams alone carries every frame apart, of either class, whole
+/// and with no length before it, each at the bound of the connection's datagrams; a frame past
+/// that bound is lost while the link goes on, the host is asked for datagrams at both ends, and
+/// each end names the other with `rel=0`, as a link of QUIC datagrams. Turned red by a reliable
+/// frame written on a stream the connection does not have (`StreamFlow::apart_mtu` answering
+/// `None` for `Reliable`), a batch prefixed by its length, or ends reported as a streamed link's.
+#[test]
+fn a_connection_of_datagrams_carries_every_frame_apart() {
+    let open = TestOpen::default();
+    let links = links(&open).with_tx_buffers(2, 64);
+    let datagrams = Locator::quic_carrying(AT, QuicCarriage::Datagrams);
+    let listener = links.open_listener(datagrams).expect("a listener");
+    assert_eq!(listener.local(), datagrams);
+    let dialled = links
+        .open_initiator(datagrams)
+        .expect("the dial waited out");
+    let accepted = listener
+        .accept()
+        .expect("a sound listener")
+        .expect("the listener's end of the connection");
+    assert_eq!(
+        open.0.listened.borrow().as_slice(),
+        [QuicCarriage::Datagrams]
+    );
+    assert_eq!(
+        open.0.dialled.borrow().as_slice(),
+        [(QuicCarriage::Datagrams, String::new())]
+    );
+    assert_eq!(dst(&dialled).as_deref(), Some("quic/192.0.2.1:7447?rel=0"));
+    assert_eq!(dst(&accepted).as_deref(), Some("quic/10.0.0.2:40000?rel=0"));
+    let sink = dialled.sink();
+    assert_eq!(
+        sink.link_subject().and_then(|subject| subject.kind),
+        Some(wz_session_core::link::LinkKind::QuicDatagram)
+    );
+    for class in [Reliability::BestEffort, Reliability::Reliable] {
+        assert!(sink.carries_apart(class), "{class:?}");
+        assert_eq!(sink.link_mtu_for(class), APART_MTU, "{class:?}");
+        assert!(!sink.batch_length_prefixed_for(class), "{class:?}");
+        assert_eq!(sink.ms_since_wire_write_for(class), None, "{class:?}");
+    }
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::BestEffort, b"be"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(
+        send_frame(&dialled, Priority::Control, Reliability::Reliable, b"rel"),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(
+        open.0.sent_apart.borrow().as_slice(),
+        [b"be".to_vec(), b"rel".to_vec()]
+    );
+    assert!(open.0.written.borrow().is_empty(), "no stream was written");
+    assert_eq!(sink.ms_since_wire_write_for(Reliability::Reliable), Some(0));
+    assert_eq!(
+        send_frame(
+            &dialled,
+            Priority::Control,
+            Reliability::Reliable,
+            b"too long!"
+        ),
+        LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+    );
+    assert_eq!(
+        send_frame(&dialled, Priority::Data, Reliability::Reliable, b"on"),
+        LinkSendOutcome::Sent
     );
 }
 
