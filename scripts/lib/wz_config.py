@@ -8086,7 +8086,7 @@ def cmd_selftest() -> int:
            and "peer" in derived("pico", {"peer"}))
     expect("peer is the graded capic-peer",
            derived("c", {"peer"}) >= {"peer", "scout", "link-udp"}
-           and graded_features("capic-peer") == {"peer"})
+           and graded_features("capic-peer") == {"engine-tokio", "peer"})
     # The limits and their derivations.
     sample = read_decl_toml(SAMPLE)
     expect("a sample declaration validates", validate_decl(sample) == [])
