@@ -10,7 +10,7 @@
 //! the loaded host serves, and without this their keepalives fall further behind each interval
 //! until the leases of all of them, the older ones included, run out.
 //!
-//! [`crate::capacity_control`] closes the loop on the lateness of the keepalive timers
+//! The tokio engine's `capacity_control` closes the loop on the lateness of the keepalive timers
 //! ([`wz_session_core::capacity::AdmissionControl`]) and asks this registry to keep fewer. The
 //! registry is not the forwarder's face table: that is the loop's, behind an `Rc`, and a router
 //! that is short of CPU is exactly the one whose loop is not running when it is needed. The

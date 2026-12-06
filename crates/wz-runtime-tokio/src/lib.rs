@@ -81,29 +81,9 @@ wz_session_core::heap_session_profile!("wz-runtime-tokio";);
 // multicast transport drive loop (`multicast_glue`) is independent of this
 // module (it dispatches into the shared `ApplicationLayerObserver` directly,
 // not through the unicast `SessionLinkActions`).
-/// One observation of what a router tells its faces about declarations, target `wz::routing`: a
-/// tracing event where `tracing-spans` is built, a `log` record elsewhere. The tracing event is a
-/// ROOT event (`parent: None`): upstream's test of its regions counts every event that has its
-/// `register_subscriber` span as an ancestor, and a declaration is sent to a face from inside
-/// that span, so an event that took the current span as its parent would be counted as one more
-/// registration. The message names the node, as the root event carries no `demux{zid}` scope.
-#[allow(unused_macros)] // a build without a router feature has no call
-macro_rules! route_event {
-    ($fmt:literal $(, $arg:expr)* $(,)?) => {{
-        #[cfg(feature = "tracing-spans")]
-        tracing::debug!(
-            target: "wz::routing",
-            parent: Option::<tracing::Id>::None,
-            $fmt
-            $(, $arg)*
-        );
-        #[cfg(not(feature = "tracing-spans"))]
-        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
-    }};
-}
-
 /// One line of what a PEER tells its faces, written by the face registry of the C ABI core
-/// (`wz-capi-core`), which has no logger of its own: the same observation as `route_event!`
+/// (`wz-capi-core`), which has no logger of its own: the same observation as the router's
+/// `route_event!`
 /// (target `wz::routing`, a root tracing event where `tracing-spans` is built, a `log` record
 /// elsewhere), so the sender of a declaration reads in the run log of upstream's regions tests
 /// beside the router's lines. A peer keeps no other trace of the declarations it sends, and a
@@ -111,7 +91,15 @@ macro_rules! route_event {
 /// receiver without it. The caller formats lazily (`format_args!`), so a run that does not log at
 /// debug level pays a level check.
 pub fn route_trace(line: core::fmt::Arguments<'_>) {
-    route_event!("{}", line);
+    #[cfg(feature = "tracing-spans")]
+    tracing::debug!(
+        target: "wz::routing",
+        parent: Option::<tracing::Id>::None,
+        "{}",
+        line
+    );
+    #[cfg(not(feature = "tracing-spans"))]
+    log::debug!(target: "wz::routing", "{}", line);
 }
 
 /// Whether a `wz::routing` line ([`route_trace`]) is written now: what a caller asks before it
@@ -127,26 +115,9 @@ pub fn route_tracing() -> bool {
     }
 }
 
-/// A data message's timestamp as a `wz::routing` line names it: the NTP64 time in hex and the
-/// stamping node's zid as zenoh prints it (`<time>/<zid>`), or `none`. Upstream's regions tests
-/// judge a duplicate delivery by this pair (`unique_timestamps`), so the router's egress lines,
-/// its boundary decisions and a peer's receptions name one message by it. Formatted only when a
-/// line is written.
-pub struct TimestampText<'a>(pub Option<&'a wz_session_core::sample::TimestampHint>);
-
-impl core::fmt::Display for TimestampText<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self.0 {
-            Some(ts) => write!(
-                f,
-                "{:016x}/{}",
-                ts.time,
-                wz_session_core::zid_hex::zid_to_zenoh_hex(&ts.zid)
-            ),
-            None => f.write_str("none"),
-        }
-    }
-}
+/// A data message's timestamp as a `wz::routing` line names it, at the path the C ABI core reads
+/// it by.
+pub use wz_session_core::sample::TimestampText;
 
 // R311y453 — live NIC-name resolution for the §5.16 `interfaces` subject axis.
 // Gated on `link-interfaces`, which owns the `libc` dependency the `getifaddrs`

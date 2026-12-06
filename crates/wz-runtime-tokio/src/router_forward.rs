@@ -18,8 +18,7 @@
 //! one remaining use and went too). Where a note below says "the pin" with a 1.5.0 line
 //! number, the code and the cited pin source are authoritative.
 //!
-//! [`RouterForwarder`] is the 4th [`FaceForwarder`],
-//! the wz port of zenoh's `hat/router` routing strategy, and the forwarder of a
+//! [`FaceRouter`] is the wz port of zenoh's `hat/router` routing strategy, and the forwarder of a
 //! peer node too (at node mode Peer). Where a linkstate peer hat keeps ONE
 //! [`LinkstateNetwork`] graph, the router maintains TWO graphs — `routers_net` (the Router-tier mesh) and `linkstatepeers_net`
 //! (the Peer-tier mesh) — exactly as zenoh's `HatTables` keeps `routers_net`
@@ -33,7 +32,7 @@
 //! zenoh erases its per-HAT state behind three `Box<dyn Any>` slots
 //! (`Tables.hat` / `FaceState.hat` / `Resource.context.hat`) so one dispatcher
 //! skeleton serves the client / p2p-peer / linkstate-peer / router HATs. wz's
-//! [`FaceForwarder`] trait is the same
+//! [`RouterInbound`](wz_router_core::router_inbound::RouterInbound) trait is the same
 //! multi-hat seam expressed without type erasure: each forwarder owns TYPED
 //! self-state, and the run-mode selects the concrete forwarder. The router is
 //! the one routing type beside `NoOpForwarder`: a peer node is this forwarder
@@ -53,7 +52,7 @@
 //!   a face whose routing zid never surfaced) is HELD without a graph link.
 //! - `forward` ingests an inbound `OAM_LINKSTATE` into the INBOUND face's
 //!   tier-net, re-floods the changed nodes onward, and coalesces the
-//!   spanning-tree recompute onto the [`tick`](FaceForwarder::tick) (D2c), per
+//!   spanning-tree recompute onto the [`tick`](wz_router_core::router_inbound::RouterInbound::tick) (D2c), per
 //!   net.
 //! - The flood is **TIER-SCOPED**: a `routers_net` change reaches only Router
 //!   faces, a `linkstatepeers_net` change only Peer faces. The two graphs
@@ -104,7 +103,7 @@
 //! `compute_push_forward` core on the tier's `(net, subs)` fanned out
 //! tier-scoped) — a peer-sourced Push to peer-mesh subs, a router-sourced one to
 //! router-mesh subs (zenoh's master-gate-free route blocks). The
-//! [`tick`](FaceForwarder::tick) RE-ADVERTISES each tier's NATIVE subs + qabls to
+//! [`tick`](wz_router_core::router_inbound::RouterInbound::tick) RE-ADVERTISES each tier's NATIVE subs + qabls to
 //! the new tree children a recompute adds (the shared
 //! `re_advertise_interest_into` per net). A `Push` is still COUNTED (the
 //! reception witness); a Client-tier Push (no mesh) stays count-only.
@@ -112,7 +111,7 @@
 //! ## Slice C2 (client cross-tier subscription advertisement) — landed
 //!
 //! A CLIENT-face `DeclareSubscriber` lands in the per-face
-//! [`client_subs`](RouterForwarder#structfield.client_subs) leaf store, and the
+//! `client_subs` leaf store, and the
 //! router ADVERTISES self's now-derived cross-tier interest into BOTH meshes — a
 //! self-sourced `DeclareSubscriber` (node_id 0) flooded to self's tree children
 //! (`RouterForwarder::repropagate`),
@@ -207,7 +206,7 @@
 //! cross-mesh + client legs split exactly as the data plane's `forward_push_tier`
 //! / `bridge_push_cross_mesh` / `deliver_to_client_subscribers` /
 //! `publish_client_push_into_meshes`. A CLIENT-face `DeclareQueryable` lands in the
-//! per-face [`client_qabls`](RouterForwarder#structfield.client_qabls) store
+//! per-face `client_qabls` store
 //! (`RouterForwarder::declare_queryable`); the
 //! query route reads its `complete` / `distance`.
 //!
@@ -222,7 +221,7 @@
 //! `complete_query_directions` + client faces). Each forwarded Request ALLOCATES a
 //! [`PendingQueries`] return entry (the
 //! reverse Response route is C5c, below); an EMPTY route prompts a `ResponseFinal`
-//! to the querier. [`deregister`](FaceForwarder::deregister) purges `client_qabls` +
+//! to the querier. [`deregister`](wz_router_core::router_inbound::RouterInbound::deregister) purges `client_qabls` +
 //! the pending entries keyed by the departed face BEFORE its linkless
 //! early-return (OBLIGATION 1).
 //!
@@ -239,7 +238,7 @@
 //! upstream rid and unicasting to the recorded inbound face — a MESH face
 //! (transit) or a CLIENT face (a local querier), the tier-agnostic
 //! `send_to_face`. The
-//! [`tick`](FaceForwarder::tick) additionally sweeps the pending table for
+//! [`tick`](wz_router_core::router_inbound::RouterInbound::tick) additionally sweeps the pending table for
 //! branches past their deadline
 //! (`reap_timed_out_queries`, zenoh's
 //! `QueryCleanup`): a synthesized `Err("Timeout")` reply per reaped branch + the
@@ -399,8 +398,26 @@ use wz_session_core::wireexpr_resolve::{
     wireexpr_names_a_declaration, KeyexprBuf, KeyexprPastBound, MappingSpaces, ViewedParts,
 };
 
-#[cfg(doc)]
-use crate::accept_loop::FaceForwarder;
+/// One observation of what a router tells its faces about declarations, target `wz::routing`: a
+/// tracing event where `tracing-spans` is built, a `log` record elsewhere. The tracing event is a
+/// ROOT event (`parent: None`): upstream's test of its regions counts every event that has its
+/// `register_subscriber` span as an ancestor, and a declaration is sent to a face from inside
+/// that span, so an event that took the current span as its parent would be counted as one more
+/// registration. The message names the node, as the root event carries no `demux{zid}` scope.
+macro_rules! route_event {
+    ($fmt:literal $(, $arg:expr)* $(,)?) => {{
+        #[cfg(feature = "tracing-spans")]
+        tracing::debug!(
+            target: "wz::routing",
+            parent: Option::<tracing::Id>::None,
+            $fmt
+            $(, $arg)*
+        );
+        #[cfg(not(feature = "tracing-spans"))]
+        log::debug!(target: "wz::routing", $fmt $(, $arg)*);
+    }};
+}
+
 #[cfg(test)]
 mod test_engine;
 #[cfg(test)]
@@ -527,7 +544,7 @@ use wz_router_core::linkstate_routes::{ClientQueryRoutes, ClientRoutes, DataRout
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::{LockCell, RouterLocks};
 use wz_router_core::tables_hold::{Publish, TablesHold};
-/// The `routing-table-sharing` policy [`RouterForwarder::with_table_sharing`] takes; its
+/// The `routing-table-sharing` policy [`FaceRouter::with_table_sharing`] takes; its
 /// `Default` is the build's value.
 pub use wz_session_core::policy::RoutingTableSharing;
 
@@ -680,7 +697,7 @@ struct MeshHat<L: RouterLocks> {
     net: Arc<LinkstateNetwork>,
     ///A spanning-tree recompute of `net` is pending (the D2c coalescing flag).
     /// zenoh runs a SEPARATE `TreesComputationWorker` per net; wz coalesces
-    /// every net onto the one [`tick`](FaceForwarder::tick) cadence the trait
+    /// every net onto the one [`tick`](wz_router_core::router_inbound::RouterInbound::tick) cadence the trait
     /// seam offers, with one dirty flag per net (a functional-equivalent
     /// simplification of the independent debounce workers). Only a writer of
     /// the tables sets or clears it.
@@ -1021,7 +1038,7 @@ type ClientTokens = ClientTokenStore;
 /// [`MeshHat`]'s are.
 ///
 /// Every table is leaf state keyed by [`FaceId`], so
-/// [`deregister`](FaceForwarder::deregister) MUST purge the departing face from
+/// [`deregister`](wz_router_core::router_inbound::RouterInbound::deregister) MUST purge the departing face from
 /// its region's hat BEFORE its linkless early-return (OBLIGATION 1).
 #[derive(Clone)]
 struct BrokerHat<F: FaceIo, L: RouterEngine> {
@@ -1050,7 +1067,7 @@ struct BrokerHat<F: FaceIo, L: RouterEngine> {
     /// deferred, since R2880, on a router that does not carry a peer-source
     /// Query north); their completeness feeds the GLOBAL
     /// BestMatching at distance 1. A3 advertises them into both meshes
-    /// ([`repropagate`](RouterForwarder::repropagate))
+    /// ([`repropagate`](FaceRouter::repropagate))
     /// and the store contributes to the merged
     /// `derived_cross_tier_qabl_info`. The same store as `subs`, with the info
     /// held beside each id, so each of those reads asks the index by key.
@@ -1065,7 +1082,7 @@ struct BrokerHat<F: FaceIo, L: RouterEngine> {
     /// `UndeclareToken(id, ext=null)` carrying no keyexpr, and keeping the id
     /// also refcounts two tokens sharing a keyexpr correctly. The cross-tier
     /// advertisement is
-    /// [`repropagate`](RouterForwarder::repropagate)
+    /// [`repropagate`](FaceRouter::repropagate)
     /// (derive-not-store), so `declare_token_interest`'s CURRENT replay must
     /// FOLD this store (excluding the requester), the twin of
     /// `dump_interest_subs` folding `subs`.
@@ -1123,7 +1140,7 @@ impl<F: FaceIo, L: RouterEngine> BrokerHat<F, L> {
 }
 
 /// R2910 — whether a mesh hat's TOKEN table declares `keyexpr` exactly; the
-/// token plane of [`RouterForwarder::names_a_resource`], split out because the
+/// token plane of [`FaceRouter::names_a_resource`], split out because the
 /// table exists only under `routing-token-tables`.
 #[cfg(feature = "routing-token-tables")]
 fn mesh_tokens_name<L: RouterLocks>(hat: &MeshHat<L>, keyexpr: &str) -> bool {
@@ -1258,7 +1275,7 @@ impl core::fmt::Display for Crossing<'_> {
             Crossing::Push(push) => write!(
                 f,
                 "push ts={}",
-                crate::TimestampText(push.push_time().as_ref())
+                wz_session_core::sample::TimestampText(push.push_time().as_ref())
             ),
             #[cfg(feature = "routing-token-tables")]
             Crossing::Token(keyexpr) => write!(f, "token key={keyexpr}"),
@@ -1966,7 +1983,7 @@ fn client_keyexprs<'a, V: client_store::Held + 'a>(
 /// SOUTH of it. The pin puts that face in `North` whatever its mode, and so
 /// does this.
 ///
-/// Item 751 — [`RouterForwarder::place_face`] is the production reader now, for a
+/// Item 751 — [`FaceRouter::place_face`] is the production reader now, for a
 /// router on the `auto` preset and on a custom partition alike; this keeps the
 /// `auto` table in the tests' hands.
 #[cfg(test)]
@@ -2022,7 +2039,7 @@ impl InterestFlow {
 
 /// R2911 — one query's route as the caches serve it: the mesh queryables per
 /// [`MeshQueryBlock`] (same order) and the client queryables per broker hat
-/// ([`RouterForwarder::broker_regions`] order). The pin holds these in ONE
+/// ([`FaceRouter::broker_regions`] order). The pin holds these in ONE
 /// `QueryTargetQablSet` and applies the target to it
 /// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `fn compute_final_route(`);
 /// wz keeps the legs apart because a mesh leg is sent along a tree and a client
@@ -2033,7 +2050,7 @@ struct QueryRoute {
 }
 
 /// One mesh tier's query-route parameters, resolved by
-/// [`RouterForwarder::mesh_query_block`] — zenoh `compute_query_route`'s block-1
+/// [`FaceRouter::mesh_query_block`] — zenoh `compute_query_route`'s block-1
 /// (routers_net) / block-2 (linkstatepeers_net) after source
 /// selection (a cross block's egresses then pass the inter-region filter, R2880) (`zenoh/src/net/routing/hat/router/queries.rs`
 /// @ `fn insert_target_for_qabls`). Carries the tree ROOT to route
@@ -2152,7 +2169,7 @@ struct RouterFaceState<F: FaceIo, L: RouterEngine> {
     /// @ `let do_initial_interest =`), and a node's open waits for it from every peer it
     /// connected to (`open/return_conditions/declares`), so that what the remote declared before
     /// the link came up is held when the program can declare anything
-    /// ([`RouterForwarder::initial_declares_pending`]). Set by the arrival, never by a timer.
+    /// ([`FaceRouter::initial_declares_pending`]). Set by the arrival, never by a timer.
     initial_final: bool,
     /// The client legs of the routes of this face's Puts that named one of its aliases with no
     /// suffix, by the alias ([`AliasRoutes`]). Shared by every version of the tables that holds
@@ -2173,7 +2190,7 @@ impl<F: FaceIo, L: RouterEngine> RouterFaceState<F, L> {
 /// One EGRESS-only multicast group face — the wz analog of a zenoh
 /// `mcast_groups` entry (`dispatcher/tables.rs:79`) whose primitives is a
 /// `McastMux` (`mux.rs:245`). Holds the producer of a multicast drive loop's
-/// group ([`multicast_glue::drive_multicast_session`](crate::multicast_glue));
+/// group (the tokio engine's `multicast_glue::drive_multicast_session`);
 /// the router pushes an owned publication ([`OwnedSend`]) through it, which mints the
 /// group channel SN and frames it through the `multicast_tx` SSOT onto the
 /// pipeline the (SEPARATE-task) loop attached (R2937), so this `!Send`
@@ -2193,7 +2210,7 @@ struct McastGroup<L: RouterEngine> {
 }
 
 /// Where a Put that is about to be put on the multicast group came from: what
-/// [`broadcast_to_mcast_groups`](RouterForwarder::broadcast_to_mcast_groups)
+/// [`broadcast_to_mcast_groups`](FaceRouter::broadcast_to_mcast_groups)
 /// decides on.
 #[cfg(feature = "router-multicast-faces")]
 #[derive(Clone, Copy)]
@@ -2218,7 +2235,7 @@ struct GroupEgressSource<'a> {
 /// accept loop mints below the reserved band ([`FaceId::mint`]), nor the node's
 /// own [`LOCAL_FACE`]: a group member's message is a remote one. It is
 /// deliberately NOT inserted into
-/// [`faces`](RouterForwarder#structfield.faces): a mcast ingress has no send seam
+/// `faces`: a mcast ingress has no send seam
 /// and no graph link, which is upstream's shape too -- `new_peer_multicast`
 /// builds its per-peer face with `DummyPrimitives`, whose every send_* is an
 /// empty body, and never inserts it into the faces table either.
@@ -2244,7 +2261,7 @@ const MCAST_INGRESS_FACE: FaceId = ReservedFace::McastIngress.id();
 ///
 /// MEASURED BEFORE THE FIX: twelve sites in this file looked the inbound face
 /// up in `faces`, and exactly ONE of them
-/// ([`resolve_inbound_keyexpr`](RouterForwarder::resolve_inbound_keyexpr))
+/// ([`resolve_inbound_keyexpr`](FaceRouter::resolve_inbound_keyexpr))
 /// recognised the multicast sentinel. The other eleven returned silently, so
 /// every message arriving on the group ingress face died at the first lookup
 /// whatever the fold above forwarded. That is why admitting more message kinds
@@ -2356,7 +2373,7 @@ pub use wz_router_core::net_handle::LinkstateNetView;
 
 /// `resource-snapshot` — a read-only handle over the router's face set that answers what the
 /// faces' receive paths have counted, those that are up and those that have gone, as one reading
-/// that only grows ([`RouterForwarder::messages_view`]).
+/// that only grows ([`FaceRouter::messages_view`]).
 #[cfg(feature = "resource-snapshot")]
 #[derive(Clone)]
 pub struct RouterMessagesView<F: FaceIo = TokioFace, L: RouterEngine = PlainLocks> {
@@ -2475,7 +2492,7 @@ where
 /// is routed as, and the link's own session actions. A shared-memory slice that arrives on the
 /// link is acknowledged through those, not the primary's, because the counters it is owed are
 /// the ones the link's peer named: each link of a wz session is established on its own, with a
-/// handoff of its own, and only then joined (`crate::multilink::join_link`).
+/// handoff of its own, and only then joined (the tokio engine's `multilink::join_link`).
 #[derive(Clone)]
 struct JoinedLink<F: FaceIo> {
     primary: FaceId,
@@ -2973,7 +2990,7 @@ pub(crate) use tables::Tables;
 
 /// What the router tells its own `Local` face, as the face's session reads it: a liveliness token
 /// that came alive on a key (under the id the router knows it by), and one that went, and the
-/// answers to a query the face asked ([`RouterForwarder::local_get`]).
+/// answers to a query the face asked ([`FaceRouter::local_get`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LocalFaceEvent {
     /// A token is alive on `keyexpr`. `interest` is the id of the interest the face asked it
@@ -3018,8 +3035,8 @@ pub enum LocalFaceEvent {
         request_id: wz_session_core::wire_id::RequestId,
     },
     /// The router's tables were written, so what the face watches ([`MatchPlane`]) may have
-    /// changed. Sent once until the face has looked ([`RouterForwarder::tables_looked_at`]), and
-    /// only while the face watches anything ([`RouterForwarder::watch_matching`]): it carries no
+    /// changed. Sent once until the face has looked ([`FaceRouter::tables_looked_at`]), and
+    /// only while the face watches anything ([`FaceRouter::watch_matching`]): it carries no
     /// answer, as the face asks the question itself outside every lock.
     Changed,
 }
@@ -3034,12 +3051,12 @@ pub enum MatchPlane {
 }
 
 /// What receives what the router tells its own `Local` face (see
-/// [`RouterForwarder::attach_local_face`]).
+/// [`FaceRouter::attach_local_face`]).
 pub type LocalFaceSink = Arc<dyn Fn(LocalFaceEvent) + Send + Sync>;
 
 /// What a session gives the node to record its routing on a timestamp stack with: the bytes of
 /// the timestamp and whether it is the application's own (a callback's), or `None` when it gives
-/// none ([`RouterForwarder::set_interception_source`]).
+/// none ([`FaceRouter::set_interception_source`]).
 #[cfg(feature = "pubsub-ts-stack")]
 pub type InterceptionSource = Arc<dyn Fn() -> Option<(Vec<u8>, bool)> + Send + Sync>;
 
@@ -3086,7 +3103,7 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
     }
 }
 
-/// A [`FaceForwarder`] that maintains zenoh's DUAL router meshes — `routers_net`
+/// The router: it maintains zenoh's DUAL router meshes — `routers_net`
 /// (Router-tier) and `linkstatepeers_net` (Peer-tier) — from the face lifecycle
 /// and inbound `OAM_LINKSTATE` topology. It is the peer node's forwarder too, built
 /// by [`for_node`](Self::for_node) at Peer. Slice 1a owns
@@ -3106,7 +3123,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     own_zid: Zid,
     /// This node's links to each remote node from the moment a handshake names it, which the
     /// loops that open this node's links ask while the link is still being established
-    /// ([`FaceForwarder::link_admission`]). One registry for every loop of the node, because only
+    /// ([`RouterInbound::link_admission`](wz_router_core::router_inbound::RouterInbound::link_admission)). One registry for every loop of the node, because only
     /// the registry sees the link another loop has under way: two nodes that dial each other at
     /// once then end with the one link that the lower zid dialled, and no declaration crosses
     /// the other, so that a token is not retracted and declared again by the face that replaces
@@ -3143,7 +3160,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// The nodes an autoconnect intent was sent for and whose face has not come up yet: a node
     /// that is being dialled is a connector the open still waits for, as upstream's start
     /// conditions count the peers its gossip made it connect to
-    /// ([`RouterForwarder::initial_declares_pending`]). Taken out when a face to the node
+    /// ([`FaceRouter::initial_declares_pending`]). Taken out when a face to the node
     /// registers. A dial that never connects leaves its node here, so the wait is bounded by
     /// the window the open is given and not by this set.
     pending_dials: L::Lock<HashSet<Zid>>,
@@ -3358,7 +3375,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     #[cfg(feature = "routing-token-tables")]
     future_token_pushes: Counter,
     /// §5.16 access-control INGRESS interceptor chain — consulted at the top of
-    /// [`forward`](FaceForwarder::forward) before the kind-dispatch.
+    /// [`read_unit`](wz_router_core::router_inbound::RouterInbound::read_unit) before the kind-dispatch.
     /// Empty (admits everything) until [`set_interceptors`](Self::set_interceptors).
     ingress_interceptors: L::RwLock<InterceptorChain>,
     /// The authentication this router asks of the sessions it accepts and answers to the ones it
@@ -3384,7 +3401,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// How many things the node's own face watches in the tables ([`MatchPlane`]): while there
     /// are none, a write of the tables tells the face nothing.
     watchers: std::sync::atomic::AtomicUsize,
-    /// The observers of the faces coming up and going down, by the id [`RouterForwarder::watch_faces`]
+    /// The observers of the faces coming up and going down, by the id [`FaceRouter::watch_faces`]
     /// answered: the program that holds the node is told, outside every lock, as a session is told of
     /// its transports and links.
     face_watchers: L::Lock<FaceWatches>,
@@ -3400,7 +3417,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// (`zenoh/src/net/routing/dispatcher/resource.rs`
     /// @ `pub(crate) in_interceptor_cache: InterceptorCache`).
     ///
-    /// Dropped with its face in [`deregister`](FaceForwarder::deregister): a
+    /// Dropped with its face in [`deregister`](wz_router_core::router_inbound::RouterInbound::deregister): a
     /// `FaceId` is reusable, so an entry outliving its face could serve a NEW
     /// peer a verdict computed for the subject of the old one.
     #[cfg(feature = "routing-interceptor-hotreload")]
@@ -3455,7 +3472,7 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// Total spanning-tree recomputes flushed across both nets — the D2c
     /// coalescing witness (rises once per flushed net per tick window).
     recomputes: Counter,
-    /// The coalescing window the [`tick_period`](FaceForwarder::tick_period)
+    /// The coalescing window the [`tick_period`](wz_router_core::router_inbound::RouterInbound::tick_period)
     /// reports — zenoh's `TREES_COMPUTATION_DELAY_MS`.
     trees_delay: Duration,
     /// The monotonic clock the pending-query deadlines are stamped from (C5b) and
@@ -3476,8 +3493,8 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     limits: wz_session_core::limits::SessionLimits,
     /// The longest message this node originates, in bytes as a receiver stages it: the bound
     /// each face the node opens is handed for its own sends (`SessionLinkActions::set_max_reassembly_bytes`,
-    /// wired in [`crate::session_glue::new_session_actions`] from
-    /// `crate::reassembly::REASSEMBLY_CHAIN_CAP`), which the node's own publication is held to
+    /// wired in the tokio engine's `session_glue::new_session_actions` from
+    /// the tokio engine's `reassembly::REASSEMBLY_CHAIN_CAP`), which the node's own publication is held to
     /// before any face is sent it ([`Self::set_max_reassembly_bytes`]). `usize::MAX` declares
     /// none, and that is the AP build's.
     #[cfg(feature = "transport-fragmentation")]
@@ -3497,13 +3514,13 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine = PlainLocks, C = TablesCell<F,
     /// prints `with timestamp:` for a Put that entered this router bare.
     node_hlc: wz_node_time::node_clock::NodeHlc,
     /// What the node records its routing on a timestamp stack with, when its session has a clock
-    /// of its own to give ([`RouterForwarder::set_interception_source`]): upstream's runtime
+    /// of its own to give ([`FaceRouter::set_interception_source`]): upstream's runtime
     /// records an interception with the one callback or clock the application opened the
     /// session with. Unset, the clock of the node is used.
     #[cfg(feature = "pubsub-ts-stack")]
     interception_source: std::sync::OnceLock<InterceptionSource>,
     /// The namespace of the node's own session, which its face puts on what the session sends
-    /// and takes off what it is told ([`RouterForwarder::with_local_namespace`]).
+    /// and takes off what it is told ([`FaceRouter::with_local_namespace`]).
     #[cfg(feature = "routing-namespace")]
     local_namespace: Option<LocalNamespace<L>>,
 }
@@ -3550,7 +3567,7 @@ thread_local! {
     static HOSTED_DISPATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
 
     /// The query the hosted queryable this thread is inside of was handed: what
-    /// [`RouterForwarder::hold_current_query`] keeps past the handler.
+    /// [`FaceRouter::hold_current_query`] keeps past the handler.
     static HOSTED_QUERY: RefCell<Option<Arc<HeldRecord>>> = const { RefCell::new(None) };
 }
 
@@ -3658,7 +3675,7 @@ const SELF_ECHO_QUEUE_CAP: usize = 256;
 const SLOW_TABLES_WAIT: Duration = Duration::from_millis(250);
 
 /// How long a writer of the routing tables waits before the faces' frames queue behind it
-/// ([`RouterForwarder::on_tables_for_a_frame`]). A route holds the tables for microseconds, so a
+/// ([`FaceRouter::on_tables_for_a_frame`]). A route holds the tables for microseconds, so a
 /// writer that has waited this long is being kept out by reads that overlap without end, and not
 /// by one read; a writer that gets in sooner costs the faces nothing. It bounds what a face coming
 /// up, a declaration or the tick waits for, under any load, to about this and the reads in flight.
@@ -3792,7 +3809,7 @@ struct HostedQueryable<L: RouterLocks> {
     keyexpr: String,
     complete: bool,
     /// Whether the queryable is the node's own session's, whose keys are relative to the
-    /// namespace of the session ([`RouterForwarder::with_local_namespace`]): the queries it is
+    /// namespace of the session ([`FaceRouter::with_local_namespace`]): the queries it is
     /// handed carry the key without it and its replies are put under it. A queryable the router
     /// hosts for itself (the admin space) names its keys in full.
     namespaced: bool,
@@ -4302,7 +4319,7 @@ where
 /// `Tables`).
 ///
 /// Every method that reads or writes a table is a method of this type and not of
-/// [`RouterForwarder`], so a table cannot be reached without the lock being held, and the lock is
+/// [`FaceRouter`], so a table cannot be reached without the lock being held, and the lock is
 /// taken ONCE by the caller (`docs/router-task-per-face.md`, phase 3e) and not once per use. A
 /// method that reads is available whenever `T` derefs to `Tables`; one that writes says
 /// `where T: DerefMut` and takes `&mut self`, so a writer can call every reader and a reader can
@@ -4491,7 +4508,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 }
 
-/// The face watches of a router ([`RouterForwarder::watch_faces`]).
+/// The face watches of a router ([`FaceRouter::watch_faces`]).
 #[derive(Default)]
 struct FaceWatches {
     /// Each watch not let go of, with the id it was answered.
@@ -4509,7 +4526,7 @@ impl FaceWatches {
 }
 
 /// The face watches a transition of a face is told to: those made by the write that made it.
-/// [`RouterForwarder::watch_faces`] makes a watch between two writes, so one made after that write
+/// [`FaceRouter::watch_faces`] makes a watch between two writes, so one made after that write
 /// was published reads the tables as the write left them: a face that came up is in the history
 /// the watch reads, and a face that went was never shown to it. Told of the transition all the
 /// same, a listener with the history would be told twice that the face came up, and one without
@@ -4539,7 +4556,7 @@ struct FaceEvents {
     telling: bool,
 }
 
-/// The telling of the queued transitions by one thread ([`RouterForwarder::tell_face_events`]),
+/// The telling of the queued transitions by one thread ([`FaceRouter::tell_face_events`]),
 /// until it finds the queue empty. A sink that unwinds ends it too, and leaves what is still
 /// queued to the next thread that releases the tables.
 struct FaceTelling<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
@@ -4903,7 +4920,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// Call the hosted queryable of a query job with the query, send what it answers at once to
     /// the face that asked, and let go of the call's hold of the branch. What the call keeps for
-    /// later ([`RouterForwarder::hold_current_query`]) keeps the branch open until it is dropped.
+    /// later ([`FaceRouter::hold_current_query`]) keeps the branch open until it is dropped.
     ///
     /// The queryable is called with no tables held: it is the program's callback and may declare
     /// on the node or ask it a query. Only [`Self::deliver_owed`] calls this, once the span of the
@@ -5056,8 +5073,8 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// cannot do for the node: each face refuses on its own, a fragment chain on a thread of its
     /// own, after the node has answered its caller.
     ///
-    /// The build's bound is set at construction (`crate::reassembly::REASSEMBLY_CHAIN_CAP`, none
-    /// on the AP build), so this is for a host whose faces are built with a smaller one.
+    /// The build's bound is set at construction (the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`, none
+    /// on the tokio engine), so this is for a host whose faces are built with a smaller one.
     #[cfg(feature = "transport-fragmentation")]
     pub fn set_max_reassembly_bytes(&self, bytes: usize) {
         self.max_reassembly_bytes
@@ -5329,7 +5346,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// full link-state mesh in which this router is a gateway.
     ///
     /// The partition is also what every session this router opens announces on
-    /// its Open ([`FaceForwarder::south_partition`]), so the far end of a face
+    /// its Open ([`RouterInbound::south_partition`](wz_router_core::router_inbound::RouterInbound::south_partition)), so the far end of a face
     /// placed south learns that this router is its gateway.
     ///
     /// Call it before any face registers: the hats a registered face joined are
@@ -6465,7 +6482,7 @@ impl<
 
     /// The link the multicast group runs over, for the pipeline's `link_protocols` and
     /// `interfaces` axes. Read it from the same `#iface=` the group was joined on
-    /// ([`multicast_link_subject`](crate::link_interfaces::multicast_link_subject)).
+    /// (the tokio engine's `link_interfaces::multicast_link_subject`).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     pub fn set_mcast_group_link(&self, subject: wz_session_core::link::LinkSubject) {
         L::write(&self.mcast_link, |mcast_link| *mcast_link = subject);
@@ -6520,7 +6537,7 @@ impl<
 
     /// Whether the INGRESS chain admits this inbound `msg` arriving on face `id` on a frame of the
     /// given reliability — the INGRESS interceptor gate.
-    /// Consulted at the top of [`forward`](FaceForwarder::forward) ahead of the
+    /// Consulted at the top of [`read_unit`](wz_router_core::router_inbound::RouterInbound::read_unit) ahead of the
     /// kind-dispatch. Empty chain (no ACL) admits without touching the face table.
     fn admit_inbound(
         &self,
@@ -7199,7 +7216,7 @@ impl<
     /// version holds is read: what the route holds is fixed while the face is up, and the Put's key
     /// is a literal by its type, so no alias of the face's is needed to read it
     /// ([`HeldFaceContext`]). A face that left the tables since the route was computed is not sent
-    /// to, and counted ([`held_route_closed_skips`](RouterForwarder::held_route_closed_skips)).
+    /// to, and counted ([`held_route_closed_skips`](FaceRouter::held_route_closed_skips)).
     fn egress_held(
         &self,
         face: &HeldFace<F, L>,
@@ -7506,7 +7523,7 @@ impl<
     }
 
     /// Flood self's GAINED-link event within `tier`'s net (the
-    /// [`register`](FaceForwarder::register) path), the per-net form of the
+    /// [`register`](wz_router_core::router_inbound::RouterInbound::register) path), the per-net form of the
     /// retired single-net forwarder's `flood_link_added`: the NEW face is
     /// bootstrapped with `net`'s FULL topology; every EXISTING face OF THE SAME
     /// TIER gets the minimal delta (the `[neighbour zid-only, self links-only]`
@@ -7548,7 +7565,7 @@ impl<
     }
 
     /// Flood self's LOST-link event within `tier`'s net (the
-    /// [`deregister`](FaceForwarder::deregister) path) — the per-net mirror of
+    /// [`deregister`](wz_router_core::router_inbound::RouterInbound::deregister) path) — the per-net mirror of
     /// `flood_self_links_changed`: send the 1-entry `[self links-only]` delta to
     /// every surviving face of the tier so they drop the dead link from their
     /// topology at once (each receiver's own detached-node prune handles the
@@ -11811,7 +11828,7 @@ impl<
     /// [`register_local_queryable`](Self::register_local_queryable) for the node's own session,
     /// answering the id the queryable holds in the `Local` hat, which
     /// [`unhost_queryable`](Self::unhost_queryable) takes back. `keyexpr` is the session's: under
-    /// its namespace, if it has one ([`RouterForwarder::with_local_namespace`]).
+    /// its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
     pub fn host_queryable(
         &mut self,
         keyexpr: &str,
@@ -11916,7 +11933,7 @@ impl<
     /// answering the id the subscriber holds in the `Local` hat, which
     /// [`unhost_subscriber`](Self::unhost_subscriber) takes back: a program that declares several
     /// subscribers on one key and undeclares one of them cannot name it by its key. `keyexpr` is
-    /// the session's: under its namespace, if it has one ([`RouterForwarder::with_local_namespace`]).
+    /// the session's: under its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
     pub fn host_subscriber(&mut self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64
     where
         T: std::ops::DerefMut,
@@ -12697,11 +12714,11 @@ impl<
     /// service), to the faces and the subscribers `options.allowed_destination` admits: the
     /// session's own subscribers get the sample the options describe, as a session's loopback
     /// does, and the other faces get the Push. `keyexpr` is the session's: under its namespace,
-    /// if it has one ([`RouterForwarder::with_local_namespace`]).
+    /// if it has one ([`FaceRouter::with_local_namespace`]).
     ///
     /// Refused, with nothing sent and no subscriber handed it, when the codec cannot build the
     /// Push or the Push is longer than the node may send
-    /// ([`RouterForwarder::set_max_reassembly_bytes`]); either is the same on every face, and
+    /// ([`FaceRouter::set_max_reassembly_bytes`]); either is the same on every face, and
     /// the faces' own answers come too late to be this one (a face sends a fragment chain on a
     /// thread of its own). What a face does with a message it was handed is not reported here, as
     /// upstream's routed put reports none.
@@ -12874,7 +12891,7 @@ impl<
     /// empty-route tail (self is excluded from the routing targets, so a GET
     /// matching only a self-hosted queryable — e.g. `@/<self-zid>/router/**` —
     /// arrives with `forwarded == 0`). Clones the matching handlers out of the
-    /// store and invokes each through [`Hosted::call`] ([`run_query_job`](RouterForwarder::run_query_job)),
+    /// store and invokes each through [`Hosted::call`] ([`run_query_job`](FaceRouter::run_query_job)),
     /// once the tables' read guard of the route is let go: the call is owed to `calls`, the span
     /// the entry point of the route opened before it took the guard
     /// ([`local_publish::DeliveryScope`]), accumulating replies via the SAME
@@ -12886,7 +12903,7 @@ impl<
     /// query's fan (`fan`, in the pending table under [`LOCAL_FACE`]), as a queryable
     /// of a client face is, so the one final of the query is sent by the fan's last-out
     /// gate when the branch ends, and the branch ends when the handler has returned and
-    /// every hold it let be taken ([`RouterForwarder::hold_current_query`]) is dropped.
+    /// every hold it let be taken ([`FaceRouter::hold_current_query`]) is dropped.
     /// The reply's rid = the inbound Request's rid, which at a transit router IS the qid
     /// it stamped on the forward hop, so multi-hop route-back (`forward_response`)
     /// resolves it with no new pending state here.
@@ -14211,7 +14228,7 @@ impl<
 
     /// Reap pending query BRANCHES past their deadline (C5c) — the wz form of zenoh's
     /// per-branch `QueryCleanup::run` (`dispatcher/queries.rs:305-349`). The
-    /// [`tick`](FaceForwarder::tick) calls this each coalescing window: sweep the
+    /// [`tick`](wz_router_core::router_inbound::RouterInbound::tick) calls this each coalescing window: sweep the
     /// pending table ([`PendingQueries::expired`]) for branches whose
     /// `ResponseFinal` never arrived on a still-up face and route the synthesized
     /// timeout messages back via the shared [`synthesize_expired_query_returns`]
@@ -15533,7 +15550,7 @@ impl<
     }
 
     /// The partition this router's hats were built from, which every session it
-    /// opens must announce from (see [`with_south_partition`](RouterForwarder::with_south_partition)).
+    /// opens must announce from (see [`with_south_partition`](FaceRouter::with_south_partition)).
     fn south_partition(&self) -> SouthPartition {
         self.tables.partition.clone()
     }
@@ -15663,7 +15680,7 @@ impl<
     /// every group membership change (a router JOIN admit / lease evict) via the
     /// accept loop's `Step::McastMembers` arm. `self` is an implicit candidate
     /// added at election time, so the relayed slice carries only the OTHER
-    /// on-group routers. The `FaceForwarder` default is a no-op — only the router
+    /// on-group routers. The `RouterInbound` default is a no-op — only the router
     /// (with a multicast ingress plane) tracks group membership.
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_members(&self, members: &[Vec<u8>]) {
@@ -15691,7 +15708,7 @@ impl<
     /// ([`MulticastDispatcher::group_sub_keyexprs`], the derive-not-store union).
     /// Every changed keyexpr's fold is snapshotted BEFORE the new set is
     /// committed and diffed AFTER (R2876), so a removed keyexpr withdraws iff
-    /// no client / native / host still holds it. The `FaceForwarder` default
+    /// no client / native / host still holds it. The `RouterInbound` default
     /// is a no-op — only the router advertises a group's interest.
     #[cfg(feature = "router-multicast-faces")]
     fn set_mcast_group_subs(&mut self, subs: &[String])
@@ -15731,7 +15748,7 @@ struct ReadRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
 
 impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> ReadRun<'a, F, L, C> {
     /// A run of the frame of a face: the span its calls are owed in is opened before the tables
-    /// are taken ([`RouterForwarder::on_tables_for_a_frame`]), so that it ends after they are let
+    /// are taken ([`FaceRouter::on_tables_for_a_frame`]), so that it ends after they are let
     /// go.
     fn begin(fwd: &'a FaceRouter<F, L, C>) -> Self {
         let deliveries = local_publish::DeliveryScope::enter(fwd);
@@ -16136,7 +16153,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 }
 
-/// The hand of one read of a router face's link ([`FaceForwarder::read_unit`]): the messages of a
+/// The hand of one read of a router face's link ([`RouterInbound::read_unit`](wz_router_core::router_inbound::RouterInbound::read_unit)): the messages of a
 /// frame, each record as it is read or a batch handed whole, routed under one run of the frame
 /// ([`FrameRun`]), which ends with the frame's records; every other event handed to `host`.
 struct FaceRead<'a, 'h, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
@@ -16199,7 +16216,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
 }
 
 /// The router as an engine calls it ([`RouterInbound`](wz_router_core::router_inbound::RouterInbound)):
-/// the tokio engine through its accept loop's [`FaceForwarder`], whose adapter builds each face
+/// the tokio engine through its accept loop's `FaceForwarder`, whose adapter builds each face
 /// from the session it holds (`router_forward/face_forwarder.rs`).
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
     wz_router_core::router_inbound::RouterInbound for FaceRouter<F, L, C>
@@ -16415,7 +16432,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for RouterFaceContext<'_, F,
 /// The production [`InterceptorSink`](wz_router_core::interceptor::InterceptorSink) impl for
 /// the router — the typed config SSOT drives the live forwarder through this seam.
 /// Delegates to the
-/// inherent [`set_interceptors`](RouterForwarder::set_interceptors).
+/// inherent [`set_interceptors`](FaceRouter::set_interceptors).
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
     wz_router_core::interceptor::InterceptorSink for FaceRouter<F, L, C>
 {
@@ -16424,14 +16441,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>>
     }
 }
 
-/// R2634 — the sink a [`WzConfig`](crate::config::WzConfig)'s configured router
-/// link weights are installed onto: the seam the typed config SSOT drives,
+/// The sink the router link weights of a configuration (the tokio engine's `WzConfig`) are
+/// installed onto: the seam the typed config SSOT drives,
 /// decoupled from the concrete forwarder type, exactly as
 /// [`InterceptorSink`](wz_router_core::interceptor::InterceptorSink) is for the
 /// interceptor slice. `WzConfig::install_router_link_weights` /
 /// `reconfigure_router_link_weights` take `&dyn RouterLinkWeightSink`, so the
 /// config crate composes the config-drive surface against this abstraction
-/// rather than against [`RouterForwarder`] (which is the production impl).
+/// rather than against [`FaceRouter`] (which is the production impl).
 ///
 /// One method — replace the tier's configured weights from an already-built map
 /// — so a reconfigure re-drives the live graph through the same path setup uses.
@@ -16447,7 +16464,7 @@ pub trait RouterLinkWeightSink {
 }
 
 /// The production [`RouterLinkWeightSink`] impl. Delegates to the inherent
-/// [`update_router_link_weights`](RouterForwarder::update_router_link_weights),
+/// [`update_router_link_weights`](FaceRouter::update_router_link_weights),
 /// the same shape the `InterceptorSink` impl above takes.
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> RouterLinkWeightSink
     for FaceRouter<F, L, C>
@@ -28495,7 +28512,7 @@ mod tests {
 
     /// R311y463 — the CURRENT+FUTURE (`CurrentFuture`) arm of the same fold, which
     /// no test above reaches: every sibling passes `future = false`, so only the
-    /// `build_declare_token_reply` branch of [`RouterForwarder::dump_interest_tokens`]
+    /// `build_declare_token_reply` branch of [`FaceRouter::dump_interest_tokens`]
     /// was covered and the `future` branch — `intern_current_reply` +
     /// `build_declare_token_reply_with_id` — had none.
     ///
@@ -28538,7 +28555,7 @@ mod tests {
     /// with silence. "Unrestricted" is the wire's `R` flag CLEAR: the interest carries no
     /// keyexpr at all, which the protocol defines as asking for all key expressions, and
     /// upstream answers it with the whole table (`res.is_none_or`, see
-    /// [`RouterForwarder::dump_interest_tokens`]). Moved here from the retired single-net
+    /// [`FaceRouter::dump_interest_tokens`]). Moved here from the retired single-net
     /// peer forwarder's tests when the peer node took this forwarder (item 751 step 7).
     ///
     /// THE TWO TOKENS SHARE NO PREFIX AND COME FROM BOTH TIERS ON PURPOSE: a mesh token and a
@@ -30323,7 +30340,7 @@ mod tests {
     /// ⚠ CARRIES THE SAME `#[cfg]` AS THE METHOD IT DRIVES, which it did not on
     /// its first form: `route_mcast_ingress_request` is
     /// `router-multicast-faces`-gated on the router, so without that feature the
-    /// call resolves to `FaceForwarder`'s no-op DEFAULT and the assertion fails
+    /// call resolves to `RouterInbound`'s no-op DEFAULT and the assertion fails
     /// against a forwarder that was never asked to route anything. A test whose
     /// condition is wider than its subject's does not measure the subject.
     #[cfg(feature = "router-multicast-faces")]

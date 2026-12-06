@@ -89,7 +89,7 @@ fn bring_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage
 
 /// `messages` brought by `face` as its receive reads one frame: each record handed as it is read,
 /// then the frame's end, through the read the router makes of the face's link
-/// (`FaceForwarder::read_unit`). Every frame's records reach the router so (`bring_frame`).
+/// (`RouterInbound::read_unit`). Every frame's records reach the router so (`bring_frame`).
 fn bring_records(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
     bring_frame(fwd, face, messages);
 }

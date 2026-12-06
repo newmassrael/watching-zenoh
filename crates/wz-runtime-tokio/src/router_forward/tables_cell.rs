@@ -171,7 +171,7 @@ impl<F: FaceIo, L: RouterEngine> TablesCell<F, L> {
     }
 
     /// What the cell's lock is doing now, for the report of a loop that stopped
-    /// ([`crate::liveness`]): who holds the lock and how long its oldest writer has waited under
+    /// (the tokio engine's `liveness`): who holds the lock and how long its oldest writer has waited under
     /// `rwlock`, whether a writer drafts under `snapshot`. Read without taking a lock.
     pub(crate) fn contention_text(&self) -> String {
         match &self.form {

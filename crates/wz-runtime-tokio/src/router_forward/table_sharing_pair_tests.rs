@@ -4,7 +4,7 @@
 //! The pair of behaviour tests of the `routing-table-sharing` policy
 //! (`docs/router-table-snapshots.md`, phase 4): what a reader and a writer of the router's tables
 //! do to each other under each value, and what a reader of a `snapshot` cell sees. Each test names
-//! its value with [`RouterForwarder::with_table_sharing`], so both run in every build whatever
+//! its value with [`FaceRouter::with_table_sharing`], so both run in every build whatever
 //! value the build states.
 
 use super::test_engine::TestLocks;
