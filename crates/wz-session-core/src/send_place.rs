@@ -1632,20 +1632,34 @@ impl PlaceState {
         }
         #[cfg(feature = "session-multicast")]
         {
-            if !self.offer_held(io) {
+            !self.held() || self.room_behind_held(io, deadline)
+        }
+    }
+
+    /// [`Self::room`] where a datagram is kept.
+    // Out of line: a push asks before and after the batch it sends, and a chain before each
+    // fragment, and the offer and the wait inlined at each of them cost more than the call, which
+    // a place that keeps nothing never makes.
+    #[cfg(feature = "session-multicast")]
+    #[inline(never)]
+    fn room_behind_held<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        deadline: &mut PushDeadline,
+    ) -> bool {
+        if !self.offer_held(io) {
+            return true;
+        }
+        let wait_us = deadline.ask().wait_us();
+        if wait_us > 0 && !io.ended() {
+            let waited = io.wait_room(wait_us);
+            if waited.room && !self.offer_held(io) {
+                deadline.spend(waited.waited_us);
                 return true;
             }
-            let wait_us = deadline.ask().wait_us();
-            if wait_us > 0 && !io.ended() {
-                let waited = io.wait_room(wait_us);
-                if waited.room && !self.offer_held(io) {
-                    deadline.spend(waited.waited_us);
-                    return true;
-                }
-            }
-            deadline.spend(wait_us);
-            false
         }
+        deadline.spend(wait_us);
+        false
     }
 
     /// Run `write` on the batch from `at` to the batch's end: what it answered and how many
