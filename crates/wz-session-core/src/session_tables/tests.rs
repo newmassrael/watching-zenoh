@@ -9682,17 +9682,41 @@ fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back(
 
 /// Each table of the one table of entities names its kind and is named back by it, and the tables
 /// that hold no entity name none: the one declaration and the one undeclaration read the kind as
-/// this data. Turned red by an arm of `DeclaredTable::listener` or `DeclaredTable::of_listener`
-/// that names another kind, or by a key expression's or a filter's table that names one.
+/// this data. Each kind's facts name its table and what its call is handed, the session's own
+/// token's nothing. Turned red by an arm of `DeclaredTable::listener` or of `ListenerKind::facts`
+/// that names another kind's table or record, or by a key expression's or a filter's table that
+/// names one.
 #[test]
 fn each_entity_table_names_its_kind_and_is_named_back() {
-    let pairs = [
-        (ListenerKind::Samples, DeclaredTable::Subscribers),
-        (ListenerKind::Tokens, DeclaredTable::LivelinessSubscribers),
-        (ListenerKind::Token, DeclaredTable::Tokens),
-        (ListenerKind::Queries, DeclaredTable::Queryables),
+    let rows = [
+        (
+            ListenerKind::Samples,
+            DeclaredTable::Subscribers,
+            KindRecord::Sample,
+        ),
+        (
+            ListenerKind::Tokens,
+            DeclaredTable::LivelinessSubscribers,
+            KindRecord::Token,
+        ),
+        (
+            ListenerKind::Token,
+            DeclaredTable::Tokens,
+            KindRecord::Nothing,
+        ),
+        (
+            ListenerKind::Queries,
+            DeclaredTable::Queryables,
+            KindRecord::Query,
+        ),
+        (
+            ListenerKind::Matching,
+            DeclaredTable::MatchingListeners,
+            KindRecord::Verdict,
+        ),
     ];
-    for (kind, table) in pairs {
+    for (kind, table, record) in rows {
+        assert_eq!(kind.facts(), KindFacts { table, record });
         assert_eq!(DeclaredTable::of_listener(kind), table);
         assert_eq!(table.listener(), Some(kind));
     }
