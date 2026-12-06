@@ -2044,7 +2044,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  36/36 arm(s) behaved as claimed")
+            Some("  37/37 arm(s) behaved as claimed")
         );
     }
 
