@@ -10294,6 +10294,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups = TransportState::<L, C, Abi>::group_inputs(self.engine.groups.joins());
         #[cfg(not(feature = "group"))]
         let groups = core::iter::empty();
+        // Where rows are lent, the read in the seat of a team waits on the session's wake even
+        // where the links give nothing to wait on (every face stepped or watched by another
+        // thread, no port): a give-back, the stop and a due the bookkeeping lowered end that wait,
+        // which would otherwise be none, and the read would look again at once until the rows
+        // came back.
+        #[cfg(wz_watches)]
+        let (groups, beside) = if lent.none() {
+            (groups.chain(None), beside)
+        } else {
+            (groups.chain(beside), None)
+        };
         self.engine.transport.idle_wait(
             room,
             WaitedFaces::beside(&self.session.faces, lent),
