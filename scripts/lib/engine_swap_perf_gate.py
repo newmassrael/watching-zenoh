@@ -2,19 +2,31 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The performance rule of an engine swap: a build's default moves from the tokio engine to the
-cooperative one only when the cooperative engine is no worse on every cell measured for it.
+cooperative one only when the cooperative engine wins every cell measured for it.
 
 ## The rule
 
-docs/design/tokio-engine-exit.md, A5 and section 6, decision 5: a default moves to the cooperative
-engine only when it is no worse than the tokio engine on every performance cell measured for that
-preset, within the matrix's tolerance. No losing cell is accepted. If the single-engine router
-loses, its swap waits for the router's thread-per-core step; the client and peer swap does not wait
-for the router.
+docs/design/tokio-engine-exit.md, A5 and section 6, decision 5 (owner, 2026-12-06): a default moves
+to the cooperative engine only when it is better than the tokio engine on every performance cell
+measured for that preset. A cell the two engines tie on, or one the cooperative engine leads by
+less than its boots can tell from noise, is not won, and the swap waits. If the single-engine
+router does not win every cell, its swap waits for the router's thread-per-core step; the client
+and peer swap does not wait for the router.
+
+## What winning a cell is
+
+A cell is read over alternating boots of the two engines (`scripts/pico-compare.sh parity
+c-engines`, 24 of each by default) and judged as `kit_compare.py` judges every cell of a host run
+(decision D1 of docs/upstream-parity.md): the ratio of the median of the cooperative engine's boot
+figures to the median of the tokio engine's, with its 95% bootstrap interval over the boots
+(resampled with replacement, seeded). The cell is won when the whole interval is on the
+cooperative engine's side of 1: below 1 for a figure better when lower, above 1 for one better
+when higher. An interval that holds 1 (a tie, or a lead inside the noise of the boots) or lies on
+the tokio side is not won. No margin wins a cell: there is no tolerance, only the interval.
 
 ## The table
 
-`deploy/engine_swap_perf.json`, schema `wz-engine-swap-perf/1`: one row a swap, each naming the
+`deploy/engine_swap_perf.json`, schema `wz-engine-swap-perf/2`: one row a swap, each naming the
 builds it moves and the cells it is read on.
 
     {"about": ..., "schema": ...,
@@ -24,9 +36,16 @@ builds it moves and the cells it is read on.
                                      | {"case": "<size case>", "beside": "<size case>"}, ...],
                           "cells": {"<cell>": {"unit": ..., "better": "higher" | "lower",
                                                "source": "<where the cell is defined>",
-                                               "tokio": <number or null>,
-                                               "coop": <number or null>,
+                                               "tokio": <median or null>,
+                                               "coop": <median or null>,
+                                               "ratio": <coop over tokio or null>,
+                                               "interval": [<low>, <high>] | null,
+                                               "boots": {"tokio": <n>, "coop": <n>} | null,
                                                "run": "<the run both were read in>" | null}}}}}
+
+A measured cell holds the run's own row of it (`kit_compare.py --format rows`, the cooperative
+build as the image and the tokio one as the reference: `image_value`, `reference_value`,
+`ratio`, `interval`, `boots`), never a figure worked out by hand.
 
 A build is a size case of `capability_cost_gate.py` (its package and features are read there, so a
 case keeps one definition), or a package with its default features. Every size case of the zenoh-c
@@ -39,12 +58,13 @@ the swap's cells are). It is not held to the swap's cells, since no default move
 held to its partner instead. The partner is a plain size case of the same swap and on the tokio
 engine: the moment the partner moves to the cooperative engine the default has moved, and the
 rule of the cells applies to it, so a twin beside it is a finding. A twin outlives its swap only
-until the swap is READY: then the default can move, and the twin is either the build that
+until the swap is WINNING: then the default can move, and the twin is either the build that
 replaces its partner or nothing.
 
-A cell is measured when both engines' figures and the run they were read in are filled, and
-unmeasured when none is; a cell half filled is malformed. The tolerance is the performance
-matrix's, read from `deploy/pico_perf_ceiling.json`, so the two rules cannot drift apart.
+A cell is measured when its figures and the run they were read in are filled, and unmeasured when
+none is; a cell half filled is malformed. A measured cell's ratio is its two medians' (to the four
+places a row rounds it to), its interval two positive figures, the low one first, and each engine
+was booted at least twice, the fewest an interval is drawn from (`kit_compare.cells`).
 
 ## Which engine a build is on
 
@@ -57,18 +77,19 @@ turns on activates it. Otherwise it is on the cooperative engine.
     a build on the cooperative engine whose swap has a cell not
     measured                                                       FAIL
     a build on the cooperative engine whose swap has a cell the
-    cooperative engine loses beyond the tolerance                  FAIL
+    cooperative engine does not win                                FAIL
     a zenoh-c size case in no swap, or in two                      FAIL
     a case that turns on router-node in a swap not marked router   FAIL
     a beside build whose partner is not a plain case of its swap   FAIL
     a beside build whose partner is on the cooperative engine      FAIL
     a beside build that is itself on the tokio engine              FAIL
-    a beside build in a swap that is READY                         FAIL
+    a beside build in a swap that is WINNING                       FAIL
     a build that names no size case or no workspace package        FAIL
     a malformed table                                              FAIL
-    a swap whose builds are all still on the tokio engine          its state printed: READY (every
-                                                                   cell held), LOSING (the cells
-                                                                   named) or NOT-MEASURED
+    a swap whose builds are all still on the tokio engine          its state printed: WINNING
+                                                                   (every cell won), LOSING (the
+                                                                   cells not won, named) or
+                                                                   NOT-MEASURED
 
 A build already on the cooperative engine is judged; one still on tokio is only reported, since its
 cells are what the step that swaps it reads first.
@@ -94,18 +115,23 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import kit_compare  # noqa: E402  (the one verdict of an interval, decision D1)
 import tokio_exit_ratchet  # noqa: E402  (the one reader of which crates reach the tokio engine)
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/engine_swap_perf.json")
-SCHEMA = "wz-engine-swap-perf/1"
-# The performance matrix's table, whose tolerance a swap is read within (A5).
-TOLERANCE_TABLE = Path("deploy/pico_perf_ceiling.json")
+SCHEMA = "wz-engine-swap-perf/2"
 TABLE_KEYS = {"about", "schema", "swaps"}
 SWAP_KEYS = {"step", "router", "builds", "cells"}
 # A build of a swap: a size case, a package with its defaults, or a size case beside its partner.
 BUILD_FORMS = ({"case"}, {"package"}, {"case", "beside"})
-CELL_KEYS = {"unit", "better", "source", "tokio", "coop", "run"}
+CELL_KEYS = {"unit", "better", "source", "tokio", "coop", "ratio", "interval", "boots", "run"}
+# What a measured cell holds, each filled or none.
+CELL_FIGURES = ("tokio", "coop", "ratio", "interval", "boots", "run")
+# The fewest boots of an engine an interval is drawn from (`kit_compare.cells`).
+MIN_BOOTS = 2
+# A row's ratio is rounded to four places (`kit_compare.rows`).
+RATIO_PLACES = 4
 BETTER = ("higher", "lower")
 # The size cases of the zenoh-c ABI, each of which some swap moves.
 ZENOH_C_CASE = "capic-"
@@ -168,37 +194,56 @@ def parse_table(text: str) -> dict:
                 raise Malformed(f"{where}: `better` is one of {list(BETTER)}")
             if not all(isinstance(row[k], str) and row[k] for k in ("unit", "source")):
                 raise Malformed(f"{where}: `unit` and `source` are non-empty strings")
-            filled = [row["tokio"] is not None, row["coop"] is not None, row["run"] is not None]
+            filled = [row[k] is not None for k in CELL_FIGURES]
             if any(filled) and not all(filled):
-                raise Malformed(f"{where}: half filled; a cell is read on both engines in one run")
-            if all(filled) and not (_number(row["tokio"]) and _number(row["coop"])
-                                    and isinstance(row["run"], str) and row["run"]):
-                raise Malformed(f"{where}: its figures are positive numbers and its run a name")
+                raise Malformed(f"{where}: half filled; a cell is read on both engines in one run, "
+                                f"with all of {list(CELL_FIGURES)}")
+            if all(filled):
+                measured_cell(where, row)
     return table
 
 
-def cell_state(row: Mapping, tolerance: float) -> str:
-    """`unmeasured`, `held` or `lost`: the cooperative figure against the tokio one."""
-    if row["tokio"] is None:
+def measured_cell(where: str, row: Mapping) -> None:
+    """Refuse a measured cell whose figures are not one row of a run."""
+    if not (_number(row["tokio"]) and _number(row["coop"]) and _number(row["ratio"])
+            and isinstance(row["run"], str) and row["run"]):
+        raise Malformed(f"{where}: its medians and ratio are positive numbers and its run a name")
+    if abs(row["ratio"] - row["coop"] / row["tokio"]) > 0.5 * 10 ** -RATIO_PLACES + 1e-12:
+        raise Malformed(f"{where}: its ratio {row['ratio']} is not its medians' "
+                        f"({row['coop']} over {row['tokio']})")
+    interval = row["interval"]
+    if not (isinstance(interval, list) and len(interval) == 2 and all(map(_number, interval))
+            and interval[0] <= interval[1]):
+        raise Malformed(f"{where}: its interval is two positive numbers, the low one first")
+    boots = row["boots"]
+    if not (isinstance(boots, dict) and set(boots) == {"tokio", "coop"}
+            and all(isinstance(n, int) and not isinstance(n, bool) and n >= MIN_BOOTS
+                    for n in boots.values())):
+        raise Malformed(f"{where}: its boots are a count of each engine's, at least {MIN_BOOTS}")
+
+
+def cell_state(row: Mapping) -> str:
+    """`unmeasured`, `won` or `lost`: the interval of the cooperative engine's ratio to the
+    tokio engine's, by decision D1. A figure better when higher is read as its inverse, a cost, so
+    that one verdict judges both: the cell is won only when the whole interval is past 1."""
+    if row["interval"] is None:
         return "unmeasured"
-    tokio, coop = float(row["tokio"]), float(row["coop"])
+    low, high = (float(v) for v in row["interval"])
     if row["better"] == "higher":
-        lost = coop < tokio * (1 - tolerance)
-    else:
-        lost = coop > tokio * (1 + tolerance)
-    return "lost" if lost else "held"
+        low, high = 1.0 / high, 1.0 / low
+    return "won" if kit_compare.verdict_interval(low, high) == "WIN" else "lost"
 
 
 def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
-          engine_of: Callable[[Build], str], closes_over: Callable[[Build, str], bool],
-          tolerance: float) -> tuple[list[str], list[str]]:
+          engine_of: Callable[[Build], str],
+          closes_over: Callable[[Build, str], bool]) -> tuple[list[str], list[str]]:
     """The FAIL lines and the report lines of the table against the size cases, the workspace's
     packages and the engine each build is on."""
     fails: list[str] = []
     notes: list[str] = []
     seen: dict[str, list[str]] = {}
     for name, swap in table["swaps"].items():
-        states = {cell: cell_state(row, tolerance) for cell, row in swap["cells"].items()}
+        states = {cell: cell_state(row) for cell, row in swap["cells"].items()}
         lost = sorted(c for c, s in states.items() if s == "lost")
         unmeasured = sorted(c for c, s in states.items() if s == "unmeasured")
         on_coop = []
@@ -236,9 +281,9 @@ def judge(table: dict, cases: Mapping[str, Build], packages: set[str],
                              f"with cell {cell} not measured on both engines")
             for cell in lost:
                 fails.append(f"FAIL swap {name}: {', '.join(on_coop)} on the cooperative engine "
-                             f"with cell {cell} lost to the tokio engine")
+                             f"with cell {cell} not won from the tokio engine")
         state = ("LOSING " + ", ".join(lost) if lost
-                 else "NOT-MEASURED " + ", ".join(unmeasured) if unmeasured else "READY")
+                 else "NOT-MEASURED " + ", ".join(unmeasured) if unmeasured else "WINNING")
         where = "on the cooperative engine" if on_coop else "on the tokio engine"
         if twins:
             where += f" ({', '.join(twins)})"
@@ -255,7 +300,7 @@ def beside_findings(label: str, build: Build, partner: str, plain: set[str],
                     cases: Mapping[str, Build], engine_of: Callable[[Build], str],
                     ready: bool) -> list[str]:
     """What is wrong with `label`, a build marked beside `partner` in a swap whose plain size
-    cases are `plain` and whose cells are all held when `ready`; empty when it stands."""
+    cases are `plain` and whose cells are all won when `ready`; empty when it stands."""
     out = []
     if partner not in plain or partner not in cases:
         out.append(f"{label} stands beside {partner}, which is no plain size case of this swap")
@@ -266,7 +311,7 @@ def beside_findings(label: str, build: Build, partner: str, plain: set[str],
         out.append(f"{label} stands beside {partner} on the tokio engine, where a twin of a "
                    "tokio build is the same build")
     if ready:
-        out.append(f"{label} stands beside {partner} in a swap whose cells are all held: the "
+        out.append(f"{label} stands beside {partner} in a swap whose cells are all won: the "
                    "default can move, so the twin replaces its partner or goes")
     return out
 
@@ -319,9 +364,16 @@ def engine_reader(ws: dict[str, tokio_exit_ratchet.Package]) -> tuple[
 # --- selftest -------------------------------------------------------------------------------------
 
 
-def _cell(better: str = "higher", tokio: float | None = None, coop: float | None = None) -> dict:
+def _cell(better: str = "higher", tokio: float | None = None, coop: float | None = None,
+          interval: tuple[float, float] | None = None) -> dict:
+    """A cell, measured when `tokio` is given: its ratio the medians', its interval `interval`."""
+    measured = tokio is not None
     return {"unit": "messages/s", "better": better, "source": "docs/x.md section 5",
-            "tokio": tokio, "coop": coop, "run": None if tokio is None else "run-1"}
+            "tokio": tokio, "coop": coop,
+            "ratio": round(coop / tokio, RATIO_PLACES) if measured else None,
+            "interval": list(interval) if measured else None,
+            "boots": {"tokio": 24, "coop": 24} if measured else None,
+            "run": "run-1" if measured else None}
 
 
 def _table(client_cells: dict, router_cells: dict) -> dict:
@@ -353,9 +405,9 @@ def selftest() -> int:
              "capic-router-node-coop": Build("wz-capi-c", ("os-host", "router-node")),
              "pico-default": Build("wz-capi-pico", None)}
     packages = {"wz-capi-c", "wz-capi-pico", "zenoh"}
+    moved = {"wz-capi-c:", "wz-capi-c:peer"}
 
-    def run(table: dict, coop: set[str] = frozenset(), tol: float = 0.05,
-            cases: Mapping[str, Build] = cases):
+    def run(table: dict, coop: set[str] = frozenset(), cases: Mapping[str, Build] = cases):
         # `os-host` is the cooperative engine's own feature, so a build naming it is on it.
         def engine_of(b: Build) -> str:
             key = b.package if b.features is None else f"{b.package}:{','.join(b.features)}"
@@ -364,7 +416,13 @@ def selftest() -> int:
         def closes(b: Build, f: str) -> bool:
             return f in (b.features or ())
 
-        return judge(parse_table(json.dumps(table)), cases, packages, engine_of, closes, tol)
+        return judge(parse_table(json.dumps(table)), cases, packages, engine_of, closes)
+
+    def client_state(cell: dict) -> tuple[list[str], list[str]]:
+        """The FAIL lines of the client swap moved with one cell, and its report line."""
+        fails, notes = run(_table({"c": cell}, {"fan-out": _cell()}), coop=moved)
+        return ([f for f in fails if "swap client" in f],
+                [n for n in notes if n.startswith("swap client")])
 
     unmeasured = _table({"thr": _cell()}, {"fan-out": _cell()})
     fails, notes = run(unmeasured)
@@ -374,28 +432,49 @@ def selftest() -> int:
     expect("a build moved to the cooperative engine with a cell unmeasured fails",
            any("capic-peer on the cooperative engine with cell thr not measured" in f
                for f in fails))
-    losing = _table({"thr": _cell("higher", 100.0, 90.0), "rtt": _cell("lower", 10.0, 10.4)},
+    losing = _table({"thr": _cell("higher", 100.0, 90.0, (0.88, 0.92)),
+                     "rtt": _cell("lower", 10.0, 10.4, (1.01, 1.07)),
+                     "won": _cell("higher", 100.0, 120.0, (1.1, 1.3))},
                     {"fan-out": _cell()})
     fails, notes = run(losing)
-    expect("a losing cell of a swap still on tokio is reported, not failed",
-           fails == [] and any("LOSING thr" in n for n in notes))
+    expect("a swap still on tokio with cells not won is reported LOSING with them, not failed",
+           fails == [] and any("LOSING rtt, thr" in n for n in notes))
     fails, _ = run(losing, coop={"wz-capi-c:"})
-    expect("a build moved with a losing cell fails, and a cell inside the tolerance does not",
-           any("cell thr lost" in f for f in fails) and not any("rtt" in f for f in fails))
-    lower_lost = _table({"rtt": _cell("lower", 10.0, 10.6)}, {"fan-out": _cell()})
-    fails, _ = run(lower_lost, coop={"wz-capi-c:"})
-    expect("a lower-is-better cell above the tolerance is lost", any("cell rtt lost" in f
-                                                                     for f in fails))
-    held = _table({"thr": _cell("higher", 100.0, 96.0)}, {"fan-out": _cell()})
-    fails, notes = run(held, coop={"wz-capi-c:", "wz-capi-c:peer"})
-    expect("a swap moved with every cell held passes, READY",
-           fails == [] and any("swap client" in n and "READY" in n for n in notes))
-    fails, _ = run(held, coop={"wz-capi-c:", "wz-capi-c:peer"}, tol=0.03)
-    expect("the tolerance given is the one applied", any("cell thr lost" in f for f in fails))
+    expect("a build moved with cells not won fails on each of them and on no won cell",
+           any("cell thr not won" in f for f in fails)
+           and any("cell rtt not won" in f for f in fails)
+           and not any("cell won" in f for f in fails))
+    won = _table({"thr": _cell("higher", 100.0, 110.0, (1.05, 1.15)),
+                  "rtt": _cell("lower", 10.0, 9.0, (0.85, 0.95))}, {"fan-out": _cell()})
+    fails, notes = run(won, coop=moved)
+    expect("a swap moved with every cell's interval past 1 on its side passes, WINNING",
+           fails == [] and any("swap client" in n and "WINNING" in n for n in notes))
+
+    # The edges of a win: only the whole interval on the cooperative side wins a cell.
+    fails, notes = client_state(_cell("higher", 100.0, 100.0, (0.97, 1.03)))
+    expect("equal medians are not a win: LOSING, and a moved build fails",
+           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    fails, notes = client_state(_cell("higher", 100.0, 101.0, (0.99, 1.03)))
+    expect("a lead whose interval holds 1 is inside the noise: LOSING",
+           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    fails, notes = client_state(_cell("lower", 10.0, 9.9, (0.97, 1.01)))
+    expect("a lower figure whose interval holds 1 is not a win either: LOSING",
+           any("cell c not won" in f for f in fails) and any("LOSING c" in n for n in notes))
+    fails, _ = client_state(_cell("higher", 100.0, 102.0, (1.0, 1.04)))
+    expect("an interval that reaches 1 exactly is not past it", fails != [])
+    fails, _ = client_state(_cell("lower", 10.0, 9.0, (0.85, 1.0)))
+    expect("a lower figure's interval that reaches 1 exactly is not past it", fails != [])
+    fails, notes = client_state(_cell("higher", 100.0, 101.0, (1.005, 1.015)))
+    expect("a small lead the boots tell apart wins: the interval decides, no margin does",
+           fails == [] and any("WINNING" in n for n in notes))
+    fails, _ = client_state(_cell("lower", 10.0, 12.0, (1.1, 1.3)))
+    expect("a lower figure whose interval is above 1 is lost", any("cell c not won" in f
+                                                                   for f in fails))
+
     fails, _ = run(unmeasured, coop={"zenoh"})
     expect("a package build moved without its cells fails",
            any("swap rust: zenoh on the cooperative engine" in f for f in fails))
-    fails, _ = run(held, coop={"wz-capi-c:engine-tokio,router-node"})
+    fails, _ = run(won, coop={"wz-capi-c:engine-tokio,router-node"})
     expect("the router's build moved without the router's cells fails, the client's swap aside",
            any("swap router: capic-router-node" in f for f in fails)
            and not any("swap client" in f for f in fails))
@@ -428,19 +507,23 @@ def selftest() -> int:
     expect("a twin that is itself on the tokio engine fails",
            any("capic-router-node-coop stands beside capic-router-node on the tokio engine" in f
                for f in fails))
-    ready = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 99.0)})
+    ready = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 120.0, (1.1, 1.3))})
     fails, _ = run(ready)
-    expect("(3) a twin left in a swap whose cells are all held fails",
+    expect("(3) a twin left in a swap whose cells are all won fails",
            any("capic-router-node-coop stands beside capic-router-node in a swap whose cells "
-               "are all held" in f for f in fails))
-    losing_router = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 50.0),
+               "are all won" in f for f in fails))
+    losing_router = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 50.0,
+                                                               (0.45, 0.55)),
                                               "heap": _cell("lower")})
     fails, _ = run(losing_router)
-    half = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 99.0),
+    tied_router = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 100.0,
+                                                             (0.98, 1.02))})
+    fails_tied, _ = run(tied_router)
+    half = _table({"thr": _cell()}, {"fan-out": _cell("higher", 100.0, 120.0, (1.1, 1.3)),
                                      "heap": _cell("lower")})
     fails_half, _ = run(half)
-    expect("a twin stands while its swap loses a cell or has one unmeasured, the swap not done",
-           fails == [] and fails_half == [])
+    expect("a twin stands while its swap loses or ties a cell or has one unmeasured",
+           fails == [] and fails_tied == [] and fails_half == [])
 
     missing = _table({"thr": _cell()}, {"fan-out": _cell()})
     missing["swaps"]["client"]["builds"] = [{"case": "capic-client"}]
@@ -473,14 +556,31 @@ def selftest() -> int:
             return True
         return False
 
+    def refused_cell(**change: object) -> bool:
+        bad = _table({"thr": _cell("higher", 100.0, 110.0, (1.05, 1.15))}, {"fan-out": _cell()})
+        bad["swaps"]["client"]["cells"]["thr"].update(change)
+        return refused(bad)
+
+    expect("a measured cell as a row of a run is taken", not refused_cell())
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["swaps"]["client"]["cells"]["thr"]["coop"] = 1.0
     expect("a half-filled cell is refused", refused(bad))
-    bad = _table({"thr": _cell("higher", 1.0, 1.0)}, {"fan-out": _cell()})
-    bad["swaps"]["client"]["cells"]["thr"]["run"] = None
-    expect("a cell filled with no run is refused", refused(bad))
-    bad = _table({"thr": _cell("higher", 0.0, 1.0)}, {"fan-out": _cell()})
-    expect("a figure that is not a positive number is refused", refused(bad))
+    expect("a cell filled with no run is refused", refused_cell(run=None))
+    expect("a cell filled with no interval is refused", refused_cell(interval=None))
+    expect("a cell filled with no boots is refused", refused_cell(boots=None))
+    expect("a median that is not a positive number is refused", refused_cell(tokio=0.0))
+    expect("a ratio that is not the medians' is refused", refused_cell(ratio=1.2))
+    expect("a ratio off the medians' by its rounding alone is taken",
+           not refused_cell(ratio=1.10004))
+    expect("an interval with its high figure first is refused", refused_cell(interval=[1.15, 1.05]))
+    expect("an interval of one figure is refused", refused_cell(interval=[1.05]))
+    expect("an interval figure that is not a positive number is refused",
+           refused_cell(interval=[0.0, 1.15]))
+    expect("an engine booted once is refused: no interval is drawn from one boot",
+           refused_cell(boots={"tokio": 24, "coop": 1}))
+    expect("boots that do not name both engines are refused", refused_cell(boots={"coop": 24}))
+    expect("a boot count that is not a number is refused",
+           refused_cell(boots={"tokio": True, "coop": 24}))
     bad = _table({"thr": _cell("sideways")}, {"fan-out": _cell()})
     expect("a cell with no direction is refused", refused(bad))
     bad = _table({}, {"fan-out": _cell()})
@@ -489,8 +589,11 @@ def selftest() -> int:
     bad["swaps"]["client"]["router"] = True
     expect("two swaps marked router are refused", refused(bad))
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
-    bad["schema"] = "wz-engine-swap-perf/0"
+    bad["schema"] = "wz-engine-swap-perf/1"
     expect("another schema is refused", refused(bad))
+    bad = _table({"thr": _cell()}, {"fan-out": _cell()})
+    del bad["swaps"]["client"]["cells"]["thr"]["interval"]
+    expect("a cell of the old shape, with no interval, is refused", refused(bad))
     bad = _table({"thr": _cell()}, {"fan-out": _cell()})
     bad["swaps"]["client"]["builds"] = [{"case": "capic-client", "package": "wz-capi-c"}]
     expect("a build naming both a case and a package is refused", refused(bad))
@@ -528,9 +631,6 @@ def selftest() -> int:
 def check(meta_path: Path | None) -> int:
     try:
         table = parse_table((ROOT / TABLE).read_text(encoding="utf-8"))
-        tolerance = json.loads((ROOT / TOLERANCE_TABLE).read_text(encoding="utf-8"))["tolerance"]
-        if not isinstance(tolerance, (int, float)) or not 0 <= tolerance < 1:
-            raise Malformed(f"{TOLERANCE_TABLE}: `tolerance` is not a share under 1")
         meta = (json.loads(meta_path.read_text(encoding="utf-8")) if meta_path
                 else tokio_exit_ratchet.cargo_metadata())
         ws = tokio_exit_ratchet.read_workspace(meta)
@@ -539,12 +639,12 @@ def check(meta_path: Path | None) -> int:
         return 1
     cases = {k: b for k, b in size_cases().items() if b.package in ws}
     engine_of, closes_over = engine_reader(ws)
-    fails, notes = judge(table, cases, set(ws), engine_of, closes_over, float(tolerance))
+    fails, notes = judge(table, cases, set(ws), engine_of, closes_over)
     for line in fails:
         print(f"engine_swap_perf_gate: {line}")
     for line in notes:
         print(f"engine_swap_perf_gate:   {line}")
-    print(f"engine_swap_perf_gate: {'FAIL' if fails else 'PASS'} (tolerance {tolerance})")
+    print(f"engine_swap_perf_gate: {'FAIL' if fails else 'PASS'} (a cell is won by its interval)")
     return 1 if fails else 0
 
 
