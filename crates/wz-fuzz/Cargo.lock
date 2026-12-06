@@ -1283,6 +1283,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-conformance-build"
 version = "0.1.0"
 dependencies = [
@@ -1533,6 +1537,7 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",

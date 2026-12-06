@@ -3578,6 +3578,7 @@ dependencies = [
  "log",
  "wz-runtime-core",
  "wz-session-core",
+ "wz-storage",
 ]
 
 [[package]]
@@ -3641,6 +3642,10 @@ dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
 ]
+
+[[package]]
+name = "wz-codegen-build"
+version = "0.1.0"
 
 [[package]]
 name = "wz-dgram-dest"
@@ -3869,11 +3874,13 @@ dependencies = [
  "wz-admin",
  "wz-auth",
  "wz-codecs",
+ "wz-codegen-build",
  "wz-ext-pubsub",
  "wz-host-net",
  "wz-link-cause",
  "wz-node-time",
  "wz-open-plan",
+ "wz-platform",
  "wz-router-core",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3936,6 +3943,7 @@ name = "wz-storage"
 version = "0.1.0"
 dependencies = [
  "log",
+ "wz-platform",
  "wz-session-core",
 ]
 
@@ -3996,6 +4004,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uhlc",
+ "wz-admin",
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
@@ -4003,6 +4012,7 @@ dependencies = [
  "wz-platform",
  "wz-runtime-tokio",
  "wz-session-core",
+ "wz-storage",
  "zenoh-buffers 1.10.2",
  "zenoh-codec 1.10.2",
  "zenoh-collections 1.10.2",
