@@ -14367,7 +14367,9 @@ layer_c1cn_nondefault_features() {
     # (93 percent) on run 40429162789 against 880 s for the first: the builds are
     # about 1400 s of it and the census slice is the rest, so moving census
     # positions between shards cannot balance them, and the builds get a job of
-    # their own.
+    # their own. `join` runs the census's verdict alone, over the units the census
+    # shards wrote and the job gathered into `WZ_CENSUS_JOIN_DIR`: a sharded census
+    # lists units and judges nothing, because a member's units may lie in two shards.
     local _part="${WZ_C1CN_PART:-all}"
     local _shard0=0 _census=1
     case "$_part" in
@@ -14376,8 +14378,12 @@ layer_c1cn_nondefault_features() {
             ;;
         census) ;;
         builds) _shard0=1; _census=0 ;;
+        join)
+            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            return 0
+            ;;
         *)
-            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds" >&2
+            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds, join" >&2
             return 1
             ;;
     esac
