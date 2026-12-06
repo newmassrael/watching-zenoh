@@ -368,11 +368,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
         return Some("a `key-wire-form` other than `declared`");
     }
-    // The session's namespace decorates its links, which the router sends what it forwards for
-    // the other nodes through as well: a node under one would move their keys into it.
-    if plan.namespace.is_some() {
-        return Some("a `namespace`");
-    }
     None
 }
 
@@ -639,20 +634,16 @@ mod tests {
     }
 
     /// A node's plan that asks its router for what it does not carry yet is refused by name: the
-    /// aggregation of the session's declarations and, in a build that carries it, a namespace.
-    /// The CONTROL is each document for a peer, which keeps no south apart and so is no node, and
-    /// opens. Turned red by `uncarried_on_node` passing one over (the router plan opens).
+    /// aggregation of the session's declarations. The CONTROL is each document for a peer, which
+    /// keeps no south apart and so is no node, and opens. Turned red by `uncarried_on_node`
+    /// passing one over (the router plan opens).
     #[cfg(feature = "router")]
     #[test]
     fn a_nodes_plan_asking_what_its_router_does_not_carry_is_refused_by_name() {
-        let asks = [
-            (
-                r#"aggregation: { subscribers: ["a/**"] }"#,
-                "`aggregation/subscribers` or `aggregation/publishers`",
-            ),
-            #[cfg(feature = "routing-namespace")]
-            (r#"namespace: "ns/a""#, "a `namespace`"),
-        ];
+        let asks = [(
+            r#"aggregation: { subscribers: ["a/**"] }"#,
+            "`aggregation/subscribers` or `aggregation/publishers`",
+        )];
         for (extra, named) in asks {
             let peer = plan(&alone("peer", extra), Some("peer"), &[]).expect("a peer's plan");
             assert!(
@@ -667,6 +658,28 @@ mod tests {
                 "{extra}"
             );
         }
+    }
+
+    /// A node's plan that states a namespace opens as a node under it, which its router's face for
+    /// the session carries (`CoopConfig::link_namespace`). The CONTROL is the same document for
+    /// a peer, which is no node and opens under it too. Turned red by `uncarried_on_node`
+    /// refusing the namespace (`NotOnNode`), or a factory that drops it for a node.
+    #[cfg(all(feature = "router", feature = "routing-namespace"))]
+    #[test]
+    fn a_nodes_plan_that_states_a_namespace_opens_a_node_under_it() {
+        let namespace = |open: &PlannedOpen| {
+            open.config
+                .namespace
+                .as_ref()
+                .map(|ns| ns.as_str().to_owned())
+        };
+        let extra = r#"namespace: "ns/a""#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(namespace(&peer).as_deref(), Some("ns/a"), "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
     }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one

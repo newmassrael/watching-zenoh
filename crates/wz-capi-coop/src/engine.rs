@@ -720,8 +720,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// [`LivelinessToSelf`] has no value, so neither the telling nor the leg is in the text.
     pub liveliness_to_self: Option<LivelinessToSelf>,
     /// The routing namespace of the session (zenoh's `namespace`), which each of its links
-    /// carries from its making: what the session originates goes out under it and what a peer
-    /// sends outside it is dropped, the keys the program reads and writes left bare, as
+    /// carries from its making, and on a node its router's face for the session in their stead
+    /// (`CoopConfig::link_namespace`): what the session originates goes out under it and what a
+    /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
     /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
     /// session with none. A session that joins a group is refused one
     /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. So is a session
@@ -827,6 +828,19 @@ impl<E> CoopConfig<E> {
             return None;
         }
         self.traffic_policy.as_ref()
+    }
+
+    /// The namespace a link of the session decorates its keys with (`LinkMaking::tell_made`):
+    /// none on a node, whose router decorates the keys of the session's own face alone
+    /// (`FaceRouter::with_local_namespace`), so that what it forwards for the other nodes goes
+    /// out under the keys they named.
+    #[cfg(feature = "routing-namespace")]
+    pub(crate) fn link_namespace(&self) -> Option<&SessionNamespace> {
+        #[cfg(feature = "router")]
+        if self.node.is_some() {
+            return None;
+        }
+        self.namespace.as_ref()
     }
 }
 
@@ -8491,8 +8505,8 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// is read gates nothing, so only its shared key ids read them.
     #[cfg(feature = "shared-key-ids")]
     limits: &'a SessionLimits,
-    /// The session's routing namespace, which each link's actions carry from its making
-    /// ([`CoopConfig::namespace`]).
+    /// The session's routing namespace, which each link's actions carry from its making, none
+    /// on a node ([`CoopConfig::link_namespace`]).
     #[cfg(feature = "routing-namespace")]
     namespace: Option<&'a SessionNamespace>,
     /// The session's traffic policy, whose egress rules each link is given as its gate when it is

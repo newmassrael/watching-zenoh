@@ -2211,6 +2211,250 @@ mod routed_faces {
 /// The routing session's own buffer of shared memory, put or asked with, as the router sends it to
 /// the faces: the descriptor to a face whose peer negotiated shared memory, which reads the buffer
 /// through it, and the bytes to any other.
+/// A routing node under a namespace (`CoopConfig::namespace`): its router's face for the session
+/// carries the namespace (`FaceRouter::with_local_namespace`), so what the session sends goes to
+/// the faces under it and what the faces send reaches the session with it taken off, while what
+/// the router forwards between two faces keeps the keys they named. The hub is a router node
+/// that B (`0xb2`) and C (`0xc3`) dial, neither under a namespace.
+#[cfg(feature = "routing-namespace")]
+mod routed_namespace {
+    use super::*;
+
+    use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
+
+    /// The hub's namespace.
+    const NS: &str = "ns";
+
+    /// [`KEY`] under [`NS`]: the key a face names what the hub's session names [`KEY`].
+    const UNDER: &str = "ns/demo/routed";
+
+    /// What a subscriber was handed: each sample's key and payload, in the order handed.
+    type Keyed = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// What `session` hears on `key`, each sample's key and payload.
+    fn keyed(session: &IpEngine, key: &str) -> Keyed {
+        let heard = Keyed::default();
+        let into = heard.clone();
+        session
+            .declare_entity_on_wire(
+                key,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock()
+                            .unwrap()
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                    }),
+                },
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    /// What `keyed` holds now, sorted.
+    fn sorted(keyed: &Keyed) -> Vec<(String, Vec<u8>)> {
+        let mut heard = keyed.lock().unwrap().clone();
+        heard.sort();
+        heard
+    }
+
+    /// `key` and `payload` as a subscriber holds them.
+    fn sample(key: &str, payload: &[u8]) -> (String, Vec<u8>) {
+        (key.to_owned(), payload.to_vec())
+    }
+
+    /// A router node of the world on [`hub_host`] under `namespace`, and B and C dialling it,
+    /// once it holds both faces.
+    fn hub_under(sim: &Sim, namespace: Option<&str>) -> [HandedSession; 3] {
+        let config = CoopConfig {
+            namespace: namespace.map(|ns| OwnedNonWildKeyExpr::new(ns).expect("a namespace")),
+            ..node_config()
+        };
+        let (hub, hub_at) = handed_hub(sim, sim.open_ip_on(hub_host(), config));
+        let b = client(sim, 3, 0xb2, &hub_at);
+        let c = client(sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        [hub, b, c]
+    }
+
+    /// What B's subscribers on [`UNDER`] and on [`KEY`] and the hub's on [`KEY`] were handed, each
+    /// sorted.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Heard3 {
+        b_under: Vec<(String, Vec<u8>)>,
+        b_bare: Vec<(String, Vec<u8>)>,
+        hub: Vec<(String, Vec<u8>)>,
+    }
+
+    /// The hub under `namespace` in the world of `seed` puts `hub` on [`KEY`], and C puts `c` on
+    /// [`KEY`] and `c-under` on [`UNDER`], each to the other nodes: what B's subscribers and the
+    /// hub's were handed once three samples reached B and one the hub, and the world rests.
+    fn routed_under(seed: u64, namespace: Option<&str>) -> Heard3 {
+        let sim = Sim::new(seed);
+        let [hub, b, c] = hub_under(&sim, namespace);
+        let b_under = keyed(&b, UNDER);
+        let b_bare = keyed(&b, KEY);
+        let at_hub = keyed(&hub, KEY);
+        // The router holds what each declared before anything is put.
+        sim.turns_to_rest();
+        put(&hub, KEY, b"hub");
+        put(&c, KEY, b"c");
+        put(&c, UNDER, b"c-under");
+        sim.turns_until("B to be handed three samples and the hub one", || {
+            b_under.lock().unwrap().len() + b_bare.lock().unwrap().len() == 3
+                && at_hub.lock().unwrap().len() == 1
+        });
+        sim.turns_to_rest();
+        Heard3 {
+            b_under: sorted(&b_under),
+            b_bare: sorted(&b_bare),
+            hub: sorted(&at_hub),
+        }
+    }
+
+    /// A router node under a namespace sends its session's put to the faces under the namespace,
+    /// hands its session's subscriber a face's put under the namespace with it taken off and
+    /// none from outside it, and forwards C's puts to B on the keys C named, inside the namespace
+    /// or out. The CONTROL, run first, is the same hub under none: B hears the hub's put on the
+    /// bare key, and the hub C's. Turned red by a node's links decorated as a peer's are
+    /// (`CoopConfig::link_namespace`: C's put on [`KEY`] does not reach B on it), or a router
+    /// made without the namespace (`CoopEngine::router_of`: B hears the hub's put on the bare
+    /// key).
+    #[test]
+    fn a_routing_nodes_namespace_is_its_sessions_face_alone() {
+        assert_eq!(
+            routed_under(crate::tests::sim::SEEDS[0], None),
+            Heard3 {
+                b_under: vec![sample(UNDER, b"c-under")],
+                b_bare: vec![sample(KEY, b"c"), sample(KEY, b"hub")],
+                hub: vec![sample(KEY, b"c")],
+            },
+            "CONTROL: a hub under no namespace"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                routed_under(seed, Some(NS)),
+                Heard3 {
+                    b_under: vec![sample(UNDER, b"c-under"), sample(UNDER, b"hub")],
+                    b_bare: vec![sample(KEY, b"c")],
+                    hub: vec![sample(KEY, b"c-under")],
+                }
+            );
+        });
+    }
+
+    /// A router node under a namespace asks the faces for its session's get under the namespace,
+    /// and hands the get the replies with it taken off; a face's get under the namespace reaches
+    /// the session's queryable with it taken off, and the reply goes back under it. C's
+    /// queryable, outside the namespace, is not asked by the hub's get. The CONTROL, run first,
+    /// is the same hub under none, whose get C's queryable answers and B's does not. Turned red
+    /// by a node's links decorated as a peer's are (`CoopConfig::link_namespace`), or a router
+    /// made without the namespace (`CoopEngine::router_of`: the hub's get asks C).
+    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_routing_nodes_namespace_puts_its_sessions_queries_and_replies_under_it() {
+        use wz_capi_port::ReplyCallback;
+        use wz_session_core::query_mode::ConsolidationMode;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::AnswerParts;
+        use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+        /// A queryable of `session` on `asked` answering each query with `name` under `key`.
+        fn answering(session: &HandedSession, asked: &str, key: &'static str, name: &'static str) {
+            session
+                .declare_entity_on_wire(
+                    asked,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        complete: false,
+                        history: false,
+                        allowed_origin: Locality::Any,
+                        sink: crate::tests::answering(session.holder(), move |_query, out| {
+                            out.send(AnswerParts::keyed(key, name.as_bytes()))
+                                .expect("a reply under the query's key");
+                        }),
+                    },
+                )
+                .expect("the session declares the queryable");
+        }
+
+        /// The key and payload of each reply a get of `session` on `key` of the other nodes was
+        /// handed once it ended, sorted.
+        fn asked(sim: &Sim, session: &IpEngine, key: &str) -> Vec<(String, Vec<u8>)> {
+            struct End(Arc<Mutex<bool>>);
+            impl Drop for End {
+                fn drop(&mut self) {
+                    *self.0.lock().unwrap() = true;
+                }
+            }
+            let replies = Keyed::default();
+            let ended = Arc::new(Mutex::new(false));
+            let end = End(ended.clone());
+            let into = replies.clone();
+            session
+                .get(
+                    wz_capi_port::GetAsk {
+                        keyexpr: key,
+                        wire: &WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(
+                            &QueryOptions::get()
+                                .with_allowed_destination(Locality::Remote)
+                                .with_timeout_ms(60_000)
+                                .with_consolidation(ConsolidationMode::None),
+                        ),
+                    },
+                    None,
+                    ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        let _held = &end;
+                        if reply.kind == ReplyKind::Put {
+                            into.lock()
+                                .unwrap()
+                                .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
+                        }
+                    }),
+                )
+                .expect("the session asks a get");
+            sim.turns_until("the get to end", || *ended.lock().unwrap());
+            sorted(&replies)
+        }
+
+        /// What the hub under `namespace` in the world of `seed` and B were handed of their gets
+        /// on `demo/asked/**` and `ns/demo/asked/**`, B's queryable answering under the
+        /// namespace, C's outside it and the hub's under the key its session names.
+        fn asked_under(seed: u64, namespace: Option<&str>) -> [Vec<(String, Vec<u8>)>; 2] {
+            let sim = Sim::new(seed);
+            let [hub, b, c] = hub_under(&sim, namespace);
+            answering(&b, "ns/demo/asked/**", "ns/demo/asked/b", "b");
+            answering(&c, "demo/asked/**", "demo/asked/c", "c");
+            answering(&hub, "demo/asked/**", "demo/asked/hub", "hub");
+            // The router holds each queryable before anyone asks.
+            sim.turns_to_rest();
+            [
+                asked(&sim, &hub, "demo/asked/**"),
+                asked(&sim, &b, "ns/demo/asked/**"),
+            ]
+        }
+
+        assert_eq!(
+            asked_under(crate::tests::sim::SEEDS[0], None),
+            [vec![sample("demo/asked/c", b"c")], Vec::new()],
+            "CONTROL: a hub under no namespace"
+        );
+        each_seed(|seed| {
+            assert_eq!(
+                asked_under(seed, Some(NS)),
+                [
+                    vec![sample("demo/asked/b", b"b")],
+                    vec![sample("ns/demo/asked/hub", b"hub")],
+                ]
+            );
+        });
+    }
+}
+
 #[cfg(feature = "transport-shm")]
 mod routed_shared_memory {
     use super::*;

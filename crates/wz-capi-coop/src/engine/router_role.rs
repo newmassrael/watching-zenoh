@@ -1120,6 +1120,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
         .with_limits(&engine.config.limits)
         .with_south_partition(node.south.clone());
+        // A node's namespace is its session's face's, which its router decorates; its links
+        // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
+        // other nodes are not moved into it.
+        #[cfg(feature = "routing-namespace")]
+        let router = match engine.config.namespace.clone() {
+            Some(prefix) => router.with_local_namespace(prefix),
+            None => router,
+        };
         // Whether the graphs the router floods carry the nodes past the next hop
         // (`scouting/gossip/multihop`).
         #[cfg(feature = "gossip")]

@@ -971,9 +971,10 @@ transmit-hold = []
 tx-lend-only = ["wz-session-core/tx-lend-only"]
 # The session's routing namespace (`CoopConfig::namespace`, zenoh's `namespace`): each link's
 # actions put what the session originates under it and drop what the peer sends outside it
-# (`wz-session-core`'s `routing-namespace`). Off, the config's field holds no value and the
-# image carries none of the decoration.
-routing-namespace = ["wz-session-core/routing-namespace"]
+# (`wz-session-core`'s `routing-namespace`), and on a node its router's face for the session
+# does in their stead (`wz-router-core`'s, beside `router`). Off, the config's field holds no
+# value and the image carries none of the decoration.
+routing-namespace = ["wz-session-core/routing-namespace", "wz-router-core?/routing-namespace"]
 # The waits between an open's tries, and between the rounds of a session that dials its endpoints
 # again, grow by the rule its config states (`OpenPersistence::connect_pace`, `listen_pace`):
 # zenoh's `connect/retry` and `listen/retry` (`wz-session-core`'s `retry-schedule`). Off, the
