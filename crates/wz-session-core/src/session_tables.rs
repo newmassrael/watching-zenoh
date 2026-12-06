@@ -5578,12 +5578,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::next_matching_change`] recorded) when it is not the one it was last told. A
     /// listener whose call runs stays owed, for the walk its caller makes after that call ends to
     /// find, so two calls of one never overlap and each is told the status it is owed last.
-    fn owed_status(&self, row: &Subscriber<F, P>) -> Option<bool> {
+    fn owed_status(&self, row: &Subscriber<F, P>) -> Option<(&Matching<F>, bool)> {
         let listener = listener_of::<F, P>(row)?;
         let now = self
             .kept_write_filter(listener.filter)
             .is_some_and(|filter| filter.matching.get());
-        (listener.told.get() != now && !listener.callback.running()).then_some(now)
+        (listener.told.get() != now && !listener.callback.running()).then_some((listener, now))
     }
 
     // ---- pending gets ----------------------------------------------------------------------
@@ -6260,13 +6260,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// ([`PinnedFanOut::token`]) reaches the liveliness subscribers by `token_reaches`; a peer's
     /// query reaches the queryables by the rule of every fan-out of a peer's query; a verdict's
     /// reach takes one matching listener a pin, the first owed its filter's status
-    /// (`Self::owed_status`), recorded as told once its call began. One walk of
+    /// (`Self::owed_status`), recorded as told as it is taken. One walk of
     /// the one table serves them all, as zenoh-pico's one trigger of its subscriptions takes the
     /// kind as data (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `z_result_t _z_trigger_subscriptions_impl(_z_session_t *zn, _z_subscriber_kind_t sub_kind`).
     /// `begin` answers none for a row it passes. Whether the walk reached the table's end;
     /// `false` when `calls` had no room for a row reached, where `reach` is left so that the
-    /// next pin begins with that row, or when a verdict's listener was taken. The calls are what the record is handed to once the
+    /// next pin begins with that row, or when a verdict's listener was taken (`PinReach::whole`). The calls are what the record is handed to once the
     /// tables are let go: a row declared after this pin is not among them, and a row undeclared
     /// after it keeps its slot until its call here has ended. End each call with
     /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
@@ -6288,7 +6288,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let place = cursor;
             let Some((_, row)) = self.next_entity(&mut cursor) else {
                 reach.resume_at(cursor);
-                return true;
+                return reach.whole();
             };
             if !reach.reaches(self, row) {
                 continue;
@@ -6300,9 +6300,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if let Some(call) = begin(&row.callback) {
                 let kept = calls.put(call).is_ok();
                 debug_assert!(kept, "room for the call was found before it began");
-                if !reach.took::<F, P>(row) {
-                    return false;
-                }
             }
         }
     }
@@ -6330,7 +6327,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             PinReach::Fan(fan) => self.fan_admitted(fan),
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
             PinReach::Query(_) => Self::QUERYABLE_ROWS,
-            PinReach::Verdict(_) => self.write_filters_table().is_some(),
+            PinReach::Verdict { .. } => self.write_filters_table().is_some(),
         }
     }
 
@@ -7415,8 +7412,14 @@ pub enum PinReach<'w, 'k> {
     #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
     Query(&'w mut crate::query::pinned::PinnedQuery<'k>),
     /// The verdicts the matching listeners are owed, one listener a pin, so each call is told the
-    /// status its own pin found: the status the listener taken is owed, which its call is told.
-    Verdict(&'w mut bool),
+    /// status its own pin found: `now`, the status the listener taken is owed, which its call is
+    /// told; `taken`, whether this pin took one, `false` as each pin begins.
+    Verdict {
+        /// The status the listener taken is owed.
+        now: &'w mut bool,
+        /// Whether this pin took a listener.
+        taken: bool,
+    },
 }
 
 impl PinReach<'_, '_> {
@@ -7427,7 +7430,7 @@ impl PinReach<'_, '_> {
             Self::Fan(fan) => fan.next,
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
             Self::Query(query) => query.reached_from(),
-            Self::Verdict(_) => 0,
+            Self::Verdict { .. } => 0,
         }
     }
 
@@ -7437,13 +7440,23 @@ impl PinReach<'_, '_> {
             Self::Fan(fan) => fan.next = place,
             #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
             Self::Query(query) => query.resume_at(place),
-            Self::Verdict(_) => {}
+            Self::Verdict { .. } => {}
         }
     }
 
+    /// Whether a pin that walked to the table's end leaves nothing to pin: a verdict's that took a
+    /// listener is pinned again, for the next listener owed.
+    fn whole(&self) -> bool {
+        !matches!(self, Self::Verdict { taken: true, .. })
+    }
+
     /// Whether the walk reaches `row` of `tables`: a row of the kind its record is handed to
-    /// ([`handed`]), matched by its record's rule; a verdict's reaches a listener owed a status,
-    /// kept as the one its call is told.
+    /// ([`handed`]), matched by its record's rule; a verdict's reaches the first listener owed a
+    /// status and no row after it, the status recorded as told as the listener is taken, as its
+    /// call is told it.
+    // Out of line: inlined, the walk's loop is compiled again for each kind of reach, its kind
+    // being the same at every row.
+    #[inline(never)]
     fn reaches<F: RowCallbacks, P: Storage>(
         &mut self,
         tables: &SessionTables<F, P>,
@@ -7455,27 +7468,18 @@ impl PinReach<'_, '_> {
             Self::Query(query) => {
                 handed(row, KindRecord::Query) && query.reaches(queryable_ref(row))
             }
-            Self::Verdict(told) => match tables.owed_status(row) {
-                Some(now) => {
-                    **told = now;
-                    true
+            Self::Verdict { now, taken } => {
+                if *taken {
+                    return false;
                 }
-                None => false,
-            },
-        }
-    }
-
-    /// Whether the pin goes on past `row`, whose call began: a verdict's ends there, the status
-    /// its listener is owed recorded as told.
-    fn took<F: RowCallbacks, P: Storage>(&self, row: &Subscriber<F, P>) -> bool {
-        match self {
-            Self::Verdict(told) => {
-                if let Some(listener) = listener_of::<F, P>(row) {
-                    listener.told.set(**told);
-                }
-                false
+                let Some((listener, owed)) = tables.owed_status(row) else {
+                    return false;
+                };
+                listener.told.set(owed);
+                **now = owed;
+                *taken = true;
+                true
             }
-            _ => true,
         }
     }
 }

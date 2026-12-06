@@ -1906,8 +1906,8 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
 /// undone before it was handed, and stays owed while a call of it runs, so two calls of one
 /// listener never overlap. Its verdict is taken by the one pin of the one table of entities, one
-/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::took` recording no
-/// `told`), that hands a change undone before it was handed, or that begins a call beside one
+/// listener a pin. Turned red by a walk that hands a verdict twice (`PinReach::reaches` recording
+/// no `told`), that hands a change undone before it was handed, or that begins a call beside one
 /// that runs (`SessionTables::owed_status` reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
@@ -1922,9 +1922,11 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
     let owed = |tables: &mut LatchedTables| {
         let mut matching = false;
         let mut calls = BoundedVec::<_, 8, Static>::new_static();
-        let whole = tables.pin(PinReach::Verdict(&mut matching), &mut calls, |callback| {
-            callback.begin()
-        });
+        let reach = PinReach::Verdict {
+            now: &mut matching,
+            taken: false,
+        };
+        let whole = tables.pin(reach, &mut calls, |callback| callback.begin());
         assert!(
             calls
                 .iter()

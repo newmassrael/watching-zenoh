@@ -329,7 +329,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Walk::Token(_, None) => return true,
             #[cfg(feature = "queryable")]
             Walk::Query(query, _) => PinReach::Query(query),
-            Walk::Verdict(matching) => PinReach::Verdict(matching),
+            Walk::Verdict(matching) => PinReach::Verdict {
+                now: matching,
+                taken: false,
+            },
         };
         // One pin for every record, so the one body begins every kind's call.
         tables_mut(&mut held.0.session.app).pin(reach, calls, |callback| {
