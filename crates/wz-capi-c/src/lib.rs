@@ -88,11 +88,8 @@ macro_rules! tokio_only {
 tokio_only!(
     "multicast-transport",
     "router-node",
-    "transport_tls",
-    "identity-make",
     "transport_quic",
     "transport_quic_datagram",
-    "transport_vsock"
 );
 // The cooperative engine's `serial/` links open the host's ttys, which `wz-runtime-posix` opens on
 // Linux and Android; on another host the build is refused by name rather than by the missing

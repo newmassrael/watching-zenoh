@@ -342,9 +342,10 @@ instance-key = []
 # the validators and the emitter it reaches are the runtime's, used by those doors alone
 # (`wz-capi-c/config-verdict`).
 config-verdict = []
-# The identity a client presents over TLS, made on the computer it runs on: the runtime's maker
-# (`wz_runtime_tokio::tls_identity`), behind the C ABI's door `wz_capi_c_identity_make`.
-identity-make = ["transport_tls", "wz-runtime-tokio/tls-identity-make"]
+# The identity a client presents over TLS, made on the computer it runs on. The name alone: the
+# maker is the C ABI's door `wz_capi_c_identity_make`, on the host's files on either engine, so the
+# model hands the tokio engine nothing for it.
+identity-make = ["transport_tls"]
 # A node's lifecycle verbs from a client. The model has nothing behind it: the doors are the zenoh-c
 # ABI's own (`wz-capi-c/lifecycle-doors`) over `wz_session_core::lifecycle_wire`, which every build
 # has, so this feature only carries the capability's name, as `e2e-sender`'s does.

@@ -193,12 +193,25 @@ pub mod ws_link;
 #[cfg(all(feature = "unixpipe", not(feature = "session-slot")))]
 pub mod unixpipe_link;
 
+// The session's links over a connected socket of a family other than IP's, under the stream
+// link's framing, and the stack that opens a family's beside another's
+// ([`sock_stream_link::SockStreamLinks`]).
+#[cfg(all(
+    any(feature = "unixsock-stream", feature = "vsock"),
+    not(feature = "session-slot")
+))]
+pub mod sock_stream_link;
+
 // The session's link over a Unix-domain stream socket on this host: the sockets a platform
-// connects and listens on ([`unixsock_link::UnixsockOpen`], [`unixsock_link::UnixSocket`]) under
-// the stream link's framing, and the stack that opens it beside another's
+// connects and listens on ([`unixsock_link::UnixsockOpen`]), as a family of the links above
 // ([`unixsock_link::UnixsockLinks`]).
 #[cfg(all(feature = "unixsock-stream", not(feature = "session-slot")))]
 pub mod unixsock_link;
+
+// The session's link over a vsock socket: the sockets a platform connects and listens on
+// ([`vsock_link::VsockOpen`]), as a family of the links above ([`vsock_link::VsockLinks`]).
+#[cfg(all(feature = "vsock", not(feature = "session-slot")))]
+pub mod vsock_link;
 
 // The session's link over a QUIC connection: the connections a host makes
 // ([`quic_link::QuicOpen`]) under the stream link's framing, each frame written where its priority

@@ -3933,6 +3933,7 @@ name = "wz-capi-c"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "rcgen",
  "tempfile",
  "tokio",
  "wz-abi-stamp",
@@ -3956,6 +3957,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-shm-host",
+ "wz-tls-rustls",
  "zenoh-core",
  "zenoh-shm",
 ]

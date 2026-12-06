@@ -35,7 +35,8 @@
 //! join it (`host_group`), as the tokio engine's group link does, without `std`.
 //!
 //! With `serial-host` an ABI composes `serial/` links over the host's ttys beside the links of its
-//! sockets (`host_serial`), one way for every ABI.
+//! sockets (`host_serial`), one way for every ABI, and with `unixpipe-host` `unixpipe/` links over
+//! its named FIFOs (`host_unixpipe`).
 //!
 //! With `remote-declaration-watch` or `declarations-synced-event` it tells a program's watch what
 //! the peers of its links declare and retract (`decl_watch`), as the tokio engine does.
@@ -114,15 +115,36 @@ compile_error!(
      with `scout-datagram` over its own stack"
 );
 
-// The host's ttys are `wz-runtime-posix`'s on Linux and Android, and the module is empty on another
-// system: a build for one is refused here by name, rather than by the paths it lacks.
+// The host's serial lines are `wz-runtime-posix`'s, ttys on Linux, Android and macOS and COM
+// ports on Windows, and the module is empty on another system: a build for one is refused here by name,
+// rather than by the paths it lacks.
 #[cfg(all(
     feature = "serial-host",
-    not(any(target_os = "linux", target_os = "android"))
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))
 ))]
 compile_error!(
-    "wz-capi-coop: `serial-host` opens the host's ttys, which `wz-runtime-posix` opens on Linux \
-     and Android only"
+    "wz-capi-coop: `serial-host` opens the host's serial lines, which `wz-runtime-posix` opens \
+     on Linux, Android, macOS and Windows only"
+);
+
+// The host's named FIFOs are `wz-runtime-posix`'s on Linux, Android and macOS. Another Unix host
+// is refused here by name, rather than by the paths it lacks; a host with no named FIFO
+// (Windows) is not refused: there the feature is inert, as upstream's unixpipe link compiles
+// nothing off Unix (`io/zenoh-links/zenoh-link-unixpipe/src/lib.rs` @ `#[cfg(unix)]`), and an ABI
+// gates its composition on `unix`.
+#[cfg(all(
+    feature = "unixpipe-host",
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
+compile_error!(
+    "wz-capi-coop: `unixpipe-host` opens the host's named FIFOs, which `wz-runtime-posix` opens \
+     on Linux, Android and macOS only"
 );
 
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
@@ -287,6 +309,11 @@ pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_c
 pub mod host_group;
 #[cfg(feature = "serial-host")]
 pub mod host_serial;
+#[cfg(all(
+    feature = "unixpipe-host",
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
+pub mod host_unixpipe;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
@@ -295,6 +322,9 @@ pub mod open_source;
 pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
+// A node that is found: the Scouts of the session's scouting group answered by its read.
+#[cfg(feature = "scout-answer")]
+pub mod scout_answer;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
@@ -344,8 +374,8 @@ pub use engine::{
     ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
     EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused, LeaseBesideRead,
     LivelinessToSelf, NodeClockAsk, OpenError, OpenKeyIds, OpenPersistence, OpenRetry, OpenUntil,
-    PaceRule, Refusal, SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey,
-    SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    PaceRule, Refusal, ScoutAnswerAsk, SessionCompression, SessionMaxLinks, SessionNamespace,
+    SessionPubKey, SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

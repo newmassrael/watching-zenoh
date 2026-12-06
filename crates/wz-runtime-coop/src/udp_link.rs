@@ -46,7 +46,7 @@ use wz_session_core::byte_cells::LentByteCells;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxSlot, TxSlotGrant, DEFAULT_LINK_MTU,
+    LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxLent, TxSlot, DEFAULT_LINK_MTU,
     SESSION_TX_SLOTS, UDP_LINK_MTU,
 };
 #[cfg(feature = "session-unicast-accept")]
@@ -1092,20 +1092,15 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     }
 
     // The session encodes a frame straight into the driver's own storage, and the socket reads it
-    // from there: the frame is written once and no buffer is allocated for it. The socket takes a
-    // datagram whole and synchronously, so a slot is back at its send; a session that batches
-    // holds one open beside the message it encodes next, which is why there can be two. An ask
-    // with every slot out is refused, which the lend-only profile counts rather than answering
-    // from the heap.
+    // from there: the frame is written once and no buffer is allocated for it. The slot and its
+    // memory are one answer of the link's region. The socket takes a datagram whole and
+    // synchronously, so a slot is back at its send; a session that batches holds one open beside
+    // the message it encodes next, which is why there can be two. An ask with every slot out is
+    // refused, which the lend-only profile counts rather than answering from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
+    pub(crate) fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
         // The socket writes the datagram's own headers, so the frame starts at the slot's front.
-        self.tx.acquire_for(0, priority)
-    }
-
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+        self.tx.lend_for(0, priority)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1162,9 +1157,9 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         _class: Reliability,
         priority: Priority,
         _wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
-        match self.tx.acquire_for(0, priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+    ) -> (RoomAnswer, Option<TxLent>) {
+        match self.tx.lend_for(0, priority) {
+            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
             None => (RoomAnswer::at_once(LinkRoom::Congested), None),
         }
     }
@@ -1216,12 +1211,8 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
 impl<P, C: CellFlag> crate::link_storage::SlotLink for DatagramFlow<P, C> {
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        self.tx_slot_acquire(want, priority)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx_slot_storage(slot)
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -3875,29 +3866,30 @@ mod tests {
         );
         assert_eq!(link.link_rx_capacity(), 64);
 
-        let first = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("a first slot");
-        let second = link
-            .tx_slot_acquire(10, Priority::Data)
-            .expect("a second slot");
-        assert_ne!(first.slot.0, second.slot.0);
+        let first = link.tx_lend(10, Priority::Data).expect("a first slot");
+        let second = link.tx_lend(10, Priority::Data).expect("a second slot");
+        assert_ne!(first.grant.slot.0, second.grant.slot.0);
         assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_none(),
+            link.tx_lend(10, Priority::Data).is_none(),
             "every slot out is a refusal"
         );
 
-        let (base, capacity) = link.tx_slot_storage(first.slot);
-        assert_eq!(capacity, 32);
-        // SAFETY: the slot was granted to this test alone and is 32 bytes long.
-        unsafe { core::slice::from_raw_parts_mut(base, 3) }.copy_from_slice(b"abc");
+        assert_eq!(first.len, 32);
+        // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+        unsafe { core::slice::from_raw_parts_mut(first.base, 3) }.copy_from_slice(b"abc");
         assert_eq!(
-            link.tx_slot_send(first.slot, 0, 3, Reliability::Reliable, Priority::Data),
+            link.tx_slot_send(
+                first.grant.slot,
+                0,
+                3,
+                Reliability::Reliable,
+                Priority::Data
+            ),
             LinkSendOutcome::Sent
         );
         assert_eq!(link.looped().sent.borrow()[0].1, b"abc");
         assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_some(),
+            link.tx_lend(10, Priority::Data).is_some(),
             "the slot is back once it is sent"
         );
     }
@@ -3907,13 +3899,13 @@ mod tests {
     fn a_send_past_the_slot_is_dropped_oversize_and_gives_the_slot_back() {
         let link =
             DatagramFlow::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(1, 8));
-        let grant = link.tx_slot_acquire(4, Priority::Data).expect("a slot");
+        let grant = link.tx_lend(4, Priority::Data).expect("a slot").grant;
         assert_eq!(
             link.tx_slot_send(grant.slot, 4, 5, Reliability::Reliable, Priority::Data),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
         );
         assert!(link.looped().sent.borrow().is_empty());
-        assert!(link.tx_slot_acquire(4, Priority::Data).is_some());
+        assert!(link.tx_lend(4, Priority::Data).is_some());
     }
 
     /// A datagram handed over as bytes is copied into a slot the link lends and sent from there:
@@ -3925,12 +3917,12 @@ mod tests {
     fn a_datagram_of_bytes_is_sent_from_a_slot_the_link_lends() {
         let link =
             DatagramFlow::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(1, 8));
-        let held = link.tx_slot_acquire(4, Priority::Data).expect("the slot");
+        let held = link.tx_lend(4, Priority::Data).expect("the slot");
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
         );
-        link.tx_slot_abort(held.slot);
+        link.tx_slot_abort(held.grant.slot);
         assert_eq!(
             link.send_blocking(b"nine bytes", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::Oversize)
@@ -3945,7 +3937,7 @@ mod tests {
             &[(PEER, b"init".to_vec())]
         );
         assert!(
-            link.tx_slot_acquire(4, Priority::Data).is_some(),
+            link.tx_lend(4, Priority::Data).is_some(),
             "the slot is back once it is sent"
         );
     }
@@ -3958,18 +3950,18 @@ mod tests {
     fn a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives() {
         let link = DatagramFlow::acceptor_with_capacity(Loop::default(), 64);
         let held = [(); SESSION_TX_SLOTS].map(|()| {
-            link.tx_slot_acquire(10, Priority::Data)
+            link.tx_lend(10, Priority::Data)
                 .expect("a slot its session needs")
         });
-        for grant in &held {
-            assert_eq!(link.tx_slot_storage(grant.slot).1, 64);
+        for lent in &held {
+            assert_eq!(lent.len, 64);
         }
         assert!(
-            link.tx_slot_acquire(10, Priority::Data).is_none(),
+            link.tx_lend(10, Priority::Data).is_none(),
             "none past them while they are out"
         );
-        for grant in held {
-            link.tx_slot_abort(grant.slot);
+        for lent in held {
+            link.tx_slot_abort(lent.grant.slot);
         }
         assert_eq!(link.link_mtu(), 64, "the bound is the slot");
         assert_eq!(
@@ -4455,26 +4447,24 @@ mod tests {
         fn the_fixed_driver_lends_its_one_slot_and_takes_it_back_at_the_send() {
             let mut stack = Stack::new(NODE, &LEND_RX, &LEND_TX, NoDial);
             let link = stack.bind(Locator::udp(TO_PEER)).expect("a dial");
-            let grant = link
-                .tx_slot_acquire(10, Priority::Data)
-                .expect("the one slot");
+            let lent = link.tx_lend(10, Priority::Data).expect("the one slot");
             assert!(
-                link.tx_slot_acquire(10, Priority::Data).is_none(),
+                link.tx_lend(10, Priority::Data).is_none(),
                 "a byte buffer is one slot, and it is out"
             );
-            let (base, capacity) = link.tx_slot_storage(grant.slot);
-            assert_eq!(capacity, 32);
-            // SAFETY: the slot was granted to this test alone and is 32 bytes long.
-            unsafe { core::slice::from_raw_parts_mut(base, 3) }.copy_from_slice(b"abc");
+            assert_eq!(lent.len, 32);
+            // SAFETY: the slot was lent to this test alone and is 32 bytes long.
+            unsafe { core::slice::from_raw_parts_mut(lent.base, 3) }.copy_from_slice(b"abc");
             assert_eq!(
-                link.tx_slot_send(grant.slot, 0, 3, Reliability::Reliable, Priority::Data),
+                link.tx_slot_send(lent.grant.slot, 0, 3, Reliability::Reliable, Priority::Data),
                 LinkSendOutcome::Sent
             );
             assert_eq!(datagram(&link).looped().sent.borrow()[0].1, b"abc");
 
             let again = link
-                .tx_slot_acquire(10, Priority::Data)
-                .expect("the slot is back once it is sent");
+                .tx_lend(10, Priority::Data)
+                .expect("the slot is back once it is sent")
+                .grant;
             assert_eq!(
                 link.tx_slot_send(again.slot, 30, 5, Reliability::Reliable, Priority::Data),
                 LinkSendOutcome::Dropped(LinkDropCause::Oversize),
@@ -4485,7 +4475,7 @@ mod tests {
                 1,
                 "and nothing was sent"
             );
-            assert!(link.tx_slot_acquire(10, Priority::Data).is_some());
+            assert!(link.tx_lend(10, Priority::Data).is_some());
         }
     }
 }

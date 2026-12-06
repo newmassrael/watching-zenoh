@@ -55,8 +55,8 @@ use alloc::vec;
 
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::{
-    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxSlot,
-    TxSlotGrant, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
+    LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
+    TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS, STREAM_BATCH_LENGTH_BYTES,
 };
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
@@ -496,6 +496,67 @@ pub fn stream_ends_fit<S: StreamSocket>(stream: &S) -> bool {
     stream.ends().fit()
 }
 
+/// The family of a connected socket a stream link runs over besides IP's: the scheme its ends
+/// are written under and the kind of link it reports.
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SockFamily {
+    /// A Unix-domain stream socket on this host (`unixsock-stream/`).
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream,
+    /// A vsock socket (`vsock/`).
+    #[cfg(feature = "vsock")]
+    Vsock,
+}
+
+#[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+impl SockFamily {
+    /// The kind of link a socket of the family carries.
+    pub const fn kind(self) -> wz_session_core::link::LinkKind {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => wz_session_core::link::LinkKind::UnixsockStream,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => wz_session_core::link::LinkKind::Vsock,
+        }
+    }
+
+    /// The scheme the ends of the family's links are written under.
+    pub const fn scheme(self) -> &'static str {
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => crate::session_drive::UNIXSOCK_STREAM_SCHEME,
+            #[cfg(feature = "vsock")]
+            Self::Vsock => crate::session_drive::VSOCK_SCHEME,
+        }
+    }
+
+    /// What a link of the family reports of itself to a connectivity plane: its kind, on no
+    /// interface this engine names.
+    #[cfg(feature = "alloc")]
+    pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
+        use wz_session_core::link::{LinkKind, LinkSubject};
+        match self {
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream => {
+                static UNIXSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::UnixsockStream),
+                    ..LinkSubject::UNKNOWN
+                };
+                &UNIXSOCK
+            }
+            #[cfg(feature = "vsock")]
+            Self::Vsock => {
+                static VSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::Vsock),
+                    ..LinkSubject::UNKNOWN
+                };
+                &VSOCK
+            }
+        }
+    }
+}
+
 /// The two ends of a connected stream, each kind of link in the form its locators take: the
 /// branches of [`Locator`](crate::session_drive::Locator) a stream link can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -520,11 +581,15 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
-    /// A link over a Unix-domain stream socket: this end's name, then the peer's, as upstream
-    /// names a unixsock-stream link's two ends (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
+    /// A link over a connected socket of a family other than IP's: the family, then this end's
+    /// name and the peer's, each the text its locator is written with after the family's scheme,
+    /// as upstream names a unixsock-stream link's two ends
+    /// (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
     /// @ `fn new(socket: UnixStream, src_path: &str, dst_path: &str) -> LinkUnicastUnixSocketStream {`).
-    #[cfg(feature = "unixsock-stream")]
-    UnixsockStream {
+    #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+    Socket {
+        /// The socket's family.
+        family: SockFamily,
         /// This end's name.
         local: &'a str,
         /// The peer's.
@@ -545,7 +610,7 @@ pub enum StreamEnds<'a> {
         datagrams: bool,
     },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
-    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
     #[doc(hidden)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
 }
@@ -560,17 +625,19 @@ impl<'a> StreamEnds<'a> {
             Self::Unixpipe { local, peer } => {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { local, peer } => {
-                LinkEnds::named(wz_session_core::link::LinkKind::UnixsockStream, local, peer)
-            }
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => LinkEnds::named(family.kind(), local, peer),
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends(datagrams, local, peer),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -589,9 +656,14 @@ impl<'a> StreamEnds<'a> {
                     .saturating_add(path.len())
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { local, peer } => [local, peer].into_iter().all(|name| {
-                crate::session_drive::UNIXSOCK_STREAM_SCHEME
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket {
+                family,
+                local,
+                peer,
+            } => [local, peer].into_iter().all(|name| {
+                family
+                    .scheme()
                     .len()
                     .saturating_add(1)
                     .saturating_add(name.len())
@@ -603,7 +675,7 @@ impl<'a> StreamEnds<'a> {
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends_fit(datagrams, local, peer),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -615,11 +687,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Some((local, peer)),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { .. } => None,
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { .. } => None,
             #[cfg(feature = "quic")]
             Self::Quic { local, peer, .. } => Some((local, peer)),
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -631,11 +703,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Self::Ip { proto, local, peer },
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
-            #[cfg(feature = "unixsock-stream")]
-            unixsock @ Self::UnixsockStream { .. } => unixsock,
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            socket @ Self::Socket { .. } => socket,
             #[cfg(feature = "quic")]
             quic @ Self::Quic { .. } => quic,
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -655,15 +727,8 @@ impl<'a> StreamEnds<'a> {
                 };
                 &UNIXPIPE
             }
-            #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream { .. } => {
-                use wz_session_core::link::{LinkKind, LinkSubject};
-                static UNIXSOCK: LinkSubject = LinkSubject {
-                    kind: Some(LinkKind::UnixsockStream),
-                    ..LinkSubject::UNKNOWN
-                };
-                &UNIXSOCK
-            }
+            #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
+            Self::Socket { family, .. } => family.subject(),
             #[cfg(feature = "quic")]
             Self::Quic { datagrams, .. } => {
                 use wz_session_core::link::{LinkKind, LinkSubject};
@@ -681,7 +746,7 @@ impl<'a> StreamEnds<'a> {
                     &QUIC
                 }
             }
-            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -1333,8 +1398,6 @@ use tx_half::{TxHalf, TxHold};
 mod tx_half {
     use core::cell::RefCell;
 
-    use wz_session_core::link::TxSlot;
-
     use super::OwedQueue;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::TxRegion;
@@ -1405,14 +1468,9 @@ mod tx_half {
             self.region.shared_slots()
         }
 
-        // The three below read what a slot of a pool the link holds, which a service of the link
+        // The two below read what a slot of a pool the link holds, which a service of the link
         // on another thread changes under its hold as it writes what the link owes and gives the
         // slot back: each is read under a hold of its own, never inside another on this thread.
-
-        /// The first byte of `slot` and its whole length, for the holder of its grant to write.
-        pub(super) fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-            self.hold().region().storage(slot)
-        }
 
         /// Whether a slot the link holds may stay held past the call that holds it.
         #[cfg(feature = "session-unicast-accept")]
@@ -2182,7 +2240,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
         lend: bool,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
@@ -2215,8 +2273,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 congested
             };
         }
-        match tx.region().acquire_for(self.headroom(), priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+        match tx.region().lend_for(self.headroom(), priority) {
+            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
             None => congested,
         }
     }
@@ -2256,7 +2314,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         class: Reliability,
         priority: Priority,
         wait: RoomWait,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
             return self.room_apart(priority, wait, true);
@@ -2290,23 +2348,35 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // slot, as zenoh-pico keeps one write buffer, finds it held by the batch it has just sent
     // whenever a message follows it (a Close after the drain of the open batch); so a link with no
     // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
-    // the slot that frees. One the stream frees none for is refused, as before.
+    // the slot that frees. One the stream frees none for is refused, as before. The slot and its
+    // memory are one answer of the link's region, under the hold that lends it.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
+    pub(crate) fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
         let tx = self.tx.hold();
         let headroom = self.headroom();
-        if let Some(grant) = tx.region().acquire_for(headroom, priority) {
-            return Some(grant);
+        if let Some(lent) = tx.region().lend_for(headroom, priority) {
+            return Some(lent);
         }
         if self.owes_held(&tx) && self.write_owed(&tx) {
-            return tx.region().acquire_for(headroom, priority);
+            return tx.region().lend_for(headroom, priority);
         }
         None
     }
 
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    /// The slot [`Self::tx_lend`] lends, without its memory, as the tests ask for one.
+    #[cfg(test)]
+    pub(crate) fn tx_slot_acquire(
+        &self,
+        want: usize,
+        priority: Priority,
+    ) -> Option<wz_session_core::link::TxSlotGrant> {
+        self.tx_lend(want, priority).map(|lent| lent.grant)
+    }
+
+    /// The memory of a slot the link lent, as the tests write it.
+    #[cfg(test)]
     pub(crate) fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
+        self.tx.hold().region().storage(slot)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -2465,7 +2535,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         priority: Priority,
         wait: RoomWait,
         lend: bool,
-    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+    ) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
@@ -2485,8 +2555,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 congested
             };
         }
-        match tx.region().acquire_for(self.framing.headroom(), priority) {
-            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+        match tx.region().lend_for(self.framing.headroom(), priority) {
+            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
             None => congested,
         }
     }
@@ -2515,12 +2585,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 // The slot entries the copying send writes a frame through (`crate::link_storage::send_copied`),
 // answered as the flow answers them for its link.
 impl<P, C: CellFlag> crate::link_storage::SlotLink for StreamFlow<P, C> {
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        self.tx_slot_acquire(want, priority)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx_slot_storage(slot)
+    fn tx_lend(&self, want: usize, priority: Priority) -> Option<TxLent> {
+        self.tx_lend(want, priority)
     }
 
     fn tx_slot_abort(&self, slot: TxSlot) {
@@ -2782,7 +2848,8 @@ mod tests {
     fn the_ends_of_a_unix_socket_link_are_its_two_names() {
         let row = wz_session_core::caps::MAX_LOCATOR_LEN - "unixsock-stream/".len();
         let longest = "a".repeat(row);
-        let ends = StreamEnds::UnixsockStream {
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: &longest,
             peer: "/tmp/wz.sock",
         };
@@ -2794,7 +2861,8 @@ mod tests {
             ends.subject().kind,
             Some(wz_session_core::link::LinkKind::UnixsockStream)
         );
-        let written = StreamEnds::UnixsockStream {
+        let written = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: "/tmp/wz.sock",
             peer: "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9",
         }
@@ -2807,7 +2875,8 @@ mod tests {
             "unixsock-stream/0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
         );
         let past = "a".repeat(row + 1);
-        let ends = StreamEnds::UnixsockStream {
+        let ends = StreamEnds::Socket {
+            family: SockFamily::UnixsockStream,
             local: "/tmp/wz.sock",
             peer: &past,
         };
@@ -5202,7 +5271,7 @@ mod tests {
         };
         let (answer, grant) = lent(&links[0]);
         assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
-        let grant = grant.expect("the room comes with its slot");
+        let grant = grant.expect("the room comes with its slot").grant;
         assert_eq!(tables.tx_in_use(), 1, "the slot is held from the answer on");
         assert_eq!(
             lent(&links[1]),

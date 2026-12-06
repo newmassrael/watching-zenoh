@@ -643,3 +643,101 @@ fn a_face_carried_over_a_joined_link_tells_its_own_link_went_and_goes_as_the_las
         }
     });
 }
+
+/// A link's departure is told with the texts its link had as it went, not as they read when it is
+/// handed out: a history of the listener's faces holds the hand-out over the loss of the face's
+/// own link and then of the joined link it went on over, and the own link's departure, handed out
+/// after both, names the first link. Turned red by texts read at the hand-out, where the face's
+/// place names the joined link by then.
+#[test]
+fn a_links_departure_is_told_with_its_texts_as_it_went() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let first = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        let told = watch_links(&listener, first);
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        let second = newest_link(&sim, &endpoint);
+        SessionApi::begin_face_history(&*listener, &mut |_| {});
+        sim.end_stream_at(first);
+        sim.turns_until("the listener to lose the first link", || {
+            listener.carried_faces() == 1
+        });
+        sim.end_stream_at(second);
+        sim.turns_until("the listener to lose the face", || listener.faces_up() == 0);
+        assert_eq!(
+            told.lock().unwrap().len(),
+            1,
+            "CONTROL: the history held both losses untold"
+        );
+        SessionApi::end_face_history(&*listener);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                (FaceEventKind::LinkUp, vec![false]),
+                (FaceEventKind::LinkDown, vec![true]),
+                (FaceEventKind::Down, vec![false])
+            ],
+            "each change told as its link was"
+        );
+    });
+}
+
+/// A face whose own link is ended at its end (a refused declaration excludes it) while a link
+/// joined it tells the joined link went before the face, as upstream's transport tells each link
+/// it removes before it tells the transport closed: a peer that dialled the listener twice finds
+/// no room toward it (`Sim::withhold_room`), a declaration it makes is refused on the face's own
+/// link, which the refusal ends, and its watcher is told the joined link's departure and then the
+/// face's, with its own link. Turned red by the face told first and the joined link after it.
+#[cfg(feature = "declaration-refusal-excludes")]
+#[test]
+fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..holding(2)
+        };
+        let (listener, dialler, endpoint) = linked(&sim, holding(2), peer);
+        let first = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        let told = watch_links(&dialler, first);
+        dialler
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && dialler.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        sim.withhold_room(
+            endpoint
+                .trim_start_matches("tcp/")
+                .parse()
+                .expect("a stream endpoint"),
+        );
+        let _first_heard = hear(&dialler, "lab/a/**");
+        let _second_heard = hear(&dialler, "lab/b/**");
+        sim.turns_until("the dialler to be told its face went", || {
+            told.lock()
+                .unwrap()
+                .iter()
+                .any(|(kind, _)| *kind == FaceEventKind::Down)
+        });
+        assert_eq!(
+            told.lock().unwrap()[..3],
+            [
+                (FaceEventKind::LinkUp, vec![false]),
+                (FaceEventKind::LinkDown, vec![false]),
+                (FaceEventKind::Down, vec![true])
+            ],
+            "the joined link went, then the face with its own"
+        );
+    });
+}

@@ -295,7 +295,7 @@ fn ask_locals(walked: Option<Vec<IpAddr>>, group: IpAddr, wildcard: bool) -> Vec
 /// ([`wz_runtime_posix::interfaces::interface_ipv4_of_name`]), and one the host does not know
 /// names none, with a warning, as zenoh's names none.
 #[cfg(feature = "scout-survey")]
-fn named(text: &str) -> Vec<IpAddr> {
+pub(crate) fn named(text: &str) -> Vec<IpAddr> {
     text.split(',')
         .map(str::trim)
         .filter_map(|name| match name.parse::<IpAddr>() {

@@ -13,8 +13,10 @@
 //! contract (`wz_session_core::identity_provision`): a P-256 key and a certificate self-signed over
 //! it, the key first and its owner's alone, each file created exclusively; both files there, nothing
 //! is made; one there, nothing is made and the missing one is named. Either way the two files are
-//! read back as the TLS link reads them, and the zid answered is the one a peer computes from the
-//! certificate (`wz_runtime_tokio::tls_identity`).
+//! read back as the TLS link reads them (`wz_tls_rustls::Identity`, which refuses a key that is not
+//! the certificate's), and the zid answered is the one a peer computes from the certificate. The
+//! files are made and read by the host's own calls (`wz_runtime_posix::file`), as a declared node
+//! makes its own, so the door is one on either engine.
 //!
 //! The files are what a configuration names (`transport/link/tls/connect_certificate`,
 //! `connect_private_key`, with `enable_mtls`), and the zid is the spelling its `id` takes, so a
@@ -29,10 +31,12 @@
 #![cfg(unix)]
 
 use core::ffi::{c_char, CStr};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 
-use wz_runtime_tokio::tls_identity::make_identity_files;
+use wz_runtime_posix::file;
+use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+use wz_session_core::identity_provision::{
+    IdentityFile, Provision, HALF_AN_IDENTITY, KEY_NOT_MADE, NOT_ITS_KEY, THE_IDENTITY,
+};
 
 use crate::result::{ZResult, Z_EIO, Z_ENULL, Z_OK};
 
@@ -91,7 +95,7 @@ pub unsafe extern "C" fn wz_capi_c_identity_make(
         // SAFETY: both are non-NULL, NUL-terminated by the caller's contract.
         let (certificate, private_key) =
             unsafe { (CStr::from_ptr(certificate), CStr::from_ptr(private_key)) };
-        match make_identity_files(path(certificate), path(private_key), COMMON_NAME) {
+        match make_identity_files(certificate, private_key, COMMON_NAME) {
             Ok(provisioned) => {
                 made.made = provisioned.made;
                 let text = provisioned.zid_text();
@@ -112,9 +116,135 @@ pub unsafe extern "C" fn wz_capi_c_identity_make(
     rc
 }
 
-/// A C path as the path it names: on unix a path is bytes, whatever their encoding.
-fn path(text: &CStr) -> &Path {
-    Path::new(std::ffi::OsStr::from_bytes(text.to_bytes()))
+/// The most bytes either file is read back to: a certificate chain or a key is a few KiB.
+const IDENTITY_FILE_BYTES_MAX: usize = 64 * 1024;
+
+/// An identity that is there: the zid its key names, and whether this call made it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Provisioned {
+    /// The zid the key names, sixteen bytes as a derived zid is.
+    zid: [u8; CREDENTIAL_ZID_BYTES],
+    /// The call made both files; false when both were there already.
+    made: bool,
+}
+
+impl Provisioned {
+    /// The zid as zenoh spells it (`z_id_to_string`, a configuration's `id`): lower-case hex of
+    /// the `u128`, no leading zero.
+    fn zid_text(&self) -> String {
+        wz_session_core::zid_hex::zid_to_zenoh_hex(&self.zid)
+    }
+}
+
+/// Why no identity is there: the file the fault is in (or the identity as a whole) and the
+/// sentence of `wz_session_core::identity_provision` that says why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IdentityRefused {
+    /// The file, or `None` for the identity as a whole.
+    file: Option<IdentityFile>,
+    /// Why, in the contract's words.
+    reason: &'static str,
+}
+
+impl IdentityRefused {
+    /// What the refusal is said of: `the certificate`, `the private key` or `the identity`.
+    const fn subject(&self) -> &'static str {
+        match self.file {
+            Some(file) => file.name(),
+            None => THE_IDENTITY,
+        }
+    }
+}
+
+const fn refused(file: Option<IdentityFile>, reason: &'static str) -> IdentityRefused {
+    IdentityRefused { file, reason }
+}
+
+/// Make the identity whose certificate is at `certificate` and whose private key is at
+/// `private_key`, both PEM, unless both are there already, and answer the zid its key names. The
+/// certificate's subject is `CN=<common_name>`; no peer reads the name (the zid is the key's).
+fn make_identity_files(
+    certificate: &CStr,
+    private_key: &CStr,
+    common_name: &str,
+) -> Result<Provisioned, IdentityRefused> {
+    // A link counts and is not followed, as the node's maker reads it: a dangling link is a file
+    // that is there, and is not replaced.
+    let made = match Provision::of(file::exists(certificate), file::exists(private_key)) {
+        Provision::Keep => false,
+        Provision::Make => {
+            write_made_identity(certificate, private_key, common_name)?;
+            true
+        }
+        Provision::Half { missing } => return Err(refused(Some(missing), HALF_AN_IDENTITY)),
+    };
+    let zid = read_identity(certificate, private_key)?;
+    Ok(Provisioned { zid, made })
+}
+
+/// Make an identity and write it: the key first, so that of two makers racing on one computer
+/// only the one that made the key writes a certificate, and a key whose certificate could not be
+/// written is removed again.
+fn write_made_identity(
+    certificate: &CStr,
+    private_key: &CStr,
+    common_name: &str,
+) -> Result<(), IdentityRefused> {
+    let not_made = |_| refused(None, KEY_NOT_MADE);
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(not_made)?;
+    let mut params = rcgen::CertificateParams::default();
+    let mut name = rcgen::DistinguishedName::new();
+    name.push(rcgen::DnType::CommonName, common_name);
+    params.distinguished_name = name;
+    // The validity a node's own maker writes: no clock is assumed, and the validity is not the
+    // verdict (the zid and the pin are).
+    params.not_before = rcgen::date_time_ymd(2026, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2099, 12, 31);
+    let cert = params.self_signed(&key).map_err(not_made)?;
+    let mut key_text = key.serialize_pem().into_bytes();
+    drop(key);
+
+    let written = file::create_new(private_key, &key_text, true)
+        .map_err(|why| refused(Some(IdentityFile::PrivateKey), why.reason()));
+    wipe(&mut key_text);
+    written?;
+    if let Err(why) = file::create_new(certificate, cert.pem().as_bytes(), false) {
+        // The key this call made just above, which no certificate holds.
+        file::remove(private_key);
+        return Err(refused(Some(IdentityFile::Certificate), why.reason()));
+    }
+    Ok(())
+}
+
+/// Read the two files back as the TLS link reads them, and answer the zid a peer computes from the
+/// certificate, when the key is its own. The key is read only when no one but its owner may read
+/// it, and its text is overwritten once it is read.
+fn read_identity(
+    certificate: &CStr,
+    private_key: &CStr,
+) -> Result<[u8; CREDENTIAL_ZID_BYTES], IdentityRefused> {
+    // Each buffer keeps one byte past the longest file for the NUL the read writes.
+    let mut chain = vec![0u8; IDENTITY_FILE_BYTES_MAX + 1];
+    let chain_text = file::read_into(certificate, &mut chain)
+        .map_err(|why| refused(Some(IdentityFile::Certificate), why.reason()))?
+        .to_bytes();
+    let mut key = vec![0u8; IDENTITY_FILE_BYTES_MAX + 1];
+    let zid = match file::read_secret(private_key, &mut key) {
+        Ok(key_text) => wz_tls_rustls::Identity::from_pem(chain_text, key_text.to_bytes())
+            .and_then(|identity| identity.zid())
+            .map_err(|_| refused(Some(IdentityFile::PrivateKey), NOT_ITS_KEY)),
+        Err(why) => Err(refused(Some(IdentityFile::PrivateKey), why.reason())),
+    };
+    wipe(&mut key);
+    zid
+}
+
+/// Overwrite `bytes` with zeros, in a way the compiler does not elide.
+fn wipe(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // SAFETY: a live, writable byte; volatile so the wipe is not elided.
+        unsafe { core::ptr::write_volatile(byte, 0) };
+    }
 }
 
 /// The NUL-terminated copy of a static sentence, made once per sentence and kept for the life of
@@ -142,7 +272,12 @@ fn static_c_str(text: &'static str) -> *const c_char {
 mod tests {
     use super::*;
     use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
     use std::process::Command;
+    use wz_session_core::credential_identity::zid_from_spki_der;
+    use wz_session_core::identity_provision::file_words;
 
     struct Dir(std::path::PathBuf);
 
@@ -262,5 +397,118 @@ mod tests {
         let rc =
             unsafe { wz_capi_c_identity_make(path.as_ptr(), path.as_ptr(), core::ptr::null_mut()) };
         assert_eq!(rc, Z_ENULL);
+    }
+
+    /// The two files of `dir` the maker is handed, as the C paths it takes.
+    fn files_of(dir: &Dir) -> (CString, CString) {
+        (dir.c_path("cert.pem"), dir.c_path("key.pem"))
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// Neither file there: both are made, the key its owner's alone, and the zid answered is the
+    /// hash of the key the files hold, read here by another reader than the maker's. Turned red by
+    /// a key written readable by others, or a zid of another key or another hash.
+    #[test]
+    fn neither_file_there_makes_both_and_the_zid_is_the_one_the_key_names() {
+        let dir = Dir::new("maker-make");
+        let (cert, key) = files_of(&dir);
+        let made = make_identity_files(&cert, &key, "wz-test").unwrap();
+        assert!(made.made);
+        assert_eq!(
+            mode(&dir.0.join("key.pem")),
+            0o600,
+            "the key is its owner's alone"
+        );
+        let key_text = std::fs::read_to_string(dir.0.join("key.pem")).unwrap();
+        let read = rcgen::KeyPair::from_pem(&key_text).unwrap();
+        assert_eq!(made.zid, zid_from_spki_der(&read.public_key_der()));
+    }
+
+    /// Both files there: nothing is made or replaced, and the same zid is answered. Turned red by
+    /// a maker that makes a second identity over the first.
+    #[test]
+    fn both_files_there_make_nothing_and_answer_the_same_zid() {
+        let dir = Dir::new("maker-keep");
+        let (cert, key) = files_of(&dir);
+        let first = make_identity_files(&cert, &key, "wz-test").unwrap();
+        let texts = |dir: &Dir| {
+            (
+                std::fs::read(dir.0.join("cert.pem")).unwrap(),
+                std::fs::read(dir.0.join("key.pem")).unwrap(),
+            )
+        };
+        let before = texts(&dir);
+        let again = make_identity_files(&cert, &key, "wz-test").unwrap();
+        assert_eq!(
+            again,
+            Provisioned {
+                zid: first.zid,
+                made: false
+            }
+        );
+        assert_eq!(texts(&dir), before, "nothing is replaced");
+    }
+
+    /// One file there: nothing is made, and the missing one is named, whichever it is. Turned red
+    /// by a maker that completes half an identity.
+    #[test]
+    fn one_file_there_makes_nothing_and_names_the_missing_one() {
+        let dir = Dir::new("maker-half-cert");
+        let (cert, key) = files_of(&dir);
+        make_identity_files(&cert, &key, "wz-test").unwrap();
+        std::fs::remove_file(dir.0.join("cert.pem")).unwrap();
+        let why = make_identity_files(&cert, &key, "wz-test").unwrap_err();
+        assert_eq!(
+            why,
+            refused(Some(IdentityFile::Certificate), HALF_AN_IDENTITY)
+        );
+        assert_eq!(why.subject(), "the certificate");
+        assert!(!dir.0.join("cert.pem").exists(), "nothing is made");
+    }
+
+    /// A key others may read is refused unread, and a key that is not the certificate's is
+    /// refused after it is read. Turned red by a maker that reads a key without its mode, or
+    /// answers a zid for a pair whose halves are two identities'.
+    #[test]
+    fn a_key_others_may_read_or_a_key_that_is_not_the_certificates_is_refused() {
+        let dir = Dir::new("maker-exposed");
+        let (cert, key) = files_of(&dir);
+        make_identity_files(&cert, &key, "wz-test").unwrap();
+        let key_path = dir.0.join("key.pem");
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(
+            make_identity_files(&cert, &key, "wz-test").unwrap_err(),
+            refused(Some(IdentityFile::PrivateKey), file_words::EXPOSED)
+        );
+
+        // Two identities, the certificate of one paired with the key of the other.
+        let (a, b) = (Dir::new("maker-pair-a"), Dir::new("maker-pair-b"));
+        let ((cert_a, key_a), (cert_b, key_b)) = (files_of(&a), files_of(&b));
+        make_identity_files(&cert_a, &key_a, "wz-test").unwrap();
+        make_identity_files(&cert_b, &key_b, "wz-test").unwrap();
+        std::fs::remove_file(a.0.join("key.pem")).unwrap();
+        std::fs::rename(b.0.join("key.pem"), a.0.join("key.pem")).unwrap();
+        assert_eq!(
+            make_identity_files(&cert_a, &key_a, "wz-test").unwrap_err(),
+            refused(Some(IdentityFile::PrivateKey), NOT_ITS_KEY)
+        );
+    }
+
+    /// A dangling link at the key's place is a file that is there: half an identity, and the link
+    /// is not followed. Turned red by a maker that writes through the link.
+    #[test]
+    fn a_dangling_link_is_a_file_that_is_there_and_is_not_followed() {
+        let dir = Dir::new("maker-link");
+        let (cert, key) = files_of(&dir);
+        let target = dir.0.join("elsewhere.pem");
+        std::os::unix::fs::symlink(&target, dir.0.join("key.pem")).unwrap();
+        assert_eq!(
+            make_identity_files(&cert, &key, "wz-test").unwrap_err(),
+            refused(Some(IdentityFile::Certificate), HALF_AN_IDENTITY)
+        );
+        assert!(!target.exists(), "the link is not followed");
     }
 }

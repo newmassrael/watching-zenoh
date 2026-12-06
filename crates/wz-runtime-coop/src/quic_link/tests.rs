@@ -378,8 +378,8 @@ fn each_frame_is_written_at_the_priority_it_was_sent_at() {
         .open_initiator(quic(QuicStreams::DEFAULT))
         .expect("the dial waited out");
     for (lane, byte) in [(Priority::Control, b'c'), (Priority::Data, b'd')] {
-        let grant = dialled.sink().tx_slot_acquire(4, lane).expect("a slot");
-        let (base, capacity) = dialled.sink().tx_slot_storage(grant.slot);
+        let lent = dialled.sink().tx_lend(4, lane).expect("a slot");
+        let (grant, base, capacity) = (lent.grant, lent.base, lent.len);
         assert!(capacity > grant.headroom);
         // SAFETY: the slot was granted to this test alone and is `capacity` bytes long.
         let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
@@ -530,11 +530,8 @@ fn send_frame(
     class: Reliability,
     frame: &[u8],
 ) -> LinkSendOutcome {
-    let grant = link
-        .sink()
-        .tx_slot_acquire(frame.len(), lane)
-        .expect("a slot");
-    let (base, capacity) = link.sink().tx_slot_storage(grant.slot);
+    let lent = link.sink().tx_lend(frame.len(), lane).expect("a slot");
+    let (grant, base, capacity) = (lent.grant, lent.base, lent.len);
     assert!(capacity >= grant.headroom + frame.len());
     // SAFETY: the slot was granted to this test alone and is `capacity` bytes long.
     let slot = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
@@ -660,8 +657,8 @@ fn a_frame_carried_apart_finds_room_behind_the_streams_debt() {
     assert!(matches!(streams.room, LinkRoom::Congested));
     let (room, grant) = sink.wait_for_room_lent(Reliability::BestEffort, Priority::Data, wait);
     assert!(matches!(room.room, LinkRoom::Free));
-    let grant = grant.expect("the slot the frame apart is written in");
-    sink.tx_slot_abort(grant.slot);
+    let lent = grant.expect("the slot the frame apart is written in");
+    sink.tx_slot_abort(lent.grant.slot);
 }
 
 /// A link its owner waits on reports when its connection's next timer falls due, through every

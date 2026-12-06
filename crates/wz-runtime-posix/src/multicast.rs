@@ -366,11 +366,8 @@ impl<'a> Plan<'a> {
     }
 
     /// A plan of `group` that pins no interface and joins no other group: what a scouting window
-    /// reads the group by, which no locator's keys shape.
-    #[cfg(all(
-        any(feature = "scout-group-socket", feature = "scout-responder"),
-        feature = "host-multicast"
-    ))]
+    /// reads the group by, and a node that answers Scouts, which no locator's keys shape.
+    #[cfg(feature = "host-multicast")]
     fn unpinned(group: IpAddr) -> Self {
         match group {
             IpAddr::V4(group) => Self::V4 {
@@ -466,10 +463,7 @@ impl<'a> Plan<'a> {
     /// What a scouting window's group socket binds: the group itself where the platform lets a
     /// socket be bound to one. Windows binds the IPv4 wildcard whatever the family, as upstream's
     /// scouting socket does there.
-    #[cfg(all(
-        any(feature = "scout-group-socket", feature = "scout-responder"),
-        feature = "host-multicast"
-    ))]
+    #[cfg(feature = "host-multicast")]
     fn scout_bind_addr(&self, port: u16) -> SocketAddr {
         if cfg!(unix) {
             self.peer(port)
@@ -867,6 +861,59 @@ pub fn bind_responder_group<S: MulticastSocket>(
                     AddrText(IpAddr::V4(iface))
                 );
             }
+        }
+    }
+    bound.socket.make_nonblocking()?;
+    Ok(bound)
+}
+
+/// Where a node that answers Scouts hears its group ([`bind_scout_answer`]), by an IPv4 address
+/// of each interface.
+#[cfg(feature = "host-multicast")]
+#[derive(Debug, Clone, Copy)]
+pub enum AnswerOn<'a> {
+    /// The interfaces the config names (`scouting/multicast/interface`): the membership and the
+    /// egress on the first, and the group joined on each of the rest beside it. None named is the
+    /// system's choice, as an unnamed one is.
+    Named(&'a [Ipv4Addr]),
+    /// Every interface that can carry multicast: the membership on the system's choice, and the
+    /// group joined on each of these beside it.
+    Every(&'a [Ipv4Addr]),
+}
+
+/// The socket a node answers the Scouts of `group` on `port` by: bound as a window's group
+/// socket is, joined where `on` says, as zenoh's scouting socket is joined on every interface it
+/// scouts on, the Hellos it sends to the group with `hops` for their hop limit, non-blocking. An
+/// IPv6 group is joined once, on the system's choice of interface. A refused IPv4 membership (an
+/// interface the first already holds, or one gone since it was listed) is passed over, as
+/// upstream's scouting socket goes on past a join it is refused.
+#[cfg(feature = "host-multicast")]
+pub fn bind_scout_answer<S: MulticastSocket>(
+    group: IpAddr,
+    port: u16,
+    on: AnswerOn<'_>,
+    hops: Option<u8>,
+) -> Result<Bound<S>, S::Error> {
+    let (plan, beside) = match (group, on) {
+        (IpAddr::V4(_), AnswerOn::Named([first, rest @ ..])) => (
+            Plan::pinned_v4(group, *first).unwrap_or_else(|_| Plan::unpinned(group)),
+            rest,
+        ),
+        (_, AnswerOn::Named(_)) => (Plan::unpinned(group), &[][..]),
+        (_, AnswerOn::Every(all)) => (Plan::unpinned(group), all),
+    };
+    let bound = joined_on::<S>(
+        &plan,
+        plan.scout_bind_addr(port),
+        true,
+        Loopback::OsDefault,
+        hops,
+    )?;
+    if let IpAddr::V4(group) = group {
+        for iface in beside {
+            let _ = bound
+                .socket
+                .join_group(IpAddr::V4(group), GroupInterface::V4(*iface));
         }
     }
     bound.socket.make_nonblocking()?;

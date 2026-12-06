@@ -53,13 +53,10 @@
       "activate": [
         "default",
         "engine-tokio",
-        "identity-make",
         "multicast-transport",
         "router-node",
         "transport_quic",
-        "transport_quic_datagram",
-        "transport_tls",
-        "transport_vsock"
+        "transport_quic_datagram"
       ],
       "forward": [
         "accept-pending-close",
@@ -73,6 +70,7 @@
         "event-ring",
         "gossip",
         "group",
+        "identity-make",
         "interceptors",
         "interest-answer",
         "interest-future",
@@ -101,8 +99,10 @@
         "transport_compression",
         "transport_multilink",
         "transport_serial",
+        "transport_tls",
         "transport_unixpipe",
         "transport_unixsock-stream",
+        "transport_vsock",
         "transport_ws",
         "zenoh-c-shared-memory"
       ]

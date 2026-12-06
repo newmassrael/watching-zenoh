@@ -1266,12 +1266,12 @@ multi-thread = ["wz-capi-coop?/threads"]
 single-thread = ["wz-host-sync?/one-thread"]
 # The `unixpipe/<path>[#file_mask=<mode>]` link, dial and accept: a pair of named FIFOs for each
 # peer, made as zenoh's unixpipe link makes them. zenoh-pico has no such link, so this is a link of
-# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs (`wz-runtime-posix`'s `unixpipe`, Linux
-# and Android) beside its sockets (`src/coop_host.rs`). Another Unix host is refused by name
-# (`src/lib.rs`); on a host with no named FIFO (Windows) the feature is inert, as upstream's
-# unixpipe link is. Without it a `unixpipe/` endpoint is a locator no link opens, and the open
-# fails.
-transport-link-unixpipe = ["wz-runtime-posix?/unixpipe"]
+# wz's past the pico preset, off by default. The engine opens it over the host's named FIFOs beside
+# its sockets, as every ABI composes them (`wz-capi-coop`'s `unixpipe-host`: `wz-runtime-posix`'s
+# `unixpipe`, Linux, Android and macOS). Another Unix host is refused by name there; on a host with
+# no named FIFO (Windows) the feature is inert, as upstream's unixpipe link is. Without it a
+# `unixpipe/` endpoint is a locator no link opens, and the open fails.
+transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 
 # The `quic/` link, dial and accept, off by default. Like unixpipe, quic is no zenoh-pico link:
 # zenoh-pico has no quic scheme to dial or accept, so both sides are wz's. Its TLS is the twelve
@@ -1326,9 +1326,9 @@ tls-mbedtls = ["os-host", "dep:wz-tls-pem", "wz-capi-coop/tls-mbedtls", "link-tl
 transport-link-ws = ["wz-runtime-posix?/ws"]
 # The `serial/<device>#baudrate=<n>` link, dial and accept: zenoh-pico's
 # `Z_FEATURE_LINK_SERIAL` (default 0). The listener serves one peer at a time, as one line
-# carries one; the dial runs the serial-link handshake before the session's, over the host's ttys
-# (`wz-runtime-posix`'s `serial`, Linux and Android) beside its sockets, composed as the engine
-# composes them for every ABI (`wz-capi-coop`'s `serial-host`).
+# carries one; the dial runs the serial-link handshake before the session's, over the host's serial
+# lines (`wz-runtime-posix`'s, ttys on Linux, Android and macOS, COM ports on Windows) beside its
+# sockets, composed as the engine composes them for every ABI (`wz-capi-coop`'s `serial-host`).
 # Without it a `serial/` endpoint is a locator no link opens, and the open fails.
 transport-link-serial = ["wz-capi-coop?/serial-host"]
 # Never built: every other feature of this crate but `default`, for a repository that pins wz and
