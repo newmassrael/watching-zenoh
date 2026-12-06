@@ -1082,8 +1082,10 @@ mod tests {
     /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
     /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
     /// is handed the listener and its subscriber, which a callback may take. Answers what each call
-    /// answered, and how many callbacks were inside at once. A call that does not return within
-    /// 10 s leaves the sessions running, as their close would wait for it.
+    /// answered, and how many callbacks were inside at once: one call each where both callbacks
+    /// run at once, and on one reader the first alone where its call ends what the second put
+    /// would reach. A call that does not return within 10 s fails the test and leaves the sessions
+    /// running, as their close would wait for it.
     fn called_in_two_callbacks_at_once(
         act: impl Fn(
                 &crate::Session,
@@ -1165,12 +1167,15 @@ mod tests {
             let left = deadline.saturating_duration_since(Instant::now());
             match heard.recv_timeout(left) {
                 Ok(answer) => answers.push(answer),
-                Err(_) => {
-                    // A call that hangs holds the read: the sessions are left to the process.
+                // A callback still inside has a call that did not return, which holds the read: the
+                // sessions are left to the process. None inside: a put after the call ended the
+                // subscriber or the session was not handed to it.
+                Err(_) if inside.load(Ordering::SeqCst) > 0 => {
                     std::mem::forget(peers);
                     std::mem::forget(listener);
-                    panic!("a call inside a callback did not return within 10 s");
+                    panic!("a call inside a callback did not return within 10 s: {answers:?}");
                 }
+                Err(_) => break,
             }
         }
         drop(peers);
@@ -1199,6 +1204,7 @@ mod tests {
                 Err(error) => Err(error.to_string()),
             }
         });
+        assert_eq!(answers.len(), 2, "both callbacks answered");
         for (answer, took) in &answers {
             match answer {
                 Err(refused) => assert!(
@@ -1227,6 +1233,7 @@ mod tests {
                 None => Ok(String::from("taken by the other")),
             }
         });
+        assert!(!answers.is_empty(), "no callback answered");
         let undeclared = answers
             .iter()
             .filter(|(answer, _)| answer.as_deref() == Ok("undeclared"))
@@ -1250,6 +1257,7 @@ mod tests {
                 .map(|()| String::from("closed"))
                 .map_err(|error| error.to_string())
         });
+        assert!(!answers.is_empty(), "no callback answered");
         for (answer, took) in &answers {
             assert_eq!(answer.as_deref(), Ok("closed"));
             assert!(*took < Duration::from_secs(2), "the close took {took:?}");
