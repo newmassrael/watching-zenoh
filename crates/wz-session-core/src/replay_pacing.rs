@@ -220,6 +220,38 @@ impl Default for ProgressStamp {
     }
 }
 
+/// How many words of a declaration's rank a build keeps ([`ReplayRank`]): one where a pace is
+/// reachable ([`ReplayPacing::REACHABLE`]), whose cursor reads a declaration's place, and none
+/// where no replay reads a place.
+const REPLAY_RANKS: usize = if ReplayPacing::REACHABLE { 1 } else { 0 };
+
+/// The rank of a declaration among the rows of its table in slot order, which a paced replay's
+/// cursor reads its place by. Kept in [`REPLAY_RANKS`] words, as [`ProgressStamp`] is kept, so
+/// a build that reaches no pace holds no byte of it, reads no rank and answers 0. A table counts
+/// its rows in a `u16`, so a rank fits one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayRank {
+    rank: [u16; REPLAY_RANKS],
+}
+
+impl ReplayRank {
+    /// The rank `read` answers, asked only where a build keeps a rank: 0 where it answers none.
+    #[inline]
+    pub fn of(read: impl FnOnce() -> Option<usize>) -> Self {
+        let mut rank = [0; REPLAY_RANKS];
+        if let Some(word) = rank.first_mut() {
+            *word = read().map_or(0, |rank| u16::try_from(rank).unwrap_or(u16::MAX));
+        }
+        Self { rank }
+    }
+
+    /// The rank: 0 in a build that keeps none.
+    #[inline]
+    pub fn get(self) -> usize {
+        self.rank.first().map_or(0, |&rank| usize::from(rank))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +266,22 @@ mod tests {
             .select_declaration_sync_pacing(DeclarationSyncPacing::On)
             .is_ok();
         assert_eq!(ReplayPacing::REACHABLE, selectable);
+    }
+
+    /// A rank is kept where a pace is reachable and read back as it was read, and a build that
+    /// reaches none keeps no byte of it and reads 0 without asking. Keeping the rank in every build
+    /// reds the size; a `get` that drops the word reds the reachable read.
+    #[test]
+    fn a_rank_is_kept_only_where_a_pace_is_reachable() {
+        let rank = ReplayRank::of(|| Some(7));
+        if ReplayPacing::REACHABLE {
+            assert_eq!(rank.get(), 7);
+            assert_eq!(ReplayRank::of(|| None).get(), 0);
+        } else {
+            assert_eq!(core::mem::size_of::<ReplayRank>(), 0);
+            assert_eq!(rank.get(), 0);
+            ReplayRank::of(|| unreachable!("no rank is read where no pace is"));
+        }
     }
 
     /// A pace of nothing is refused: a turn that sends nothing never finishes, and no wait would
