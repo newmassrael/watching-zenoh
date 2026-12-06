@@ -167,11 +167,13 @@ impl<S: 'static> RouterLocks for HostRouter<S> {
     }
 }
 
-/// A wake kept until it is taken: a flag and the condition its waiter waits on.
+/// A wake kept until it is taken: a flag and the condition its waiter waits on, and what else
+/// a wake tells where the engine's own wait is not that condition ([`Self::tell_also`]).
 #[derive(Default)]
 pub struct HostWake {
     woken: Mutex<bool>,
     changed: Condvar,
+    also: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl HostWake {
@@ -185,10 +187,22 @@ impl HostWake {
         core::mem::take(&mut *woken)
     }
 
-    /// Wake the one that waits, or, when none waits now, the next to wait.
+    /// Wake the one that waits, or, when none waits now, the next to wait, and tell what
+    /// [`Self::tell_also`] was handed.
     pub fn wake(&self) {
         *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.changed.notify_all();
+        if let Some(tell) = self.also.get() {
+            tell();
+        }
+    }
+
+    /// Have every wake from now on call `tell` too, on the thread that wakes, after the flag is
+    /// set: what an engine whose read waits on its own wait (not this condition) is told by. Like
+    /// a link's room notice, `tell` must do no more than wake a task. `false`, with nothing
+    /// changed, where a `tell` was handed before.
+    pub fn tell_also(&self, tell: impl Fn() + Send + Sync + 'static) -> bool {
+        self.also.set(Box::new(tell)).is_ok()
     }
 }
 
@@ -309,6 +323,38 @@ mod tests {
         assert!(
             !wake.take(Duration::ZERO),
             "two wakes before a wait are taken as one"
+        );
+    }
+
+    /// A wake tells what it was handed besides keeping itself for its waiter, every time, and a
+    /// second hand is refused with the first kept. Turned red by a wake that tells nothing, tells
+    /// before its flag is set (the waiter it rouses would find no wake), or a second hand that
+    /// replaces the first.
+    #[test]
+    fn a_wake_tells_what_it_was_handed_after_its_flag_is_set() {
+        let wake = std::sync::Arc::new(HostWake::default());
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, into) = (std::sync::Arc::downgrade(&wake), told.clone());
+        assert!(wake.tell_also(move || {
+            let flagged = seen
+                .upgrade()
+                .is_some_and(|wake| *wake.woken.lock().unwrap_or_else(PoisonError::into_inner));
+            into.lock().unwrap().push(flagged);
+        }));
+        assert!(
+            !wake.tell_also(|| unreachable!("a second hand is refused")),
+            "a second hand is refused"
+        );
+        wake.wake();
+        wake.wake();
+        assert_eq!(
+            *told.lock().unwrap(),
+            [true, true],
+            "each wake told, flag set"
+        );
+        assert!(
+            wake.take(Duration::ZERO),
+            "CONTROL: the wake is still kept for its waiter"
         );
     }
 }
