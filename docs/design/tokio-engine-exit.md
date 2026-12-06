@@ -20,10 +20,10 @@ yet are built by step T0, before any engine code moves.
 - **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet,
   `scripts/lib/tokio_exit_ratchet.py` over `deploy/tokio_exit_ratchet.json` (row `dependents` of
   `wz-capi-core` empty).
-- **A2. No workspace member depends on `wz-runtime-tokio`.** What survives is the driver crate of
-  section 2.5. Its manifest depends on `tokio` and on the crate that defines the engine's drive
-  interface and on nothing else, and the gate holds its dependency list as a table, so no protocol
-  rule can be written in it.
+- **A2. `wz-runtime-tokio` is a dependency of no workspace member.** What survives is the driver
+  crate of section 2.5. Its manifest lists two dependencies, `tokio` and the crate that defines the
+  engine's drive interface, and the gate holds its dependency list as a table, so no protocol rule
+  can be written in it.
 - **A3. Every upstream suite is graded on the single engine, at its committed expectation or better,
   before the step that deletes the tokio arm of that preset** (E5):
   - zenoh-pico's API tests (Layer Z), already on the cooperative engine for the pico default;
@@ -188,7 +188,7 @@ ratchet counts them (A6); the tables above do not.
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
     feature;
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
-- Members that depend on `wz-runtime-tokio`: 10. Members that depend on `wz-capi-core`: 3.
+- Members with `wz-runtime-tokio` among their dependencies: 10; with `wz-capi-core`: 3.
 
 ### 1.7 What the reading changes about the cost
 
