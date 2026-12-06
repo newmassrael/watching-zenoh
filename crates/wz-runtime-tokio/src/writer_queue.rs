@@ -6919,3 +6919,6 @@ mod tests {
         assert_eq!(rx.try_recv(), None);
     }
 }
+
+#[cfg(all(test, feature = "routing-router-hat"))]
+mod router_egress_tests;

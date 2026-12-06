@@ -276,6 +276,12 @@ ws = ["session-unicast", "wz-session-core/transport-link-ws"]
 # endpoint is a scheme the build does not carry.
 unixpipe = ["alloc", "session-unicast"]
 
+# Links over a Unix-domain stream socket on this host (`unixsock-stream/` locators): the locator
+# of one, its path read and written as zenoh's grammar reads it. The link over the socket is the
+# heap profile's, so this takes `alloc` and the unicast session, as `unixpipe` does. Without it a
+# `unixsock-stream/` endpoint is a scheme the build does not carry.
+unixsock-stream = ["alloc", "session-unicast"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the

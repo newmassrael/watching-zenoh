@@ -520,6 +520,16 @@ pub enum StreamEnds<'a> {
         /// The FIFO this end writes.
         peer: &'a str,
     },
+    /// A link over a Unix-domain stream socket: this end's name, then the peer's, as upstream
+    /// names a unixsock-stream link's two ends (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs`
+    /// @ `fn new(socket: UnixStream, src_path: &str, dst_path: &str) -> LinkUnicastUnixSocketStream {`).
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream {
+        /// This end's name.
+        local: &'a str,
+        /// The peer's.
+        peer: &'a str,
+    },
     /// A QUIC connection: this end's address and port, then the peer's, and whether it carries
     /// its frames on its datagrams alone. Its locators are written under `quic/`
     /// (`crate::session_drive::quic_ends`): a streamed link's with no keys, as upstream writes a
@@ -535,7 +545,7 @@ pub enum StreamEnds<'a> {
         datagrams: bool,
     },
     /// No value: it holds the lifetime of the branches a build without them does not carry.
-    #[cfg(not(feature = "unixpipe"))]
+    #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
     #[doc(hidden)]
     Never(core::convert::Infallible, core::marker::PhantomData<&'a ()>),
 }
@@ -550,13 +560,17 @@ impl<'a> StreamEnds<'a> {
             Self::Unixpipe { local, peer } => {
                 LinkEnds::named(wz_session_core::link::LinkKind::Unixpipe, local, peer)
             }
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream { local, peer } => {
+                LinkEnds::named(wz_session_core::link::LinkKind::UnixsockStream, local, peer)
+            }
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends(datagrams, local, peer),
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -575,13 +589,21 @@ impl<'a> StreamEnds<'a> {
                     .saturating_add(path.len())
                     <= wz_session_core::caps::MAX_LOCATOR_LEN
             }),
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream { local, peer } => [local, peer].into_iter().all(|name| {
+                crate::session_drive::UNIXSOCK_STREAM_SCHEME
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(name.len())
+                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+            }),
             #[cfg(feature = "quic")]
             Self::Quic {
                 local,
                 peer,
                 datagrams,
             } => crate::session_drive::quic_ends_fit(datagrams, local, peer),
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -593,9 +615,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Some((local, peer)),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe { .. } => None,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream { .. } => None,
             #[cfg(feature = "quic")]
             Self::Quic { local, peer, .. } => Some((local, peer)),
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -607,9 +631,11 @@ impl<'a> StreamEnds<'a> {
             Self::Ip { local, peer, .. } => Self::Ip { proto, local, peer },
             #[cfg(feature = "unixpipe")]
             unixpipe @ Self::Unixpipe { .. } => unixpipe,
+            #[cfg(feature = "unixsock-stream")]
+            unixsock @ Self::UnixsockStream { .. } => unixsock,
             #[cfg(feature = "quic")]
             quic @ Self::Quic { .. } => quic,
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -629,6 +655,15 @@ impl<'a> StreamEnds<'a> {
                 };
                 &UNIXPIPE
             }
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream { .. } => {
+                use wz_session_core::link::{LinkKind, LinkSubject};
+                static UNIXSOCK: LinkSubject = LinkSubject {
+                    kind: Some(LinkKind::UnixsockStream),
+                    ..LinkSubject::UNKNOWN
+                };
+                &UNIXSOCK
+            }
             #[cfg(feature = "quic")]
             Self::Quic { datagrams, .. } => {
                 use wz_session_core::link::{LinkKind, LinkSubject};
@@ -646,7 +681,7 @@ impl<'a> StreamEnds<'a> {
                     &QUIC
                 }
             }
-            #[cfg(not(feature = "unixpipe"))]
+            #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream")))]
             Self::Never(never, _) => match never {},
         }
     }
@@ -2733,6 +2768,47 @@ mod tests {
         let past = "a".repeat(row + 1);
         let ends = StreamEnds::Unixpipe {
             local: "/tmp/p_uplink7",
+            peer: &past,
+        };
+        assert!(!ends.fit());
+    }
+
+    /// The ends of a link over a Unix-domain stream socket are its two names, of no IP, kept as
+    /// they are under a channel, reported as a unixsock-stream link's, and named in a row while
+    /// `unixsock-stream/` and the name fit it. Turned red by a bound that counts the name alone,
+    /// or ends reported as another kind.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn the_ends_of_a_unix_socket_link_are_its_two_names() {
+        let row = wz_session_core::caps::MAX_LOCATOR_LEN - "unixsock-stream/".len();
+        let longest = "a".repeat(row);
+        let ends = StreamEnds::UnixsockStream {
+            local: &longest,
+            peer: "/tmp/wz.sock",
+        };
+        assert!(ends.fit());
+        assert_eq!(ends.ip(), None);
+        assert_eq!(ends.speaking(LinkProto::Tls), ends);
+        #[cfg(feature = "alloc")]
+        assert_eq!(
+            ends.subject().kind,
+            Some(wz_session_core::link::LinkKind::UnixsockStream)
+        );
+        let written = StreamEnds::UnixsockStream {
+            local: "/tmp/wz.sock",
+            peer: "0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9",
+        }
+        .link_ends()
+        .endpoints()
+        .expect("both ends written");
+        assert_eq!(written.src.as_str(), "unixsock-stream//tmp/wz.sock");
+        assert_eq!(
+            written.dst.as_str(),
+            "unixsock-stream/0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9"
+        );
+        let past = "a".repeat(row + 1);
+        let ends = StreamEnds::UnixsockStream {
+            local: "/tmp/wz.sock",
             peer: &past,
         };
         assert!(!ends.fit());

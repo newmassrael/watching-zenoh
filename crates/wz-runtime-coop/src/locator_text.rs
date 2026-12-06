@@ -31,6 +31,8 @@ use crate::session_drive::{LinkProto, Locator};
 use crate::session_drive::{SerialLine, SerialLocator, SerialPath};
 #[cfg(feature = "unixpipe")]
 use crate::session_drive::{UnixpipeLocator, UnixpipePath};
+#[cfg(feature = "unixsock-stream")]
+use crate::session_drive::{UnixsockLocator, UnixsockPath};
 use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
@@ -381,6 +383,8 @@ fn reading(endpoint: &str) -> Reading<'_> {
         Scheme::Serial => return Reading::Read(serial_endpoint(endpoint)),
         #[cfg(feature = "unixpipe")]
         Scheme::Unixpipe => return Reading::Read(unixpipe_endpoint(endpoint)),
+        #[cfg(feature = "unixsock-stream")]
+        Scheme::UnixsockStream => return Reading::Read(unixsock_endpoint(&view)),
         // A QUIC link is reached at a socket address as a TCP one is; its `?metadata` keys are
         // read here and the address behind them by the IP reader, which refuses any part left.
         #[cfg(feature = "quic")]
@@ -542,6 +546,23 @@ fn unixpipe_endpoint(endpoint: &str) -> Result<Locator, DialRefused> {
         path,
         file_mask: read.file_mask,
     }))
+}
+
+/// A `unixsock-stream/` endpoint's text read into its locator: the path taken verbatim, as
+/// upstream's link takes the address
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`). An empty path, or one
+/// longer than a row of the build names after the scheme ([`UnixsockPath`]), is
+/// [`DialRefused::BadAddress`]. Upstream's link reads no config key and no metadata, so a `?` or
+/// `#` part is [`DialRefused::Unsupported`], as on every IP scheme here. A listener reads the
+/// same text: a path has no port for the stack to choose.
+#[cfg(feature = "unixsock-stream")]
+fn unixsock_endpoint(view: &EndpointView<'_>) -> Result<Locator, DialRefused> {
+    if view.tail {
+        return Err(DialRefused::Unsupported);
+    }
+    let path = UnixsockPath::new(view.address).ok_or(DialRefused::BadAddress)?;
+    Ok(Locator::UnixsockStream(UnixsockLocator { path }))
 }
 
 #[cfg(test)]
@@ -772,8 +793,9 @@ mod tests {
 
     /// The host name a dial's text names is the host the resolver is handed when it is a name, and
     /// none for an address, whether or not the reader of addresses reads it first, nor for a text
-    /// no dial reads. Turned red by an address taken for a name (a channel would check the
-    /// certificate against the address's text as a name), or by a name kept with its port.
+    /// no dial reads (a `quic/` one in a build without QUIC links). Turned red by an address taken
+    /// for a name (a channel would check the certificate against the address's text as a name), by
+    /// a name kept with its port, or by a QUIC dial whose handshake is handed no name.
     #[test]
     fn the_host_name_of_a_dial_is_the_name_its_text_writes() {
         for (text, name) in [
@@ -785,7 +807,10 @@ mod tests {
             ("tls/127.1:7447", None),
             ("tls/localhost", None),
             ("tls/localhost:7447?rel=1", None),
-            ("quic/localhost:7447", None),
+            (
+                "quic/localhost:7447",
+                cfg!(feature = "quic").then_some("localhost"),
+            ),
             ("", None),
         ] {
             std::assert_eq!(dial_host_name(text), name, "{text}");
@@ -1389,6 +1414,66 @@ mod tests {
         std::assert!(
             end.len() <= wz_session_core::caps::MAX_LOCATOR_LEN,
             "the end of a link over the longest path fits a row"
+        );
+    }
+
+    /// A unixsock-stream locator read from its text writes that text back, to dial and to listen
+    /// on, and is no IP locator. Turned red by a reader that drops the absolute path's own `/`, or
+    /// reads the text as another kind.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_locator_is_written_as_it_was_read() {
+        for text in ["unixsock-stream//tmp/wz.sock", "unixsock-stream/rel.sock"] {
+            let read = parse_locator(text).expect("a dialable unixsock-stream locator");
+            std::assert_eq!(read.text().finish(), Ok(text), "{text}");
+            std::assert_eq!(read.as_ip(), None, "{text}");
+            std::assert_eq!(parse_listen_locator(text), Ok(read), "{text}");
+        }
+        std::assert_eq!(
+            parse_locator("unixsock-stream//tmp/wz.sock")
+                .ok()
+                .and_then(Locator::as_unixsock_stream),
+            Some(UnixsockLocator {
+                path: UnixsockPath::new("/tmp/wz.sock").expect("short"),
+            })
+        );
+    }
+
+    /// A unixsock-stream text this engine cannot open a link from is refused for good, with the
+    /// reason: no path, or one past what a row names, is a bad address; a metadata or config part
+    /// is one no link here reads. Turned red by a reader that takes a tail into the path, as
+    /// upstream's grammar never does.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_text_that_names_no_path_or_a_tail_is_refused() {
+        use crate::session_drive::UNIXSOCK_PATH_LEN;
+        for (text, refused) in [
+            ("unixsock-stream/", DialRefused::BadAddress),
+            (
+                "unixsock-stream//tmp/wz.sock?prio=1",
+                DialRefused::Unsupported,
+            ),
+            (
+                "unixsock-stream//tmp/wz.sock#mode=1",
+                DialRefused::Unsupported,
+            ),
+        ] {
+            std::assert_eq!(parse_locator(text), Err(refused), "{text}");
+        }
+        let longest = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN));
+        std::assert!(parse_locator(&longest).is_ok());
+        let past = std::format!("unixsock-stream/{}", "a".repeat(UNIXSOCK_PATH_LEN + 1));
+        std::assert_eq!(parse_locator(&past), Err(DialRefused::BadAddress));
+    }
+
+    /// A build without unixsock-stream links refuses a unixsock-stream text as a scheme it does
+    /// not carry.
+    #[cfg(not(feature = "unixsock-stream"))]
+    #[test]
+    fn a_build_without_unixsock_links_refuses_a_unixsock_text() {
+        std::assert_eq!(
+            parse_locator("unixsock-stream//tmp/wz.sock"),
+            Err(DialRefused::Unsupported)
         );
     }
 

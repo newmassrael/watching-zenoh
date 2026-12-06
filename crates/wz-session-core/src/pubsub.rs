@@ -1333,7 +1333,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     ///   `demo/a` decodes fine and matches NOTHING. Non-aggregate gets one
     ///   reply per matching subscription, with the subscription's own keyexpr.
     /// - **FUTURE** keeps the interest so a subscription declared LATER is
-    ///   told to that publisher ([`SubscriberPeer::reconcile`]).
+    ///   told to that publisher (`SubscriberPeer::reconcile`).
     ///
     /// Both the AGGREGATE reply and the FUTURE half go through a row kept for the
     /// interest, which only a build with `interest-future` keeps. Without it the CURRENT dump

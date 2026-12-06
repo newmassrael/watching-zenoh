@@ -49,16 +49,11 @@ use wz_runtime_tokio::scouting_glue::{
     drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
 };
 use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
+use wz_session_core::scouting_host::{SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::caller_span::CallerSpan;
 use crate::scouting::SCOUT_TICK_MS;
-
-/// The first scouting window and the longest one, in milliseconds: a Scout goes out at the start
-/// of each, and the next window is twice the last (`zenoh/src/net/runtime/orchestrator.rs` @
-/// `const SCOUT_PERIOD_INCREASE_FACTOR: u32 = 2;`).
-const SCOUT_INITIAL_PERIOD_MS: u64 = 1_000;
-const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
 
 // The plan is the document's, read by the configuration's reader (`wz-open-plan`); the sockets
 // and the windows that carry it out are this module's.

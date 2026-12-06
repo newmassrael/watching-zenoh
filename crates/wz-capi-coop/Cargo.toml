@@ -268,6 +268,11 @@ advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column
 # carry multicast (`wz_runtime_posix::scouting`), which needs no `std`, so a host library without
 # it scouts as one with it does.
 scout = ["scout-datagram", "dep:wz-runtime-posix"]
+# A scout that asks again, as zenoh's does (`scout::survey`): a Scout each window, the windows
+# doubling, each Hello handed over as it arrives, for the caller's whole budget. zenoh-pico's scout
+# asks once and hands its Hellos over after the window, so its ABI leaves this off. It sleeps the
+# calling thread between windows, which takes `std`.
+scout-survey = ["scout", "std"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
@@ -741,6 +746,12 @@ liveliness = [
 # with token declarations and a DeclFinal, ended by its deadline as a query is. It is a get of
 # the requesting end (the one plane that delivers and ends a get's legs), so it brings `query`.
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
+# The session's own tokens told to its own liveliness subscribers and answering its own liveliness
+# gets, as zenoh's session tells and answers them, where the ABI states it
+# (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot holds a leg on the session
+# beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
+# and asks its peers alone, so the pico ABI names none and its engine carries neither.
+liveliness-to-self = ["liveliness"]
 # The requesting end of a query: a get, the slots of its request (target, timeout,
 # consolidation, attachment, parameters, source info, value) and everything a reply carries back
 # to it. What `wz-capi-core`'s `query` names on its runtime, named on session-core.

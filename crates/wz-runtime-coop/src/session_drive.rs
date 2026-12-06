@@ -875,6 +875,9 @@ pub enum Locator {
     /// A link over a pair of named FIFOs on this host: `unixpipe/` to a base path.
     #[cfg(feature = "unixpipe")]
     Unixpipe(UnixpipeLocator),
+    /// A link over a Unix-domain stream socket on this host: `unixsock-stream/` to its path.
+    #[cfg(feature = "unixsock-stream")]
+    UnixsockStream(UnixsockLocator),
     /// A QUIC connection: `quic/` to an address and a port, with the streams it offers.
     #[cfg(feature = "quic")]
     Quic(QuicLocator),
@@ -893,6 +896,8 @@ pub enum LocatorKind {
     Ws,
     /// A pair of named FIFOs on this host.
     Unixpipe,
+    /// A Unix-domain stream socket on this host.
+    UnixsockStream,
     /// A QUIC connection over UDP.
     Quic,
 }
@@ -983,8 +988,9 @@ pub enum SerialLine {
 
 /// A path held inline so a [`Locator`] stays `Copy`: at most `N` bytes, the most a locator of
 /// its kind in a row of the build ([`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN)) can name, so a link
-/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`).
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// over any path it holds can be named in its faces' rows (`SerialPath`, `UnixpipePath`,
+/// `UnixsockPath`).
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LinkPath<const N: usize> {
     bytes: [u8; N],
@@ -1017,7 +1023,24 @@ pub const UNIXPIPE_PATH_LEN: usize =
 #[cfg(feature = "unixpipe")]
 const UNIXPIPE_LONGEST_SUFFIX: &str = "_downlink4294967295";
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+/// The scheme of a link over a Unix-domain stream socket, as zenoh names it
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub const UNIXSOCKSTREAM_LOCATOR_PREFIX: &str = "unixsock-stream";`).
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_STREAM_SCHEME: &str = wz_session_core::endpoint::Scheme::UnixsockStream.as_str();
+
+/// The path of a Unix-domain stream socket.
+#[cfg(feature = "unixsock-stream")]
+pub type UnixsockPath = LinkPath<UNIXSOCK_PATH_LEN>;
+
+/// The longest socket path a [`UnixsockPath`] holds: what a row of
+/// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `unixsock-stream/`, so the
+/// listening end of every link over the path is named in its faces' rows.
+#[cfg(feature = "unixsock-stream")]
+pub const UNIXSOCK_PATH_LEN: usize =
+    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
+
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {
     /// The path `path`, or `None` when it is empty or longer than `N` bytes.
     pub fn new(path: &str) -> Option<Self> {
@@ -1039,7 +1062,7 @@ impl<const N: usize> LinkPath<N> {
     }
 }
 
-#[cfg(any(feature = "serial", feature = "unixpipe"))]
+#[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> core::fmt::Debug for LinkPath<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(self.as_str(), f)
@@ -1070,6 +1093,27 @@ impl UnixpipeLocator {
         out.push_str(UNIXPIPE_SCHEME);
         out.push_str("/");
         write_unixpipe_path_with_config(out, self.path.as_str(), self.file_mask);
+    }
+}
+
+/// The locator of a link over a Unix-domain stream socket, as zenoh's unixsock-stream link reads
+/// one: `unixsock-stream/<path>`, the path taken verbatim, with no key of its own
+/// (`io/zenoh-links/zenoh-link-unixsock_stream/src/lib.rs` @
+/// `pub fn get_unix_path_as_string(address: Address<'_>) -> String {`).
+#[cfg(feature = "unixsock-stream")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixsockLocator {
+    /// The path of the socket.
+    pub path: UnixsockPath,
+}
+
+#[cfg(feature = "unixsock-stream")]
+impl UnixsockLocator {
+    /// Write zenoh's text of the locator into `out`: the scheme and the path.
+    fn write<W: TextOut>(&self, out: &mut W) {
+        out.push_str(UNIXSOCK_STREAM_SCHEME);
+        out.push_str("/");
+        out.push_str(self.path.as_str());
     }
 }
 
@@ -1240,6 +1284,8 @@ impl Locator {
             Self::Ws(_) => LocatorKind::Ws,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => LocatorKind::Unixpipe,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => LocatorKind::UnixsockStream,
             #[cfg(feature = "quic")]
             Self::Quic(_) => LocatorKind::Quic,
         }
@@ -1256,6 +1302,8 @@ impl Locator {
             Self::Ws(_) => None,
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(_) => None,
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(_) => None,
             #[cfg(feature = "quic")]
             Self::Quic(_) => None,
         }
@@ -1288,6 +1336,15 @@ impl Locator {
         }
     }
 
+    /// The locator of a unixsock-stream link, or `None` for a link of another kind.
+    #[cfg(feature = "unixsock-stream")]
+    pub const fn as_unixsock_stream(self) -> Option<UnixsockLocator> {
+        match self {
+            Self::UnixsockStream(unixsock) => Some(unixsock),
+            _ => None,
+        }
+    }
+
     /// The locator of a QUIC link, or `None` for a link of another kind.
     #[cfg(feature = "quic")]
     pub const fn as_quic(self) -> Option<QuicLocator> {
@@ -1309,6 +1366,8 @@ impl Locator {
             Self::Ws(ws) => ws.write(&mut text),
             #[cfg(feature = "unixpipe")]
             Self::Unixpipe(unixpipe) => unixpipe.write(&mut text),
+            #[cfg(feature = "unixsock-stream")]
+            Self::UnixsockStream(unixsock) => unixsock.write(&mut text),
             #[cfg(feature = "quic")]
             Self::Quic(quic) => quic.write(&mut text),
         }
@@ -1342,6 +1401,11 @@ pub const LONGEST_SERIAL_LOCATOR_LEN: usize = SERIAL_SCHEME.len()
 pub const LONGEST_UNIXPIPE_LOCATOR_LEN: usize =
     UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_PATH_LEN + "#file_mask=4294967295".len();
 
+/// The longest unixsock-stream locator text: `unixsock-stream/` and the longest path.
+#[cfg(feature = "unixsock-stream")]
+pub const LONGEST_UNIXSOCK_LOCATOR_LEN: usize =
+    UNIXSOCK_STREAM_SCHEME.len() + 1 + UNIXSOCK_PATH_LEN;
+
 /// The longest text of a QUIC address, `quic/` and the widest IPv6 end: one letter longer than an
 /// IP link's, its scheme being four.
 #[cfg(feature = "quic")]
@@ -1368,6 +1432,8 @@ pub const LONGEST_LOCATOR_LEN: usize = longest(&[
     LONGEST_SERIAL_LOCATOR_LEN,
     #[cfg(feature = "unixpipe")]
     LONGEST_UNIXPIPE_LOCATOR_LEN,
+    #[cfg(feature = "unixsock-stream")]
+    LONGEST_UNIXSOCK_LOCATOR_LEN,
     #[cfg(feature = "quic")]
     LONGEST_QUIC_LOCATOR_LEN,
 ]);
@@ -5604,5 +5670,42 @@ mod locator_kind_tests {
         assert_eq!(end.finish().map(str::len), Ok(LONGEST_QUIC_ENDS_LEN));
         assert!(quic_ends_fit(false, at, at));
         assert!(quic_ends_fit(true, at, at));
+    }
+
+    /// A unixsock-stream locator is its own kind and no IP locator, and the longest path it holds
+    /// is written whole in the text its locator is written in: the scheme, a `/` and the path,
+    /// the absolute path's own `/` kept. Turned red by a bound shorter than the text, or a
+    /// writer that drops a slash.
+    #[cfg(feature = "unixsock-stream")]
+    #[test]
+    fn a_unixsock_locator_is_its_own_kind_and_its_longest_text_is_written_whole() {
+        extern crate std;
+        use super::{
+            UnixsockLocator, UnixsockPath, LONGEST_UNIXSOCK_LOCATOR_LEN, UNIXSOCK_PATH_LEN,
+        };
+        let at = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new("/tmp/wz.sock").expect("a short path"),
+        });
+        assert_eq!(at.kind(), LocatorKind::UnixsockStream);
+        assert_eq!(at.as_ip(), None);
+        assert_eq!(
+            at.as_unixsock_stream().map(|at| at.path),
+            UnixsockPath::new("/tmp/wz.sock")
+        );
+        assert_eq!(at.text().finish(), Ok("unixsock-stream//tmp/wz.sock"));
+        let longest = std::string::String::from("a").repeat(UNIXSOCK_PATH_LEN);
+        let widest = Locator::UnixsockStream(UnixsockLocator {
+            path: UnixsockPath::new(&longest).expect("the longest path a row holds"),
+        });
+        assert_eq!(
+            widest.text().finish().map(str::len),
+            Ok(LONGEST_UNIXSOCK_LOCATOR_LEN)
+        );
+        assert_eq!(
+            LONGEST_UNIXSOCK_LOCATOR_LEN,
+            wz_session_core::caps::MAX_LOCATOR_LEN
+        );
+        assert!(UnixsockPath::new(&std::format!("{longest}a")).is_none());
+        assert!(UnixsockPath::new("").is_none());
     }
 }
