@@ -196,10 +196,13 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
   a handle the record kept before, and those reads are most of the bodies that grew (8.7). One
   handle where `FaceAt` kept two (the site and the end, both now read off the row) is the
   record's whole cost of reaching the row.
-- **`FaceWires` stays the walks' one door to a link.** Every supervisor walk that reads a
-  link takes `&impl FaceWires` beside the table (`FacePlaces`). The engine answers through
-  the record's handle (`PlacedRows`, which reads no place); a record whose link lies in it
-  answers with the link (the test doubles' `InRecord`).
+- **A walk reads a link off the record alone.** What the record keeps of a placed link reads
+  as its wire (`PlacedWire`, `Link::wire`, `FaceRecord::up_wire`): `PlacedLink` answers with
+  a view of its row, a record whose link lies in it (the test doubles' `TestWire`,
+  `ApartWire`) with the link. No walk takes a value beside the table (`FacePlaces`).
+  Measured: the door the design first had, `&impl FaceWires` handed to each walk, is a word
+  in the walk's iterator even where it names nothing, which the walk's out-of-line step
+  (`Held::next`) keeps in memory: 21 B in `put_on_links` alone (8.7).
 - **`FaceAt` becomes the view, not a holder.** `SiteWire<'a, R>` holds `&'a PlacedLink<R>`,
   one register, and reads the place and the end off the row (`SiteRow`, which `DirectFace`
   implements). `FaceAt`'s impls of `FaceSession`, `FaceWire` and `LendsSession`, and
@@ -272,10 +275,9 @@ What the build changed of 8.2 to 8.4, read off the compiler:
 - **T2-2a to T2-2c are one commit.** Once the record keeps `PlacedLink`, every read of the
   engine's (`told.rs`, `replay.rs`, `gossip.rs`, `engine.rs`) goes through the rows at
   once; there is no state between where the record holds a wire and a walk reads the rows.
-- **`FaceWires<P>` is keyed by what the record keeps.** `wire(at, placed: &P)`, with
-  `link(at, &Link)` and `up(at, face, row)` provided. A walk borrows the record's link field
-  alone, so a replay's cursor moves beside the view (`fan_out`, `exclude_refused_now`), which
-  `wire(at)` over the whole record would refuse.
+- **The wire is read off the record's link field.** `Link::wire` borrows that field alone, so
+  a replay's cursor moves beside the view (`fan_out`, `exclude_refused_now`), which a read
+  over the whole record would refuse.
 - **The engine reads its rows through one handle, not a borrow.** As first built,
   `direct::RowWires` held a pointer to `CoopEngine::direct`, written once at the open, and
   found each row by its place. The state's walks run where only the session's guard is in hand
@@ -283,7 +285,7 @@ What the build changed of 8.2 to 8.4, read off the compiler:
   Since the measurement (8.7) it is the record's handle on its row instead, one contract at the
   engine's one placing (8.2), and `RowWires` is gone.
 - **The test doubles keep their wires in their records.** `Placed = TestWire` or
-  `ApartWire`, read through `InRecord` (the record's link is its wire, `&W` the view), so no
+  `ApartWire`, each its own `PlacedWire` (the record's link is its wire, `&W` the view), so no
   test's `put_link` changed but the variant's name. `SiteFace` reads through `SiteRows`, one
   site and its end: the engine's shape, of one row. `FaceAt`'s own tests test `SiteWire` over
   a `PlacedLink`.
@@ -300,6 +302,9 @@ Measured by the main session against the merge base `428584e0db` (nm, text):
 | `d5205196f8` (8.6) | +407 | +1,523 | +1,634 |
 | `20a40d9ec2` (the row read out of line) | +407 | +958 | +582 |
 | `25f7bd2f44` (a view of two handles) | +1,217 | +798 | +509 |
+| `7562993e02` (the one row named with no test) | +1,203 | +798 | +509 |
+| `3e925ea266` (the record's handle on its row) | +31 | -348 | -388 |
+| `563dd46584` (the lend on the record, no field for the wires) | +5 | -339 | -446 |
 
 Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
 
@@ -326,6 +331,11 @@ Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
   -85). `up_wire` reads the record and returns one word at the base (157 bytes); by place it
   loads the rows' handle, calls the row's read with the place and returns two words (251
   bytes). So the record keeps one handle on its row (8.2).
+- **A door value beside the table is a word in every walk.** In the nostd image of
+  `563dd46584` `put_on_links` is +25: its two walks (`write_owed_now`, `owing_waits`) keep a
+  fifth word after `Held`'s four on the stack (`movq $0x1`, the address of the empty
+  `PlacedRows`), as the closure that read the link through it is part of the iterator
+  whose step is out of line. The wire is read off the record since (8.2).
 
 ### 8.8 T2-4 and the one tell, in order
 
@@ -337,7 +347,7 @@ once) and CP-B1 (`core-parity-2.md`, announce, retract and replay one walk of th
 to an Interest (`interest.c` 194: four walks and the final).
 
 1. **T2-2**, at or under its parent in api, nostd and pdef (8.7): every read of a face's link
-   goes through `FaceWires` over the rows.
+   is read off its record (`PlacedWire`).
 2. **The one tell**, where its own prerequisites stand (CP-B1: U1 K4 and L3 E1). It reads each
    face through the rows' view that step 1 made and nothing of the supervisor's state that T2-4
    moves, so the two do not touch one body. It is the larger cut (the api twin's
