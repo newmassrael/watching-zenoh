@@ -321,7 +321,11 @@ scout-autoconnect = ["scout-survey", "listen"]
 # role is what a Hello names (`listen`); an unspecified listener stands for the host's own
 # addresses, read where the host's other runtime reads them (`wz-host-net`). zenoh-pico's peer
 # answers no Scout, so the pico ABI leaves it off.
-scout-answer = ["scout-survey", "listen", "dep:wz-host-net"]
+scout-answer = ["scout-survey", "host-locators"]
+# Where the session's ports are reached, read off the host (`advertised`): each port as bound,
+# and an unspecified one by the host's own addresses (`wz-host-net`), which a Hello names and
+# `SessionApi::listen_locators` answers. A host's alone; the pico ABI leaves it off.
+host-locators = ["listen", "dep:wz-host-net"]
 # A host window's socket joined to the scouting group beside its ask sockets
 # (`wz-runtime-posix`'s `scout-group-socket`), which zenoh-pico's scout does not open. Weak: a
 # build that does not scout on a host has no window to add it to.
@@ -488,6 +492,15 @@ set-reads = ["link-sets"]
 # Carried out where each face's legs are sent apart on a build that listens; every other arm, a
 # build without it and a session whose policy is off refuse a stated retry by name.
 admission-retry = ["wz-session-core/publish-statements"]
+# `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
+# tokio engine carries it out: every face the publish reaches is asked to promise room for the
+# whole of its frame chain without waiting, under the face's own send place, and only when none
+# had too little is each sent its chain under its promise; otherwise every promise is given back,
+# nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
+# its delay. Carried out where each face's legs are sent apart on a build that listens and has no
+# egress gate (`interceptors`), whose judgement the promise does not pass through; every other
+# build, and a session whose policy is off or that joins a group, refuses the form by name.
+atomic-tx = ["wz-session-core/publish-statements"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
 # node alone, to no group and to no subscriber of the session, and a node no face reaches is sent
@@ -806,6 +819,11 @@ connectivity = [
     "wz-runtime-coop/connectivity",
     "wz-session-core/face-departures",
 ]
+# A face's departure tells whether its transport was closed whole rather than lost with its link
+# (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
+# link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
+# the session keeps no such fact and every departure is a lost link's.
+transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whole"]
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
@@ -854,6 +872,8 @@ liveliness = [
     "wz-session-core/liveliness-token",
     "wz-session-core/liveliness-subscriber",
     "wz-session-mcu/liveliness-token",
+    # The router role's tokens and liveliness subscribers are its router's local tokens.
+    "wz-router-core?/routing-token-tables",
 ]
 # The liveliness get: a snapshot of the tokens alive on a key, asked as an Interest and answered
 # with token declarations and a DeclFinal, ended by its deadline as a query is. It is a get of
@@ -1146,8 +1166,10 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 rcgen = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
-# accepts, which the engine itself never is, and holds a queryable a get asks.
-wz-runtime-posix = { path = "../wz-runtime-posix" }
+# accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
+# `unixsock-stream/` links are composed beside the host's as an ABI composes them
+# (`tests::host_ws`, `tests::host_unixsock`).
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

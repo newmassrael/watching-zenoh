@@ -60,8 +60,8 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
 # driven by a read task and a keep-alive thread of its own. It opens from the configuration through
 # the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, a namespace, shared memory, the entities of later slices) is
-# refused by name when it is asked for. Its limits are zenoh's where the document states them
+# it does not carry yet (the router role, the entities of later slices) is refused by
+# name when it is asked for. Its limits are zenoh's where the document states them
 # (`wz-session-core/limits-zenoh`), so the default document's batch opens.
 engine-coop = [
     "dep:wz-capi-coop",
@@ -69,6 +69,13 @@ engine-coop = [
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # zenoh's routing namespace: what the session sends goes out under it, what a node sends
+    # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
+    # (`zenoh/src/net/routing/namespace.rs`).
+    "wz-capi-coop/routing-namespace",
+    # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
+    # its group, as upstream's node answers under `scouting/multicast/listen`.
+    "wz-capi-coop/scout-answer",
     # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
     # the subscriber Interest a client of it asks, as upstream's peer does.
     "wz-capi-coop/local-subscriber",
@@ -80,6 +87,21 @@ engine-coop = [
     "wz-capi-coop/query",
     "wz-capi-coop/queryable",
     "wz-capi-coop/local-queryable",
+    # A liveliness token, a liveliness subscriber with its history and a liveliness get, the
+    # session's own tokens told and answered to itself, as upstream's session does.
+    "wz-capi-coop/liveliness",
+    "wz-capi-coop/liveliness-get",
+    "wz-capi-coop/liveliness-to-self",
+    # Where the session's listeners are reached once bound, a port named 0 by the one the stack
+    # chose, as upstream's runtime lists them after binding.
+    "wz-capi-coop/host-locators",
+    # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
+    # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
+    "wz-capi-coop/timestamping",
+    # The runtime admin space a document's `adminspace/enabled` turns on, as upstream's runtime
+    # starts it whatever the features: the engine's own space answers it, under what the
+    # configuration states at each query, and the session applies the writes under its `config`.
+    "wz-capi-coop/admin-space",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",
@@ -91,34 +113,46 @@ engine-coop = [
 # limits an entity to some of the session's links, and a build whose `entity-link-restriction`
 # policy is off refuses a set when the entity is built. It is off by default because the surface
 # of this crate holds no item upstream lacks (a wz-only door lives in `wz::ext`, never in the
-# drop-in surface).
-link-restriction = ["engine-tokio"]
+# drop-in surface). The tokio engine honours a set as it is; the cooperative one through its
+# `link-sets`. A door of an engine, so a build that has no engine refuses it (`build.rs`).
+link-restriction = ["wz-capi-coop?/link-sets"]
 # A wz-only door, not upstream's: `target_peer` on the builders of a get and a querier, which
 # addresses the query to the one node whose identity it names. A build whose `targeted-query`
 # policy is off refuses it when the query is made or the querier declared. It is off by default
-# for the reason `link-restriction` is.
-targeted-query = ["engine-tokio"]
+# for the reason `link-restriction` is. The cooperative engine asks the one node through its
+# `get-to-peer`, and a build with no engine refuses it (`build.rs`).
+targeted-query = ["wz-capi-coop?/get-to-peer"]
 # A wz-only door, not upstream's: `admission_retry` on the builders of a publisher and of a put
 # or a delete, with the types it takes (`AdmissionRetry`, in `sample`). It offers a publish again
 # when no link had room for it, and a build whose `publisher-admission-retry` policy is off
 # refuses it when the publish is made or the publisher declared. It is off by default for the
-# reason `link-restriction` is.
-admission-retry = ["engine-tokio"]
+# reason `link-restriction` is. The cooperative engine carries a retry out through its own
+# `admission-retry`, on the build that listens, and a build with no engine refuses it (`build.rs`).
+admission-retry = ["wz-capi-coop?/admission-retry"]
 # A wz-only door, not upstream's: `all_links_or_none` on the builders of a publisher and of a put
 # or a delete. It states that the publish reaches every link it may use or none, and a build whose
 # `multi-route-atomic-tx` policy is off refuses it when the publish is made or the publisher
-# declared. It is off by default for the reason `link-restriction` is.
-atomic-publish = ["engine-tokio"]
+# declared. It is off by default for the reason `link-restriction` is. The cooperative engine
+# carries the form out through its own `atomic-tx`, and a build with no engine refuses it
+# (`build.rs`).
+atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off
-# by default for the reason `link-restriction` is; `wz::ext::policies` turns it on.
-open-policies = ["engine-tokio"]
+# by default for the reason `link-restriction` is; `wz::ext::policies` turns it on. Either engine
+# opens under the layer, and a build with no engine refuses it (`build.rs`).
+open-policies = []
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
 # named by an id it never saw declared, and a build without it refuses the member at the open.
-shared-key-ids = ["engine-tokio", "wz-capi-core?/shared-key-ids", "wz-session-core?/shared-key-ids"]
+# Either engine names a link's keys by the dictionary, so it selects neither, and a build with no
+# engine refuses it (`build.rs`).
+shared-key-ids = [
+    "wz-capi-core?/shared-key-ids",
+    "wz-capi-coop?/shared-key-ids",
+    "wz-session-core?/shared-key-ids",
+]
 # `transport_tcp` is what gives the configuration its default listening endpoints (`tcp/[::]:7447`
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]
@@ -127,8 +161,10 @@ transport_tcp = ["zenoh-config/transport_tcp"]
 transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
-transport_tls = ["wz-capi-core?/transport_tls"]
-transport_quic = ["wz-capi-core?/transport_quic"]
+# The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
+# made of that one block, as zenoh feeds it to both links.
+transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
+transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
 # Upstream's marker for the plugin interface: with it the configuration's notifier can be
 # subscribed to (`Notifier::subscribe`).
@@ -145,6 +181,7 @@ shared-memory = [
     # adapter; the engine's data path that sends and reads them is stated beside it.
     "dep:wz-shm-host",
     "wz-runtime-tokio?/transport-shm",
+    "wz-capi-coop?/transport-shm",
     "dep:wz-session-core",
 ]
 # `unstable` carries the timestamp instrumentation of a message, which records on the timestamp
@@ -158,17 +195,21 @@ unstable = [
     # them where the session core does.
     "wz-session-core?/pubsub-ts-stack",
     "wz-session-core?/pubsub-source-info",
+    # A watch of the session's faces (`transport_events_listener`, `link_events_listener`) on the
+    # cooperative engine.
+    "wz-capi-coop?/connectivity",
 ]
 # Upstream's `tracing-instrument` forwards to `zenoh-runtime` and to `zenoh-task`. It carries the
 # caller's tracing span onto the runtime a future is handed to: every spawn this facade makes
 # (`ZRuntime::spawn` and `block_in_place`), every task a `TaskController` spawns, and, through the
-# engine's own features, everything a session does on the network: the drive opens it on threads
-# of its own and carries the opener's span there (`wz-capi-core`), and the transport, routing and
-# session tasks it spawns on `wz-runtime-tokio` carry it on, as upstream's transport tasks do.
+# platform's carrier, everything a session does on the network on either engine: the cooperative
+# engine's read task, keep-alive thread, autoconnect and offloaded sends, and the tokio engine's
+# drive and faces, run in the opener's span, and the facade's close runs in its caller's. The tasks
+# the tokio engine spawns on `wz-runtime-tokio` carry it on, as upstream's transport tasks do.
 tracing-instrument = [
     "zenoh-runtime/tracing-instrument",
     "zenoh-task/tracing-instrument",
-    "wz-capi-core?/tracing-instrument",
+    "wz-platform/tracing-instrument",
     "wz-runtime-tokio?/tracing-instrument",
 ]
 
@@ -247,10 +288,15 @@ wz-shm-host = { path = "../wz-shm-host", optional = true }
 zenoh-task = { path = "../wz-zenoh-task" }
 # Upstream's `zenoh` takes it always: `zenoh::internal` re-exports its `Condition`.
 zenoh-sync = { path = "../wz-zenoh-sync" }
+# The tracing span a session's work and its close carry across threads (`caller_span`), the one
+# carrier both engines cross with, so it is taken whichever engine the build selects.
+wz-platform = { path = "../wz-platform" }
 zenoh-util = { path = "../wz-zenoh-util" }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
+# The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
+rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.

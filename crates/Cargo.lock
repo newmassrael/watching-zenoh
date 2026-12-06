@@ -4002,8 +4002,6 @@ dependencies = [
  "getrandom 0.2.17",
  "tempfile",
  "tokio",
- "tracing",
- "tracing-subscriber",
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
@@ -4356,6 +4354,7 @@ dependencies = [
  "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-storage",
+ "zenoh",
  "zenoh-pico-sys",
 ]
 
@@ -4433,9 +4432,7 @@ name = "wz-mesh-client"
 version = "0.1.0"
 dependencies = [
  "sce-rust-mesh",
- "tokio",
- "wz-runtime-tokio",
- "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
@@ -4501,6 +4498,8 @@ name = "wz-platform"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "tracing",
+ "tracing-subscriber",
  "wz-host-sync",
 ]
 
@@ -4541,6 +4540,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
+ "zenoh",
 ]
 
 [[package]]
@@ -4551,7 +4551,6 @@ dependencies = [
  "foldhash 0.1.5",
  "getrandom 0.2.17",
  "hashbrown 0.15.5",
- "log",
  "parking_lot",
  "sce-forge-runtime",
  "siphasher",
@@ -4571,11 +4570,11 @@ name = "wz-routing-graph"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.15.5",
- "log",
  "petgraph",
  "sce-forge-runtime",
  "siphasher",
  "wz-codecs",
+ "wz-session-core",
 ]
 
 [[package]]
@@ -4977,6 +4976,7 @@ dependencies = [
  "futures",
  "json5",
  "phf",
+ "rcgen",
  "serde",
  "serde_json",
  "tokio",
@@ -4987,6 +4987,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-open-plan",
+ "wz-platform",
  "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",

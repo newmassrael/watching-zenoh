@@ -84,7 +84,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded};
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_BEST_EFFORT, Z_RELIABILITY_RELIABLE};
 use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
-use crate::session::{session_handle, EngineHold};
+use crate::session::{session_handle, EngineHold, ZENOH_UDP_MTU};
 use crate::zid::z_id_t;
 
 // ---------------------------------------------------------------------------
@@ -299,16 +299,6 @@ struct LinkState {
     reliability: Option<z_reliability_t>,
     zid: [u8; 16],
 }
-
-/// The MTU zenoh's UDP multicast link reports, by target
-/// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;`
-/// and the `UDP_MTU_LIMIT` beside it).
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
-#[cfg(target_os = "macos")]
-const ZENOH_UDP_MTU: u16 = 9_216;
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-const ZENOH_UDP_MTU: u16 = 8_192;
 
 impl LinkState {
     fn from_snapshot(link: &LinkSnapshot, zid: [u8; 16]) -> Self {
@@ -1925,6 +1915,12 @@ fn deliver_link_event(
     kind: FaceEventKind,
     snapshot: &FaceSnapshot,
 ) {
+    // A transport closed whole tells no link of its going: upstream's `delete` calls the peer
+    // handler's `closed` alone (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`),
+    // where a transport lost with its last link tells that link first (`:185-221`).
+    if kind == FaceEventKind::Down && snapshot.closed_whole {
+        return;
+    }
     let Ok(held) = closure.closure.lock() else {
         return;
     };
@@ -2803,6 +2799,7 @@ mod tests {
             is_multicast: true,
             is_shm: false,
             links: vec![snapshot],
+            closed_whole: false,
         };
         assert!(passes(None, &member));
         assert!(passes(Some(([5u8; 16], true)), &member));
@@ -3035,6 +3032,7 @@ mod tests {
                 is_multicast: false,
                 is_shm: false,
                 links: Vec::new(),
+                closed_whole: false,
             }
         }
         fn closure() -> z_owned_closure_transport_event_t {
@@ -3068,5 +3066,61 @@ mod tests {
         let control = EventClosure::new(closure(), false);
         control.deliver_or_hold(FaceEventKind::Up, &face(7), deliver_transport_event);
         assert_eq!(*SEEN.lock().unwrap(), [(7, up)]);
+    }
+
+    /// A transport lost with its last link tells the link's going, and one closed whole tells no
+    /// link of it, as upstream's transport does; a face's coming tells its link either way.
+    /// Turned red by a link listener told the links of every face that goes.
+    #[test]
+    fn a_transport_closed_whole_tells_no_link_of_its_going() {
+        use wz_session_core::face::LinkSnapshot;
+        static TOLD: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn record(_: *mut z_loaned_link_event_t, _: *mut c_void) {
+            TOLD.fetch_add(1, Ordering::SeqCst);
+        }
+        let link = LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
+            src: "tcp/127.0.0.1:7447".to_owned(),
+            dst: "tcp/127.0.0.1:35000".to_owned(),
+            kind: Some(wz_session_core::link::LinkKind::Tcp),
+            interfaces: None,
+            mtu: 65535,
+            group: None,
+            cert_common_name: None,
+            priorities: None,
+            reliable: None,
+        };
+        let mut face = FaceSnapshot {
+            zid: [3; 16],
+            whatami: 1,
+            is_qos: false,
+            is_multicast: false,
+            is_shm: false,
+            links: vec![link],
+            closed_whole: false,
+        };
+        let listener = EventClosure::new(
+            z_owned_closure_link_event_t {
+                context: std::ptr::null_mut(),
+                call: Some(record),
+                drop: None,
+            },
+            false,
+        );
+        deliver_link_event(&listener, FaceEventKind::Down, &face);
+        assert_eq!(TOLD.load(Ordering::SeqCst), 1, "a lost link is told");
+        face.closed_whole = true;
+        deliver_link_event(&listener, FaceEventKind::Down, &face);
+        assert_eq!(
+            TOLD.load(Ordering::SeqCst),
+            1,
+            "a transport closed whole tells no link"
+        );
+        deliver_link_event(&listener, FaceEventKind::Up, &face);
+        assert_eq!(
+            TOLD.load(Ordering::SeqCst),
+            2,
+            "a coming face tells its link"
+        );
     }
 }

@@ -4,9 +4,10 @@
 //! The session core's diagnostics: the warnings an operator reads when a peer sends what the
 //! session refuses or a bound turns out too small, and the debug notes of the scouting window.
 //!
-//! They are written with [`diag_warn!`](crate::diag_warn) and [`diag_debug!`](crate::diag_debug),
-//! which take a format string and its arguments, as `log::warn!` and `log::debug!` do
-//! without a `target:`. With the crate's `log` feature each is that `log` macro, and the
+//! They are written with [`diag_error!`](crate::diag_error), [`diag_warn!`](crate::diag_warn),
+//! [`diag_info!`](crate::diag_info) and [`diag_debug!`](crate::diag_debug), which take a format
+//! string and its arguments, and a `target:` before them, as the `log` macros of the same levels
+//! do. With the crate's `log` feature each is that `log` macro, and the
 //! record reaches whatever logger the program installed. Without it each compiles to nothing: no
 //! record is built, no argument is formatted or evaluated and no logger is called, so a library that
 //! installs no logger links neither the facade nor the formatting its records name, as zenoh-pico
@@ -22,6 +23,45 @@
 #[cfg(feature = "log")]
 #[doc(hidden)]
 pub use log as __log;
+
+/// The expansion of a diagnostic without the `log` feature: nothing runs, but the format string
+/// and its arguments are still checked by the compiler, in a branch that is never taken, so a call
+/// that names a variable keeps it used in either build. A `target:` is checked the same way.
+#[cfg(not(feature = "log"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __diag_unused {
+    (target: $target:expr, $($arg:tt)+) => {
+        if false {
+            let _ = $target;
+            let _ = ::core::format_args!($($arg)+);
+        }
+    };
+    ($($arg:tt)+) => {
+        if false {
+            let _ = ::core::format_args!($($arg)+);
+        }
+    };
+}
+
+/// An error: `log::error!` with the crate's `log` feature, nothing without it.
+#[cfg(feature = "log")]
+#[macro_export]
+macro_rules! diag_error {
+    ($($arg:tt)+) => {
+        $crate::diag::__log::error!($($arg)+)
+    };
+}
+
+/// An error: `log::error!` with the crate's `log` feature, nothing without it, its format
+/// checked as [`diag_warn!`](crate::diag_warn)'s is.
+#[cfg(not(feature = "log"))]
+#[macro_export]
+macro_rules! diag_error {
+    ($($arg:tt)+) => {
+        $crate::__diag_unused!($($arg)+)
+    };
+}
 
 /// A warning: `log::warn!` with the crate's `log` feature, nothing without it.
 #[cfg(feature = "log")]
@@ -39,9 +79,26 @@ macro_rules! diag_warn {
 #[macro_export]
 macro_rules! diag_warn {
     ($($arg:tt)+) => {
-        if false {
-            let _ = ::core::format_args!($($arg)+);
-        }
+        $crate::__diag_unused!($($arg)+)
+    };
+}
+
+/// A note of what a node holds: `log::info!` with the crate's `log` feature, nothing without it.
+#[cfg(feature = "log")]
+#[macro_export]
+macro_rules! diag_info {
+    ($($arg:tt)+) => {
+        $crate::diag::__log::info!($($arg)+)
+    };
+}
+
+/// A note of what a node holds: `log::info!` with the crate's `log` feature, nothing without it,
+/// its format checked as [`diag_warn!`](crate::diag_warn)'s is.
+#[cfg(not(feature = "log"))]
+#[macro_export]
+macro_rules! diag_info {
+    ($($arg:tt)+) => {
+        $crate::__diag_unused!($($arg)+)
     };
 }
 
@@ -60,9 +117,7 @@ macro_rules! diag_debug {
 #[macro_export]
 macro_rules! diag_debug {
     ($($arg:tt)+) => {
-        if false {
-            let _ = ::core::format_args!($($arg)+);
-        }
+        $crate::__diag_unused!($($arg)+)
     };
 }
 
@@ -96,6 +151,24 @@ mod tests {
         assert_eq!(name, "demo/doc", "the argument is still the caller's");
     }
 
+    /// Every level takes a `target:` before its format string, as the `log` macros do, and stands
+    /// where a statement or a match arm's value of type `()` does, borrowing its arguments.
+    #[test]
+    fn every_level_takes_a_target_and_is_a_statement() {
+        let node = alloc::string::String::from("node");
+        let held = 3u32;
+        crate::diag_error!(target: "wz::test", "{node} lost {held}");
+        crate::diag_warn!(target: "wz::test", "{node}");
+        crate::diag_info!("{node} holds {held}");
+        crate::diag_debug!(target: "wz::test", "{}", held);
+        let outcome: Result<(), ()> = Err(());
+        match outcome {
+            Ok(()) => crate::diag_info!(target: "wz::test", "{held}"),
+            Err(()) => crate::diag_error!("refused {node}"),
+        }
+        assert_eq!(node, "node", "the argument is still the caller's");
+    }
+
     /// Without the `log` feature a diagnostic neither evaluates nor formats its arguments.
     #[cfg(not(feature = "log"))]
     #[test]
@@ -108,6 +181,8 @@ mod tests {
         };
         crate::diag_warn!("{}", touch());
         crate::diag_debug!("{}", touch());
+        crate::diag_error!("{}", touch());
+        crate::diag_info!(target: "wz::test", "{}", touch());
         assert_eq!(evaluated.get(), 0);
         assert_eq!(formatted.get(), 0);
     }

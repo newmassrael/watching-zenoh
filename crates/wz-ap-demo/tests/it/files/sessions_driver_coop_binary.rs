@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A `--sessions` document run with `--coop-engine`: its sessions open on the zenoh API over the
+//! cooperative engine, the roles both engines play meet over a real link and print the lines the
+//! tokio run prints, and what that engine does not carry is refused by key path before anything
+//! opens.
+
+#![cfg(all(unix, feature = "engine-coop"))]
+
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+const DEADLINE: Duration = Duration::from_secs(20);
+
+/// A running demo and the lines it writes to stderr.
+struct Node {
+    child: Child,
+    lines: Receiver<String>,
+    seen: Vec<String>,
+}
+
+impl Node {
+    fn spawn(args: &[&str]) -> Node {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wz-ap-demo"))
+            .args(args)
+            .env("RUST_LOG", "info")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the demo binary runs");
+        let stderr = child.stderr.take().expect("stderr was piped");
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Node {
+            child,
+            lines,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The first line, already read or read now, that contains `needle`; or a panic with
+    /// everything read so far.
+    fn expect_line(&mut self, needle: &str) -> String {
+        if let Some(line) = self.seen.iter().find(|l| l.contains(needle)) {
+            return line.clone();
+        }
+        let until = Instant::now() + DEADLINE;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.lines.recv_timeout(left) {
+                Ok(line) => {
+                    self.seen.push(line.clone());
+                    if line.contains(needle) {
+                        return line;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => panic!(
+                    "never saw {needle:?}\n--- transcript ---\n{}",
+                    self.seen.join("\n")
+                ),
+            }
+        }
+    }
+
+    /// How many lines read so far contain `needle`.
+    fn count(&self, needle: &str) -> usize {
+        self.seen.iter().filter(|l| l.contains(needle)).count()
+    }
+
+    /// Every line written until the process exits, and its exit code.
+    fn finish(&mut self) -> (Option<i32>, String) {
+        let until = Instant::now() + DEADLINE;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait") {
+                break status;
+            }
+            assert!(
+                Instant::now() < until,
+                "the node did not exit\n--- transcript ---\n{}",
+                self.seen.join("\n")
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_millis(500)) {
+            self.seen.push(line);
+        }
+        (status.code(), self.seen.join("\n"))
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A directory of this test's own, removed with it.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(case: &str) -> Dir {
+        let path = std::env::temp_dir().join(format!(
+            "wz-ap-demo-sessions-coop-{case}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path).expect("a directory of this test's own");
+        Dir(path)
+    }
+
+    fn write(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).expect("the document is written");
+        path.display().to_string()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The locator a listening session named in its READY line.
+fn listening_on(ready: &str) -> String {
+    ready
+        .rsplit("listening on ")
+        .next()
+        .expect("a READY line names its locator")
+        .to_owned()
+}
+
+/// A listening peer that holds a subscriber and a queryable and a dialling peer that publishes,
+/// puts, deletes and asks, both on the cooperative engine: each role says what it did in the
+/// tokio run's words, and what the listener received is what the dialler sent. The listener
+/// leaves its port to the host and names the one it got on its READY line, which the dialler
+/// dials.
+#[test]
+fn the_roles_of_two_cooperative_sessions_meet_over_a_real_link() {
+    let dir = Dir::new("meet");
+    let listener_doc = dir.write(
+        "listener.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast", zid: "dd41",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [
+                { role: "subscribe", key: "demo/in/**" },
+                { role: "answer", key: "demo/q", reply: "pong" },
+              ] } ] }"#,
+    );
+    let mut listener = Node::spawn(&["--sessions", &listener_doc, "--coop-engine"]);
+    let endpoint = listening_on(
+        &listener.expect_line("wz-ap-demo session inbound: READY peer unicast listening on "),
+    );
+    assert!(
+        endpoint.starts_with("tcp/127.0.0.1:") && !endpoint.ends_with(":0"),
+        "{endpoint}"
+    );
+
+    // As in the tokio run's test: each role is held until the peers have heard each other's
+    // declarations, and the delete follows the put it deletes.
+    let client_doc = dir.write(
+        "client.json5",
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "out", mode: "peer", transport: "unicast", zid: "dd42",
+                  connect: {{ endpoints: ["{endpoint}"] }},
+                  driver: [
+                    {{ role: "publish", key: "demo/in/tick", payload: "hi", period_ms: 20, count: 3, after_ms: 1000 }},
+                    {{ role: "put", key: "demo/in/once", payload: "abc", after_ms: 1000 }},
+                    {{ role: "delete", key: "demo/in/once", after_ms: 1300 }},
+                    {{ role: "get", key: "demo/q", timeout_ms: 5000, after_ms: 1000 }},
+                  ] }} ] }}"#
+        ),
+    );
+    let mut client = Node::spawn(&["--coop-engine", "--sessions", &client_doc]);
+    client.expect_line(&format!(
+        "wz-ap-demo session out: READY peer unicast connected to {endpoint} peer dd41"
+    ));
+    listener.expect_line("wz-ap-demo session inbound: accepted dd42");
+
+    client.expect_line("DRIVER publish done key=demo/in/tick count=3");
+    assert_eq!(
+        client.count("DRIVER publish sent key=demo/in/tick bytes=2"),
+        3
+    );
+    client.expect_line("DRIVER put sent key=demo/in/once bytes=3");
+    client.expect_line("DRIVER delete sent key=demo/in/once bytes=0");
+    client.expect_line("DRIVER get reply key=demo/q kind=Put bytes=4");
+    client.expect_line("DRIVER get final");
+
+    listener.expect_line("DRIVER subscribe sample key=demo/in/once kind=Put bytes=3");
+    listener.expect_line("DRIVER subscribe sample key=demo/in/once kind=Del bytes=0");
+    listener.expect_line("DRIVER answer replied key=demo/q bytes=4");
+    let ticks = {
+        let mut n = 0;
+        let until = Instant::now() + DEADLINE;
+        while n < 3 && Instant::now() < until {
+            listener.expect_line("DRIVER subscribe sample key=demo/in/tick kind=Put bytes=2");
+            n = listener.count("DRIVER subscribe sample key=demo/in/tick kind=Put bytes=2");
+            std::thread::sleep(Duration::from_millis(50));
+            while let Ok(line) = listener.lines.try_recv() {
+                listener.seen.push(line);
+            }
+        }
+        n
+    };
+    assert_eq!(ticks, 3, "{}", listener.seen.join("\n"));
+}
+
+/// `--check-sessions` with the engine word judges the document for the cooperative engine: a
+/// role only the tokio engine plays is refused by key path, exit 2, a listen on port 0 beside it
+/// is not, and the same document without the word is accepted.
+#[test]
+fn the_cooperative_judgement_refuses_by_key_path() {
+    let dir = Dir::new("judge");
+    let doc = dir.write(
+        "doc.json5",
+        r#"{ sessions: [
+            { name: "inbound", mode: "peer", transport: "unicast",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              driver: [ { role: "pull", key: "d/p", period_ms: 10 } ] } ] }"#,
+    );
+    let mut coop = Node::spawn(&["--check-sessions", &doc, "--coop-engine"]);
+    let (code, transcript) = coop.finish();
+    assert_eq!(code, Some(2), "{transcript}");
+    assert!(
+        transcript.contains("sessions[0].driver[0].role: the `pull` role is not carried")
+            && !transcript.contains("sessions[0].listen"),
+        "{transcript}"
+    );
+    let mut tokio = Node::spawn(&["--check-sessions", &doc]);
+    let (code, transcript) = tokio.finish();
+    assert_eq!(code, Some(0), "{transcript}");
+}

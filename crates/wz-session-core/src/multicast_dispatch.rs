@@ -2812,7 +2812,7 @@ where
     if lets_go && judged.reliable_gap(reliable).is_some() {
         return true;
     }
-    let (peer_idx, sn_mask) = match judged {
+    let (peer_idx, sn_mask, follows) = match judged {
         HeadIngest::Judged {
             peer_idx,
             verdict: crate::sn::RxAdmit::Stale,
@@ -2822,8 +2822,10 @@ where
             return false;
         }
         HeadIngest::Judged {
-            peer_idx, sn_mask, ..
-        } => (peer_idx, sn_mask),
+            peer_idx,
+            sn_mask,
+            verdict,
+        } => (peer_idx, sn_mask, verdict == crate::sn::RxAdmit::Accept),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
     };
     let honours_markers = dispatcher.get().peer_honours_fragment_markers(peer_idx);
@@ -2897,6 +2899,7 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
@@ -2945,7 +2948,8 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
 
 /// One fragment a group member sent, as the members' chains read it once the member's gate
 /// admitted its head: the member's row, whether the member marks its chains, the fragment's head
-/// and payload, and the mask of the member's sequence-number ring.
+/// and payload, whether the gate found it the next on its channel, and the mask of the member's
+/// sequence-number ring.
 #[cfg(all(
     feature = "reassembly",
     feature = "storage-profile",
@@ -2959,6 +2963,7 @@ pub(crate) struct MemberFragment<'a> {
     pub(crate) honours_markers: bool,
     pub(crate) reliable: bool,
     pub(crate) sn: u64,
+    pub(crate) follows: bool,
     pub(crate) more: bool,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) markers: crate::extfragment::FragmentMarkers,
@@ -3039,11 +3044,14 @@ where
         face: crate::driver_loop::ChainFace<'_>,
         sink: &mut F,
     ) {
+        // The Router judges a continuation against its chain's last, as zenoh's defragmentation
+        // does.
         let MemberFragment {
             member,
             honours_markers,
             reliable,
             sn,
+            follows: _,
             more,
             priority,
             markers,
@@ -3110,24 +3118,24 @@ where
             honours_markers,
             reliable,
             sn,
+            follows,
             more,
             priority,
             markers,
             payload,
-            sn_mask,
+            ..
         } = fragment;
         let mut dropped_by_decode = None;
         let rejoined = self.fragment(
             member,
             FaceFragment {
                 reliable,
-                sn,
+                follows,
                 more,
                 priority,
                 markers: honours_markers.then_some(markers),
                 payload,
             },
-            sn::to_wire(sn_mask),
             |chain| {
                 dropped_by_decode = crate::driver_loop::walk_rejoined(
                     chain,

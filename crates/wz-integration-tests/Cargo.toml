@@ -228,15 +228,13 @@ wz-session-core = { path = "../wz-session-core", features = [
 # `rest-sse-subscribe` is the second atom under test and pulls `rest-http-bridge`
 # transitively; both are named so neither can be dropped silently.
 #
-# CLOSURE IMPACT, MEASURED (`scripts/lib/feature_closure.py wz-integration-tests`,
-# with and without this line): distinct wz features 92 -> 95, and the three added
-# are exactly `rest-http-bridge`, `rest-sse-subscribe`, `runtime-tokio`. NOTHING
-# is removed and nothing else is added — the umbrella enables no default of its
-# own here, and every wz-runtime-tokio feature wz-rest pins was already pinned
-# below. So the `cargo test --workspace` unification this table warns about
-# elsewhere is bounded to those three names, all of which are the subject of the
-# leg rather than incidental.
 wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
+# The Rust API the bridge's session (the zenohd interop leg) and the mesh client's (Layer E7m)
+# are opened from, named here with its engine rather than reached through the facade, so the
+# engine these legs judge is this line's and the client crates', not a facade feature's. It is the
+# cooperative engine, and a build that turned the tokio one on beside it would run that one
+# instead: Layer E7m reads `zenoh::FEATURES` to hold it.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # `wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does.rs` runs the wz client of SCE

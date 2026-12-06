@@ -1,0 +1,348 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The sessions of a `--sessions` document on the zenoh API over the cooperative engine, which
+//! `--coop-engine` beside the document asks in place of the tokio engine's
+//! (`crate::sessions_run`) in a build with `engine-coop`.
+//!
+//! Each session is one zenoh session opened from a configuration made of its entry: a client or
+//! a peer that dials its endpoints once, or a peer that listens and holds as many sessions as its
+//! entry admits. It prints the lines the tokio run prints (`crate::sessions_run`, "What a
+//! session prints"), and its driver plays the roles the two engines share
+//! (`crate::sessions_driver::port`).
+//!
+//! A listening session is one session with a face for each node that dialled it, as upstream's
+//! is, and plays its driver once on that session; the tokio run plays it once on each link it
+//! accepted. What a document asks that this run does not carry is refused by key path before
+//! anything opens (`crate::sessions::BuildCapabilities`); each refusal is a row of the
+//! sessions table of docs/design/tokio-engine-exit.md, T9.
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use tokio::sync::watch;
+use wz::runtime_tokio::session_glue::SessionZid;
+use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
+use wz::zenoh_family::zenoh;
+use zenoh::{Config, Session, Wait};
+
+use crate::coop_demo::{json_list, json_text};
+use crate::sessions::{Mode, SessionLink, SessionSpec};
+use crate::sessions_driver::DriverEntry;
+use crate::sessions_run::{stopped, SessionEnd};
+
+/// How often a session looks at the nodes it reaches.
+const WATCH_PERIOD: Duration = Duration::from_millis(100);
+
+/// The link a session of this run holds.
+#[derive(Debug, Clone, Copy)]
+enum Link<'a> {
+    /// Dial these endpoints, once, and hold the first that answers.
+    Dials(&'a [String]),
+    /// Listen on this endpoint, holding at most so many sessions.
+    Listens {
+        endpoint: &'a str,
+        max_sessions: usize,
+    },
+}
+
+impl<'a> Link<'a> {
+    /// The link of `link`, or why this run does not carry it.
+    fn of(link: &'a SessionLink) -> Result<Self, &'static str> {
+        match link {
+            SessionLink::Connect { endpoints } => Ok(Link::Dials(endpoints)),
+            SessionLink::Listen {
+                endpoint,
+                max_sessions,
+            } => Ok(Link::Listens {
+                endpoint,
+                max_sessions: *max_sessions,
+            }),
+            SessionLink::Group { .. } => {
+                Err("a multicast session is not carried on the cooperative engine")
+            }
+        }
+    }
+}
+
+/// The configuration a session opens with: named `zid`, in its mode, on its link, scouting for
+/// nobody. A dialling session tries once and fails when no endpoint answers, as the tokio run's
+/// does, whatever its mode's default would retry.
+fn config_of(link: Link<'_>, mode: Mode, zid: &str) -> Result<Config, String> {
+    let mut members: Vec<(&str, String)> =
+        vec![("id", json_text(zid)), ("mode", json_text(mode.as_str()))];
+    match link {
+        Link::Dials(endpoints) => {
+            let endpoints: Vec<&str> = endpoints.iter().map(String::as_str).collect();
+            members.push(("connect/endpoints", json_list(&endpoints)));
+            members.push(("listen/endpoints", json_list(&[])));
+            members.push(("connect/timeout_ms", "0".to_owned()));
+            members.push(("connect/exit_on_failure", "true".to_owned()));
+        }
+        Link::Listens {
+            endpoint,
+            max_sessions,
+        } => {
+            members.push(("listen/endpoints", json_list(&[endpoint])));
+            members.push(("connect/endpoints", json_list(&[])));
+            members.push(("transport/unicast/max_sessions", max_sessions.to_string()));
+        }
+    }
+    members.push(("scouting/multicast/enabled", "false".to_owned()));
+    let mut config = Config::default();
+    for (key, value) in members {
+        config
+            .insert_json5(key, &value)
+            .map_err(|e| format!("{key} = {value}: {e}"))?;
+    }
+    Ok(config)
+}
+
+/// Where a listening session is reached, as its READY line names it: the locators its ports got
+/// (`info().locators()`), a port the document named as 0 being the one the host chose. A session
+/// that lists none, as a port bound to every address does on a host whose only addresses are its
+/// loopback ones, which upstream's list leaves out, is named by the endpoint as written.
+fn listening_on(locators: &[String], endpoint: &str) -> String {
+    if locators.is_empty() {
+        endpoint.to_owned()
+    } else {
+        locators.join(" ")
+    }
+}
+
+/// The nodes `session` reaches, routers and peers, by their printed id.
+fn nodes(session: &Session) -> BTreeSet<String> {
+    let info = session.info();
+    info.routers_zid()
+        .wait()
+        .chain(info.peers_zid().wait())
+        .map(|zid| zid.to_string())
+        .collect()
+}
+
+/// Run one session of the document until it ends, or until the process is told to stop.
+pub(crate) async fn run_session(
+    spec: SessionSpec,
+    zid: SessionZid,
+    stop: watch::Receiver<bool>,
+) -> SessionEnd {
+    let name = spec.name.clone();
+    let end = serve_session(&spec, zid, stop).await;
+    if end == SessionEnd::Closed {
+        eprintln!("wz-ap-demo session {name}: closed");
+    }
+    end
+}
+
+async fn serve_session(
+    spec: &SessionSpec,
+    zid: SessionZid,
+    mut stop: watch::Receiver<bool>,
+) -> SessionEnd {
+    let name = spec.name.as_str();
+    let failed = |why: &str| {
+        eprintln!("wz-ap-demo session {name}: failed: {why}");
+        SessionEnd::Failed
+    };
+    let link = match Link::of(&spec.link) {
+        Ok(link) => link,
+        Err(why) => return failed(why),
+    };
+    let config = match config_of(link, spec.mode, &zid_to_zenoh_hex(&zid)) {
+        Ok(config) => config,
+        Err(why) => return failed(&why),
+    };
+    let opening =
+        tokio::task::spawn_blocking(move || zenoh::open(config).wait().map_err(|e| e.to_string()));
+    let session = tokio::select! {
+        opened = opening => match opened {
+            Ok(Ok(session)) => session,
+            Ok(Err(why)) => return failed(&why),
+            Err(lost) => return failed(&format!("the open did not finish: {lost}")),
+        },
+        () = stopped(&mut stop) => return SessionEnd::Closed,
+    };
+    let mode = spec.mode.as_str();
+    match link {
+        Link::Dials(endpoints) => eprintln!(
+            "wz-ap-demo session {name}: READY {mode} unicast connected to {} peer {}",
+            endpoints.join(" "),
+            nodes(&session)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| "unknown".to_owned())
+        ),
+        Link::Listens { endpoint, .. } => {
+            let locators: Vec<String> = session
+                .info()
+                .locators()
+                .wait()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            eprintln!(
+                "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
+                listening_on(&locators, endpoint)
+            )
+        }
+    }
+    let end = watch_nodes(
+        name,
+        &session,
+        &spec.driver,
+        matches!(link, Link::Dials(_)),
+        stop,
+    )
+    .await;
+    let closing = session.clone();
+    match tokio::task::spawn_blocking(move || closing.close().wait()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => eprintln!("wz-ap-demo session {name}: close: {why}"),
+        Err(lost) => eprintln!("wz-ap-demo session {name}: close did not finish: {lost}"),
+    }
+    end
+}
+
+/// Play the driver on `session` and follow the nodes it reaches: a dialling session ends once
+/// the node it reached is gone, a listening one says each node that arrives and leaves, until
+/// the process is told to stop.
+async fn watch_nodes(
+    name: &str,
+    session: &Session,
+    driver: &[DriverEntry],
+    dials: bool,
+    mut stop: watch::Receiver<bool>,
+) -> SessionEnd {
+    let roles = crate::sessions_driver::start(name, session, driver);
+    let mut known = BTreeSet::new();
+    let mut watch = tokio::time::interval(WATCH_PERIOD);
+    let end = loop {
+        tokio::select! {
+            () = stopped(&mut stop) => break SessionEnd::Closed,
+            _ = watch.tick() => {
+                let now = nodes(session);
+                if dials {
+                    if now.is_empty() && !known.is_empty() {
+                        eprintln!("wz-ap-demo session {name}: ended (the node it reached is gone)");
+                        break SessionEnd::Ended;
+                    }
+                } else {
+                    for zid in now.difference(&known) {
+                        eprintln!("wz-ap-demo session {name}: accepted {zid}");
+                    }
+                    for zid in known.difference(&now) {
+                        eprintln!("wz-ap-demo session {name}: accepted {zid} ended (it is gone)");
+                    }
+                }
+                known = now;
+            }
+        }
+    };
+    if !dials && end == SessionEnd::Closed {
+        for zid in &known {
+            eprintln!("wz-ap-demo session {name}: accepted {zid} closed");
+        }
+    }
+    // A role holds a clone of the session: end every one before the session closes.
+    for role in &roles {
+        role.abort();
+    }
+    for role in roles {
+        let _ = role.await;
+    }
+    end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(config: &Config, key: &str) -> String {
+        config
+            .get_json(key)
+            .unwrap_or_else(|e| panic!("{key}: {e}"))
+    }
+
+    /// A dialling session names its endpoints and tries them once; a listening one names its
+    /// endpoint and its limit and dials none; each carries its mode and id and scouts for nobody.
+    /// Turned red by an endpoint written to the other list, a mode or a limit left out, or a
+    /// dial left to retry as a peer's default does.
+    #[test]
+    fn the_configuration_carries_the_mode_the_link_and_the_id() {
+        let endpoints = [
+            "tcp/10.0.0.1:7447".to_owned(),
+            "tcp/10.0.0.2:7447".to_owned(),
+        ];
+        let dial = config_of(Link::Dials(&endpoints), Mode::Peer, "a1b2").expect("configures");
+        assert_eq!(read(&dial, "mode"), r#""peer""#);
+        assert_eq!(read(&dial, "id"), r#""a1b2""#);
+        assert_eq!(
+            read(&dial, "connect/endpoints"),
+            r#"["tcp/10.0.0.1:7447","tcp/10.0.0.2:7447"]"#
+        );
+        assert_eq!(read(&dial, "listen/endpoints"), "[]");
+        assert_eq!(read(&dial, "connect/timeout_ms"), "0");
+        assert_eq!(read(&dial, "connect/exit_on_failure"), "true");
+        assert_eq!(read(&dial, "scouting/multicast/enabled"), "false");
+
+        let listen = config_of(
+            Link::Listens {
+                endpoint: "tcp/127.0.0.1:7447",
+                max_sessions: 3,
+            },
+            Mode::Client,
+            "c3",
+        )
+        .expect("configures");
+        assert_eq!(read(&listen, "mode"), r#""client""#);
+        assert_eq!(
+            read(&listen, "listen/endpoints"),
+            r#"["tcp/127.0.0.1:7447"]"#
+        );
+        assert_eq!(read(&listen, "connect/endpoints"), "[]");
+        assert_eq!(read(&listen, "transport/unicast/max_sessions"), "3");
+        assert_eq!(read(&listen, "scouting/multicast/enabled"), "false");
+    }
+
+    /// A listener is named by the locators its ports got, each once in their order, and by the
+    /// endpoint as written when it lists none. Turned red by the endpoint printed beside or
+    /// instead of the locators, or an empty name for a session that lists none.
+    #[test]
+    fn a_listener_is_named_by_the_locators_its_ports_got() {
+        let got = [
+            "tcp/192.0.2.7:41234".to_owned(),
+            "tcp/198.51.100.3:41234".to_owned(),
+        ];
+        assert_eq!(
+            listening_on(&got, "tcp/0.0.0.0:0"),
+            "tcp/192.0.2.7:41234 tcp/198.51.100.3:41234"
+        );
+        assert_eq!(
+            listening_on(&got[..1], "tcp/192.0.2.7:0"),
+            "tcp/192.0.2.7:41234"
+        );
+        assert_eq!(listening_on(&[], "tcp/0.0.0.0:7447"), "tcp/0.0.0.0:7447");
+    }
+
+    /// A group is no link this run holds. Turned red by a group session reaching the open.
+    #[test]
+    fn a_group_is_not_a_link_of_this_run() {
+        let group = SessionLink::Group {
+            endpoint: "udp/224.0.0.224:7446".to_owned(),
+            join_interval_ms: 1_000,
+            lease_ms: 10_000,
+        };
+        assert!(Link::of(&group).is_err());
+        let listen = SessionLink::Listen {
+            endpoint: "tcp/127.0.0.1:7447".to_owned(),
+            max_sessions: 2,
+        };
+        assert!(matches!(
+            Link::of(&listen),
+            Ok(Link::Listens {
+                endpoint: "tcp/127.0.0.1:7447",
+                max_sessions: 2
+            })
+        ));
+    }
+}

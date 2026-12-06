@@ -56,11 +56,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import hashlib
+import io
 import pathlib
 import re
 import struct
-import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -887,9 +888,17 @@ def selftest() -> int:
         print(f"fuzz_seeds: FAIL -- the [features] reader read {table}", file=sys.stderr)
         return 1
     # Red if a mode reads another's words, or a run given the wrong number of words is not refused.
+    # A listing's command line is read by `parse` and answered by `listed`, the two halves `main`
+    # runs it with, in this process: what is judged is how the words are read.
     def mode(*words: str) -> tuple[int, str]:
-        done = subprocess.run([sys.executable, __file__, *words], capture_output=True, text=True, check=False)
-        return done.returncode, done.stdout
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                answer = listed(parse(list(words)))
+            except SystemExit as stop:
+                return (stop.code if isinstance(stop.code, int) else 2), ""
+        if answer is None:
+            return -1, ""
+        return answer[0], "".join(line + "\n" for line in answer[1])
     reader, read = next(iter(READS_CORPUS_OF.items()))
     alone = next(t for t in TARGETS if t not in READS_CORPUS_OF)
     got = [mode("--reads", reader), mode("--reads", alone), mode("--reads")[0], mode("--targets", reader)[0],
@@ -901,7 +910,8 @@ def selftest() -> int:
     return 0
 
 
-def main() -> int:
+def parse(argv: list[str] | None = None) -> argparse.Namespace:
+    """The command line read, each mode's word count held; a wrong one exits 2 as argparse does."""
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--targets", action="store_true", help="print the targets, one a line")
@@ -911,38 +921,53 @@ def main() -> int:
     mode.add_argument("--resolved-packages", action="store_true", help="print the packages resolved")
     mode.add_argument("--selftest", action="store_true", help="check every target writes seeds")
     ap.add_argument("words", nargs="*", metavar="WORD", help="TARGET, PACKAGE, or TARGET OUT-DIR")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     reads = 1 if args.reads or args.features_of else 2 if not (
         args.targets or args.packages or args.resolved_packages or args.selftest) else 0
     if len(args.words) != reads:
         ap.error(f"this mode takes {reads} word(s), not {len(args.words)}")
+    return args
+
+
+def listed(args: argparse.Namespace) -> tuple[int, list[str]] | None:
+    """The exit status and lines of a mode that lists what this file declares, `None` for a mode
+    that reads or writes anything else."""
+    if args.targets:
+        return 0, list(TARGETS)
+    if args.packages:
+        return 0, [f"{target} {PACKAGES.get(target, DEFAULT_PACKAGE)}" for target in TARGETS]
+    if args.resolved_packages:
+        return 0, list(RESOLVED_PACKAGES)
+    if args.reads:
+        if args.words[0] not in TARGETS:
+            print(f"fuzz_seeds: no target `{args.words[0]}`", file=sys.stderr)
+            return 2, []
+        other = READS_CORPUS_OF.get(args.words[0])
+        return 0, [] if other is None else [other]
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse(argv)
     # One chain: a run given one mode reaches that mode's branch alone.
     if args.selftest:
         return selftest()
-    elif args.targets:
-        print("\n".join(TARGETS))
-    elif args.packages:
-        print("\n".join(f"{target} {PACKAGES.get(target, DEFAULT_PACKAGE)}" for target in TARGETS))
-    elif args.resolved_packages:
-        print("\n".join(RESOLVED_PACKAGES))
-    elif args.features_of:
+    answer = listed(args)
+    if answer is not None:
+        status, lines = answer
+        if lines:
+            print("\n".join(lines))
+        return status
+    if args.features_of:
         try:
             print(features_of(args.words[0]))
         except (FeatureError, OSError) as error:
             print(f"fuzz_seeds: the features of {args.words[0]} did not resolve: {error}", file=sys.stderr)
             return 1
-    elif args.reads:
-        if args.words[0] not in TARGETS:
-            print(f"fuzz_seeds: no target `{args.words[0]}`", file=sys.stderr)
-            return 2
-        other = READS_CORPUS_OF.get(args.words[0])
-        if other is not None:
-            print(other)
-    else:
-        written = write(args.words[0], pathlib.Path(args.words[1]))
-        print(f"fuzz_seeds: {args.words[0]}: {written} new seed(s) in {args.words[1]}")
+        return 0
+    written = write(args.words[0], pathlib.Path(args.words[1]))
+    print(f"fuzz_seeds: {args.words[0]}: {written} new seed(s) in {args.words[1]}")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

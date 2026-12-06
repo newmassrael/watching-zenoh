@@ -222,6 +222,12 @@ DECLARED: dict[str, tuple[str, str]] = {
         "sourced at a QNX SDP the caller provides; no lane has one",
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
     ),
+    "scripts/refresh-image-locks.sh": (
+        "writes the lockfile of every image under deploy/, which a lane must not write; "
+        "tokio_exit_ratchet.py --check reads the images' lockfiles with --locked and its refusal "
+        "names this script",
+        "run by hand by a commit that changes a dependency of a crate an image builds",
+    ),
     "scripts/regen-calibration.sh": (
         "regenerates the calibration module from the capture corpus; a crate test of the lanes "
         "checks that the committed module is current",
@@ -235,6 +241,11 @@ DECLARED: dict[str, tuple[str, str]] = {
     "scripts/round-runner.sh": (
         "drives one debt round per agent session on the operator's machine",
         "run by hand by the operator",
+    ),
+    "scripts/size-verdict.sh": (
+        "builds the three judged images of a commit and of its merge base through bx, which no "
+        "lane may call; the builder it runs, capability_cost_gate.py, is selftested in Layer C0",
+        "run by an author on its tip and by the main session on a landing candidate",
     ),
     "scripts/sweep-target.sh": (
         "reaps the build artefacts no gate touches from a checkout's target directory",

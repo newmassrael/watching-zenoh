@@ -20,11 +20,16 @@
 # measured is postsubmit until it is. runci_plan.py --check refuses a dispatch lane with no tier,
 # lane_decl.py a presubmit S lane, lane_digest.py --check a presubmit lane that is opaque.
 #
+# cadence: how often hosted CI judges the lane on main. push (the default, left unwritten): every
+# push, by ci.yml. nightly: once a day, by a scheduled run (ci.yml's schedule, mutation.yml), for a
+# postsubmit lane whose job-hours no push can afford; its red is printed on the next push run
+# (ci.yml's nightly-verdict job). lanes_gate.py holds it to the jobs that run the lane.
+#
 # sample: S only, how an S lane is judged after the merge (RFC 0001 section 5.5): runs of it at one
 # tree, a pass when at least `passes` of them pass. Every S lane writes it out (lanes_gate.py); every
 # run must pass unless a `sample_reason` in the entry says why fewer may.
 
-schema = "wz-lanes/3"
+schema = "wz-lanes/4"
 
 [[lane]]
 id = "0"
@@ -112,6 +117,7 @@ id = "Cmut"
 fn = "layer_cmut_code_mutation"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs the machine's cargo-mutants (the pin of bx.toml), which the key does not hold"
 # cargo-mutants mutates and tests the members of crates/ that deploy/mutation_ratchet.json scopes.
 packages = ["crates:*"]
@@ -439,8 +445,9 @@ id = "C1bnl"
 fn = "layer_c1bnl_all_nondefault_test_legs"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "its legs link the shared RocksDB engine, built with cmake, a C++ compiler and curl and linked to the codec libraries the machine provides, which the key does not hold"
-legs = "scripts/lib/nondefault-tests-gate.sh"
+legs = "scripts/lib/nondefault_test_legs.toml"
 
 [[lane]]
 id = "C1bo"
@@ -536,6 +543,7 @@ id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
 packages = ["crates:*"]
 
@@ -728,6 +736,7 @@ id = "C1cn"
 fn = "layer_c1cn_nondefault_features"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 packages = ["crates:*"]
 
 [[lane]]
@@ -1298,6 +1307,7 @@ id = "Vmiri"
 fn = "layer_vmiri_interpreter"
 class = "E"
 tier = "postsubmit"
+cadence = "nightly"
 reason = "it runs rustup's pinned nightly, which the machine provides and the key does not hold"
 # The builders it reaches are imported by the selftest of wz_config.py alone, which builds nothing.
 packages = ["crates:wz-capi-pico-lib", "crates:zenoh-pico-sys"]

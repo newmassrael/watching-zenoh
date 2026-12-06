@@ -117,10 +117,22 @@ const LEG_PLACES: usize = FACE_SETS;
 const LEG_PLACES: usize = crate::arena::MAX_FACE_SETS;
 
 /// The places of a get's column: each place of the face table and, where the session answers its
-/// own gets, the session itself ([`LOCAL_PLACE`]).
+/// own gets, the session itself ([`LOCAL_PLACE`]), and, in the router role, the router.
 #[cfg(feature = "query")]
-pub(super) const LEG_FACES: usize =
+pub(super) const LEG_FACES: usize = LEG_PLACES
+    + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize
+    + cfg!(feature = "router") as usize;
+
+/// The place of a get's leg on the router the engine owns (`router`): one past the session's own,
+/// which no face takes, so the leg outlives every link, as the router's own query does.
+#[cfg(all(feature = "query", feature = "router"))]
+pub(super) const ROUTER_PLACE: usize =
     LEG_PLACES + cfg!(any(feature = "local-queryable", wz_own_snapshot)) as usize;
+
+/// The face a get's leg on the router is held on (`ROUTER_PLACE`): no id the face table gives
+/// (accepted faces take ids beneath the dial role's, [`DIAL_FACE`]), nor the session's own.
+#[cfg(all(feature = "query", feature = "router"))]
+pub(super) const ROUTER_FACE: FaceId = u64::MAX - 1;
 
 /// The place of a get's leg on the session itself in the get's column, a query's on its own
 /// queryables and a snapshot's on its own tokens: one past every place of the face table, which no
@@ -155,6 +167,10 @@ pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
     if face == LOCAL_FACE {
         return Some(LOCAL_PLACE);
     }
+    #[cfg(feature = "router")]
+    if face == ROUTER_FACE {
+        return Some(ROUTER_PLACE);
+    }
     let held = faces.held(face);
     faces.set(held).map(|_| held.at())
 }
@@ -176,6 +192,19 @@ pub(super) fn own_get_of<Abi: EngineCallbacks>(
     use wz_session_core::get_legs::LegColumn;
     let (get, row) = tables.pending_get(rid)?;
     row.owed().owes(LOCAL_PLACE).then_some(get)
+}
+
+/// The get whose leg on the router a reply or a Final the router routed to the session, carrying
+/// `rid`, answers: the row the id names, while its column holds [`ROUTER_PLACE`]. `None` for an id
+/// that names no live get, or one the router owes nothing.
+#[cfg(all(feature = "query", feature = "router"))]
+fn routed_get_of<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    rid: wz_session_core::wire_id::RequestId,
+) -> Option<PendingGetHandle> {
+    use wz_session_core::get_legs::LegColumn;
+    let (get, row) = tables.pending_get(rid)?;
+    row.owed().owes(ROUTER_PLACE).then_some(get)
 }
 
 /// The pending snapshot the Interest id `interest_id` names, while the face at place `at` owes it
@@ -1234,6 +1263,10 @@ pub(super) struct Peers<'a> {
     /// answers no face as any node's.
     #[cfg(feature = "publish-target")]
     nodes: Option<&'a dyn FaceNodes>,
+    /// What the router answered in the faces' stead, once it speaks for the session
+    /// ([`Self::routed`]).
+    #[cfg(feature = "router")]
+    routed: Option<&'a super::router_role::RoutedMatches>,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1250,8 +1283,21 @@ impl<'a> Peers<'a> {
             faces: &state.faces,
             #[cfg(feature = "publish-target")]
             nodes: None,
+            #[cfg(feature = "router")]
+            routed: None,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
+        }
+    }
+
+    /// These peers as the router answers for them (`router_role::RoutedMatches`): the faces' peers
+    /// declare to the router once it speaks for the session. No face is then any node's, as the
+    /// router answers for the other nodes together.
+    #[cfg(feature = "router")]
+    pub(super) fn routed(self, routed: &'a super::router_role::RoutedMatches) -> Self {
+        Self {
+            routed: Some(routed),
+            ..self
         }
     }
 
@@ -1270,12 +1316,20 @@ impl PeerDeclarations for Peers<'_> {
     fn declares(&self, plane: Plane, key: &str) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            return routed.declares(plane, key);
+        }
         faces_declare(self.faces, plane, key)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return false;
+        }
         #[cfg(feature = "publish-target")]
         if let Some(nodes) = self.nodes {
             let mut declared = false;
@@ -2174,6 +2228,60 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             // A get already ended or retired, or no longer owed by the session's own queryables,
             // has no leg left to end there: nothing to say.
             let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
+        }
+    }
+
+    /// Admit `reply`, which the router routed to the session's get its leg on the router names,
+    /// read through `receive`, as [`Self::admit_reply`] admits a peer's.
+    #[cfg(all(feature = "query", feature = "router"))]
+    pub(super) fn admit_routed_reply(
+        &mut self,
+        receive: &mut wz_session_core::reply::ReplyReceive,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<GetCall<Abi::Reply>> {
+        let get = wz_session_core::session_tables::get_of_request(reply.rid)?;
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            Answering::Reply(receive),
+            ROUTER_PLACE,
+            reply,
+        )
+    }
+
+    /// Admit `reply`, a token alive the router told the session's liveliness get `get` names of,
+    /// to that get's row on its leg on the router, as [`Self::admit_token`] admits a face's.
+    #[cfg(all(feature = "router", feature = "liveliness-get"))]
+    pub(super) fn admit_routed_token(
+        &mut self,
+        get: PendingGetHandle,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<GetCall<Abi::Reply>> {
+        admit_to(
+            &mut self.state.app.tables,
+            get,
+            Answering::Token,
+            ROUTER_PLACE,
+            reply,
+        )
+    }
+
+    /// The router owes the liveliness get `get` names no more tokens: its leg there ends, and with
+    /// it the get, where that leg was its last.
+    #[cfg(all(feature = "router", feature = "liveliness-get"))]
+    pub(super) fn end_routed_snapshot(&mut self, get: PendingGetHandle) {
+        // A get already ended or retired has no leg left to end there: nothing to say.
+        let _ = self.state.app.tables.answer_leg(get, ROUTER_PLACE);
+    }
+
+    /// The router owes the leg `rid` names no more: it ends, and with it that leg of its get's
+    /// row, the last ending the get answered.
+    #[cfg(all(feature = "query", feature = "router"))]
+    pub(super) fn end_routed_leg(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        if let Some(get) = routed_get_of(&self.state.app.tables, rid) {
+            // A get already ended or retired, or no longer owed by the router, has no leg left
+            // to end there: nothing to say.
+            let _ = self.state.app.tables.answer_leg(get, ROUTER_PLACE);
         }
     }
 
@@ -3867,6 +3975,7 @@ mod tests {
             is_multicast: false,
             is_shm: false,
             links: alloc::vec![LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 512)],
+            closed_whole: false,
         };
         let (row, _) = FaceLinkRow::of_snapshot(&face, 0).expect("the face's one link");
         let mut held = held(2);

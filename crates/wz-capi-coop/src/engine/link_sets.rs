@@ -184,23 +184,27 @@ pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
     }
 }
 
-/// What this engine refuses of a publish's statements, by name: the all-or-none form always, a
-/// set of links where `refuses_links` says the session does not honour one (a build without
-/// `link-sets`, or a session whose `entity-link-restriction` is off), a retry where
-/// `refuses_retry` says the session does not carry one out (a build or an arm that cannot, or a
-/// session whose `publisher-admission-retry` is off), each asked only of a publish that states
-/// it, and a target node in a build without `publish-target`. The first statement refused, in
+/// What this engine refuses of a publish's statements, by name: a set of links where
+/// `refuses_links` says the session does not honour one (a build without `link-sets`, or a
+/// session whose `entity-link-restriction` is off), a retry where `refuses_retry` says the
+/// session does not carry one out (a build or an arm that cannot, or a session whose
+/// `publisher-admission-retry` is off), the all-or-none form where `refuses_atomic` says the
+/// session does not carry it out (a build or an arm that cannot, a session whose
+/// `multi-route-atomic-tx` is off or that joins a group), each asked only of a publish that
+/// states it, and a target node in a build without `publish-target`. The first statement refused, in
 /// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
 /// statements refuses every statement by that order.
 pub(super) fn refused_of_publish(
     opts: &PublishOptions<'_>,
     refuses_links: impl FnOnce() -> bool,
     refuses_retry: impl FnOnce() -> bool,
+    refuses_atomic: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
     #[cfg(any(
         feature = "link-sets",
         feature = "admission-retry",
-        feature = "publish-target"
+        feature = "publish-target",
+        feature = "atomic-tx"
     ))]
     {
         #[cfg(feature = "link-sets")]
@@ -216,7 +220,7 @@ pub(super) fn refused_of_publish(
         if opts.admission_retry.is_some() && refuses_retry() {
             return Err(StatementNotHonoured::AdmissionRetry);
         }
-        if opts.atomic_tx {
+        if opts.atomic_tx && refuses_atomic() {
             return Err(StatementNotHonoured::AtomicTx);
         }
         #[cfg(not(feature = "publish-target"))]
@@ -228,10 +232,11 @@ pub(super) fn refused_of_publish(
     #[cfg(not(any(
         feature = "link-sets",
         feature = "admission-retry",
-        feature = "publish-target"
+        feature = "publish-target",
+        feature = "atomic-tx"
     )))]
     {
-        let _ = (refuses_links, refuses_retry);
+        let _ = (refuses_links, refuses_retry, refuses_atomic);
         StatementNotHonoured::of_publish(opts)
     }
 }
@@ -415,14 +420,14 @@ mod publish_refusals {
     use super::*;
 
     /// A publish's set is refused only where the session does not honour one, and only when it
-    /// states one; the all-or-none form is refused whatever the session honours. The CONTROL is
-    /// the publish that states nothing, never refused.
+    /// states one; the all-or-none form is refused where the session carries none out. The
+    /// CONTROL is the publish that states nothing, never refused.
     #[test]
     fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
         let one = LinkRestriction::only([1]).expect("one slot");
         let plain = PublishOptions::put();
         assert_eq!(
-            refused_of_publish(&plain, || true, || true),
+            refused_of_publish(&plain, || true, || true, || true),
             Ok(()),
             "CONTROL"
         );
@@ -430,12 +435,30 @@ mod publish_refusals {
         #[cfg(feature = "link-sets")]
         assert_eq!(of_publish(&limited), one);
         assert_eq!(
-            refused_of_publish(&limited, || true, || false),
+            refused_of_publish(&limited, || true, || false, || false),
             Err(StatementNotHonoured::Links)
         );
         assert_eq!(
-            refused_of_publish(&PublishOptions::put().with_atomic_tx(), || false, || false),
+            refused_of_publish(
+                &PublishOptions::put().with_atomic_tx(),
+                || false,
+                || false,
+                || true
+            ),
             Err(StatementNotHonoured::AtomicTx)
+        );
+    }
+
+    /// The all-or-none form passes where the session carries it out, in a build that reads it;
+    /// a build that reads none of the statements refuses it whatever the session says. Turned red
+    /// by the form refused where the session carries it out.
+    #[cfg(feature = "atomic-tx")]
+    #[test]
+    fn the_all_or_none_form_passes_where_the_session_carries_it_out() {
+        let atomic = PublishOptions::put().with_atomic_tx();
+        assert_eq!(
+            refused_of_publish(&atomic, || true, || true, || false),
+            Ok(())
         );
     }
 
@@ -450,10 +473,16 @@ mod publish_refusals {
         {
             let one = LinkRestriction::only([1]).expect("one slot");
             let limited = PublishOptions::put().with_links(one);
-            assert_eq!(refused_of_publish(&limited, || false, || true), Ok(()));
+            assert_eq!(
+                refused_of_publish(&limited, || false, || true, || true),
+                Ok(())
+            );
         }
         let retried = PublishOptions::put().with_admission_retry(RETRY);
-        assert_eq!(refused_of_publish(&retried, || true, || false), Ok(()));
+        assert_eq!(
+            refused_of_publish(&retried, || true, || false, || true),
+            Ok(())
+        );
     }
 
     /// A retry is refused where the session does not carry one out, and a set of links the
@@ -463,14 +492,14 @@ mod publish_refusals {
     fn a_retry_is_refused_where_the_session_carries_none_out() {
         let retried = PublishOptions::put().with_admission_retry(RETRY);
         assert_eq!(
-            refused_of_publish(&retried, || false, || true),
+            refused_of_publish(&retried, || false, || true, || true),
             Err(StatementNotHonoured::AdmissionRetry)
         );
         let both = PublishOptions::put()
             .with_links(LinkRestriction::only([1]).expect("one slot"))
             .with_admission_retry(RETRY);
         assert_eq!(
-            refused_of_publish(&both, || true, || true),
+            refused_of_publish(&both, || true, || true, || true),
             Err(StatementNotHonoured::Links)
         );
     }
@@ -496,14 +525,14 @@ mod target_tests {
     fn a_target_is_refused_only_where_the_build_does_not_send_one() {
         let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
         let addressed = PublishOptions::put().with_target_peer(node);
-        let answer = refused_of_publish(&addressed, || false, || false);
+        let answer = refused_of_publish(&addressed, || false, || false, || false);
         if cfg!(feature = "publish-target") {
             assert_eq!(answer, Ok(()));
         } else {
             assert_eq!(answer, Err(StatementNotHonoured::TargetPeer));
         }
         assert_eq!(
-            refused_of_publish(&PublishOptions::put(), || true, || true),
+            refused_of_publish(&PublishOptions::put(), || true, || true, || true),
             Ok(()),
             "CONTROL"
         );

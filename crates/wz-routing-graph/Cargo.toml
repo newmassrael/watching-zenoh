@@ -54,11 +54,12 @@ wz-codecs = { path = "../wz-codecs", default-features = false, features = [
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false, features = [
     "alloc",
 ] }
-# Drop observability (E2): the `log` facade so an unresolvable psid / link /
-# zid that gets silently dropped during ingest is surfaced to an operator's
-# logger (zenoh `tracing::error!`s the same sites). A no-op without a backend;
-# this crate is AP-only (routing-peer), so the facade never reaches the MCU.
-log = "0.4"
+# Drop observability (E2): the session core's diagnostics (`diag`), so an
+# unresolvable psid / link / zid that gets silently dropped during ingest is
+# surfaced to an operator's logger (zenoh `tracing::error!`s the same sites).
+# The cooperative C ABI links this crate, so the records are the `log` facade
+# only where a build turns on `wz-session-core/log`, and nothing elsewhere.
+wz-session-core = { path = "../wz-session-core", default-features = false }
 
 [lints]
 workspace = true

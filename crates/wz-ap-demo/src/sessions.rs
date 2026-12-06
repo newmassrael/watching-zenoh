@@ -194,6 +194,9 @@ pub(crate) struct BuildCapabilities {
     pub(crate) driver_roles: Vec<&'static str>,
     /// The unicast link schemes compiled in.
     pub(crate) schemes: Vec<&'static str>,
+    /// Whether the sessions run on the zenoh API over the cooperative engine (`--coop-engine`),
+    /// which refuses what it does not carry (see `coop_refusals`).
+    pub(crate) coop_engine: bool,
 }
 
 impl BuildCapabilities {
@@ -205,26 +208,103 @@ impl BuildCapabilities {
             access_multicast: cfg!(feature = "access-acl-multicast"),
             driver_roles: crate::sessions_driver::available_words(),
             schemes: wz::runtime_tokio::compiled_in_link_schemes().to_vec(),
+            coop_engine: false,
         }
     }
+
+    /// What this build runs on the engine the command line chose: `coop_engine` is true only in
+    /// a build with `engine-coop`, the document flag refusing it in any other
+    /// (`DocumentArgs`).
+    pub(crate) fn of_this_build_on(coop_engine: bool) -> Self {
+        #[cfg(feature = "engine-coop")]
+        if coop_engine {
+            return Self::of_this_build().on_the_cooperative_engine();
+        }
+        #[cfg(not(feature = "engine-coop"))]
+        let _ = coop_engine;
+        Self::of_this_build()
+    }
+
+    /// The same build on the cooperative engine: the roles it plays there, and the links the
+    /// zenoh crate's host links carry, tcp always and udp with its `transport_udp`.
+    #[cfg(feature = "engine-coop")]
+    fn on_the_cooperative_engine(self) -> Self {
+        BuildCapabilities {
+            driver_roles: crate::sessions_driver::coop_words(),
+            schemes: coop_schemes(wz::zenoh_family::zenoh::FEATURES),
+            coop_engine: true,
+            ..self
+        }
+    }
+}
+
+/// The unicast link schemes the cooperative engine's host links carry, read off the zenoh crate's
+/// `FEATURES` (`wz-zenoh`'s `api::session::coop_engine`, `mod host`).
+#[cfg(feature = "engine-coop")]
+fn coop_schemes(features: &str) -> Vec<&'static str> {
+    let mut schemes = vec!["tcp"];
+    if features
+        .split_whitespace()
+        .any(|word| word == "zenoh/transport_udp")
+    {
+        schemes.push("udp");
+    }
+    schemes
+}
+
+/// What `session` asks that the cooperative engine does not carry, by key path. Each is a row
+/// of the sessions table of docs/design/tokio-engine-exit.md, T9, until the engine carries it.
+fn coop_refusals(path: &str, session: &SessionSpec, out: &mut Vec<Refusal>) {
+    const ON_COOP: &str = "on the cooperative engine (--coop-engine)";
+    if session.scouting.is_some() {
+        out.push(Refusal::new(
+            format!("{path}.scouting.multicast.listen"),
+            format!("answering Scouts is not carried {ON_COOP}"),
+        ));
+    }
+    if session.access.is_some() {
+        out.push(Refusal::new(
+            format!("{path}.access"),
+            format!("holding a multicast group to a policy is not carried {ON_COOP}"),
+        ));
+    }
+    if let SessionLink::Group { .. } = session.link {
+        out.push(Refusal::new(
+            format!("{path}.transport"),
+            format!("a multicast session is not carried {ON_COOP}"),
+        ));
+    }
+}
+
+/// The one argument a document flag takes beside its file: the engine its sessions run on is,
+/// like the document, the whole process's.
+const COOP_ENGINE: &str = "--coop-engine";
+
+/// A document flag's command line: the file, and whether its sessions run on the zenoh API over
+/// the cooperative engine (`--coop-engine`, a build with `engine-coop` whose zenoh crate runs
+/// that engine).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DocumentArgs {
+    pub(crate) path: String,
+    pub(crate) coop_engine: bool,
 }
 
 /// The `--sessions <file>` command line, or `None` when the flag is absent.
 ///
 /// The document describes the WHOLE process, so the flag takes nothing beside
-/// it: every other flag configures the one node a single-session run mode
+/// it but the engine: every other flag configures the one node a single-session run mode
 /// starts, and none of them says which of several sessions it would mean.
 /// Refusing the combination, rather than applying a flag to every session or to
 /// none, is what keeps each existing flag meaning exactly what it meant.
-pub(crate) fn sessions_flag(argv: &[String]) -> Option<Result<String, String>> {
+pub(crate) fn sessions_flag(argv: &[String]) -> Option<Result<DocumentArgs, String>> {
     document_flag(argv, "--sessions")
 }
 
 /// The `--check-sessions <file>` command line, or `None` when the flag is absent.
 ///
 /// The same document and the same rules as `--sessions`, judged and not started:
-/// it takes a file and nothing beside it, for the reason [`sessions_flag`] gives.
-pub(crate) fn check_sessions_flag(argv: &[String]) -> Option<Result<String, String>> {
+/// it takes a file and nothing beside it but the engine, for the reason [`sessions_flag`] gives.
+pub(crate) fn check_sessions_flag(argv: &[String]) -> Option<Result<DocumentArgs, String>> {
     document_flag(argv, "--check-sessions")
 }
 
@@ -232,16 +312,26 @@ pub(crate) fn check_sessions_flag(argv: &[String]) -> Option<Result<String, Stri
 ///
 /// The same document judged as `--check-sessions` judges it, answered with what a
 /// `--sessions` run of it asks of the operating system: it takes a file and
-/// nothing beside it, for the reason [`sessions_flag`] gives.
-pub(crate) fn device_requires_flag(argv: &[String]) -> Option<Result<String, String>> {
+/// nothing beside it but the engine, for the reason [`sessions_flag`] gives.
+pub(crate) fn device_requires_flag(argv: &[String]) -> Option<Result<DocumentArgs, String>> {
     document_flag(argv, "--device-requires")
 }
 
-/// A flag that names the one sessions document and stands alone.
-fn document_flag(argv: &[String], flag: &str) -> Option<Result<String, String>> {
-    let at = argv.iter().position(|a| a == flag)?;
+/// A flag that names the one sessions document and stands alone but for the engine.
+fn document_flag(argv: &[String], flag: &str) -> Option<Result<DocumentArgs, String>> {
+    let coop_engine = argv.iter().any(|a| a == COOP_ENGINE);
+    let argv: Vec<&String> = argv.iter().filter(|a| *a != COOP_ENGINE).collect();
+    let at = argv.iter().position(|a| *a == flag)?;
     Some(match (argv.len(), argv.get(at + 1)) {
-        (2, Some(path)) if at == 0 && !path.starts_with("--") => Ok(path.clone()),
+        (2, Some(path)) if at == 0 && !path.starts_with("--") => {
+            match engine_refusal(coop_engine) {
+                Some(why) => Err(why),
+                None => Ok(DocumentArgs {
+                    path: (*path).clone(),
+                    coop_engine,
+                }),
+            }
+        }
         (_, None) => Err(format!("{flag} needs a file")),
         (_, Some(path)) if path.starts_with("--") => Err(format!("{flag} needs a file")),
         _ => {
@@ -253,11 +343,29 @@ fn document_flag(argv: &[String], flag: &str) -> Option<Result<String, String>> 
                 .collect();
             Err(format!(
                 "{flag} describes every session of this process and takes no other \
-                 argument (also given: {})",
+                 argument but {COOP_ENGINE} (also given: {})",
                 others.join(" ")
             ))
         }
     })
+}
+
+/// Why this build cannot run a document on the cooperative engine when it is asked to: one
+/// without `engine-coop` refuses the flag as the flag table does, and one whose zenoh crate runs
+/// the tokio engine (another feature turned it on beside the cooperative one) refuses to say it
+/// runs one engine while it runs the other.
+fn engine_refusal(coop_engine: bool) -> Option<String> {
+    if !coop_engine {
+        return None;
+    }
+    if let Err(why) = crate::flags::check_argv(&[COOP_ENGINE.to_string()]) {
+        return Some(why);
+    }
+    #[cfg(feature = "engine-coop")]
+    if let Some(why) = crate::coop_demo::tokio_engine_refusal() {
+        return Some(why);
+    }
+    None
 }
 
 /// A sessions document judged for this build: the rules, then what this build
@@ -327,14 +435,16 @@ impl SessionsPlan {
         let mut out = Vec::new();
         for s in &self.sessions {
             let path = format!("sessions[{}]", s.index);
-            if s.scouting.is_some() && !caps.scouting_responder {
+            if caps.coop_engine {
+                coop_refusals(&path, s, &mut out);
+            } else if s.scouting.is_some() && !caps.scouting_responder {
                 out.push(Refusal::new(
                     format!("{path}.scouting.multicast.listen"),
                     "answering Scouts needs the `scouting-responder` build feature (build: \
                      cargo build -p wz-ap-demo --features scouting-responder)",
                 ));
             }
-            if s.access.is_some() && !caps.access_multicast {
+            if s.access.is_some() && !caps.access_multicast && !caps.coop_engine {
                 out.push(Refusal::new(
                     format!("{path}.access"),
                     "holding a multicast group to a policy needs the `access-acl-multicast` \
@@ -346,7 +456,13 @@ impl SessionsPlan {
                 if caps.driver_roles.contains(&entry.word) {
                     continue;
                 }
-                let why = match crate::sessions_driver::find(entry.word).and_then(|r| r.feature) {
+                let role = crate::sessions_driver::find(entry.word);
+                let why = match role.and_then(|r| r.feature) {
+                    _ if caps.coop_engine && role.is_some_and(|r| r.available) => format!(
+                        "the `{}` role is not carried on the cooperative engine \
+                         (--coop-engine): it reaches past what the two engines share",
+                        entry.word
+                    ),
                     Some(feature) => format!(
                         "the `{}` role needs the `{feature}` build feature (build: cargo \
                          build -p wz-ap-demo --features {feature})",
@@ -357,6 +473,8 @@ impl SessionsPlan {
                 out.push(Refusal::new(format!("{path}.driver[{j}].role"), why));
             }
             match &s.link {
+                // The cooperative engine's refusal of the group stands for both of these.
+                SessionLink::Group { .. } if caps.coop_engine => {}
                 SessionLink::Group { endpoint, .. } => {
                     if !caps.multicast {
                         out.push(Refusal::new(
@@ -1120,7 +1238,10 @@ mod reader_tests {
         );
         assert_eq!(
             sessions_flag(&argv(&["--sessions", "two.json5"])),
-            Some(Ok("two.json5".to_string()))
+            Some(Ok(DocumentArgs {
+                path: "two.json5".to_string(),
+                coop_engine: false
+            }))
         );
         for bad in [
             &["--sessions"][..],
@@ -1147,6 +1268,7 @@ mod reader_tests {
             access_multicast: true,
             driver_roles: crate::sessions_driver::all_words(),
             schemes: vec!["tcp", "udp", "tls"],
+            coop_engine: false,
         }
     }
 
@@ -1221,11 +1343,17 @@ mod reader_tests {
     fn the_two_document_flags_read_only_their_own_name() {
         assert_eq!(
             sessions_flag(&argv(&["--sessions", "a.json5"])),
-            Some(Ok("a.json5".to_string()))
+            Some(Ok(DocumentArgs {
+                path: "a.json5".to_string(),
+                coop_engine: false
+            }))
         );
         assert_eq!(
             check_sessions_flag(&argv(&["--check-sessions", "a.json5"])),
-            Some(Ok("a.json5".to_string()))
+            Some(Ok(DocumentArgs {
+                path: "a.json5".to_string(),
+                coop_engine: false
+            }))
         );
         assert_eq!(sessions_flag(&argv(&["--check-sessions", "a.json5"])), None);
         assert_eq!(check_sessions_flag(&argv(&["--sessions", "a.json5"])), None);
@@ -1272,5 +1400,123 @@ mod reader_tests {
             "{refusals:?}"
         );
         assert!(judge_sessions_document("not json5 {", &everything).is_err());
+    }
+
+    /// The sessions the tests below run on the cooperative engine: a client with a role both
+    /// engines play and one only the tokio engine plays, a listener on port 0 that answers Scouts,
+    /// a listener on a named port, and a group held to a policy.
+    const ON_COOP: &str = r#"{
+        sessions: [
+            { name: "a", mode: "client", transport: "unicast",
+              connect: { endpoints: ["tcp/127.0.0.1:7447"] },
+              driver: [ { role: "subscribe", key: "d/**" },
+                        { role: "pull", key: "d/p", period_ms: 10 } ] },
+            { name: "b", mode: "peer", transport: "unicast",
+              listen: { endpoints: ["tcp/127.0.0.1:0"] },
+              scouting: { multicast: { listen: true } } },
+            { name: "c", mode: "peer", transport: "unicast",
+              listen: { endpoints: ["tcp/127.0.0.1:7447"] } },
+            { name: "d", mode: "peer", transport: "multicast",
+              group: { endpoint: "udp/224.0.0.224:7446" },
+              access: { acl_deny: "admin/**" } },
+        ],
+    }"#;
+
+    fn coop_caps() -> BuildCapabilities {
+        BuildCapabilities {
+            coop_engine: true,
+            driver_roles: vec!["publish", "put", "delete", "subscribe", "get", "answer"],
+            schemes: vec!["tcp"],
+            ..caps(true, true)
+        }
+    }
+
+    /// On the cooperative engine a document is refused, by key path, for each thing that engine
+    /// does not carry and for nothing else: a role only the tokio engine plays, answering Scouts,
+    /// a group and its policy, each once and in the engine's words; a listener on port 0 is
+    /// carried, its READY line naming the port the host chose. Turned red by a refusal missing,
+    /// one said twice (the tokio build's feature sentence beside the engine's), or a carried
+    /// role, port 0 or a named port refused.
+    #[test]
+    fn the_cooperative_engine_refuses_what_it_does_not_carry_by_key_path() {
+        let plan = read_sessions_document(ON_COOP).expect("passes the rules");
+        let got: Vec<String> = plan
+            .build_refusals(&coop_caps())
+            .iter()
+            .map(|r| r.to_string())
+            .collect();
+        let paths: Vec<&str> = got
+            .iter()
+            .map(|r| r.split(':').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "sessions[0].driver[1].role",
+                "sessions[1].scouting.multicast.listen",
+                "sessions[3].access",
+                "sessions[3].transport",
+            ],
+            "{got:#?}"
+        );
+        assert!(
+            got.iter()
+                .all(|r| r.contains("cooperative engine (--coop-engine)")),
+            "{got:#?}"
+        );
+        assert!(plan.build_refusals(&caps(true, true)).is_empty());
+    }
+
+    /// The engine word is the one argument a document flag takes beside its file, in any place,
+    /// and it is refused as the flag table refuses it in a build that cannot run it. Turned red by
+    /// the word counted among the arguments the flag refuses, or taken by a build without
+    /// `engine-coop`.
+    #[test]
+    fn a_document_flag_takes_the_engine_word_beside_its_file() {
+        for given in [
+            &["--sessions", "a.json5", "--coop-engine"][..],
+            &["--coop-engine", "--sessions", "a.json5"][..],
+        ] {
+            let read = sessions_flag(&argv(given)).expect("present");
+            #[cfg(feature = "engine-coop")]
+            match crate::coop_demo::tokio_engine_refusal() {
+                None => assert_eq!(
+                    read,
+                    Ok(DocumentArgs {
+                        path: "a.json5".to_string(),
+                        coop_engine: true
+                    })
+                ),
+                Some(why) => assert_eq!(read, Err(why)),
+            }
+            #[cfg(not(feature = "engine-coop"))]
+            assert!(
+                read.as_ref()
+                    .is_err_and(|why| why.contains("requires the `engine-coop` feature")),
+                "{read:?}"
+            );
+        }
+        let err = check_sessions_flag(&argv(&[
+            "--check-sessions",
+            "a.json5",
+            "--coop-engine",
+            "--zid",
+            "a1",
+        ]))
+        .expect("present")
+        .expect_err("refused");
+        assert!(err.ends_with("(also given: --zid a1)"), "{err}");
+    }
+
+    /// The cooperative engine's links are tcp, and udp where the zenoh crate carries it. Turned
+    /// red by a scheme granted that its host links do not open.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn the_cooperative_schemes_follow_the_zenoh_features() {
+        assert_eq!(coop_schemes(" zenoh/engine-coop"), vec!["tcp"]);
+        assert_eq!(
+            coop_schemes(" zenoh/transport_udp zenoh/engine-coop"),
+            vec!["tcp", "udp"]
+        );
     }
 }
