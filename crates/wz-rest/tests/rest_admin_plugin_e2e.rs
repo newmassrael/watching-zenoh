@@ -106,7 +106,9 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
     let http_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind http");
     let http_addr = http_listener.local_addr().expect("http addr");
 
-    let node_open = async {
+    // The bridge's open waits on the thread it is called from for its handshake, as an open of
+    // the API does, so the node answers it from a task of its own.
+    let node_open = tokio::spawn(async move {
         let (stream, _peer) = link.accept().await.expect("accept");
         let mut params = fixture_session_init_params();
         params.zid = wz_runtime_tokio::session_glue::SessionZid::new(NODE_ZID)
@@ -120,8 +122,8 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
         )
         .await
         .expect("node Established")
-    };
-    let bridge_open = async {
+    });
+    let session_bridge = {
         let mut config = zenoh::Config::default();
         for (key, value) in [
             ("mode", "\"peer\"".to_string()),
@@ -134,7 +136,7 @@ async fn the_bridge_reports_itself_on_the_adminspace() {
             .await
             .expect("the bridge's session opens")
     };
-    let (mut opened_node, session_bridge) = tokio::join!(node_open, bridge_open);
+    let mut opened_node = node_open.await.expect("the node's open task ends");
 
     let timeouts = SessionTimeouts::spec_defaults();
     let zid_hex = zid_to_zenoh_hex(NODE_ZID);

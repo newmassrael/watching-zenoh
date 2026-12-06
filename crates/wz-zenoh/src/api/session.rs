@@ -307,7 +307,7 @@ pub(crate) struct QueryRequest<'a> {
 /// What a liveliness query asks of the engine, in the types of this crate: the key as the wire
 /// names it, how long to wait, and what the tokens that are alive are handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct LivelinessRequest<'a> {
     /// The key expression the tokens are asked for.
     pub(crate) key: &'a str,
@@ -332,7 +332,7 @@ pub(crate) struct LivelinessRequest<'a> {
 /// crate: the key as the wire names it, whether the tokens already alive are delivered first, and
 /// what the changes are handed to.
 // A build with no engine has nothing that reads the fields.
-#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+#[cfg_attr(not(wz_engine), allow(dead_code))]
 pub(crate) struct LivelinessSubscription<'a> {
     /// The key expression the changes are wanted for.
     pub(crate) key: &'a str,
@@ -706,6 +706,14 @@ impl Engine {
             |_| snapshot,
         )
         .map_err(open_document::refusal_error)?;
+        // The key ids the member's `zext/key-ids` states reach the session through the plan, as
+        // a document that states them hands them: the document above is zenoh's alone.
+        #[cfg(feature = "shared-key-ids")]
+        let plan = {
+            let mut plan = plan;
+            plan.session.key_ids = config.resolve_key_ids()?;
+            plan
+        };
         // Subregions of `gateway/south` are placed by a node alone: a shape that fits none is
         // refused by the key's name and not opened as the registry of faces, which has no south.
         plan.refuse_uncarried_south(role, true)
@@ -842,22 +850,10 @@ impl Engine {
         }
     }
 
-    /// The quality of service `qos/publication` sets for a publication on `key_expr`: the
-    /// settings of the first rule whose key expression includes it, or none set. When several
-    /// include it, the others are said, as upstream's session says them.
+    /// The quality of service `qos/publication` sets for a publication on `key_expr`
+    /// ([`port_glue::publisher_qos_overwrite`]).
     fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
-        let Some(found) = self.session_defaults().publication_qos.find(key_expr) else {
-            return PublisherQoSConfig::default();
-        };
-        if !found.also_including.is_empty() {
-            tracing::warn!(
-                "Publisher declared on `{}` which is included by multiple key_exprs in qos config ({}). Using qos config for `{}`",
-                key_expr,
-                found.also_including.join(", "),
-                found.key_expr,
-            );
-        }
-        tokio_engine::publisher_qos_of(&found.defaults)
+        port_glue::publisher_qos_overwrite(&self.session_defaults().publication_qos, key_expr)
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.
@@ -955,14 +951,14 @@ impl Engine {
                 .forwarder()
                 .face_snapshots()
                 .iter()
-                .filter_map(tokio_engine::face_of)
+                .filter_map(port_glue::face_of)
                 .collect(),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
                 .face_snapshots()
                 .iter()
-                .filter_map(tokio_engine::face_of)
+                .filter_map(port_glue::face_of)
                 .collect(),
         }
     }
@@ -1145,11 +1141,11 @@ impl Engine {
             Engine::Router(router) => Ok(router
                 .node
                 .forwarder()
-                .watch_faces(tokio_engine::face_sink(sink))),
+                .watch_faces(port_glue::face_sink(sink))),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
-                .watch_faces(tokio_engine::face_sink(sink))
+                .watch_faces(port_glue::face_sink(sink))
                 .map_err(|refused| zerror!("the engine refused a face watch: {refused}").into()),
         }
     }
@@ -1343,7 +1339,7 @@ impl Engine {
                     atomic: _,
                 } = publisher;
                 let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = tokio_engine::interest_of(scope, suffix, destination);
+                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
                 let id = state
                     .shared
                     .as_engine()
@@ -1351,7 +1347,7 @@ impl Engine {
                         wz_capi_core::faces::FilterPlane::Subscribers,
                         key,
                         &wire,
-                        ask.as_ref().map(|form| form.as_ask()),
+                        ask,
                         destination != Locality::Remote,
                         None,
                     )
@@ -1558,7 +1554,7 @@ impl Engine {
                     peer: _,
                 } = querier;
                 let wire = port_glue::wire_key_of(scope, suffix.clone());
-                let ask = tokio_engine::interest_of(scope, suffix, destination);
+                let ask = port_glue::interest_ask(scope, suffix.as_deref(), destination);
                 // Which queryables count for the matching of the querier depends on the target
                 // of each query, which the matching slice reads when it asks (slice Z4).
                 let id = state
@@ -1570,7 +1566,7 @@ impl Engine {
                         },
                         key,
                         &wire,
-                        ask.as_ref().map(|form| form.as_ask()),
+                        ask,
                         destination != Locality::Remote,
                         None,
                     )
@@ -1608,7 +1604,7 @@ impl Engine {
     ) -> ZResult<Id> {
         match self {
             Engine::Router(router) => {
-                let sink = tokio_engine::matching_sink(callback, notifier);
+                let sink = port_glue::matching_sink(callback, notifier);
                 let id = router.node.watch_matching(
                     tokio_engine::router_plane_of(kind),
                     key,
@@ -1625,9 +1621,9 @@ impl Engine {
                     .shared
                     .as_engine()
                     .declare_matching_listener_in(
-                        tokio_engine::plane_of(kind),
+                        port_glue::plane_of(kind),
                         key,
-                        tokio_engine::matching_sink(callback, notifier),
+                        port_glue::matching_sink(callback, notifier),
                         port_glue::engine_locality(destination),
                     )
                     .map_err(|refused| {
@@ -1725,7 +1721,7 @@ impl Engine {
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
-                let leg = tokio_engine::liveliness_legs(callback, notifier)();
+                let leg = port_glue::liveliness_legs(callback, notifier)();
                 let id = router.node.liveliness().subscribe(
                     key,
                     history,
@@ -1771,7 +1767,7 @@ impl Engine {
                         wz_capi_port::EntityOrder::LivelinessSubscriber {
                             history,
                             sink: wz_capi_port::LivelinessSink::per_leg(
-                                tokio_engine::liveliness_legs(callback, notifier),
+                                port_glue::liveliness_legs(callback, notifier),
                             ),
                         },
                     )
@@ -1791,7 +1787,7 @@ impl Engine {
             Engine::Router(router) => {
                 RouterEngine::refuse_links(request.links)?;
                 let node: &wz_capi_port::PortEngine = &*router.node;
-                tokio_engine::ask_liveliness(
+                query_glue::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
                         node.get(
@@ -1813,7 +1809,7 @@ impl Engine {
             // states none it is the walk the port's door makes.
             Engine::Tokio(state) => {
                 let (shared, links) = (&state.shared, request.links);
-                tokio_engine::ask_liveliness(
+                query_glue::ask_liveliness(
                     request,
                     Box::new(move |key, wire, timeout_ms, token, reply| {
                         // The registry's door is handed the query's fan, registered on its token
@@ -1861,7 +1857,7 @@ impl Engine {
                 .shared
                 .as_engine()
                 .matching_status(
-                    tokio_engine::plane_of(kind),
+                    port_glue::plane_of(kind),
                     key,
                     port_glue::engine_locality(destination),
                 )
@@ -2085,8 +2081,8 @@ impl Engine {
         self.coop().policy()
     }
 
-    fn publisher_qos_overwrite(&self, _key_expr: &str) -> PublisherQoSConfig {
-        PublisherQoSConfig::default()
+    fn publisher_qos_overwrite(&self, key_expr: &str) -> PublisherQoSConfig {
+        self.coop().publisher_qos_overwrite(key_expr)
     }
 
     fn close(&self) {
@@ -2109,33 +2105,43 @@ impl Engine {
         self.coop().peer_identities()
     }
 
-    /// The faces are listed through the engine's connectivity, which this build of it does not
-    /// hold; a watch of them is refused by name.
+    /// The transport of every established peer with the links under it, through the engine's
+    /// connectivity, as the tokio engine lists them.
     #[cfg(feature = "unstable")]
     fn faces(&self) -> Vec<Face> {
-        Vec::new()
+        self.coop().faces()
     }
 
     fn node_timestamp(&self) -> Option<uhlc::Timestamp> {
         self.coop().node_timestamp()
     }
 
+    /// The engine's node clock, lent while the engine stands ([`NodeHlc::over_coop`]); `None`
+    /// for a session whose role does not stamp, as upstream's runtime holds none.
     #[cfg(feature = "internal")]
     fn node_hlc(&self) -> Option<NodeHlc> {
-        None
+        NodeHlc::over_coop(self.coop())
     }
 
+    /// The engine runs one session and routes for it alone, so the session records the routing
+    /// of what it sends on its own stack, as the tokio engine's single session does.
     #[cfg(feature = "unstable")]
     fn records_routing(&self) -> bool {
         false
     }
 
+    /// No node beside the session records an interception: the session records its own with
+    /// its callback where it has one.
     #[cfg(feature = "unstable")]
     fn install_interception_source(&self, _timestamps: &Arc<TimestampSource>) {}
 
+    /// The engine's node clock as a function, which reaches the engine for each read and keeps
+    /// it standing no longer than its session does: `None` from a node whose role does not stamp
+    /// and once the engine is gone.
     #[cfg(feature = "unstable")]
     fn node_clock(&self) -> Box<dyn Fn() -> Option<uhlc::Timestamp> + Send + Sync> {
-        Box::new(|| None)
+        let clock = self.coop().clock();
+        Box::new(move || clock.timestamp())
     }
 
     #[cfg(any(feature = "unstable", feature = "internal"))]
@@ -2144,12 +2150,14 @@ impl Engine {
     }
 
     #[cfg(feature = "unstable")]
-    fn watch_faces(&self, _sink: FaceSink) -> ZResult<u64> {
-        Err(coop_engine::not_carried("a watch of its faces"))
+    fn watch_faces(&self, sink: FaceSink) -> ZResult<u64> {
+        self.coop().watch_faces(sink)
     }
 
     #[cfg(feature = "unstable")]
-    fn unwatch_faces(&self, _id: u64) {}
+    fn unwatch_faces(&self, id: u64) {
+        self.coop().unwatch_faces(id)
+    }
 
     fn publish(&self, publication: &Publication<'_>) -> ZResult<()> {
         self.coop().publish(publication)
@@ -2163,11 +2171,13 @@ impl Engine {
         self.coop().undeclare_subscriber(id)
     }
 
-    fn declare_publisher(&self, _publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a publisher"))
+    fn declare_publisher(&self, publisher: PublisherDeclaration<'_>) -> ZResult<Id> {
+        self.coop().declare_publisher(publisher)
     }
 
-    fn undeclare_publisher(&self, _id: Id) {}
+    fn undeclare_publisher(&self, id: Id) {
+        self.coop().undeclare_publisher(id)
+    }
 
     fn declare_queryable(&self, queryable: QueryableDeclaration<'_>) -> ZResult<Id> {
         self.coop().declare_queryable(queryable)
@@ -2186,54 +2196,60 @@ impl Engine {
     }
 
     fn declare_querier(&self, _querier: QuerierDeclaration<'_>) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a querier"))
+        self.coop().declare_querier()
     }
 
     fn undeclare_querier(&self, _id: Id) {}
 
     fn declare_matching_listener(
         &self,
-        _kind: MatchingStatusType,
-        _key: &str,
-        _destination: Locality,
-        _callback: Callback<MatchingStatus>,
-        _notifier: Option<SyncGroupNotifier>,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
+        callback: Callback<MatchingStatus>,
+        notifier: Option<SyncGroupNotifier>,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a matching listener"))
+        self.coop()
+            .declare_matching_listener(kind, key, destination, callback, notifier)
     }
 
-    fn undeclare_matching_listener(&self, _id: Id) {}
+    fn undeclare_matching_listener(&self, id: Id) {
+        self.coop().undeclare_matching_listener(id)
+    }
 
     fn declare_liveliness_token(
         &self,
-        _key: &str,
-        _scope: ExprId,
-        _suffix: Option<String>,
-        _links: Links,
+        key: &str,
+        scope: ExprId,
+        suffix: Option<String>,
+        links: Links,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a liveliness token"))
+        self.coop()
+            .declare_liveliness_token(key, scope, suffix, links)
     }
 
-    fn undeclare_liveliness_token(&self, _id: Id) {}
+    fn undeclare_liveliness_token(&self, id: Id) {
+        self.coop().undeclare_liveliness_token(id)
+    }
 
     fn declare_liveliness_subscriber(
         &self,
-        _subscription: LivelinessSubscription<'_>,
+        subscription: LivelinessSubscription<'_>,
     ) -> ZResult<Id> {
-        Err(coop_engine::not_carried("a liveliness subscriber"))
+        self.coop().declare_liveliness_subscriber(subscription)
     }
 
-    fn liveliness_query(&self, _request: LivelinessRequest<'_>) -> ZResult<()> {
-        Err(coop_engine::not_carried("a liveliness query"))
+    fn liveliness_query(&self, request: LivelinessRequest<'_>) -> ZResult<()> {
+        self.coop().liveliness_query(request)
     }
 
     fn matching_status(
         &self,
-        _kind: MatchingStatusType,
-        _key: &str,
-        _destination: Locality,
+        kind: MatchingStatusType,
+        key: &str,
+        destination: Locality,
     ) -> ZResult<bool> {
-        Err(coop_engine::not_carried("a matching status"))
+        self.coop().matching_status(kind, key, destination)
     }
 }
 
@@ -2582,21 +2598,21 @@ mod coop_engine;
 mod port_glue;
 #[cfg(wz_engine)]
 mod query_glue;
+// The recorder the span tests of either engine share: one subscriber for a test binary.
+#[cfg(all(test, wz_engine))]
+mod span_witness;
 
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
     #[cfg(feature = "unstable")]
     use super::port_glue::engine_stack_of;
-    use super::port_glue::{attachment_bytes, publish_options, wire_key_of};
+    use super::port_glue::{attachment_bytes, publish_options};
     #[cfg(feature = "shared-memory")]
     use super::query_glue::shm_buffer_of;
-    use super::query_glue::{asked_of, reply_callback, tie_to_end, Asked};
+    use super::query_glue::{asked_of, reply_callback, Asked};
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
-    use wz_capi_core::runtime::declare::LivelinessSampleKind;
     pub(super) use wz_capi_core::runtime::session::LocalDeliveryDrain;
-    #[cfg(feature = "unstable")]
-    use wz_capi_core::runtime::Reliability as EngineReliability;
     use wz_capi_core::{
         drive::OpenError, open_plan::SessionReach, runtime::session_glue::WhatAmI as EngineWhatAmI,
         session_defaults::PromotedMessages,
@@ -2604,41 +2620,15 @@ mod tokio_engine {
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
+    use wz_capi_core::runtime::reply_sink::ReplyRef;
     pub(super) use wz_capi_core::runtime::sink::SampleRef;
-    use wz_capi_core::{
-        faces::WireKey,
-        runtime::{
-            qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            reply_sink::ReplyRef,
-            session::InterestForm,
-        },
-    };
-    use wz_capi_port::{MatchingSink, ReplyCallback, SharedLivelinessFn};
-    use zenoh_protocol::{
-        core::{ExprId, WhatAmI},
-        zenoh::query::ConsolidationMode,
-    };
+    use zenoh_protocol::core::WhatAmI;
     use zenoh_result::ZResult;
-    #[cfg(feature = "unstable")]
-    use {
-        crate::api::info::{Face, FaceSink, Link, Transport},
-        wz_capi_core::faces::{FaceEventKind, FaceEventSink, FaceSnapshot, LinkSnapshot},
-        wz_capi_core::runtime::locality::Locality as EngineLocality,
-        zenoh_config::wrappers::ZenohId,
-        zenoh_protocol::core::{Locator, Priority as WirePriority, Reliability as WireReliability},
-    };
 
-    use super::{Arc, LivelinessRequest, Publication, QueryRequest};
-    use crate::api::{
-        bytes::ZBytes,
-        cancellation::SyncGroupNotifier,
-        encoding::Encoding,
-        handlers::{Callback, Ordered},
-        key_expr::KeyExpr,
-        matching::{MatchingStatus, MatchingStatusType},
-        sample::{Locality, QoS, Sample, SampleKind},
-        Id,
-    };
+    use super::{Arc, Publication, QueryRequest};
+    #[cfg(feature = "shared-memory")]
+    use crate::api::sample::SampleKind;
+    use crate::api::{handlers::Callback, matching::MatchingStatusType, Id};
 
     /// The id the API names an entity of the registry by: the registry names its entities by
     /// their ids ([`wz_capi_port::EntityRow::by_id`]), so a row that names none is not one of its
@@ -2727,74 +2717,6 @@ mod tokio_engine {
             PromotedMessages::NONE
         },
     };
-
-    /// What the configuration gives a publication (the engine's one reading of `qos/publication`,
-    /// `wz_capi_core::session_defaults::PublicationDefaults`), in the form this crate's builders
-    /// write over what the application states (`PublisherBuilder::apply_qos_overwrites`).
-    pub(super) fn publisher_qos_of(
-        defaults: &wz_capi_core::session_defaults::PublicationDefaults,
-    ) -> zenoh_config::qos::PublisherQoSConfig {
-        use zenoh_config::qos::{CongestionControlConf, PriorityConf};
-        // A function rather than a closure: with `unstable` every policy has a configuration
-        // word and without it one has none, so the mapping is total in one build and partial in
-        // the other, and one body serves both.
-        fn congestion_conf(congestion: EngineCongestion) -> Option<CongestionControlConf> {
-            match congestion {
-                EngineCongestion::Drop => Some(CongestionControlConf::Drop),
-                EngineCongestion::Block => Some(CongestionControlConf::Block),
-                #[cfg(feature = "unstable")]
-                EngineCongestion::BlockFirst => Some(CongestionControlConf::BlockFirst),
-                // Without `unstable` the configuration of this crate cannot state it.
-                #[cfg(not(feature = "unstable"))]
-                EngineCongestion::BlockFirst => None,
-            }
-        }
-        zenoh_config::qos::PublisherQoSConfig {
-            congestion_control: defaults.congestion_control.and_then(congestion_conf),
-            priority: defaults.priority.and_then(|priority| match priority {
-                // The configuration names no control band.
-                EnginePriority::Control => None,
-                EnginePriority::RealTime => Some(PriorityConf::RealTime),
-                EnginePriority::InteractiveHigh => Some(PriorityConf::InteractiveHigh),
-                EnginePriority::InteractiveLow => Some(PriorityConf::InteractiveLow),
-                EnginePriority::DataHigh => Some(PriorityConf::DataHigh),
-                EnginePriority::Data => Some(PriorityConf::Data),
-                EnginePriority::DataLow => Some(PriorityConf::DataLow),
-                EnginePriority::Background => Some(PriorityConf::Background),
-            }),
-            express: defaults.express,
-            #[cfg(feature = "unstable")]
-            reliability: defaults.reliability.map(|reliability| match reliability {
-                EngineReliability::BestEffort => zenoh_config::qos::ReliabilityConf::BestEffort,
-                EngineReliability::Reliable => zenoh_config::qos::ReliabilityConf::Reliable,
-            }),
-            #[cfg(feature = "unstable")]
-            allowed_destination: defaults.allowed_destination.map(
-                |destination| match destination {
-                    EngineLocality::Any => zenoh_config::qos::PublisherLocalityConf::Any,
-                    EngineLocality::SessionLocal => {
-                        zenoh_config::qos::PublisherLocalityConf::SessionLocal
-                    }
-                    EngineLocality::Remote => zenoh_config::qos::PublisherLocalityConf::Remote,
-                },
-            ),
-        }
-    }
-
-    /// How the peers are asked for the subscribers matching a publisher's key, or `None` when the
-    /// publisher writes to the session itself and nobody is asked. Upstream asks for the key as
-    /// the wire names it, once and for the future, with no aggregation.
-    pub(super) fn interest_of(
-        scope: ExprId,
-        suffix: Option<String>,
-        destination: Locality,
-    ) -> Option<InterestForm> {
-        (destination != Locality::SessionLocal).then_some(InterestForm {
-            mapping_id: scope,
-            suffix,
-            aggregate: false,
-        })
-    }
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
     /// priority and the express flag and nothing else yet: each setting it cannot carry refuses
@@ -2940,168 +2862,6 @@ mod tokio_engine {
         Ok(())
     }
 
-    /// What issues the legs of a liveliness query: the key, the key as the wire names it, the
-    /// timeout in milliseconds, the token that cancels the legs, and the query's one callback.
-    /// The number of legs issued, or `None` from an engine that asks no liveliness queries.
-    pub(super) type IssueLiveliness<'a> = dyn FnOnce(
-            &str,
-            &WireKey,
-            u32,
-            Option<wz_capi_port::cancellation::TokenRef>,
-            ReplyCallback,
-        ) -> Result<usize, wz_capi_port::Refusal>
-        + 'a;
-
-    /// Ask the liveliness query `request` says through `issue`, handing each token that is alive
-    /// to its callback as a reply, as [`ask`] does for a query. `issue` is the engine's own door:
-    /// the port's for an engine that reads no set of links, the registry's for one that does.
-    pub(super) fn ask_liveliness(
-        request: LivelinessRequest<'_>,
-        issue: Box<IssueLiveliness<'_>>,
-    ) -> ZResult<()> {
-        let LivelinessRequest {
-            key,
-            scope,
-            suffix,
-            timeout,
-            links: _,
-            callback,
-            #[cfg(feature = "unstable")]
-            cancellation_token,
-            notifier,
-        } = request;
-        let mut callback = callback;
-        #[cfg(feature = "unstable")]
-        let query_token = tie_to_end(cancellation_token, notifier, &mut callback)?;
-        #[cfg(not(feature = "unstable"))]
-        let query_token = tie_to_end(notifier, &mut callback);
-        let wire = wire_key_of(scope, suffix);
-        // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
-        // instant one.
-        let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
-        let reply = reply_callback(callback, ConsolidationMode::None);
-        issue(key, &wire, timeout_ms, query_token, reply)
-            .map(|_| ())
-            .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
-    }
-
-    /// What the engine hands the changes of a liveliness subscription to: a callback minted for
-    /// each leg the engine tells the subscription through, called once for each token that comes
-    /// alive (a put) or is retracted (a delete) there, from whichever thread the engine delivers
-    /// on. The legs share what the subscription holds, and the notifier is let go with the last of
-    /// them.
-    pub(super) fn liveliness_legs(
-        callback: Callback<Sample>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> impl Fn() -> Box<SharedLivelinessFn> + Send + Sync + 'static {
-        struct Delivery {
-            ordered: Arc<Ordered<Sample>>,
-        }
-        let delivery = Arc::new(Delivery {
-            ordered: Ordered::new(callback, notifier),
-        });
-        let presence = Arc::new(std::sync::Mutex::new(Presence::default()));
-        move || -> Box<SharedLivelinessFn> {
-            let delivery = Arc::clone(&delivery);
-            let leg = PresenceLeg::mint(&presence);
-            Box::new(move |change: LivelinessSample<'_>| {
-                let told = match change.kind {
-                    LivelinessSampleKind::Put => leg.arrives(change.keyexpr, change.token_id),
-                    LivelinessSampleKind::Delete => leg.leaves(change.keyexpr, change.token_id),
-                };
-                if !told {
-                    return;
-                }
-                match liveliness_sample_of(&change) {
-                    Ok(sample) => delivery.ordered.deliver(sample),
-                    Err(error) => {
-                        tracing::error!("a liveliness change could not be delivered: {error}")
-                    }
-                }
-            })
-        }
-    }
-
-    /// Which tokens a liveliness subscription has been told of, by key: a token is alive on a key
-    /// while any source holds one there, and the subscriber hears of the key when the first comes
-    /// and of its going when the last is retracted. Upstream's routing tables do this between a
-    /// node's faces and its session (a key has one declaration toward the session however many
-    /// tokens sit on it, and the same session may declare several), and this engine's session is
-    /// told by each face directly. A source is a leg of the subscription (a face, or the session
-    /// itself) and the id the token has there.
-    #[derive(Default)]
-    struct Presence {
-        next_leg: u64,
-        alive: std::collections::HashMap<String, std::collections::HashSet<(u64, u64)>>,
-    }
-
-    /// One leg's view of the [`Presence`] its subscription shares.
-    struct PresenceLeg {
-        presence: Arc<std::sync::Mutex<Presence>>,
-        leg: u64,
-    }
-
-    impl PresenceLeg {
-        fn mint(presence: &Arc<std::sync::Mutex<Presence>>) -> Self {
-            let mut shared = presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let leg = shared.next_leg;
-            shared.next_leg += 1;
-            Self {
-                presence: Arc::clone(presence),
-                leg,
-            }
-        }
-
-        /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
-        fn arrives(&self, key: &str, id: u64) -> bool {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let sources = shared.alive.entry(key.to_owned()).or_default();
-            let first = sources.is_empty();
-            sources.insert((self.leg, id));
-            first
-        }
-
-        /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
-        /// retraction of a token this leg never told of (one a peer names by its key) is told when
-        /// nothing else keeps the key alive.
-        fn leaves(&self, key: &str, id: u64) -> bool {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(sources) = shared.alive.get_mut(key) else {
-                return true;
-            };
-            sources.remove(&(self.leg, id));
-            if sources.is_empty() {
-                shared.alive.remove(key);
-                true
-            } else {
-                false
-            }
-        }
-    }
-
-    impl Drop for PresenceLeg {
-        /// A leg that goes (its face is down) holds no token alive any longer.
-        fn drop(&mut self) {
-            let mut shared = self
-                .presence
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let leg = self.leg;
-            shared.alive.retain(|_, sources| {
-                sources.retain(|(source, _)| *source != leg);
-                !sources.is_empty()
-            });
-        }
-    }
-
     #[cfg(test)]
     mod record_tests {
         use super::super::port_glue::sample_of;
@@ -3183,7 +2943,7 @@ mod tokio_engine {
     #[cfg(test)]
     mod encoding_tests {
         use super::super::port_glue::{encoding_hint_of, encoding_of_parts};
-        use super::*;
+        use crate::api::encoding::Encoding;
 
         /// A schema that is not UTF-8 crosses from this API into the engine and
         /// back as its bytes, and the API shows it as zenoh 1.10.2 does
@@ -3204,86 +2964,6 @@ mod tokio_engine {
         }
     }
 
-    #[cfg(test)]
-    mod presence_tests {
-        use super::*;
-
-        fn legs(n: usize) -> Vec<PresenceLeg> {
-            let presence = Arc::new(std::sync::Mutex::new(Presence::default()));
-            (0..n).map(|_| PresenceLeg::mint(&presence)).collect()
-        }
-
-        #[test]
-        fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
-            let leg = legs(1).remove(0);
-            assert!(leg.arrives("a/b", 1));
-            assert!(!leg.arrives("a/b", 2), "a second token on the key");
-            assert!(!leg.leaves("a/b", 1), "one of two is retracted");
-            assert!(leg.leaves("a/b", 2), "the last one");
-            assert!(leg.arrives("a/b", 3), "the key is alive again");
-        }
-
-        #[test]
-        fn tokens_of_two_faces_on_one_key_keep_it_alive_together() {
-            let mut all = legs(2);
-            let (first, second) = (all.remove(0), all.remove(0));
-            // The same id at two faces is two tokens.
-            assert!(first.arrives("k", 7));
-            assert!(!second.arrives("k", 7));
-            assert!(!first.leaves("k", 7));
-            assert!(second.leaves("k", 7));
-        }
-
-        #[test]
-        fn a_retraction_of_a_key_nobody_told_of_is_told() {
-            let leg = legs(1).remove(0);
-            assert!(leg.leaves("sourced/key", 0));
-        }
-
-        #[test]
-        fn a_leg_that_goes_keeps_nothing_alive() {
-            let mut all = legs(2);
-            let (first, second) = (all.remove(0), all.remove(0));
-            assert!(first.arrives("k", 1));
-            assert!(!second.arrives("k", 1));
-            drop(first);
-            assert!(second.leaves("k", 1), "the other face's token was the last");
-        }
-    }
-
-    /// The sample a token coming alive or going is: its key, with no payload, as upstream makes
-    /// it.
-    fn liveliness_sample_of(change: &LivelinessSample<'_>) -> ZResult<Sample> {
-        Ok(Sample {
-            key_expr: KeyExpr::try_from(change.keyexpr.to_owned())?,
-            payload: ZBytes::new(),
-            kind: match change.kind {
-                LivelinessSampleKind::Put => SampleKind::Put,
-                LivelinessSampleKind::Delete => SampleKind::Delete,
-            },
-            encoding: Encoding::default(),
-            timestamp: None,
-            qos: QoS::default(),
-            #[cfg(feature = "unstable")]
-            reliability: zenoh_protocol::core::Reliability::Reliable,
-            #[cfg(feature = "unstable")]
-            source_info: None,
-            attachment: None,
-            #[cfg(feature = "unstable")]
-            timestamp_stack: None,
-        })
-    }
-
-    /// The declarations a matching status of `kind` counts, as the engine names them.
-    pub(super) fn plane_of(kind: MatchingStatusType) -> wz_capi_core::faces::FilterPlane {
-        match kind {
-            MatchingStatusType::Subscribers => wz_capi_core::faces::FilterPlane::Subscribers,
-            MatchingStatusType::Queryables(complete_required) => {
-                wz_capi_core::faces::FilterPlane::Queryables { complete_required }
-            }
-        }
-    }
-
     /// What the plane of a router's tables a matching status of `kind` counts.
     pub(super) fn router_plane_of(
         kind: MatchingStatusType,
@@ -3295,109 +2975,6 @@ mod tokio_engine {
                 MatchPlane::Queryables { complete_required }
             }
         }
-    }
-
-    /// What the engine hands the verdicts of a matching listener to: the callback, called with
-    /// the status each time it changes, from whichever thread the change is seen on. The notifier
-    /// is let go with the last hold on it (and with a call that is still running).
-    pub(super) fn matching_sink(
-        callback: Callback<MatchingStatus>,
-        notifier: Option<SyncGroupNotifier>,
-    ) -> MatchingSink {
-        let ordered = Ordered::new(callback, notifier);
-        MatchingSink::shared(move |matching| ordered.deliver(MatchingStatus { matching }))
-    }
-
-    /// The face a snapshot of the engine describes, as the Rust API reports it, or `None` for a
-    /// peer whose role the 2-bit wire form of the engine does not name.
-    #[cfg(feature = "unstable")]
-    pub(super) fn face_of(snapshot: &FaceSnapshot) -> Option<Face> {
-        let whatami = match snapshot.whatami {
-            0 => WhatAmI::Router,
-            1 => WhatAmI::Peer,
-            2 => WhatAmI::Client,
-            _ => return None,
-        };
-        let transport = Transport {
-            zid: ZenohId::try_from(snapshot.zid.as_slice()).ok()?,
-            whatami,
-            is_qos: snapshot.is_qos,
-            is_multicast: snapshot.is_multicast,
-            #[cfg(feature = "shared-memory")]
-            is_shm: snapshot.is_shm,
-        };
-        let links = snapshot
-            .links
-            .iter()
-            .filter_map(|link| link_of(&transport, link))
-            .collect();
-        Some(Face { transport, links })
-    }
-
-    /// The link a snapshot describes under `transport`. A locator the Rust API cannot hold leaves
-    /// the link out and says so: it is a link the engine reports in words no zenoh peer reads.
-    #[cfg(feature = "unstable")]
-    fn link_of(transport: &Transport, link: &LinkSnapshot) -> Option<Link> {
-        let locator = |text: &str| match Locator::try_from(text) {
-            Ok(locator) => Some(locator),
-            Err(error) => {
-                tracing::warn!(
-                    "a link of the engine has the locator {text:?}, which is no locator: {error}"
-                );
-                None
-            }
-        };
-        let is_qos = transport.is_qos;
-        Some(Link {
-            zid: transport.zid,
-            src: locator(&link.src)?,
-            dst: locator(&link.dst)?,
-            group: match &link.group {
-                Some(group) => Some(locator(&group.locator)?),
-                None => None,
-            },
-            mtu: link.mtu,
-            is_streamed: link.is_streamed(),
-            // Upstream reads a lookup that failed as no interface at all, and so does this.
-            interfaces: link.interfaces.clone().unwrap_or_default(),
-            auth_identifier: link.auth_identifier().map(str::to_owned),
-            // A transport that negotiated QoS reports the priorities its links carry, all of them
-            // when the endpoint names none, from the highest priority, the lowest number
-            // (`zenoh/src/api/info.rs` @ `lowest numerical value`), and whether the link delivers
-            // reliably.
-            // The band and the class the handshake negotiated for the link, when the endpoint
-            // named them (`prio=` and `rel=`), else every priority and what the protocol is.
-            priorities: is_qos.then(|| {
-                link.priorities
-                    .unwrap_or((WirePriority::MAX as u8, WirePriority::MIN as u8))
-            }),
-            reliability: is_qos.then(|| match link.reliable.or_else(|| link.is_reliable()) {
-                Some(true) => WireReliability::Reliable,
-                Some(false) | None => WireReliability::BestEffort,
-            }),
-        })
-    }
-
-    /// `sink` as the sink of the engine's face watch: a face that comes up is a `Put` and one that
-    /// goes down a `Delete`. A link of a face that stands is no face that came or went: the tokio
-    /// engine tells none, and one told is passed over.
-    #[cfg(feature = "unstable")]
-    pub(super) fn face_sink(sink: FaceSink) -> FaceEventSink {
-        FaceEventSink::of_arc(Arc::new(
-            move |event: FaceEventKind, snapshot: &FaceSnapshot| {
-                if !event.of_face() {
-                    return;
-                }
-                if let Some(face) = face_of(snapshot) {
-                    let kind = if event.is_arrival() {
-                        SampleKind::Put
-                    } else {
-                        SampleKind::Delete
-                    };
-                    sink(kind, &face);
-                }
-            },
-        ))
     }
 
     /// What an open was to do, as far as it says which link failed: the engine says that a link
@@ -4771,8 +4348,34 @@ impl EngineClock for wz_capi_core::runtime::node_clock::NodeHlc {
     }
 }
 
+#[cfg(all(feature = "internal", wz_engine_coop))]
+impl EngineClock for coop_engine::CoopClock {
+    fn stamp_word(&self) -> u64 {
+        // The lent clock is made only over a node that holds a clock (`NodeHlc::over_coop`); a
+        // read once the engine is gone reads the word of no time.
+        self.next_word().unwrap_or_default()
+    }
+
+    fn absorb(&self, remote: u64) -> bool {
+        self.absorb_word(remote).unwrap_or(false)
+    }
+}
+
 #[cfg(feature = "internal")]
 impl NodeHlc {
+    /// The lent clock over the cooperative engine's, which the engine keeps in its own place and
+    /// the lent clock reaches for each use (`coop_engine::CoopClock`), or `None` for a node
+    /// whose role does not stamp, as upstream's runtime holds `None` for it.
+    #[cfg(wz_engine_coop)]
+    fn over_coop(session: &coop_engine::CoopSession) -> Option<Self> {
+        let (clock, id, delta) = session.lent_clock()?;
+        Some(Self {
+            clock: Box::new(clock),
+            id,
+            delta,
+        })
+    }
+
     /// The lent clock over the engine's, or `None` for a node that holds none, as upstream's runtime
     /// holds `None` for a role that does not timestamp.
     #[cfg(feature = "engine-tokio")]
@@ -6191,12 +5794,10 @@ impl Closee for WeakSession {
         // runtime with the caller's span carried (`zenoh/src/api/builders/close.rs` @
         // `ZRuntime::Net.block_in_place(self.into_future())`): the thread the close is moved to
         // here enters that span again, so the engine's close happens in it as upstream's does.
-        #[cfg(feature = "engine-tokio")]
-        let close = {
-            let caller = wz_capi_core::caller_span::CallerSpan::current();
-            move || caller.in_scope(close)
-        };
-        let _ = ZRuntime::Net.spawn_blocking(close).await;
+        let caller = wz_platform::caller_span::CallerSpan::current();
+        let _ = ZRuntime::Net
+            .spawn_blocking(move || caller.in_scope(close))
+            .await;
     }
 }
 
@@ -6257,8 +5858,18 @@ pub(crate) fn start_scout(
     tokio_engine::start_scout(what, config, callback)
 }
 
+/// Start a scout on the cooperative engine, as [`start_scout`] does on the tokio one.
+#[cfg(wz_engine_coop)]
+pub(crate) fn start_scout(
+    what: zenoh_protocol::core::WhatAmIMatcher,
+    config: &crate::api::config::Config,
+    callback: Callback<zenoh_config::wrappers::Hello>,
+) -> ZResult<Box<dyn Send>> {
+    coop_engine::start_scout(what, config, callback)
+}
+
 /// A build that selects no engine has none to scout with, and says so as its open does.
-#[cfg(not(feature = "engine-tokio"))]
+#[cfg(not(wz_engine))]
 pub(crate) fn start_scout(
     _what: zenoh_protocol::core::WhatAmIMatcher,
     _config: &crate::api::config::Config,
@@ -7710,6 +7321,121 @@ mod tests {
             .expect("a free port below the ephemeral range")
     }
 
+    /// What a listener that holds no dictionary hears of a dialler's puts on `lab/rig/alpha`,
+    /// `lab/rig/gamma` and `lab/mark`, in that order, when the dialler's `zext/key-ids` holds a
+    /// dictionary that covers the first two and states `form` for the endpoint between them. Read
+    /// once the last key is heard, which the link carries after the two put before it.
+    #[cfg(feature = "shared-key-ids")]
+    fn heard_under_key_ids(form: &str) -> std::collections::BTreeSet<String> {
+        const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+        let endpoint = format!("tcp/127.0.0.1:{}", unautoselected_port());
+        let listener = open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("the listening peer opens");
+        let heard = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let (told, marked) = std::sync::mpsc::channel();
+        let told = std::sync::Mutex::new(told);
+        let keeping = heard.clone();
+        let subscriber = listener
+            .declare_subscriber("lab/**")
+            .callback(move |sample| {
+                let key = sample.key_expr().as_str().to_owned();
+                let last = key == KEYS[2];
+                keeping.lock().unwrap().insert(key);
+                if last {
+                    let _ = told.lock().unwrap().send(());
+                }
+            })
+            .wait()
+            .expect("declares");
+        let dialler = open(
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [] }},
+                      connect: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      zext: {{ "key-ids": {{
+                          dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                          links: [ {{ locator: "{endpoint}", form: "{form}" }} ] }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("the dialling peer opens");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            if marked
+                .recv_timeout(std::time::Duration::from_millis(100))
+                .is_ok()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{} never heard under {form}",
+                KEYS[2]
+            );
+        }
+        subscriber.undeclare().wait().expect("undeclares");
+        let heard = heard.lock().unwrap().clone();
+        heard
+    }
+
+    /// Under `shared` the dialler names the two keys its member's dictionary covers by their ids,
+    /// which the listener has no dictionary to read, and the uncovered one by its text: the
+    /// listener hears that one alone. Turned red by an open that does not hand the session the
+    /// member's key ids, whose links then name every key by its declaration.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_key_ids_name_a_covered_key_by_its_id_on_a_shared_link() {
+        assert_eq!(
+            heard_under_key_ids("shared"),
+            std::collections::BTreeSet::from(["lab/mark".to_owned()]),
+            "the covered keys went by their ids"
+        );
+    }
+
+    /// CONTROL: under `literal` every key goes as its text and the listener hears all three, so
+    /// the silence above is the form's and not a harness that delivers nothing.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_literal_form_names_every_key_by_its_text() {
+        assert_eq!(
+            heard_under_key_ids("literal"),
+            ["lab/mark", "lab/rig/alpha", "lab/rig/gamma"]
+                .map(str::to_owned)
+                .into(),
+        );
+    }
+
+    /// A peer opened as the node, which names keys on each face by the declarations that face
+    /// holds as upstream's router does and reads no id of a dictionary, is refused the member's key
+    /// ids by name rather than opened naming its keys otherwise than it was told. Turned red by an
+    /// open that does not hand the session the member's key ids, which the node then never sees.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn the_members_key_ids_are_refused_by_a_node_by_name() {
+        let config = Config::from_json5(
+            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
+                 scouting: { multicast: { enabled: false } },
+                 zext: { "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let Err(error) = with_the_node(|| open(config).wait()) else {
+            panic!("the node opened with the member's key ids");
+        };
+        let error = error.to_string();
+        assert!(error.contains("the key ids every node shares"), "{error}");
+    }
+
     /// The keys a node holds as declared: a key declared again is the same declaration with one
     /// holder more, it ends with its last holder, and the id is one the wire could name.
     #[cfg(feature = "engine-tokio")]
@@ -7813,131 +7539,6 @@ mod tests {
         assert_eq!(dialler.info().peers_zid().wait().count(), 0);
     }
 
-    /// One thing the engine recorded for a node of the span test: an upstream `demux` span it
-    /// opened or the `close session` event, the node's `zid`, and the names of the spans it was
-    /// opened or emitted in, innermost first.
-    struct Seen {
-        what: &'static str,
-        zid: String,
-        within: Vec<&'static str>,
-    }
-
-    type Recorded = std::sync::Arc<std::sync::Mutex<Vec<Seen>>>;
-
-    /// The ids of the nodes the span test opens start with this; the recorder keeps what those
-    /// nodes record alone, so the other tests of the process, which open spans of their own once a
-    /// subscriber is installed, neither grow it nor read into it.
-    const SPAN_TEST_IDS: &str = "5ba7c";
-
-    /// What `close session` is recorded as.
-    const CLOSE_SESSION: &str = "close session";
-
-    /// Records the `demux` spans and the `close session` events of the span test's nodes.
-    struct Recorder(Recorded);
-
-    impl Recorder {
-        fn keep(&self, what: &'static str, fields: Fields, within: Vec<&'static str>) {
-            if fields.zid.starts_with(SPAN_TEST_IDS) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(Seen {
-                        what,
-                        zid: fields.zid,
-                        within,
-                    });
-            }
-        }
-    }
-
-    impl<S> tracing_subscriber::layer::Layer<S> for Recorder
-    where
-        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
-    {
-        fn on_new_span(
-            &self,
-            attrs: &tracing::span::Attributes<'_>,
-            id: &tracing::span::Id,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            if attrs.metadata().name() != "demux" {
-                return;
-            }
-            let mut fields = Fields::default();
-            attrs.record(&mut fields);
-            let within = ctx
-                .span(id)
-                .map(|span| span.scope().skip(1).map(|outer| outer.name()).collect())
-                .unwrap_or_default();
-            self.keep("demux", fields, within);
-        }
-
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut fields = Fields::default();
-            event.record(&mut fields);
-            if fields.message != CLOSE_SESSION {
-                return;
-            }
-            let within = ctx
-                .event_scope(event)
-                .map(|scope| scope.map(|span| span.name()).collect())
-                .unwrap_or_default();
-            self.keep(CLOSE_SESSION, fields, within);
-        }
-    }
-
-    /// The `zid` and the message of a span or an event, as they print.
-    #[derive(Default)]
-    struct Fields {
-        zid: String,
-        message: String,
-    }
-
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            match field.name() {
-                "zid" => self.zid = format!("{value:?}"),
-                "message" => self.message = format!("{value:?}"),
-                _ => {}
-            }
-        }
-    }
-
-    /// The recorder, installed for the process the first time it is asked for: the spans are
-    /// opened on the engine's threads, which a subscriber set on the test's own thread would not
-    /// reach. A process whose global subscriber is someone else's cannot answer.
-    fn installed_recorder() -> Recorded {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        static RECORDED: std::sync::OnceLock<Recorded> = std::sync::OnceLock::new();
-        RECORDED
-            .get_or_init(|| {
-                let recorded = Recorded::default();
-                tracing::subscriber::set_global_default(
-                    tracing_subscriber::registry().with(Recorder(recorded.clone())),
-                )
-                .expect("no other global subscriber in this test binary");
-                recorded
-            })
-            .clone()
-    }
-
-    /// For each thing `what` the node `zid` recorded, whether a span named `span` was among those
-    /// it was recorded in.
-    fn recorded_within(recorded: &Recorded, what: &str, zid: &str, span: &str) -> Vec<bool> {
-        recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|seen| seen.what == what && seen.zid == zid)
-            .map(|seen| seen.within.contains(&span))
-            .collect()
-    }
-
     /// `tracing-instrument` carries the span an open is called in onto everything the session
     /// then does on the network: the threads of its drive and its faces, and the tasks those
     /// spawn. A peer opened inside `opener` dials a peer that holds a subscriber, and is told of
@@ -7951,6 +7552,10 @@ mod tests {
     /// feature is on.
     #[test]
     fn the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on() {
+        use super::span_witness::{
+            installed_recorder, recorded_nodes, recorded_within, CLOSE_SESSION,
+        };
+
         let recorded = installed_recorder();
         let port = unautoselected_port();
         let listener = open(
@@ -7991,12 +7596,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let nodes: Vec<String> = recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .map(|seen| seen.zid.clone())
-            .collect();
+        let nodes = recorded_nodes(&recorded);
         assert!(
             !of_dialler.is_empty(),
             "the dialler's node opened no `demux` span; nodes seen: {nodes:?}"
@@ -11900,7 +11500,7 @@ mod tests {
         fn a_face_of_the_engine_is_the_transport_and_the_links_it_says() {
             use wz_runtime_tokio::session_glue::LinkKind;
 
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 2,
                 true,
                 vec![
@@ -11954,7 +11554,7 @@ mod tests {
         fn a_face_without_qos_reports_neither_priorities_nor_reliability() {
             use wz_runtime_tokio::session_glue::LinkKind;
 
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 1,
                 false,
                 vec![snapshot_link(
@@ -11993,7 +11593,7 @@ mod tests {
             member.interfaces = None;
             let mut snapshot = snapshot_face(0, false, vec![member]);
             snapshot.is_multicast = true;
-            let face = tokio_engine::face_of(&snapshot).expect("a face");
+            let face = port_glue::face_of(&snapshot).expect("a face");
             assert_eq!(face.transport.whatami(), WhatAmI::Router);
             assert!(face.transport.is_multicast());
             let link = &face.links[0];
@@ -12012,9 +11612,9 @@ mod tests {
             use wz_runtime_tokio::session_glue::LinkKind;
 
             // A role the wire form does not name is no transport.
-            assert!(tokio_engine::face_of(&snapshot_face(3, true, vec![])).is_none());
+            assert!(port_glue::face_of(&snapshot_face(3, true, vec![])).is_none());
             // A link whose locator is no locator is left out, the others stay.
-            let face = tokio_engine::face_of(&snapshot_face(
+            let face = port_glue::face_of(&snapshot_face(
                 1,
                 true,
                 vec![
@@ -14234,24 +13834,6 @@ mod tests {
                 .wait()
                 .expect_err("not a key");
             assert!(error.to_string().contains("demo//bad"), "{error}");
-        }
-
-        #[test]
-        fn the_peers_are_asked_for_the_subscribers_of_a_key_unless_the_publisher_stays_in_the_session(
-        ) {
-            use super::super::tokio_engine::interest_of;
-
-            for destination in [Locality::Any, Locality::Remote] {
-                let ask = interest_of(7, Some("leaf".to_owned()), destination)
-                    .expect("the peers are asked");
-                assert_eq!(ask.mapping_id, 7);
-                assert_eq!(ask.suffix.as_deref(), Some("leaf"));
-                assert!(!ask.aggregate, "upstream asks for no aggregation");
-            }
-            assert!(
-                interest_of(7, None, Locality::SessionLocal).is_none(),
-                "nobody is asked for a publisher that writes to the session itself"
-            );
         }
 
         #[test]

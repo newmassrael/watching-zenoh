@@ -2636,8 +2636,8 @@ parity_build_c_engines() {
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
     for variant in P W; do
-        engine=engine-tokio
-        [ "$variant" = W ] && engine=os-host
+        engine="engine-tokio"
+        [ "$variant" = W ] && engine="os-host"
         words="$(parity_engine_words "$engine" "$prefix/include/zenoh_configure.h")" || parity_fail "$words"
         # shellcheck disable=SC2086 # the cargo arguments are words on purpose
         (cd crates && cargo build --profile "$wz_profile" -p wz-capi-c $words) >"$dir/build-wz-$engine.log" 2>&1 \
