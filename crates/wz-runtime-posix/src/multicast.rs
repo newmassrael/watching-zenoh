@@ -1701,6 +1701,11 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
             None => false,
         }
     }
+
+    // The port is the joined socket's as bound, which a group named on port 0 was given.
+    fn group_addr(&self) -> Option<SocketAddr> {
+        Some(self.group)
+    }
 }
 
 #[cfg(feature = "host-multicast")]

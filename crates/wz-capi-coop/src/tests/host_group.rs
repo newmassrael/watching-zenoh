@@ -206,6 +206,70 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
     );
 }
 
+/// A peer on the loopback's all-hosts group on port 0 lists the group among its locators by the
+/// group's address and the port the host gave its socket, with none of the endpoint's keys, as
+/// upstream lists a multicast transport's locator beside its ports; a peer that listens and joins
+/// no group lists no group. Turned red by a list that leaves the joined groups out, or names one
+/// by its endpoint as written (port 0, `#iface=`).
+#[cfg(all(
+    target_os = "linux",
+    any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    )
+))]
+#[test]
+fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
+    use wz_capi_port::SessionApi;
+
+    let policy = SessionPolicy::defaults();
+    let open = |tune: &dyn Fn(&mut CoopConfig)| {
+        let mut config = CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            ..client_config()
+        };
+        tune(&mut config);
+        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+            .waited_by_owner()
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed();
+        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+            .expect("the peer opens")
+    };
+    let groups_of = |engine: &Engine| -> Vec<String> {
+        engine
+            .listen_locators()
+            .into_iter()
+            .filter(|locator| locator.starts_with("udp/"))
+            .collect()
+    };
+
+    let member = open(&|config| {
+        config.groups = vec![GroupJoin {
+            endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+            profile: profile(),
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+        }];
+    });
+    let listed = groups_of(&member);
+    wz_capi_port::SessionDrive::close(&*member);
+    let [group] = listed.as_slice() else {
+        panic!("one group listed: {listed:?}");
+    };
+    let port: u16 = group
+        .strip_prefix("udp/224.0.0.1:")
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("the group's address and a port alone: {group}"));
+    assert_ne!(port, 0, "the port the host gave the group's socket");
+
+    let listener = open(&|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]);
+    let listed = groups_of(&listener);
+    wz_capi_port::SessionDrive::close(&*listener);
+    assert!(listed.is_empty(), "a peer in no group lists {listed:?}");
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);

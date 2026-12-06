@@ -20587,17 +20587,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // one the stack chose and an unspecified one by the host's addresses, without the loopback
     // ones, read off the ports before the host's addresses are, with the session's lock let go.
     // As a Hello names them to a node beside this host, and as the admin space lists them:
-    // upstream's one list for all three.
+    // upstream's one list for all three. Each group the session joined follows the ports, by its
+    // address and the port its socket was bound on, as upstream lists its multicast transports'
+    // locators after its unicast ones (`TransportManager::get_locators_noloopback`).
     #[cfg(any(
         feature = "host-locators",
         all(feature = "admin-space", feature = "listen")
     ))]
     fn listen_locators(&self) -> Vec<String> {
-        let listening: Vec<wz_runtime_coop::session_drive::Locator> =
-            self.live().map_or_else(Vec::new, |core| {
-                core.0.engine.transport.links.listening().collect()
+        let (listening, groups): (Vec<wz_runtime_coop::session_drive::Locator>, Vec<_>) =
+            self.live().map_or_else(Default::default, |core| {
+                let listening = core.0.engine.transport.links.listening().collect();
+                #[cfg(feature = "group")]
+                let groups = core
+                    .0
+                    .engine
+                    .groups
+                    .joins()
+                    .filter(|group| group.joined())
+                    .filter_map(GroupFace::listed_at)
+                    .collect();
+                #[cfg(not(feature = "group"))]
+                let groups = Vec::<core::net::SocketAddr>::new();
+                (listening, groups)
             });
-        crate::advertised::Advertised::of(listening.into_iter()).remote
+        let mut locators = crate::advertised::Advertised::of(listening.into_iter()).remote;
+        locators.extend(groups.into_iter().map(|at| format!("udp/{at}")));
+        locators
     }
 
     #[cfg(feature = "connectivity")]

@@ -1237,6 +1237,13 @@ pub(super) struct GroupFace<
     /// What a read waits on for the group socket's input, beside the session's links; `None` for
     /// a stack that gives none, whose group is looked at on its tick.
     input: Option<WaitOn>,
+    /// The group's address and the port its socket was bound on, as the stack said at the join:
+    /// what the node lists the group by among its locators. `None` from a stack that names none.
+    #[cfg(any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    ))]
+    listed_at: Option<SocketAddr>,
     /// Whether this join is still to ask the group for its members' keyexprs
     /// ([`Self::owes_keyexpr_ask`]).
     keyexpr_ask_owed: Cell<bool>,
@@ -1392,6 +1399,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         let pace: PaceRef = unsafe { PlacedRef::of_place(at) };
         let transport = halves.transport;
         let receive = halves.receive;
+        #[cfg(any(
+            feature = "host-locators",
+            all(feature = "admin-space", feature = "listen")
+        ))]
+        let listed_at = transport.group_addr();
         let room = transport.room_wait();
         let input = receive.input_wait();
         let awaited = awaited_input(&receive);
@@ -1528,6 +1540,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             pace,
             room,
             input,
+            #[cfg(any(
+                feature = "host-locators",
+                all(feature = "admin-space", feature = "listen")
+            ))]
+            listed_at,
             keyexpr_ask_owed: Cell::new(declarations.declares_keyexprs()),
             #[cfg(feature = "liveliness")]
             liveliness_ask_owed: Cell::new(false),
@@ -1930,6 +1947,15 @@ impl<
     /// passed it over.
     pub(super) fn rejoins(&self) -> bool {
         !self.passed_over
+    }
+
+    /// The group's address and the port its socket was bound on, where its stack named them.
+    #[cfg(any(
+        feature = "host-locators",
+        all(feature = "admin-space", feature = "listen")
+    ))]
+    pub(super) fn listed_at(&self) -> Option<SocketAddr> {
+        self.listed_at
     }
 
     /// Whether the group is joined (`GroupRecord::joined`): its stack said it joined, and the
