@@ -229,7 +229,7 @@ where
 #[cfg(wz_engine)]
 pub(crate) use ordered::Ordered;
 
-pub(crate) use blocking::refuse_a_wait_in_a_callback;
+pub(crate) use blocking::{inside_a_callback, refuse_a_wait_in_a_callback};
 
 /// Where a wait that blocks may run.
 ///
@@ -284,6 +284,19 @@ mod blocking {
     #[cfg(not(wz_engine_coop))]
     pub(crate) fn refuse_a_wait_in_a_callback(_what: &str) -> ZResult<()> {
         Ok(())
+    }
+
+    /// Whether the calling thread is inside a callback of the cooperative engine, so a step that
+    /// would hand work to another thread and wait for it must do the work here instead.
+    #[cfg(wz_engine_coop)]
+    pub(crate) fn inside_a_callback() -> bool {
+        DEPTH.with(std::cell::Cell::get) > 0
+    }
+
+    /// No thread of another engine's is one a callback must not wait for.
+    #[cfg(not(wz_engine_coop))]
+    pub(crate) fn inside_a_callback() -> bool {
+        false
     }
 }
 

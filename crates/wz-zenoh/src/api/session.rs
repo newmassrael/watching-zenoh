@@ -5712,7 +5712,7 @@ impl Closee for WeakSession {
         let session = self.0.clone();
         // A close joins the engine's threads, so it is run where blocking is allowed and not on the
         // executor of the caller, which may be the very thread a callback is about to be run on.
-        let close = move || {
+        let close = move |wait_callbacks: bool| {
             // Before the engine closes, so that the faces that go down with the session tell
             // the listeners of their events of nothing.
             // The listeners of faces are let go of before the engine closes: the faces that
@@ -5741,17 +5741,29 @@ impl Closee for WeakSession {
             session.release_tokens();
             // After the callbacks were let go of, so that none is called afresh: the wait ends
             // when the last one that was being called has returned and been dropped.
-            if close_args.wait_callbacks {
+            if wait_callbacks {
                 session.callbacks_drop_sync_group.wait();
             }
         };
+        // A close from inside a callback of the engine runs on that thread: moved to another, it
+        // would join the thread it was called on, which waits in the callback for it, as upstream's
+        // link task spawns its close to keep from waiting for itself
+        // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+        // `// Spawn a task to avoid a deadlock waiting for this same task`). The engine's close
+        // stops no thread there and leaves each to see the session closed. The callbacks are not
+        // waited for: the one that closes is among them, and would wait for itself.
+        if crate::api::handlers::inside_a_callback() {
+            close(false);
+            return;
+        }
+        let wait_callbacks = close_args.wait_callbacks;
         // Upstream closes inside the caller's future, which its close builder hands to the
         // runtime with the caller's span carried (`zenoh/src/api/builders/close.rs` @
         // `ZRuntime::Net.block_in_place(self.into_future())`): the thread the close is moved to
         // here enters that span again, so the engine's close happens in it as upstream's does.
         let caller = wz_platform::caller_span::CallerSpan::current();
         let _ = ZRuntime::Net
-            .spawn_blocking(move || caller.in_scope(close))
+            .spawn_blocking(move || caller.in_scope(|| close(wait_callbacks)))
             .await;
     }
 }

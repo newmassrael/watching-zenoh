@@ -1247,7 +1247,9 @@ mod tests {
     }
 
     /// See [`a_get_inside_a_read_teams_callback_is_refused_by_name`]: the close of the session,
-    /// which both callbacks make, returns, and the session is closed.
+    /// which both callbacks make, returns, and the session is closed. Turned red by a close from
+    /// inside a callback moved to another thread as any other close is: that thread then joins the
+    /// one the callback waits on, and neither call returns.
     #[test]
     fn a_close_inside_a_read_teams_callback_returns_and_closes_the_session() {
         let (listener, answers, at_once) = called_in_two_callbacks_at_once(|session, _| {
