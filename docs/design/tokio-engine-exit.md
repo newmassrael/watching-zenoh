@@ -271,11 +271,17 @@ met when the reply arrives on a face of another partition. A wait whose reply ca
 own partition, and every wait in a build with one reader, is refused with a named error, as D4
 already requires.
 
-T7 starts on form B: `wz-zenoh`'s `engine-coop` opens a session with the read task and the
+T7 started on form B: `wz-zenoh`'s `engine-coop` opened a session with the read task and the
 keep-alive thread `wz-capi-coop` runs beside it, and the API's futures are completed by callbacks
-and channels as they are on the tokio arm. Form C is a remaining step of T7: the engine hands out the
-handles a driver waits on (each face's readiness and the next timer), so that a task of the program's
-executor, or the `wz-driver-tokio` crate of 2.5, steps the session in place of the read task.
+and channels as they are on the tokio arm. Form C is in on a POSIX host. The engine arms its read for
+a driver in the read task's place (`driven-reader`, `crates/wz-capi-coop/src/engine/driven.rs`). A
+turn steps the session with no wait and hands out the handles its read would wait on next, with the
+bound of that wait (`DrivenSession`, `crates/wz-capi-port/src/drive.rs`). `wz-driver-tokio` waits
+on those handles with `AsyncFd` and turns again (`read_turns`, `lease_turns`). `wz-zenoh` runs the
+read on the receive runtime and the keep-alives on the transmit runtime, as upstream's receive and
+transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop_engine.rs`). A
+stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
+nothing. Windows keeps form B.
 
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
@@ -302,7 +308,7 @@ At most one small crate survives: the driver form C over tokio, for a program th
 wants no driver thread. On Unix it registers the engine's wait handles with tokio's reactor
 (`AsyncFd`), calls the engine's step on readiness and at the engine's due time, and wakes nothing
 itself: the wakers are L3's. `AsyncFd` is Unix-only, so on Windows the driver is form B. Its proposed
-name is `wz-driver-tokio`.
+name is `wz-driver-tokio`, and the crate is in (`crates/wz-driver-tokio`, 2.3).
 
 Everything else goes:
 
