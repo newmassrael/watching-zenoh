@@ -4896,8 +4896,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // below: the face holds no wire to read it from.
             // A get whose last leg the face held ended with it: the look that lost the link
             // reads it as its hold ends and hands it out after (`LinkTurn::gets_ended`).
-            self.half
-                .lose_face_link(state, at, id, end_cause_of(self.slot));
+            self.half.lose_face_link(
+                state,
+                at,
+                id,
+                end_cause_of(self.slot),
+                closed_whole_of(self.slot),
+            );
         }
         self.face.drop_recorded_link(
             state,

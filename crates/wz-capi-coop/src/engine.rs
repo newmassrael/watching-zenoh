@@ -6600,6 +6600,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.end_cause()
     }
 
+    fn closed_whole(&self) -> bool {
+        self.actions.closed_whole()
+    }
+
     #[cfg(feature = "resource-snapshot")]
     fn message_reading(&self) -> wz_session_core::resource_snapshot::BuildMessageReading {
         self.actions.message_reading()
@@ -10666,9 +10670,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         id: FaceId,
         told: wz_session_core::link::LinkCause,
+        closed_whole: bool,
     ) {
         #[cfg(not(feature = "connectivity"))]
-        let _ = told;
+        let _ = (told, closed_whole);
         // The face is read before its facts go: what it was is what a watcher is told, its row
         // moved out of the facts, which go below, into the face's place, held untold there and
         // handed out once the session is let go of. Read whether or not the link's session was
@@ -10704,6 +10709,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if told.is_stated() || !row.cause.is_stated() {
                         row.cause = ending;
                     }
+                    // Whether the transport was closed whole, as the cause: what the caller read off
+                    // the link's session, what the read that saw its session end told the row, or
+                    // what the link's session says as it goes.
+                    row.closed_whole = closed_whole
+                        || row.closed_whole
+                        || place
+                            .face
+                            .link()
+                            .wire()
+                            .is_some_and(|wire| wire.closed_whole());
                     watchers.went(&mut place.told.untold, row);
                 }
             }
