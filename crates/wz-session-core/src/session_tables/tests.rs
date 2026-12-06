@@ -84,9 +84,10 @@ type PinnedCall = <SubscriberCallback<Latched> as RowCallback>::Call;
 /// theirs holds.
 fn latched_call(call: PinnedCall) -> CCall<u32> {
     match call {
-        ListenerCall::Samples(call) | ListenerCall::Tokens(call) | ListenerCall::Queries(call) => {
-            call
-        }
+        ListenerCall::Samples(call)
+        | ListenerCall::Tokens(call)
+        | ListenerCall::Queries(call)
+        | ListenerCall::Matching(call) => call,
         ListenerCall::Token(call) => match call {},
     }
 }
@@ -745,7 +746,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     let calls = (
         begun(&tables, qbl.handle).unwrap(),
         begun(&tables, live.handle).unwrap(),
-        tables.begin_matching_listener(listener).unwrap(),
+        begun(&tables, listener).unwrap(),
         tables.begin_reply(get.handle).unwrap(),
     );
     assert_eq!(
@@ -776,7 +777,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     assert!(ended::<CClosure<u32>>(calls.1));
     assert!(released(&mut tables, live.handle));
     assert!(ended::<CClosure<u32>>(calls.2));
-    assert!(tables.release_matching_listener(listener).is_some());
+    assert!(released(&mut tables, listener));
     assert!(
         tables.begin_reply(get.handle).is_none(),
         "an ended get begins no call"
@@ -894,7 +895,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
     assert_eq!(tables.undeclare_keyexpr(prefix.handle), None);
     // The subscriber's retraction retracts the declaration with it.
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
     assert!(tables.keyexprs().is_empty());
 }
 
@@ -1374,11 +1375,11 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filters(), |row| row.key() == "held");
+    verdicts.publish(tables.kept_write_filter_rows(), |row| row.key() == "held");
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_write_filter_quietly(held).is_some());
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -1390,7 +1391,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filters(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -1402,6 +1403,45 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         None,
         "a handle of the slot's earlier row reads the later row's verdict"
     );
+}
+
+/// The tables' one-call walks visit what a walk through each table's lend visits, in slot order,
+/// a row let go of left out: the entities (`SessionTables::entity_rows`) and the write filters
+/// (`SessionTables::kept_write_filter_rows`). Turned red by either walking a table other than its
+/// own, or reading a row let go of as standing.
+#[test]
+fn the_tables_one_call_walks_visit_what_their_lends_visit() {
+    let mut tables = Tables::new();
+    let gone = subscribe(&mut tables, "a", Locality::Any, 1);
+    let kept = subscribe(&mut tables, "b", Locality::Any, 2);
+    assert!(tables.undeclare_subscriber(gone.handle).is_some());
+    let token = tables.declare_token("t", KeyForm::default()).unwrap();
+    let walked: std::vec::Vec<u32> = tables.entity_rows().map(|(_, row)| row.id).collect();
+    let lent: std::vec::Vec<u32> = tables.subscribers().iter().map(|(_, row)| row.id).collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked.len(), 2, "the row let go of is left out");
+    assert!(walked.contains(&kept.id) && walked.contains(&token.id));
+
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let first = declare(&mut tables, "first");
+    let second = declare(&mut tables, "second");
+    assert!(tables.undeclare_write_filter_quietly(first).is_some());
+    let walked: std::vec::Vec<_> = tables
+        .kept_write_filter_rows()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    let lent: std::vec::Vec<_> = tables
+        .write_filters()
+        .iter()
+        .map(|(handle, row)| (handle, row.key().len()))
+        .collect();
+    assert_eq!(walked, lent, "the walk its lend makes");
+    assert_eq!(walked, [(second, "second".len())]);
 }
 
 /// A reader on another thread that reads a row's verdict while the session lets the row go and
@@ -1430,7 +1470,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         .declare_write_filter(Plane::Subscribers, "held", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filters(), |_| true);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| true);
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
@@ -1468,7 +1508,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filters(), |_| false);
+            verdicts.publish(tables.kept_write_filter_rows(), |_| false);
         }
         done.store(true, Ordering::Release);
         let (own, none) = reader
@@ -1669,7 +1709,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
     );
     assert_eq!(gone.len(), 1);
     assert_eq!(gone[0].0, listener);
-    assert!(matches!(&gone[0].1, Removal::Taken(row) if *row.callback() == 9));
+    assert!(matches!(&gone[0].1, Some(row) if *row.callback() == 9));
     assert!(tables.matching_listeners().get(listener).is_none());
     assert_eq!(
         tables
@@ -1704,13 +1744,13 @@ fn a_filter_undeclared_while_its_listener_is_called_leaves_it_to_the_last_call()
     let listener = tables
         .declare_matching_listener(filter, latched(4))
         .unwrap();
-    let call = tables.begin_matching_listener(listener).unwrap();
+    let call = begun(&tables, listener).unwrap();
     let mut gone = Vec::new();
-    let _ = tables.undeclare_write_filter(filter, |handle, removal| gone.push((handle, removal)));
-    assert!(matches!(gone.as_slice(), [(handle, Removal::AfterCalls)] if *handle == listener));
-    assert!(tables.begin_matching_listener(listener).is_none());
+    let _ = tables.undeclare_write_filter(filter, |handle, row| gone.push((handle, row.is_none())));
+    assert_eq!(gone, [(listener, true)], "its row stays for the call out");
+    assert!(begun(&tables, listener).is_none());
     assert!(ended::<CClosure<u32>>(call));
-    assert!(tables.release_matching_listener(listener).is_some());
+    assert!(released(&mut tables, listener));
 }
 
 #[test]
@@ -1864,41 +1904,51 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 }
 
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
-/// undone before it was handed, and stays owed while its callback is out for a call. Turned red by
-/// a walk that hands a verdict twice, that hands a change undone before it was handed, or that
-/// records as handed a verdict whose callback was out.
+/// undone before it was handed, and stays owed while a call of it runs, so two calls of one
+/// listener never overlap. Turned red by a walk that hands a verdict twice, that hands a change
+/// undone before it was handed, or that begins a call beside one that runs (`take_owed_matching`
+/// reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
-    let mut tables = Tables::new();
+    let mut tables = latched_tables();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
         .handle;
-    let listener = tables.declare_matching_listener(filter, 3).unwrap();
-    let take = |callback: &mut u32| Some(*callback);
-    let out = |_: &mut u32| None::<u32>;
-    assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
-        None,
-        "nothing moved"
-    );
+    let listener = tables
+        .declare_matching_listener(filter, latched(3))
+        .unwrap();
+    let owed = |tables: &LatchedTables| {
+        tables
+            .take_owed_matching(&mut 0)
+            .map(|(handle, matching, call)| {
+                let number = call.call;
+                assert!(
+                    !ended::<CClosure<u32>>(call),
+                    "a standing row is not let go"
+                );
+                (handle, matching, number)
+            })
+    };
+    assert_eq!(owed(&tables), None, "nothing moved");
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, true))
     );
-    assert_eq!(
-        tables.take_owed_matching(&mut 0, out),
-        None,
-        "its callback out"
+    let running = begun(&tables, listener).unwrap();
+    assert_eq!(owed(&tables), None, "a call of it runs");
+    assert!(
+        !ended::<CClosure<u32>>(running),
+        "a standing row is not let go"
     );
     assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
+        owed(&tables),
         Some((listener, true, 3)),
-        "still owed once its callback is back"
+        "still owed once its call ended"
     );
-    assert_eq!(tables.take_owed_matching(&mut 0, take), None, "handed once");
+    assert_eq!(owed(&tables), None, "handed once");
     peers.declares.set(false);
     peers.written.set(1);
     assert_eq!(
@@ -1912,7 +1962,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
         Some((filter, true))
     );
     assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
+        owed(&tables),
         None,
         "a change undone before it was handed owes nothing"
     );
@@ -4277,7 +4327,7 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 5 * 2 + held,
+        1 + 4 * 2 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
@@ -4489,8 +4539,77 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.keyexpr, None, "its key was named whole");
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
+}
+
+/// An entity's undeclaration hands back, for each declaration it held last, the rank it stood at
+/// as it went, the one of its own key read once the one its key is named by went before it, and
+/// the links it was told to; and the entity's own links. A row named as another kind than its
+/// table's name says is not undeclared.
+///
+/// # Control
+///
+/// Reading both ranks before either declaration goes (as a caller that ranks them while the rows
+/// stand does) reds the second rank where a pace is reachable; an `undeclare_entity` that skips
+/// the kind check reds the refusal.
+#[test]
+fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
+    let mut tables = Tables::new();
+    let other = tables.declare_keyexpr("other").unwrap();
+    let prefix = tables.declare_keyexpr("demo").unwrap();
+    let own = tables.declare_keyexpr("demo/x").unwrap();
+    let form = KeyForm {
+        prefix: Some(prefix.handle),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::ById,
+    };
+    let sub = tables
+        .declare_subscriber("demo/x", Locality::Any, form, 1)
+        .unwrap();
+    assert_eq!(
+        tables.undeclare_keyexpr(prefix.handle),
+        None,
+        "the row holds it"
+    );
+    assert_eq!(
+        tables.undeclare_keyexpr(own.handle),
+        None,
+        "the row holds it"
+    );
+
+    let as_queryable = DeclaredRow {
+        table: DeclaredTable::Queryables,
+        row: DeclaredRow::of(sub.handle).row,
+    };
+    assert!(
+        tables.undeclare_entity(as_queryable).is_none(),
+        "a subscriber's row named as a queryable's"
+    );
+    assert!(tables.subscriber(sub.handle).is_some(), "it still stands");
+
+    let undeclared = tables
+        .undeclare_entity(DeclaredRow::of(sub.handle))
+        .unwrap();
+    assert_eq!(undeclared.id, sub.id);
+    assert_eq!(undeclared.links, RowLinks::ANY);
+    // `other` stands before both; `own` stood after `prefix`, which went first. A build that
+    // reaches no pace keeps no rank, and reads 0.
+    let (prefix_rank, own_rank) = if crate::replay_pacing::ReplayPacing::REACHABLE {
+        (1, 1)
+    } else {
+        (0, 0)
+    };
+    let told = |gone: Option<KeyexprGone>| gone.map(|gone| (gone.id, gone.links, gone.rank.get()));
+    assert_eq!(
+        told(undeclared.keyexpr),
+        Some((prefix.id, RowLinks::ANY, prefix_rank))
+    );
+    assert_eq!(
+        told(undeclared.named),
+        Some((own.id, RowLinks::ANY, own_rank))
+    );
+    assert!(tables.keyexpr_by_id(other.id).is_some());
 }
 
 /// A liveliness subscriber goes through the undeclaration every kind does: it lets go of both
@@ -4527,8 +4646,8 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
     let undeclared = tables.undeclare_liveliness_subscriber(live.handle).unwrap();
     assert_eq!(undeclared.id, live.id);
     assert_eq!(undeclared.taken, Some(3));
-    assert_eq!(undeclared.keyexpr, Some(prefix.id));
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(prefix.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(prefix.id), None);
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert!(
@@ -4567,7 +4686,11 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4651,7 +4774,11 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
         "the queryable holds it"
     );
     let undeclared = tables.undeclare_queryable(qbl.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id), "it went with the row");
+    assert_eq!(
+        undeclared.named.map(|gone| gone.id),
+        Some(own.id),
+        "it went with the row"
+    );
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         undeclared.retraction.as_ref().and_then(Retracting::names),
@@ -4733,7 +4860,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
     );
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4781,7 +4908,7 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(declared.id),
         "it went with the row"
     );
@@ -4873,7 +5000,7 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
     let undeclared = tables.undeclare_token(token.handle).unwrap();
-    assert_eq!(undeclared.keyexpr, Some(declared.id));
+    assert_eq!(undeclared.keyexpr.map(|gone| gone.id), Some(declared.id));
     assert_eq!(undeclared.named, None);
     assert_eq!(tables.keyexpr_by_id(declared.id), None);
 }
@@ -4942,7 +5069,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
         "the subscriber holds it"
     );
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
-    assert_eq!(undeclared.named, Some(own.id));
+    assert_eq!(undeclared.named.map(|gone| gone.id), Some(own.id));
     assert_eq!(tables.keyexpr_by_id(own.id), None);
     assert_eq!(
         KeyForm::default()
@@ -4975,7 +5102,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .unwrap();
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(
-        undeclared.named,
+        undeclared.named.map(|gone| gone.id),
         Some(own.id),
         "the row's hold was the last"
     );
@@ -5011,7 +5138,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     assert_eq!(row.holds(), (Some(both.handle), None));
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(
-        undeclared.keyexpr,
+        undeclared.keyexpr.map(|gone| gone.id),
         Some(both.id),
         "the row's hold was the last"
     );
@@ -6998,40 +7125,42 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
     assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
 }
 
-/// A matching listener's callback is reached to change through its handle while the listener
-/// stands, and not through that handle once the listener is undeclared, even after another took its
-/// slot. Turned red by an accessor that reads a retired row or ignores the handle's generation.
+/// A matching listener is reached through its handle while the listener stands, and not through
+/// that handle once the listener is undeclared, even after another took its slot of the one table
+/// of entities. Turned red by a read that finds a retired row or ignores the handle's generation,
+/// or that reads a row of another kind as a listener.
 #[test]
-fn a_listeners_callback_is_reached_by_its_handle_until_it_goes() {
+fn a_listener_is_reached_by_its_handle_until_it_goes() {
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap()
         .handle;
     let first = tables.declare_matching_listener(filter, 1).unwrap();
-    if let Some(callback) = tables.matching_listener_callback_mut(first) {
-        *callback = 2;
-    }
-    assert_eq!(
+    let read = |tables: &Tables, handle| {
         tables
             .matching_listeners()
-            .get(first)
-            .map(|row| *row.callback()),
-        Some(2),
-        "changed in its row"
-    );
+            .get(handle)
+            .map(|row| *row.callback())
+    };
+    assert_eq!(read(&tables, first), Some(1));
     let _ = tables.undeclare_matching_listener(first);
-    assert_eq!(tables.matching_listener_callback_mut(first), None);
+    assert_eq!(read(&tables, first), None);
+    let sub = subscribe(&mut tables, "m", Locality::Any, 2);
+    assert_eq!(
+        read(&tables, sub.handle.tag()),
+        None,
+        "a subscriber's row is no listener"
+    );
+    let _ = tables.undeclare_subscriber(sub.handle);
     let second = tables.declare_matching_listener(filter, 3).unwrap();
     assert_eq!(
-        tables.matching_listener_callback_mut(first),
+        read(&tables, first),
         None,
         "the undeclared listener's handle reaches no row that came since"
     );
-    assert_eq!(
-        tables.matching_listener_callback_mut(second).copied(),
-        Some(3)
-    );
+    assert_eq!(read(&tables, second), Some(3));
+    assert_eq!(tables.matching_listeners().iter().count(), 1);
 }
 
 /// A listener declared on an entity's filter does not own it, and its undeclaration leaves the
@@ -8015,7 +8144,8 @@ fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
             crate::row_callback::ListenerCall::Samples(call)
             | crate::row_callback::ListenerCall::Tokens(call) => call.call,
             crate::row_callback::ListenerCall::Token(call) => match *call {},
-            crate::row_callback::ListenerCall::Queries(call) => call.call,
+            crate::row_callback::ListenerCall::Queries(call)
+            | crate::row_callback::ListenerCall::Matching(call) => call.call,
         })
         .collect()
 }
@@ -9026,6 +9156,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
                 TakenRow::Token => (2, 0),
                 TakenRow::LivelinessSubscriber(n) => (3, n),
                 TakenRow::WriteFilter => (4, 0),
+                TakenRow::Matching(n) => (5, n),
             };
             (undeclared.id, kind, callback)
         })
@@ -9353,67 +9484,45 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
-/// A write filter and a matching listener go by one undeclaration: a filter's unwatch takes the
-/// listeners on it first, one a call, each handed back, and the filter, whose Interest ends with
-/// it, once none is left; a listener on an entity's filter ends none and leaves the filter
-/// standing.
+/// A write filter's unwatch takes the filter alone, once no listener is declared on it: it is
+/// refused while one stands, which goes first as an entity's row goes (`undeclare_row`), numbered
+/// by no id and counted on its filter no more, and the filter's Interest then ends with it.
 ///
 /// # Control
 ///
-/// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
-/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`; a filter's
-/// unwatch that took the filter with a listener on it reds `its listener goes first`.
+/// The filter standing while its listener does is the CONTROL. An unwatch that took the filter
+/// with a listener on it reds `refused while a listener stands`; an entity's undeclaration that
+/// left the listener counted on its filter reds `counted no more`.
 #[test]
-fn a_filter_and_a_listener_go_by_one_unwatch() {
+fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
     let asked = filter.interest.expect("a new Interest").id;
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Listener(listener)),
-        None,
-        "ends"
+    assert!(
+        tables.unwatch(filter.handle).is_none(),
+        "refused while a listener stands"
     );
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        None,
-        "a listener on it keeps it"
-    );
-    let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
-    assert_eq!(gone.interest_final, None);
-    assert!(gone.row.is_some());
     assert!(
         tables.write_filters().get(filter.handle).is_some(),
-        "stands"
+        "CONTROL: the filter stands"
     );
-    let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
+    assert_eq!(tables.listener_on(filter.handle), Some(listener));
+    let gone = tables.undeclare_row(DeclaredRow::of(listener)).unwrap();
+    assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
+    assert_eq!(gone.id, 0, "a listener is numbered by no id");
     assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        None,
-        "a filter a listener is on stands while its unwatch takes the listener"
+        tables.kept_write_filter(filter.handle).unwrap().listeners,
+        0,
+        "counted no more"
     );
-    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
-    assert_eq!(gone.listener, Some(again), "its listener goes first");
-    assert_eq!(gone.interest_final, None);
-    assert!(gone.row.is_some(), "the listener's row is handed back");
-    assert!(tables.matching_listeners().get(again).is_none());
-    assert!(
-        tables.write_filters().get(filter.handle).is_some(),
-        "the filter stands until no listener is left"
-    );
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        Some(filter.handle)
-    );
-    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
-    assert_eq!(gone.listener, None);
+    assert_eq!(tables.listener_on(filter.handle), None);
+    let gone = tables.unwatch(filter.handle).unwrap();
     assert_eq!(gone.interest_final, Some(asked));
-    assert!(gone.row.is_none(), "a filter hands back no row of its own");
     assert!(tables.write_filters().get(filter.handle).is_none());
-    assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
-    assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
+    assert!(tables.unwatch(filter.handle).is_none());
 }
 
 /// A write filter's undeclaration hands back the id it spent, which the session's groups were
@@ -9442,7 +9551,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         )
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(
         gone.interest_final,
         Some(asking.id),
@@ -9454,7 +9563,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         .declare_entity("demo/s", KeyForm::default(), filter(None))
         .unwrap();
     let handle: WriteFilterHandle = spending.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(gone.interest_final, None, "no Interest");
     assert_eq!(gone.spent, Some(spending.id), "spent");
 
@@ -9767,7 +9876,7 @@ fn found_in(tables: &Tables, handle: KeyexprHandle) -> FoundDeclaration<'_> {
         .expect("a declaration that stands");
     FoundDeclaration {
         handle,
-        count: &row.head.count,
+        count: row.head.count(),
     }
 }
 
@@ -10518,7 +10627,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         tables.write_filters().get(filter.handle).unwrap()
     ));
     assert!(core::ptr::eq(
-        tables.matching_listener(listener).unwrap(),
+        tables.kept_matching_listener(listener).unwrap(),
         tables.matching_listeners().get(listener).unwrap()
     ));
     assert_eq!(
@@ -10526,7 +10635,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         "one/sub"
     );
     assert_eq!(
-        tables.matching_listener(listener).unwrap().filter(),
+        tables.kept_matching_listener(listener).unwrap().filter(),
         filter.handle
     );
 
@@ -10536,7 +10645,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         .is_some());
     assert!(tables.undeclare_subscriber(sub.handle).is_some());
     assert_eq!(tables.undeclare_keyexpr(key.handle), Some(key.id));
-    assert!(tables.matching_listener(listener).is_none());
+    assert!(tables.kept_matching_listener(listener).is_none());
     assert!(tables.write_filter(filter.handle).is_none());
     assert!(tables.subscriber(sub.handle).is_none());
     assert!(tables.keyexpr(key.handle).is_none());
@@ -10579,7 +10688,7 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     ));
     assert!(core::ptr::eq(
         tables.kept_matching_listener(listener).unwrap(),
-        tables.kept_matching().unwrap().get(listener).unwrap()
+        tables.matching_listeners().get(listener).unwrap()
     ));
     assert!(core::ptr::eq(
         tables.kept_pending_get(get.handle).unwrap(),
@@ -10611,4 +10720,41 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     assert!(none.kept_write_filter(filter.handle).is_none());
     assert!(none.kept_matching_listener(listener).is_none());
     assert!(none.kept_pending_get(get.handle).is_none());
+}
+
+/// A holder that keeps a declaration's count reads its facts at the count's address with no lock:
+/// the id the wire names the declaration by and the links it was told to, the count first among
+/// them, as the declaration answered them. Turned red by a head whose facts do not begin at its
+/// count (a field put before them), which reads another field as the id.
+#[test]
+fn a_declarations_facts_are_read_at_its_counts_address() {
+    let mut tables = Tables::new();
+    let first = tables.declare_keyexpr("demo/facts/first").unwrap();
+    let second = tables
+        .declare_keyexpr_on(
+            "demo/facts/second",
+            crate::link_restriction::RowLinks::ANY,
+            true,
+            |_| true,
+        )
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    for declared in [&first, &second] {
+        let row = tables.keyexprs().get(declared.handle).unwrap();
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()) as usize,
+            declared.count,
+            "the declaration names its count where the row keeps it"
+        );
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()).cast::<u8>(),
+            core::ptr::from_ref(row.head().facts()).cast::<u8>(),
+            "the count is the first of the facts"
+        );
+        // SAFETY: the count is a row's, standing for the read.
+        let facts = unsafe { row.head().count().facts() };
+        assert_eq!(facts.id(), declared.id);
+        assert!(facts.links() == row.links());
+        assert_eq!(facts.count().holds(), 1);
+    }
 }

@@ -1949,8 +1949,7 @@ config WZ_POLICY_DIAL_IN_FLIGHT
 	  open or the redial for as long. On, the connect is begun without waiting and
 	  asked at each later step, and a connect refused once under way passes to the
 	  next address its host resolved to. A build without the dial-in-flight
-	  capability has only off. A library on the tokio engine has only on: its dials
-	  connect on tasks of their own.
+	  capability has only off.
 	  Upstream: zenoh-pico's open connects and waits in one call, walking the
 	  resolver's addresses there.
 
@@ -1982,9 +1981,7 @@ config WZ_POLICY_DIAL_ADDRESS_READER
 	  no address in is refused as a host it answers none for. On, an address is read
 	  by wz's own reader, held to zenoh's grammar of a socket address, and the
 	  resolver is handed names alone, a name being a text whose last label opens with
-	  a letter. A build without the dial-address-reader capability has only off. A
-	  library on the tokio engine has only on: its dials read the address an endpoint
-	  writes with the engine's own reader of locators.
+	  a letter. A build without the dial-address-reader capability has only off.
 	  Upstream: zenoh-pico hands every endpoint's host to getaddrinfo, an address as
 	  well as a name, so an address is read by the C library's grammar.
 
@@ -2085,8 +2082,7 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	  Off, as zenoh-pico, each reply leaves as its callback makes it and the Final
 	  after the callbacks, possibly in a later frame. On, the replies wait in the
 	  face's open frame and leave with the Final in one send. A build without the
-	  query-replies-with-final capability has only off. A library on the tokio engine
-	  has only off: it holds no reply for the Final.
+	  query-replies-with-final capability has only off.
 	  Upstream: zenoh-pico sends each reply as its queryable's callback makes it and
 	  the Final after the callbacks, each a send of its own.
 

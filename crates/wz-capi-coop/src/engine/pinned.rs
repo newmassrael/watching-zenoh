@@ -389,6 +389,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
+                        // A fan reaches no listener's row either.
+                        ListenerCall::Matching(call) => {
+                            // SAFETY: the call was begun on its row by the pin and is ended once,
+                            // with no lock held.
+                            unsafe { call.finish() }
+                        }
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);

@@ -324,6 +324,8 @@ The size columns are estimates unless a cell is 0 by construction; section 3.1 g
 | **T8** | the router thread-per-core (P7): one cooperative engine per core, faces partitioned, rings between cores | the intermediate's single engine as the router default | the router's performance cells; the routing layers again | T5; U1 S1 to S3 | 0 to +2% | +1% to +5% | 0 |
 | **T9** | the rest of `wz-runtime-tokio`'s consumers onto the cooperative engine: storage, plugins, the REST bridge and configuration hot reload over the router preset (`wz-ap-demo`, `wz-rest`, `wz`), the switchboard (`wz-ap-demo-app`), `wz-mesh-client`; then the crate itself | **`wz-runtime-tokio`**, all but the driver of 2.5; `wz-runtime-tokio-multicast-tests`; the test support's tokio harness | `wz-integration-tests`' storage and REST targets; the demo's E-layer legs | T5, T1d | 0 | 0 | 0 |
 
+T2e is in: `wz-capi-pico` names no `engine-tokio` and has no `wz-capi-core` dependency, `fixed-by-engine-tokio` is gone from `wz-session-core`, `wz_config.py` states the cooperative engine for every pico build, and the pico lanes of `scripts/run-ci.sh` build the cooperative library without `std` alone.
+
 **`wz-capi-core` is deleted by T7**, which comes after the router's swap. `wz-runtime-tokio` is deleted by T9, down to the driver crate.
 
 ### 3.1 The basis of the size ranges
@@ -625,7 +627,9 @@ back with `Probed::NoRoom` and a later offer of the same message passes it in in
   chains keep the open's version and the keyexpr cache's versioning is not reached. A door that
   replaces a policy is a step of its own.
 
-After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`. To read
+After g3 the ratchet's `interceptors` moves from `activate` to `forward` for `wz-capi-c`: the
+feature names each engine's chains by the weak form, the cooperative one's with its four kinds, and
+`wz_capi_c_config_acl_verdicts` reads the router core's access control. To read
 at g3: whether the tokio session's shared chain slot (`session/mod.rs`, the clone of
 `interceptors_egress`) gives a downsampling rule one instant per face, as upstream's per-transport
 factory does, or one per session; the cooperative engine takes upstream's either way.

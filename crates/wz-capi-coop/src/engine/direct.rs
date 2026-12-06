@@ -214,6 +214,11 @@ pub(crate) trait RecordActions:
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>);
 
+    /// The face's peer as the session's ingress rules read it, `None` for a face they do not
+    /// govern.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer>;
+
     /// What the face's tables read of the shared memory its peer names, as the face's link's
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
@@ -246,6 +251,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, event: &IterationEvent<'_, '_>) {
         self.note_requests(event);
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        Some(*self)
     }
 
     #[cfg(feature = "transport-shm")]
@@ -293,6 +303,12 @@ where
     #[cfg(all(feature = "queryable", feature = "shared-key-ids"))]
     fn keep_request_keys(&self, _event: &IterationEvent<'_, '_>) {}
 
+    // Upstream installs no access control on a multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        None
+    }
+
     // A group negotiates nothing with its members, so no handshake stamps its tables.
     #[cfg(feature = "transport-shm")]
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
@@ -335,6 +351,14 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.keep_request_keys(event),
             FaceSink::Group(group) => group.keep_request_keys(event),
+        }
+    }
+
+    #[cfg(feature = "interceptors")]
+    fn ingress_peer(&self) -> Option<&dyn super::ingress::FacePeer> {
+        match self {
+            FaceSink::Link(link) => link.ingress_peer(),
+            FaceSink::Group(group) => group.ingress_peer(),
         }
     }
 
@@ -1185,6 +1209,40 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.hand_record(record);
         #[cfg(feature = "threads")]
         self.hold_again(held);
+    }
+
+    // A record is judged where the session states ingress rules; a group's step hands its
+    // members' records unjudged, as upstream governs no multicast transport.
+    #[cfg(feature = "interceptors")]
+    fn judges(&self) -> bool {
+        #[cfg(feature = "group")]
+        if self.group.is_some() {
+            return false;
+        }
+        !self.engine.ingress.is_empty()
+    }
+
+    // Judged under the session's lock, which the face's key is read under: the hold the step is
+    // made under where it has one, else a take of its own.
+    #[cfg(feature = "interceptors")]
+    fn admit(
+        &mut self,
+        facts: &wz_session_core::judged::JudgedFacts<'_>,
+    ) -> wz_session_core::driver_loop::Admission {
+        let Some(peer) = self.records.answer.ingress_peer() else {
+            return wz_session_core::driver_loop::Admission::Deliver;
+        };
+        let face = self.records.face;
+        let rules = &self.engine.ingress;
+        #[cfg(feature = "threads")]
+        if let Some(held) = self.held.as_mut() {
+            return super::ingress::admission(rules, &mut held.0, face, facts, peer);
+        }
+        match self.engine.live() {
+            Some(mut held) => super::ingress::admission(rules, &mut held.0, face, facts, peer),
+            // A closed session hands no record out.
+            None => wz_session_core::driver_loop::Admission::Drop,
+        }
     }
 
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
@@ -8510,6 +8568,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             limits: resolve_limits(&half.config),
             #[cfg(feature = "routing-namespace")]
             namespace: half.config.namespace.as_ref(),
+            #[cfg(feature = "interceptors")]
+            traffic_policy: half.config.traffic_policy.as_ref(),
         };
         let placed = half.transport.place_wire(
             &mut calls,

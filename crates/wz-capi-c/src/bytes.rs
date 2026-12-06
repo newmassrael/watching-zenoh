@@ -552,14 +552,7 @@ pub(crate) enum Outbound {
 impl Outbound {
     /// The bytes this payload holds, whichever way it is held: what a path that cannot
     /// carry a descriptor sends, and what the descriptor stands in for on one that can.
-    #[cfg(any(
-        test,
-        feature = "queryable",
-        all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        )
-    ))]
+    #[cfg(any(test, feature = "queryable"))]
     pub(crate) fn bytes(&self) -> &[u8] {
         match self {
             Outbound::Bytes(bytes) => bytes,
@@ -686,7 +679,8 @@ pub(crate) fn publish_outbound(
             feature = "zenoh-c-shared-memory",
             not(feature = "zenoh-c-no-unstable-api")
         ))]
-        Outbound::Chunk(chunk) => engine.publish_shm_on_wire_all(
+        Outbound::Chunk(chunk) => wz_capi_port::SessionApi::publish_shm_on_wire_all(
+            engine,
             keyexpr,
             &wire_key(mapping),
             wz_shm_host::shm_buffer::IssuedBuffer::into_send_handle(chunk),
@@ -2222,9 +2216,11 @@ mod spare_state_tests {
 }
 
 /// A put of a chunk of shared memory goes through the port whatever names its key, and the chunk
-/// is the handle the port sends, not a second holder beside it.
+/// is the handle the port sends, not a second holder beside it. Over the tokio engine's session;
+/// the cooperative engine's own put of a buffer is its crate's (`tests::local`).
 #[cfg(all(
     test,
+    feature = "engine-tokio",
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api"),
     target_os = "linux"

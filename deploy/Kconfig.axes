@@ -39,29 +39,6 @@ config WZ_ROLE_ROUTER
 
 endchoice
 
-choice WZ_ENGINE
-	prompt "The engine a pico ABI build runs its sessions on"
-	default WZ_ENGINE_COOP
-	help
-	  The cooperative engine is the one sans-I/O engine the C ABI presets run on, and the base of the
-	  pico ABI names it; it runs every capability but the planes not yet ported to it. The tokio
-	  engine runs those until it leaves the C library (phase P5).
-
-config WZ_ENGINE_TOKIO
-	bool "The tokio engine: each session on a runtime of its own"
-	help
-	  `engine-tokio`, named in the place of the base's `os-host`; the library links `std`.
-
-config WZ_ENGINE_COOP
-	bool "The cooperative engine: each session stepped by the program or its read task"
-	help
-	  `os-host`: a session is stepped by the program's own calls (zp_read, zp_spin_once) in
-	  zenoh-pico's single-threaded arm, and by the read task the program starts in its multi-threaded
-	  arm, as zenoh-pico's are. It is the base's engine; a configuration that also turns on a
-	  capability only the tokio engine runs is refused when it is resolved, by the capability's name.
-
-endchoice
-
 choice WZ_TABLE_MEMORY
 	prompt "When a session of the cooperative engine takes the memory of its tables"
 	default WZ_TABLE_MEMORY_AT_OPEN

@@ -115,13 +115,14 @@ const ORDER: &[DeclaredTable] = &[
 ];
 
 /// The table of [`ORDER`] whose slots hold the rows of `table`: the one table of entities for a
-/// liveliness subscriber, a token and a queryable, whose rows are that table's, so a row's place is
+/// liveliness subscriber, a token, a queryable and a matching listener, whose rows are that table's, so a row's place is
 /// its rank among them.
 fn lap_of(table: DeclaredTable) -> DeclaredTable {
     match table {
         DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
-        | DeclaredTable::Queryables => DeclaredTable::Subscribers,
+        | DeclaredTable::Queryables
+        | DeclaredTable::MatchingListeners => DeclaredTable::Subscribers,
         other => other,
     }
 }
@@ -1359,7 +1360,8 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         DeclaredTable::Subscribers
         | DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
-        | DeclaredTable::Queryables => {
+        | DeclaredTable::Queryables
+        | DeclaredTable::MatchingListeners => {
             let row = tables.subscriber(Handle::from_bits(bits)?)?;
             let kind = match row.callback().kind() {
                 ListenerKind::Samples => DeclaredKind::Subscriber,
@@ -1382,6 +1384,8 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
                 ListenerKind::Tokens | ListenerKind::Token => return None,
                 #[cfg(not(feature = "queryable"))]
                 ListenerKind::Queries => return None,
+                // A listener is told to no peer: its place holds nothing to send.
+                ListenerKind::Matching => return None,
             };
             (kind, row.id(), row.key(), row.complete(), row.origin())
         }
@@ -3024,7 +3028,7 @@ mod tests {
                 .undeclare_subscriber(subscriber.handle)
                 .expect("the subscriber stood");
             assert_eq!(
-                undeclared.keyexpr,
+                undeclared.keyexpr.map(|gone| gone.id),
                 Some(declared.id),
                 "the declaration went with the row"
             );

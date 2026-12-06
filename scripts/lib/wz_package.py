@@ -135,8 +135,8 @@ BUNDLED_KEYS = ["soname", "path", "sha256", "size", "elf"]
 # An input the package carries beside what was built from it: a node declaration, under `node/`, so
 # the package says what it was made from in bytes a reader can hold the built file to with no tree.
 INPUT_KEYS = ["kind", "id", "path", "sha256", "size"]
-# `features` is the feature list each ABI's library is built with under the profile, on the engine
-# it chooses; an ABI whose build the profile refuses has no entry.
+# `features` is the feature list each ABI's library is built with under the profile, on that ABI's
+# engine; an ABI whose build the profile refuses has no entry.
 PROFILE_KEYS = ["id", "base", "capabilities", "features", "limits"]
 PROFILES_DIR = ROOT / "configs" / "profiles"
 BUILT_FROM_KEYS = ["commit", "tree_clean"]
@@ -543,10 +543,9 @@ def resolve_profile(decl: dict, profile_id: str) -> dict:
     for line in wz_config.resolved_limit_env(decl, kconf):
         key, _, value = line.partition("=")
         limits[key] = int(value)
-    # The resolution the build itself takes (`artifact_build`), so the engine the profile chooses
-    # is in the record as its capabilities are: the tokio engine's features stand in the place of
-    # the base's cooperative one. The cooperative engine chosen for an ABI with one engine is a
-    # build the profile refuses, so that ABI has no entry and a library of it is refused by name.
+    # The resolution the build itself takes (`artifact_build`), so each ABI's engine is in the
+    # record as its capabilities are. A build the profile refuses leaves that ABI no entry, and a
+    # library of it is refused by name.
     features = {}
     for abi in wz_config.ABIS:
         try:
@@ -2268,19 +2267,13 @@ def _selftest() -> int:
     on_view = artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so", pico_blob, wanted)
     expect("a library built with what the profile asks has no profile finding",
            profile_findings(decl, view, [on_view]) == [])
-    # A profile that chooses the tokio engine builds the pico library with that engine's features in
-    # the place of the base's cooperative one: the library is held to those, never to the base.
-    tokio = wz_config.tokio_features(view["features"]["pico"], wz_config.engine_option_features(decl, "tokio"))
-    tokio_view = {**view, "features": {**view["features"], "pico": tokio}}
-    on_tokio = {**on_view, "features": sorted(tokio)}
-    expect("a library on the engine its profile chooses has no profile finding",
-           wz_config.BASE_ENGINE_FEATURE not in tokio and "engine-tokio" in tokio
-           and profile_findings(decl, tokio_view, [on_tokio]) == [])
-    expect("a library on the base's engine under a profile that chooses the tokio one is a finding",
-           any("lacks the feature `engine-tokio`" in f for f in profile_findings(decl, tokio_view, [on_view])))
-    expect("a library on the tokio engine under a profile that keeps the base's is a finding",
-           any(f"lacks the feature `{wz_config.BASE_ENGINE_FEATURE}`" in f
-               for f in profile_findings(decl, view, [on_tokio])))
+    # The pico library runs its sessions on the base's engine: one built without it is held to it.
+    engineless = {**on_view, "features": [f for f in on_view["features"]
+                                          if f != wz_config.BASE_ENGINE_FEATURE]}
+    expect("a pico library built without its engine is a finding",
+           wz_config.BASE_ENGINE_FEATURE in on_view["features"]
+           and any(f"lacks the feature `{wz_config.BASE_ENGINE_FEATURE}`" in f
+                   for f in profile_findings(decl, view, [engineless])))
     expect("a library of an ABI the profile resolves no build of is a finding",
            any("resolves no build of the c ABI" in f
                for f in profile_findings(decl, pico_only, [{**on_view, "id": "capi-c"}])))
@@ -2326,9 +2319,9 @@ def _selftest() -> int:
                "query" in real["capabilities"] and "peer" not in real["capabilities"]
                and real["base"] == "zenoh-c" and real["id"] == "host-client-tcp-query")
         raweth = resolve_profile(decl, "host-peer-raweth")
-        expect("a registered profile that chooses the tokio engine records that engine's features",
-               "engine-tokio" in raweth["features"]["pico"]
-               and wz_config.BASE_ENGINE_FEATURE not in raweth["features"]["pico"]
+        expect("a registered profile records the pico ABI's engine among its features",
+               wz_config.BASE_ENGINE_FEATURE in raweth["features"]["pico"]
+               and "raweth-transport" in raweth["features"]["pico"]
                and wz_config.BASE_ENGINE_FEATURE in real["features"]["pico"])
         for registered in (real, raweth):
             for lib_row in (pico, c_row):
