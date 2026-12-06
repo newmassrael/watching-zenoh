@@ -1503,14 +1503,16 @@ layer_0_preflight_lints() {
     # dirty workspace costs one full hosted round-trip PER dirty workspace;
     # reporting all of them is one push instead of N.
     #
-    # READ THE OUTPUT AS FILES, NOT AS A WORKSPACE COUNT. These seven
-    # workspaces OVERLAP: every deploy/* one path-depends on crates/, and
-    # `cargo fmt --all` follows that, so ONE dirty file under crates/ makes
-    # all seven report FAIL (measured at R311y415). That is not seven
-    # problems — the fail-fast form simply hid the redundancy by returning
-    # on the first. The `Diff in <path>` lines cargo prints above each FAIL
-    # are the actual defect list. The unique reach of the six deploy lanes
-    # is their OWN sources, which nothing else in the repo fmt-checks.
+    # EACH WORKSPACE ITS OWN MEMBERS, NOT `--all`. `cargo fmt --all` also
+    # formats every path dependency, and runs `cargo metadata` again for each:
+    # every deploy/* workspace path-depends on crates/, so each of the
+    # twenty-odd workspaces re-checked crates/ and vendor/sce (4,939 distinct
+    # files and 10,698 visits for deploy/host-slot-node, whose own are 7;
+    # 70.7 s against 0.3 s, measured 2026-12-07). On the hosted runner that was
+    # 650 s of Layer 0 with no output. Each member is now checked by its own
+    # workspace, a tracked source no member holds by 0.1b below, and
+    # vendor/sce, a submodule outside the index, is not wz's to format
+    # (scripts/lib/rust-fmt-scope.sh): the same population, once.
     local fdir fmt_rc=0 owed owed_here fmt_log fmt_reached
     fmt_reached="$(mktemp)"
     for owed in "${fmt_owed[@]}"; do
@@ -1529,7 +1531,7 @@ layer_0_preflight_lints() {
             [[ "$fdir" == "$owed" ]] && owed_here=1
         done
         if (( owed_here == 1 )); then
-            if (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never >/dev/null 2>&1); then
+            if (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never >/dev/null 2>&1); then
                 echo "  Layer0 FAIL: ${fdir} is fmt-clean now; remove it from fmt_owed so it stays graded" >&2
                 fmt_rc=1
             else
@@ -1540,14 +1542,14 @@ layer_0_preflight_lints() {
         # --verbose names every file cargo fmt reaches, so 0.1b below can grade the
         # ones it does not.
         fmt_log="$(mktemp)"
-        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt --all -- --check --color=never --verbose) \
+        if ! (cd "$fdir" && cargo "+${fmt_channel}" fmt -- --check --color=never --verbose) \
             >"$fmt_log" 2>&1; then
             command grep -avE '^(Formatting |Spent )' "$fmt_log" || true
             # R311y415 — ` FAIL: ` exactly, not the older ` FAIL `: that is
             # the token y414's GitHub `::error` extractor lifts. With the
             # old spelling every Layer 0 red produced an EMPTY annotation
             # body, the same defect y414 fixed for the count guards.
-            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt --all)\`" >&2
+            echo "  Layer0 FAIL: fmt --check ${fdir} — run \`(cd ${fdir} && cargo +${fmt_channel} fmt)\`" >&2
             fmt_rc=1
         fi
         sed -n 's/^Formatting //p' "$fmt_log" >>"$fmt_reached"
@@ -11437,7 +11439,7 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# E10, M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
 # (`pico_library_dir reference`): its features with the host's secure channel
 # (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
 # (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
@@ -12522,7 +12524,15 @@ layer_c1d_cargo_test_pubsub() {
     # 7 -> 9 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     # 9 -> 6: 95c0410cc1 deleted the plain-put receive lane and its three tests this filter took,
     # the frame of repeated keys among them; the owned path's own tests stay.
-    _runci_guarded_test "C1d match cache out" 6 \
+    # 6 -> 7: 85b7a7102b added pubsub's `a_region_match_memory_is_made_no_slot`, a test of the
+    # memory itself, which the filter takes. The seven: limits'
+    # `match_memo_slots_with_nothing_stated_holds_the_build_value` and
+    # `match_memo_slots_stated_is_the_count_the_cache_holds`; pubsub's
+    # `a_region_match_memory_is_made_no_slot`, `a_match_memory_of_zero_bytes_remembers_no_answer`,
+    # `the_match_memory_follows_the_subscriptions_and_the_locality`,
+    # `a_repeated_key_is_matched_once_with_slots_and_every_time_without` and
+    # `match_memo_position_tests`' one.
+    _runci_guarded_test "C1d match cache out" 7 \
         env WZ_LIMIT_MATCH_MEMO_SLOTS=0 \
         cargo test -p wz-session-core --features codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp \
         --lib --quiet -- match_mem repeated_key || return 1
@@ -13016,7 +13026,14 @@ layer_c1g_cargo_test_observer() {
     _runci_guarded_test C1g 8 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
     # 41 -> 42 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
-    _runci_guarded_test C1g 22 \
+    # 22 -> 23: declare::lent_tests compiles 8 here (its `interest-future` case is off) and
+    # peer_tables::lent_tests 15. 98073ae415 and 604c4b682b added the set's key handle cases
+    # (`a_set_names_one_key_handle_its_tables_share`,
+    # `every_view_a_set_lends_is_lent_the_sets_own_handle`,
+    # `tables_let_go_give_their_keys_back_through_the_sets_handle`); a459b8ea99 deleted
+    # `a_lent_stage_holds_a_replys_identities` with the reply stage and 9510a18f32
+    # `a_lent_peer_holds_a_liveliness_answer` when interest answers went to a writer.
+    _runci_guarded_test C1g 23 \
         cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
     # S9d -- the control messages WRITTEN from the caller's own text
     # (`lent_control`): every writer byte-equal to the owned builder it mirrors across
@@ -14367,7 +14384,9 @@ layer_c1cn_nondefault_features() {
     # (93 percent) on run 40429162789 against 880 s for the first: the builds are
     # about 1400 s of it and the census slice is the rest, so moving census
     # positions between shards cannot balance them, and the builds get a job of
-    # their own.
+    # their own. `join` runs the census's verdict alone, over the units the census
+    # shards wrote and the job gathered into `WZ_CENSUS_JOIN_DIR`: a sharded census
+    # lists units and judges nothing, because a member's units may lie in two shards.
     local _part="${WZ_C1CN_PART:-all}"
     local _shard0=0 _census=1
     case "$_part" in
@@ -14376,8 +14395,12 @@ layer_c1cn_nondefault_features() {
             ;;
         census) ;;
         builds) _shard0=1; _census=0 ;;
+        join)
+            bash scripts/lib/nondefault-tests-gate.sh --census-join "${WZ_CENSUS_JOIN_DIR:-}" || return 1
+            return 0
+            ;;
         *)
-            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds" >&2
+            echo "  C1cn FAIL: WZ_C1CN_PART=$_part is none of all, census, builds, join" >&2
             return 1
             ;;
     esac
@@ -27621,7 +27644,8 @@ layer_e7s_router_hat_data_plane_scaling() {
 # SCE Mesh's Zenoh binding (SCE_MESH.md section 20) asks its client for four things: subscribe to
 # keys, subscribe to presence, declare presence, put. SCE publishes the kit a client must pass
 # (`sce_rust_mesh::conformance`, behind its `conformance` feature), and `wz-mesh-client` is this
-# repository's client: a session of wz's Rust API behind the `ZenohClient` trait. The
+# repository's client: a session of wz's Rust API on the cooperative engine behind the
+# `ZenohClient` trait. The
 # kit's functions run against a real `--router-hat` router, so the claim that this client does what
 # upstream's does is a test and not a sentence.
 #
@@ -27637,13 +27661,15 @@ layer_e7s_router_hat_data_plane_scaling() {
 # red: presence history switched off fails the four kit tests, and a put sent as `Drop` fails the
 # congestion one. One more holds the session-end notice alone: a client whose router is killed is
 # told, and the put after it is refused for good rather than left to a session dialling again.
+# And one holds the engine: `zenoh::FEATURES` names the cooperative engine and not the tokio one,
+# because a build that turned both on would run the tokio one under every test above.
 #
 # The build is the demo as a router WITH the liveliness plane (`routing-token-tables`), which the
 # binding's readiness rides on. It is not E7s's build: E7s measures a router and must not carry a
 # feature that changes what it measures. Every test fn name carries `wz_router_hat_`, because the
 # default Layer E sweep skips by the TEST name (`--skip wz_router`) and not by the file's, so the
-# `--skip` leaves all fourteen to this lane. The count guard is 14 so that a dropped `#[ignore]`
-# (selecting none) or a renamed test reddens. The last two hold what a client relies on without
+# `--skip` leaves all fifteen to this lane. The count guard is 15 so that a dropped `#[ignore]`
+# (selecting none) or a renamed test reddens. Two more hold what a client relies on without
 # asking: a subscriber that stopped reading does not stop the router serving the faces that have
 # nothing to do with it (`Block` puts, and `Drop` puts as the control). With the router's credit
 # stage switched off the `Block` one fails (the live subscriber waited 10.0 s and received 280
@@ -27651,7 +27677,7 @@ layer_e7s_router_hat_data_plane_scaling() {
 layer_e7m_wz_mesh_client_conformance() {
     (cd crates && cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet) || return 1
     wz_test_args wz-integration-tests wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does
-    _runci_guarded_test "E7m wz mesh client conformance" 14 \
+    _runci_guarded_test "E7m wz mesh client conformance" 15 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
 }
@@ -27826,11 +27852,17 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 # The pico count is printed and deliberately NOT gated -- asserting it is a
 # 15%-red lane, which is the trap this comment exists to keep shut.
 layer_e10_close_frame_on_teardown() {
+    # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
+    local -x WZ_PICO_LIBRARY_FORM=reference
     (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
         _pico_cli_unavailable "Layer E10" || return 1
         return 0
     fi
+    # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
+    # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
+    # that read a library an earlier lane of its job left behind would judge nothing on its own.
+    pico_build_coop_reference || return 1
     wz_test_args wz-integration-tests close_frame_on_teardown
     _runci_guarded_test "E10 close frame on teardown" 1 \
         cargo test -p wz-integration-tests \

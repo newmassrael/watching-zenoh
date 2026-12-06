@@ -1,0 +1,311 @@
+# The cooperative engine's fan-in: where each message's cost goes (design draft)
+
+Status: design draft, 2026-12-06, on origin/main `eb6b065edd`. Nothing here is built or measured
+by this note. Section 1 is the one reading it starts from; sections 2 to 4 are read off the code,
+file:line on that commit; the effects in section 4 are estimates marked [estimate], which the
+measurements of section 5 judge before any code is written.
+
+## 1. The reading
+
+`scripts/pico-compare.sh parity c-engines` on pc4, 24 boots of each arm, run
+`host-c-engines-20261206T130358-26`. The arms are `wz-capi-c` built twice from one tree with
+`--no-default-features --features <engine>,peer,interest-answer` (`scripts/pico-compare.sh`
+@ `parity_engine_words()`): arm P `engine-tokio`, arm W `os-host` (the cooperative engine).
+The fan-in step (`scripts/host-bench/parity.py` @ `def fanin(`) runs `work_sub.c` listening on
+the server CPUs and N of upstream's `z_pub_thr` (8-byte payload, free-running) on the client
+CPUs, every program linked against the SAME arm, and reads the subscriber's own CPU over the
+window divided by the messages it counted.
+
+| cell | P (tokio) | W (cooperative) | W / P |
+|---|---:|---:|---:|
+| `fanin_4p_0us_8B` throughput | | | 0.19 |
+| `fanin_4p_0us_8B` subscriber CPU per message | 1,350 ns | 7,046 ns | 5.2 |
+| `fanin_4p_1us_8B` throughput (1 us of work in each callback) | | | 0.81 |
+
+Two facts shape everything below:
+
+- The gap is a fixed cost that shrinks when the callback is slower. A cost of the message's own
+  bytes would not shrink; a cost that is paid per hand-over between threads, or per pass that
+  reads few messages, does: a slower callback leaves more input behind each pass and keeps each
+  thread out of the shared state for longer.
+- The publishers belong to the arm too. Arm W's subscriber reads what four cooperative
+  publishers wrote, arm P's what four tokio publishers wrote, so a cost of the cooperative
+  publisher's output lands in arm W's subscriber CPU.
+
+## 1a. The goal
+
+The owner's goal of 2026-12-06: the cooperative engine WINS every cell against the tokio engine,
+throughput and CPU per message alike; the floor of decision 5 (no worse than 5 per cent) is not the
+goal, and a structure whose predicted end is a tie is not adopted. Section 4 therefore gives, for
+each replacement, the ratio to tokio it is predicted to reach (section 4.5), and the set of
+replacements is adopted only because its predicted end is a win in both cells.
+
+## 2. The paths, step by step
+
+The build under arm W is the multi-lock form of `wz-capi-coop`: `threads` with the host's face
+locks and no `transport-multilink`, so `crates/wz-capi-coop/build.rs` sets `wz_leaders`,
+`wz_watches`, `wz_face_places` and `wz_plans`, not `wz_one_lock`; `os-host` turns on
+`read-team` (`crates/wz-capi-c/Cargo.toml` @ `"wz-capi-coop/read-team",`), a read task of
+`READ_TEAM` = 2 threads (`crates/wz-capi-coop/src/engine.rs:5765`).
+
+### 2.1 Cooperative subscriber (arm W)
+
+Per PASS (one sit in the reader's seat, the faces it claimed stepped after it stands up):
+
+| step | where | system calls | locks of the session (hand-off lock) | wakes, hops |
+|---|---|---|---|---|
+| sit in the seat, waiting while the other thread sits | `engine.rs:20989` -> `engine/seat.rs:182` (`sit_while`), the seat's mark under `CoreLock` (`engine.rs:3610`) | futex when it waits | 1 take; a condvar wait when seated | a hop each time the seat passes to the other thread |
+| the wait: the kept set where no face is lent (`engine/direct.rs:6545`), else gathered anew | `direct.rs:6518` -> `direct.rs:8898` (`link_wait`, `self.live()` at `:8930`) -> `wz-runtime-posix/src/net.rs:198` | 1 `poll` over every face not lent | 1 take where gathered (the usual case with a team: the other thread holds faces lent) | |
+| stand up | `engine/seat.rs:257` | futex wake when the other thread waits | 1 take; `notify_all` (`engine.rs:3621`) | wakes the other thread to lead the next pass |
+| step each claimed face | `direct.rs:5927` -> `direct.rs:9074` (`walk`) -> `wz-session-core/src/face_read/walk.rs:189` | 1 `recv` (`wz-runtime-coop/src/stream_link.rs:1797` -> `wz-runtime-posix/src/stream.rs:454`), into a 64 KiB buffer | none for the walk itself (`direct.rs` @ `let mut held = None;`) | |
+| between units | `walk.rs:348` (`time_now`) | a clock read (vDSO) per unit | | |
+| give the rows back | `direct.rs:6116` (`give_back`), `:6192` (`back_off_seat`), `:6209` (`hand_back`) -> `:6246` (`watch`) | an `eventfd` write (`net.rs:321`) where the seated reader must be woken; a `poll` of the watched face | 1 take for the try of the seat, 1 more to stand up from it | a wake of the seated thread |
+| the session's own entry where due | `direct.rs:5980` (`serve_stepped`) | | 1 take when due | |
+
+So a pass costs, at the least, one `poll`, one `recv`, four to five takes of the session's lock,
+and, while both threads of the team are busy, one or two futex wakes and as many waits.
+
+Per RECORD (each Push of a unit):
+
+| step | where | locks | atomics, copies, allocations |
+|---|---|---|---|
+| the record handed to the sink | `direct.rs:1193` (`record`) -> `:820` (`hand_record`) -> `:853` (`on_record`) | 1 take of the session's lock (`direct.rs:885`, `CoopEngine::live` at `engine.rs:13398`) | `closed` read twice; the key arena marked held |
+| the sample read where it lies, the subscribers pinned | `engine/pinned.rs:51` (`hand_lent_push_held`) -> `:321` (`pin_and_call`) -> `:337` (`pin_walk`) | under that take | key resolved through the face's aliases; every subscriber row matched against the key; a call begun on each row reached |
+| the lock let go | `engine.rs:3757` (`CoreGuard::drop`) -> `:3670` (`letting_go`) | the release, a hand-over where a thread sleeps on the lock | `publish_verdicts` (`engine.rs:8665`) reads three counts and compares; `due.leave` (`engine.rs:10189`) reads seven and compares, and stores the due word |
+| the calls made | `pinned.rs:401` (`call_pinned`) -> `engine/deliveries.rs:283` (`within`) | where the other thread delivers too: the list lock (`deliveries.rs:505`, `:516`) twice, and the deferred list's at the last delivery's end (`deliveries.rs:461`) | `active`, `owner`, `beside`: SeqCst read-modify-writes on words both threads write |
+| the C callback | `engine.rs:7082` (`hand_pinned`) -> `wz-capi-c/src/sub.rs:67` | the marshal's mutex tried (`sub.rs:90`) | `catch_unwind` (`sub.rs:86`); the marshal rewritten in place |
+| the call ended | `engine.rs:15958` (`entity_call_ended`) | none while the row stands | an atomic of the row |
+
+The session's lock is `wz_host_sync::RawLock` (`engine.rs:3381` -> `wz-platform/src/os.rs:133`):
+a thread that finds it held spins 100 reads (`wz-host-sync/src/lib.rs:217`) and sleeps on a
+futex; a release that finds a sleeper HANDS the lock to it (`lib.rs:402`), and the releaser,
+taking it again, must wait behind it (`lib.rs:268`). The hand-over was chosen so that a loop of
+puts cannot starve the read (`engine.rs:3374`). Its cost under steady contention is a lock
+convoy: once one thread sleeps, every take by the other finds the lock handed or held and sleeps
+too, so each hand-over is a futex wake, a futex wait and a switch of threads.
+
+### 2.2 Cooperative publisher (arm W's `z_pub_thr`)
+
+Each put is a frame of its own, sealed into a transmit slot and written at once
+(`wz-runtime-coop/src/stream_link.rs:2383` -> `:2187` -> `:2107` -> `wz-runtime-posix/src/stream.rs:408`):
+one `send` per message, which on a stream with no delay leaves as one segment. Batching exists
+only inside the program's window (`zp_batch_start`, `CoopEngine::batching`, `engine.rs:2522`),
+which `z_pub_thr` does not open. So arm W's subscriber receives one transport batch, one frame
+header, one length prefix and one kernel buffer per message.
+
+### 2.3 Tokio subscriber (arm P)
+
+| step | where | per | cost |
+|---|---|---|---|
+| a thread per face | `wz-capi-core/src/drive.rs:2208` (`wz-capi-face`), its loop `:2240` | face | 4 threads for 4 publishers; no state shared between them on the read path |
+| the wait | `wz-runtime-tokio/src/face_pump.rs:190` (`step`) -> `face_pump/link.rs:310` -> `:190` (`poll_with`) | step | one `poll` of the face's socket and its own wake; a `Box::pin` of the re-arm signal per step (`face_pump.rs:275`) |
+| the read | `face_pump/link.rs:284` (`fill`) | read | one `read` |
+| a unit taken | `face_pump/link.rs:274` | batch | the batch copied into a `Vec` (an allocation and a copy) |
+| each record | `drive.rs:2139` (`PumpedSink`) -> `wz-capi-core/src/faces.rs:9066` -> `:4965` -> `wz-runtime-tokio/src/session/mod.rs:5367` | record | a thread-local round (`:5388`), the face session's `declaration_order` (`:5392`) and observer (`:5422`) locks, both `parking_lot` (`wz-runtime-tokio/src/sync.rs:68`), whose release lets the next taker barge; the deferred fires drained (`:5397`) |
+| the C callback | `wz-capi-c/src/sub.rs:67` | record | the same marshal as arm W |
+
+### 2.4 Tokio publisher (arm P's `z_pub_thr`)
+
+A put goes to the link's writer queue, which writes a message on the sender's thread only when
+the link has been quiet for `INLINE_MIN_QUIET_NS` (8 us, `wz-runtime-tokio/src/writer_queue.rs:786`)
+and otherwise leaves it to the writer, which coalesces a stream of puts into batches
+(`writer_queue.rs:539` `a_sender_may_write`), as upstream's pipeline does. So arm P's
+subscriber receives many Pushes per batch and per segment.
+
+## 3. What differs, per message
+
+| | arm W subscriber | arm P subscriber |
+|---|---|---|
+| threads reading | 2, sharing one seat and one lock | 4, one per face, sharing no lock on the read path |
+| takes of a lock shared by the reading threads | per record: 1 of the session's (hand-off), up to 3 of the delivery list's; per pass: 4 to 5 of the session's | per record: none shared across faces (two per-face `parking_lot` locks) |
+| system calls | per pass: `poll`, `recv`, futex wakes and waits, an `eventfd` write; per message under contention: futex | per step: `poll`, `read` |
+| transport batches per message | 1 (the cooperative publisher) | far below 1 (the writer queue) |
+| allocations | none on the read path | per batch a `Vec`, per step a `Box` |
+
+## 4. The causes, largest first
+
+### 4.1 A lock convoy on the session's lock, per message
+
+**What.** Two threads of the read team step two faces at once, and each Push takes the session's
+lock once (`direct.rs:885`), each pass four or five times, and each delivery the delivery list's
+lock (`deliveries.rs:505`) where the other thread delivers too. The session's lock hands itself
+to a sleeper on release (`wz-host-sync/src/lib.rs:402`), so once the two threads collide, every
+further take of either sleeps and every release wakes: a futex wait, a futex wake and two
+switches of threads per message. On Linux that is several microseconds of CPU, which is the size
+of the gap (5.7 us per message).
+
+**Why it fits the reading.** The callback's 1 us of work runs with the lock let go
+(`pinned.rs` @ `drop(held);`), so a slower callback leaves the lock free for longer and the
+convoy breaks up: the ratio rises from 0.19 to 0.81.
+
+**The structural replacement.** Take the delivery of a Push off the session's lock: the
+subscribers' table published as versions a reader holds by its count while a writer drafts the
+next, the contract the router's tables already have (`crates/wz-router-core/src/tables_hold.rs`,
+`TablesHold` with its `snapshot` value; `docs/router-table-snapshots.md`). A Push resolves its
+key through the face's own aliases, which only the read that holds the face's slot writes
+(`engine/pinned.rs`, module doc), matches the subscribers of the version it holds, and pins a
+row by the version, not by a call begun under the lock. The work every release does now
+(`letting_go`: the verdicts and the due word) moves to the writers of what they are read off,
+which a Push no longer is. The delivery list's per-delivery words go with it: a thread's
+delivery is its own, and a deferred let-go waits for the versions in use instead. An image of one
+thread keeps the plain form (no reader beside it), as `routing-table-sharing` keeps `rwlock`.
+
+**Expected.** No take of a shared lock per Push; futex calls per message from at least 1 to
+about 0; about 3.6 us of the 7.0 us per message gone [estimate]. Alone it does not win (4.5).
+
+### 4.2 One transport batch per message from the cooperative publisher
+
+**What.** The cooperative engine writes each put as its own frame with one `send` (2.2), so arm
+W's subscriber pays per message what arm P's pays per batch: the length prefix and the frame
+header read and judged, the walk's clock read between units (`walk.rs:348`), and the kernel's
+own receive of one segment per message. Small segments also fill the receive buffer by their
+overhead, not their bytes, so each `recv` brings fewer messages and each pass of 4.3 carries
+fewer. The publisher itself pays a system call per message.
+
+**Why it fits the reading.** A slower subscriber lets the publishers' segments pile up and
+the kernel coalesce them, so more messages arrive per `recv`.
+
+**The structural replacement.** Automatic batching in the cooperative engine's transmit path:
+each face's lane keeps an open batch that a put appends to while the link wrote within the
+quiet floor, the rule the tokio writer queue states (`writer_queue.rs:539`), written once in
+`wz-runtime-coop`'s stream link; the open batch is written by the next put past the floor, by a
+full batch, or at the batching time limit by the thread that already sends the session's
+keep-alives beside its read (`lease-beside-read`, `engine/lease_task.rs`). Upstream's pipeline
+batches the same way, so this is the preset's behaviour, not a wz addition. A build of one
+thread and no lease task keeps writing each put at once, as zenoh-pico does.
+
+**Expected.** Batches per message on the wire from 1 to tens at saturation; `send` per message
+on the publisher from 1 to far below 1; about 1.3 us per message gone at the subscriber, and most
+of 4.3's per-pass cost amortized over the messages a batch carries [estimate]. With 4.1, about a
+tie (4.5): not adopted short of 4.3 and 4.4.
+
+### 4.3 The read team's pass machinery
+
+**What.** Each pass rebuilds its wait under the session's lock and polls every face not lent
+(`direct.rs:8898`), the kept set being passed over whenever the other thread holds a face
+(`direct.rs:6545`); the seat passes between the two threads by the session's lock and its
+condition (`seat.rs:182`, `:257`); a face given back while the other thread sits is either
+watched by a `poll` of its own or rung to the seated thread by an `eventfd` write
+(`direct.rs:6192`, `:6246`). Where a pass reads few messages (4.2), these are per-message costs:
+a `poll`, futex wakes and waits and a hop of threads each.
+
+**The structural replacement.** Each thread of the team owns a fixed share of the faces, given
+when a face comes up and moved only when a face goes, and waits on a readiness set registered
+once (`epoll` on a Linux host, the stack's own on an image) holding its faces and its own wake;
+the session's own entry and its timers are served by one thread of the team. No seat passes
+between the threads, no wait is gathered per pass, and no face is lent and given back. This is
+the tokio engine's thread per face (`drive.rs:2208`) bounded to the team's size; a build of one
+read thread is the same structure with one owner of every face.
+
+**Expected.** Per pass, from a `poll`, a `recv`, four to five lock takes and up to two futex
+pairs to one `epoll_wait` and one `recv`; what is left of the pass's cost after 4.2, about
+0.4 us per message, gone [estimate].
+
+### 4.4 A team as wide as the CPUs it runs on
+
+**What.** The team is 2 threads (`engine.rs:5765`), upstream's default worker count; the tokio
+arm reads with one thread per face, 4 at 4 publishers. Where the callback does work (the 1 us
+cell), the number of callbacks that run at once bounds the throughput whatever the per-message
+overhead: on the server's two whole cores a team of 2 runs 2 callbacks at once, the tokio arm up
+to 4. With 4.1 to 4.3 alone the 1 us cell is predicted to LOSE (4.5).
+
+**The structural replacement.** With 4.3's ownership the team's width is a choice made at the
+open, not a constant: as many threads as the CPUs the process may run on
+(`sched_getaffinity` on a Linux host), at most one per face, faces shared out among them as they
+come; the preset's 2 stays what a configuration that names a worker count gets, as upstream's
+`ZENOH_RUNTIME` does. An image of one thread keeps one.
+
+**Expected.** As many callbacks at once as the tokio arm where the faces are as many as the CPUs,
+with less overhead each: the 1 us cell wins (4.5). Beside it, the tokio arm pays allocations the
+cooperative arm does not (2.3), which section 4.5 counts in its 1,350 ns.
+
+### 4.5 The ratio to tokio each step reaches [estimate]
+
+The model: arm P as read (1,350 ns per message at 0 us). Arm W's 7,046 ns split as 3.6 us of
+convoy (4.1), 1.3 us of one batch per message (4.2), 1.2 us of pass machinery (4.3), of which
+about 0.8 us goes once 4.2 makes a pass carry many messages, and 0.9 us of the delivery itself,
+taken as 0.7 to 1.0 us at the end. Each subscriber is taken as saturating the CPU it can use on
+the server's two whole cores: the tokio arm's four face threads 2.6 cores' worth (an SMT pair
+counted as 1.3 cores), a team of 2 two cores, a team as wide as the CPUs 2.6. The throughput is
+that CPU divided by the CPU per message. The read agrees at 0 us (0.19 against a CPU ratio of
+1,350 / 7,046 = 0.19, today's team spending its CPU in the convoy). At 1 us the read, 0.81, puts
+arm W's overhead at that load at about 1.2 us a message already, about 1.0 us after 4.1 and
+0.95 us after 4.2 (2 / (1.2 + 1) against
+2.6 / (1.35 + 1)): a slower callback breaks the convoy up (4.1), so the 1 us column moves little
+until the team is as wide as the tokio arm's threads.
+
+| after | W CPU per message, 0 us | W / P CPU, 0 us (lower wins) | W / P throughput, 0 us (higher wins) | W / P throughput, 1 us |
+|---|---:|---:|---:|---:|
+| now (read) | 7,046 ns | 5.2 | 0.19 | 0.81 |
+| 4.1 | 3.4 us | 2.5 | 0.31 | 0.88 |
+| 4.1 + 4.2 | 1.3 us | 0.96 | 0.80 | 0.92 |
+| 4.1 + 4.2 + 4.3 | 0.7 to 1.0 us | 0.52 to 0.74 | 1.04 to 1.46 | 0.90 to 1.06 |
+| 4.1 + 4.2 + 4.3 + 4.4 | 0.7 to 1.0 us | 0.52 to 0.74 | 1.35 to 1.9 | 1.2 to 1.4 |
+
+The CPU per message wins from the third row (the second is a tie); the throughput wins in both
+cells only in the last.
+Only the last row wins every cell, so the four are one plan: each lands on its own and is read
+against its row, and the plan is judged on the last. Two conditions the model cannot see, both
+read by section 5 before the first line: that arm P's 0 us cell is bound by its subscriber and
+not by its publishers (M1 on the publishers' CPU); and that arm W's publishers, once 4.2 batches
+them, keep up with a subscriber 1.35 to 1.9 times faster than arm P's (a put that appends to an
+open batch pays no system call and no hop to a writer thread, where arm P's pays the hop).
+Should the first fail, the 0 us cell is the publishers', and 4.2 is what wins it.
+
+## 5. The measurements that decide
+
+The programs are those the run built, under `$WZ_ARTIFACTS/target/pico-compare/parity/c-engines/bin`
+(`work_sub_P`, `work_sub_W`, `z_pub_thr_P`, `z_pub_thr_W`), each linked against its own arm's
+library by its rpath, so the arms can be mixed. `SRV` and `CLI` are the CPUs the run printed
+(`server_cpus`, `client_cpus`).
+
+```sh
+B=$WZ_ARTIFACTS/target/pico-compare/parity/c-engines/bin
+EP=tcp/127.0.0.1:27447
+# S: the subscriber's arm, Q: the publishers' arm (P or W)
+taskset -c "$SRV" "$B/work_sub_$S" -m peer -l $EP -k test/thr -w 0 -n >sub.out &
+SUB=$!; sleep 1
+for i in 1 2 3 4; do
+  taskset -c "$CLI" "$B/z_pub_thr_$Q" 8 -m peer -e $EP --no-multicast-scouting >/dev/null &
+done
+sleep 3
+# M1: system calls, switches and CPU of the subscriber over 10 s; divide by the messages
+# work_sub counted in the same 10 s (two of its report lines)
+perf stat -e task-clock,context-switches,cpu-migrations,syscalls:sys_enter_futex,\
+syscalls:sys_enter_poll,syscalls:sys_enter_recvfrom,syscalls:sys_enter_read,\
+syscalls:sys_enter_write -p $SUB -- sleep 10
+# M2: per thread, voluntary and involuntary switches
+pidstat -t -w -p $SUB 1 5
+# M3: where the CPU goes, and how much of it is the lock's sleep and hand-over
+perf record -g -p $SUB -o sub.data -- sleep 5
+perf report -i sub.data --no-children --stdio --sort sym
+perf lock contention -b -p $SUB -- sleep 5
+# M4: bytes per recv on the subscriber, sends per message on one publisher
+bpftrace -e "tracepoint:syscalls:sys_exit_recvfrom /pid == $SUB/ { @bytes = hist(args->ret); }
+  interval:s:5 { exit(); }"
+perf stat -e syscalls:sys_enter_sendto -p "$(pgrep -n z_pub_thr_$Q)" -- sleep 5
+kill %1 %2 %3 %4 %5
+```
+
+M1 to M4 on the four mixes (S, Q) = (W, W), (W, P), (P, W), (P, P), and on arm W' = arm W built
+with `WZ_COOP_VALUE_LOCKS=off` (the one-lock form, `crates/wz-capi-coop/build.rs`: no
+`wz_leaders`, so one thread of the team reads at a time) against the W publishers.
+
+| hypothesis | what holds it | what refutes it |
+|---|---|---|
+| 4.1 convoy | on (W, W): futex calls and switches per message of 1 or more; `RawLock::lock_contended`, `hand_over`, `futex_wait` and `schedule` the top of M3; W' clearly below W per message | futex per message far below 1, or W' no better than W |
+| 4.2 one batch per message | M4: a publisher `sendto` per message near 1 under Q = W, far below 1 under Q = P; the subscriber's bytes per `recv` far smaller under Q = W; (W, P) far below (W, W) per message | (W, P) as costly as (W, W) per message |
+| 4.3 pass machinery | `poll` and `write` (the `eventfd`) per message near or above 1 on (W, W) and still on (W, P) once 4.1 is out of the way (W') | `poll` per message far below 1 on (W, P) |
+
+The three are not exclusive. The order of the replacements follows what M1 to M4 attribute:
+4.1 first if the futex share of M3 is the largest; 4.2 is independent of the subscriber's code and
+lands on its own; 4.3 is worth its size only once 4.1 and 4.2 have made a pass carry many
+messages.
+
+## 6. Not claimed here
+
+- No figure of section 4's "Expected" or of 4.5's table is measured; each is what its replacement
+  is held to, and a step that lands short of its row is read again before the next.
+- That arm W loses on the 1 publisher cells as well: this note reads the 4 publisher cells only.
+- Anything about the pico C ABI's one-thread builds, which have no team, no hand-over between
+  reading threads and, per 4.2, the same one frame per put as zenoh-pico.

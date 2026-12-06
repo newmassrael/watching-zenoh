@@ -75,7 +75,7 @@ impl<F: FaceIo> Owed<F> {
         // line when it was long, and a refusal is worth one at any length.
         let took = began.elapsed();
         if took >= super::SLOW_TABLES_WAIT || sent.is_err() {
-            log::debug!(
+            wz_session_core::diag_debug!(
                 "router: a local put waited {took:?} for room on a destination's link and was {}",
                 if sent.is_ok() { "sent" } else { "refused" }
             );

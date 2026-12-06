@@ -17,12 +17,42 @@ use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::link::RoomPermit;
 use wz_session_core::network_message::NetworkMessage;
 
-/// One face's promise: the place of the face, the Push built for its link, and the room its link
-/// promised for every frame of it, given back as it drops unless the Push is sent under it.
+/// One face's promise: the place of the face, the Push built for its link, the room its link
+/// promised for every frame of it and the reference of shared memory the Push names, each given
+/// back as it drops unless the Push is sent under it.
 pub(super) struct Promised {
     pub(super) at: usize,
     pub(super) msg: NetworkMessage,
     pub(super) room: RoomPermit,
+    pub(super) shm: HeldShm,
+}
+
+/// The reference a Push that is the descriptor of a buffer of shared memory carries for its peer
+/// (`LinkLeg::shm_push`), taken before the face is asked for room: the link's to keep once the
+/// Push is sent under the promise, and given back as it drops otherwise, as when another face had
+/// too little room. Nothing for a Push of bytes, and in a build without `transport-shm`.
+#[derive(Default)]
+pub(super) struct HeldShm(
+    #[cfg(feature = "transport-shm")]
+    Option<alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>>,
+);
+
+impl HeldShm {
+    /// The reference `reservation` carries, held until the Push is sent.
+    #[cfg(feature = "transport-shm")]
+    pub(super) fn of(
+        reservation: alloc::boxed::Box<dyn wz_session_core::extshm::ShmReservation>,
+    ) -> Self {
+        Self(Some(reservation))
+    }
+
+    /// The Push left on its link: the peer now holds the reference and releases it.
+    pub(super) fn sent(self) {
+        #[cfg(feature = "transport-shm")]
+        if let Some(reservation) = self.0 {
+            reservation.commit();
+        }
+    }
 }
 
 /// What one pass of asking the faces found: each face's answer, in the order asked, and the
