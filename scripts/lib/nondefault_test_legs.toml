@@ -766,6 +766,14 @@
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176" = "wz-capi-coop|hook|engine::link_sets::target_tests::|"
 "wz-capi-coop:engine::link_sets::target_tests:::d050a176 publish-target" = ""
 
+# The record of which faces each thread of a read team owns (`engine::owners`), in the form
+# the team ships in: `read-team` on a listening session that answers queries.
+"wz-capi-coop:engine::owners:::0eda59a7" = "wz-capi-coop|hook|engine::owners::|"
+"wz-capi-coop:engine::owners:::0eda59a7 listen" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 query" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 queryable" = ""
+"wz-capi-coop:engine::owners:::0eda59a7 read-team" = ""
+
 # The process's table of engines grown on the host's pages (`host-pages`): a table that grows
 # with nothing of the allocator (`engine::reach::tests::`), and an open refused at its dials
 # that leaves nothing of the heap held (`tests::redial_heap::`). One build for the two rows.
@@ -812,11 +820,6 @@
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508" = "wz-capi-coop|hook|engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone|"
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 app-transport" = ""
 "wz-capi-coop:engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone:65bc6508 group" = ""
-"wz-capi-coop:engine::watch:::0eda59a7" = "wz-capi-coop|hook|engine::watch::|"
-"wz-capi-coop:engine::watch:::0eda59a7 listen" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 query" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 queryable" = ""
-"wz-capi-coop:engine::watch:::0eda59a7 read-team" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a" = "wz-capi-coop|hook|form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack|"
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a app-transport" = ""
 "wz-capi-coop:form::tests::a_stack_of_the_session_locks_count_is_an_engines_stack:400d993a listen" = ""
@@ -1434,9 +1437,9 @@
 "wz-capi-coop:tests::listen::a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy:eeba695e queryable" = ""
 
 # The whole of `tests::listen_host` in the team's form, as it ships in the zenoh-c preset: the
-# passes on the kept set and a round trip's cost hold there too, and a thread of the team that
-# watches the face it stepped gives it back at its due, the stop and the close. The watches'
-# own record of who watches and who recalls is `engine::watch`.
+# team's threads own the faces, so a round trip costs each side one wait of the face's owner, an
+# owned face keeps its KeepAlives' due, and the stop and the close give every face back. The
+# owners' own record of who owns what is `engine::owners`.
 "wz-capi-coop:tests::listen_host:::0eda59a7" = "wz-capi-coop|hook|tests::listen_host::|"
 "wz-capi-coop:tests::listen_host:::0eda59a7 listen" = ""
 "wz-capi-coop:tests::listen_host:::0eda59a7 query" = ""
