@@ -7507,7 +7507,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// reading of it every interceptor context and every router face goes through, so they
     /// cannot drift. The bytes-to-name decision is
     /// [`AuthIdentity::acl_username`](crate::auth_dispatch::AuthIdentity::acl_username)'s.
-    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`.
+    /// Without `session-extauth` no handshake can carry a name, and the answer is `None`. A name
+    /// is held on the heap, so a build without `alloc` has no such reading.
+    #[cfg(feature = "alloc")]
     pub fn peer_acl_username(&self) -> Option<String> {
         #[cfg(feature = "session-extauth")]
         {
