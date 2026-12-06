@@ -3020,7 +3020,6 @@ mod tokio_engine {
     #[cfg(test)]
     mod encoding_tests {
         use super::super::port_glue::{encoding_hint_of, encoding_of_parts};
-        use super::*;
         use crate::api::encoding::Encoding;
 
         /// A schema that is not UTF-8 crosses from this API into the engine and
