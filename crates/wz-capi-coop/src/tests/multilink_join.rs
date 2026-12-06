@@ -19,7 +19,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::WireKey;
+use wz_capi_port::{SessionApi, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::WhatAmI;
@@ -442,6 +442,64 @@ fn a_face_goes_on_over_a_joined_link_when_its_first_is_lost() {
         hold(&listener, &client, (1, 1));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"after-the-first");
         put_until_heard(&sim, &listener, "back/rig", &back, b"back-after-the-first");
+    });
+}
+
+/// The links each end lists of its face (`SessionApi::face_snapshots`, `SessionApi::face_link_at`):
+/// a face a second link joined lists both, each by its own ends, under one transport, a row for
+/// each numbered among the face's two; its first link lost, the one that joined alone. Read at
+/// each end by the client's end of the first link, which its locator names on the client and the
+/// peer's names on the listener. Turned red by a listing that reads the row the face came up with
+/// alone: one link while two carry the face, and the lost one after.
+#[test]
+fn a_face_lists_the_links_that_joined_it() {
+    // Whether each link the session's one face lists names `first`, at either end.
+    fn listed(end: &HandedSession, first: SocketAddr) -> Vec<bool> {
+        let faces = SessionApi::face_snapshots(&**end);
+        assert_eq!(faces.len(), 1, "one transport");
+        let rows: Vec<_> = (0..)
+            .map_while(|at| SessionApi::face_link_at(&**end, at))
+            .map(|(row, _)| (row.link, row.links))
+            .collect();
+        let links = faces[0].links.len();
+        assert_eq!(
+            rows,
+            (0..links).map(|at| (at, links)).collect::<Vec<_>>(),
+            "a row for each link the snapshot lists"
+        );
+        let names = |text: &str| text.ends_with(&format!(":{}", first.port()));
+        faces[0]
+            .links
+            .iter()
+            .map(|link| names(&link.src) || names(&link.dst))
+            .collect()
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, endpoint) = linked(&sim, holding(2), holding(2));
+        let first = newest_link(&sim, &endpoint);
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        sim.turns_to_rest();
+        for end in [&listener, &client] {
+            assert_eq!(
+                listed(end, first),
+                [true, false],
+                "the face's own link, then the joined"
+            );
+        }
+        sim.end_stream_at(first);
+        sim.turns_until("each end to lose the first link", || {
+            listener.carried_faces() == 1 && client.carried_faces() == 1
+        });
+        sim.turns_to_rest();
+        for end in [&listener, &client] {
+            assert_eq!(listed(end, first), [false], "the joined link alone");
+        }
     });
 }
 

@@ -3883,6 +3883,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         // SAFETY: the caller's contract: the room holds the actions its placing wrote.
         unsafe { RowSession::<L, C, Abi>::actions(self.session.place()) }
     }
+
+    /// What `read` reads of the actions of the face this row holds where its links are not its own
+    /// alone: a link of another row joined it, or its own was lost under joined ones and the face
+    /// goes on over them (`Self::carry_over`). The actions name each link of the face, its own
+    /// first while it holds it. `None` for a face of its own link alone, which the row its facts
+    /// keep tells whole.
+    ///
+    /// # Safety
+    /// The row holds a face that stands, read under the session's lock, under which alone a link's
+    /// parts go (`PlacedActions`).
+    #[cfg(feature = "connectivity")]
+    pub(super) unsafe fn joined_links_of<U>(
+        &self,
+        read: impl FnOnce(&LinkActions<C, SinkOf<L>>) -> U,
+    ) -> Option<U> {
+        if self.kernel_holds.load(Ordering::Acquire) <= 1 && !self.carried.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: the caller's contract: a face that stands holds the actions its placing wrote.
+        Some(read(unsafe { self.placed_actions() }))
+    }
 }
 
 /// A group's row as the group's replies reach its send place (`group::RowReplies`): the group's

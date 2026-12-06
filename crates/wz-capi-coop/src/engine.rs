@@ -19681,12 +19681,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "connectivity")]
     fn face_snapshots(&self) -> Vec<FaceSnapshot> {
         self.live()
-            .map_or_else(Vec::new, |core| core.0.standing_faces())
+            .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
     #[cfg(feature = "connectivity")]
     fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
-        self.live().and_then(|core| core.0.face_link_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_at(at, &self.direct))
     }
 
     // Without the connectivity plane the engine keeps no row of its faces, and lists none.
@@ -19706,7 +19707,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         at: usize,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)> {
-        self.live().and_then(|core| core.0.face_link_facts_at(at))
+        self.live()
+            .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
     // The number a history starts at is read, and its watcher registered, in the span of the core
