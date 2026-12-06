@@ -3541,6 +3541,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         listening.pace = Some(pace);
         listening.on = None;
         listening.ready = false;
+        listening.sleep(false);
         self.moves = self.moves.wrapping_add(1);
     }
 
