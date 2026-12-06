@@ -156,21 +156,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_face_joins)]
             First::Link(at) => {
                 let place = self.session.faces.place_mut(at)?;
+                // Told by the texts copied as the link changed, not read again here.
                 let change = match place.told.links.take_first()? {
                     UntoldChange::Came(went) => went
-                        .or(place.told.joined)
-                        .map(|row| (FaceEventKind::LinkUp, row)),
-                    UntoldChange::Went(row) => Some((FaceEventKind::LinkDown, row)),
+                        .or_else(|| place.told.joined.clone())
+                        .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts)),
+                    UntoldChange::Went((row, texts)) => Some((FaceEventKind::LinkDown, row, texts)),
                 };
-                let texts = FaceTexts {
-                    names: Some(&place.up.names),
-                    #[cfg(feature = "group")]
-                    groups,
-                };
-                let change = change.map(|(kind, row)| {
-                    let (row, texts) = LinkTexts::copied(&row, &texts);
-                    (kind, row, texts)
-                });
                 self.engine.let_go_if_spent(&mut self.session, at);
                 Some((stamp, change))
             }
