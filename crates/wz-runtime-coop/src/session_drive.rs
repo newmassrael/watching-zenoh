@@ -2113,7 +2113,9 @@ pub trait LinkListener<
     /// such a call took off the socket into the link's stack, where only the link's read finds
     /// it. The session's wake is what the node gives it, so a wait over the session's links ends
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
-    /// work every wait on its input finds.
+    /// work every wait on its input finds, as a `udp/` port's is: its links read the socket the
+    /// session waits on, in the step that wait ends, and the port answers it is asked at every
+    /// step while a source one took waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
     }

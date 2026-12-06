@@ -706,7 +706,27 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
 /// deadline.
 #[test]
 fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
+    connection_arriving_during_a_quiet_read("tcp/127.0.0.1:0");
+}
+
+/// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
+/// port's own: its first datagram comes on the socket the quiet read waits on, which the port
+/// and its links share, and the pass that wait ends reads it, so the second face stands with no
+/// quiet read run to its deadline of 10 s. CONTROL: as in
+/// [`a_connection_arriving_during_a_quiet_read_is_taken_at_once`]. Turned red by a datagram port
+/// left out of the quiet read's wait, or one whose source a link's read took and that the session
+/// does not ask until the deadline (`DatagramPort::asked_when_ready` true while a source waits).
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
+    connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
+}
+
+/// A second client dialling a listener on `listen` whose one face is quiet, asserted to be taken
+/// while the quiet read under way waits ([`a_connection_arriving_during_a_quiet_read_is_taken_at_once`]).
+fn connection_arriving_during_a_quiet_read(listen: &str) {
     let (listener, endpoint) = listening(|config| {
+        config.listen = vec![listen.to_owned()];
         config.max_faces = 2;
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;

@@ -1256,14 +1256,11 @@ where
     }
 
     // A source a wait on the socket finds is taken once the wait found it; one a peer's read took
-    // off the socket first waits in the book, where the read wakes the owner and the port is
-    // asked until it is taken.
+    // off the socket first waits in the book, where no wait finds it, and the port is asked at
+    // every step until it is taken. The session reads its links in the step a wait on their
+    // shared socket ended, so the source is in the book before that step asks the port again.
     fn asked_when_ready(&self) -> bool {
         self.port.holds_fresh() == Some(false)
-    }
-
-    fn wake_on_progress(&self, waker: &core::task::Waker) {
-        self.port.wake_on_progress(waker);
     }
 }
 

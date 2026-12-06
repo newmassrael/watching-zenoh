@@ -1388,10 +1388,6 @@ struct PortReads<R> {
     /// Datagrams dropped for a full backlog, for no row of the queue, or for no memory to hold
     /// them in.
     overflows: u32,
-    /// What a read woken by no wait on the socket wakes once it took a new source off it: the
-    /// listener's owner, which the wait on the socket no longer tells of the source a peer's read
-    /// took ([`UdpPort::wake_on_progress`]).
-    waker: Option<core::task::Waker>,
 }
 
 /// One peer a stack's udp ports took, while its link lasts: the port it came in on, its address,
@@ -1871,7 +1867,6 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
                 rx,
                 strays: 0,
                 overflows: 0,
-                waker: None,
             }),
         })
     }
@@ -1906,12 +1901,6 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
         self.socket.input_wait()
     }
 
-    /// Have a read by a peer's link that takes a new source off the socket wake `waker` from now
-    /// on: that source waits in the book for the listener, where no wait on the socket finds it.
-    pub(crate) fn wake_on_progress(&self, waker: &core::task::Waker) {
-        self.with_reads(|reads| reads.waker = Some(waker.clone()));
-    }
-
     /// Whether a source whose `InitSyn` opened a link waits for the listener to take it; `None`
     /// while another holder has the book, which the listener reads as a source that may.
     pub(crate) fn holds_fresh(&self) -> Option<bool> {
@@ -1934,7 +1923,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// was read: what a listener takes. `Ok(None)` when no new source waits; the socket's error
     /// when the read failed and no new source waits either.
     pub fn take_fresh(port: &CellRc<Self, N>) -> Result<Option<PortPeer<S, N, P>>, S::Error> {
-        let pumped = port.pump(true);
+        let pumped = port.pump();
         let next = port.with_book(|book| book.rows.take_fresh(port.id));
         match next {
             Some(peer) => Ok(Some(PortPeer {
@@ -1946,76 +1935,57 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     }
 
     /// Take everything the socket holds and sort it. A read that is already sorting (a link read
-    /// from inside another's receive, or one on another thread) leaves the socket to it. A read
-    /// that is not the listener's own (`by_listener`) and opened a source wakes the listener's
-    /// owner ([`Self::wake_on_progress`]).
-    fn pump(&self, by_listener: bool) -> Result<(), S::Error> {
+    /// from inside another's receive, or one on another thread) leaves the socket to it.
+    fn pump(&self) -> Result<(), S::Error> {
         self.try_with_reads(|reads| -> Result<(), S::Error> {
-            let mut opened = false;
-            let read = self.read_all(reads, &mut opened);
-            if opened && !by_listener {
-                if let Some(waker) = reads.waker.as_ref() {
-                    waker.wake_by_ref();
-                }
+            if S::LENT_CAPACITY.is_some() {
+                // A socket that lends each datagram where it queued it has no copying receive:
+                // the port copies what it lends into its reads, to sort it as it sorts a read.
+                while self.socket.lend_recv(&mut |datagram, from| {
+                    let room = reads.rx.read_into();
+                    let len = datagram.len().min(room.len());
+                    if let (Some(to), Some(bytes)) = (room.get_mut(..len), datagram.get(..len)) {
+                        to.copy_from_slice(bytes);
+                    }
+                    self.sort(from, datagram.len(), reads);
+                    true
+                })? {}
+                return Ok(());
             }
-            read
+            while let Some((len, from)) = self.socket.try_recv(reads.rx.read_into())? {
+                self.sort(from, len, reads);
+            }
+            Ok(())
         })
         .unwrap_or(Ok(()))
     }
 
-    /// Read and sort everything the socket holds, `opened` set once a datagram opened a source.
-    fn read_all(&self, reads: &mut PortReads<P::Rx>, opened: &mut bool) -> Result<(), S::Error> {
-        if S::LENT_CAPACITY.is_some() {
-            // A socket that lends each datagram where it queued it has no copying receive: the
-            // port copies what it lends into its reads, to sort it as it sorts a read.
-            while self.socket.lend_recv(&mut |datagram, from| {
-                let room = reads.rx.read_into();
-                let len = datagram.len().min(room.len());
-                if let (Some(to), Some(bytes)) = (room.get_mut(..len), datagram.get(..len)) {
-                    to.copy_from_slice(bytes);
-                }
-                *opened |= self.sort(from, datagram.len(), reads);
-                true
-            })? {}
-            return Ok(());
-        }
-        while let Some((len, from)) = self.socket.try_recv(reads.rx.read_into())? {
-            *opened |= self.sort(from, len, reads);
-        }
-        Ok(())
-    }
-
     /// Hand the datagram of `len` bytes the reads just read from `from` to the link of its peer,
-    /// open a link for the source of an `InitSyn` that has none, and drop and count anything else:
-    /// whether it opened a source.
-    fn sort(&self, from: SocketAddr, len: usize, reads: &mut PortReads<P::Rx>) -> bool {
+    /// open a link for the source of an `InitSyn` that has none, and drop and count anything else.
+    fn sort(&self, from: SocketAddr, len: usize, reads: &mut PortReads<P::Rx>) {
         let id = self.id;
         let PortReads {
             rx,
             strays,
             overflows,
-            ..
         } = reads;
-        let (kept, opened) = self.with_book(|book| {
+        let kept = self.with_book(|book| {
             let rows = &mut book.rows;
             if let Some(queued) = rows.queued_for(id, from) {
-                let kept = queued < PORT_PEER_BACKLOG
+                queued < PORT_PEER_BACKLOG
                     && rx
                         .keep(len)
-                        .is_some_and(|held| rows.enqueue(id, from, held));
-                (kept, false)
+                        .is_some_and(|held| rows.enqueue(id, from, held))
             } else if is_init_syn(rx.read(len)) {
-                let opened = rx.keep(len).is_some_and(|held| rows.take(id, from, held));
-                (opened, opened)
+                rx.keep(len).is_some_and(|held| rows.take(id, from, held))
             } else {
                 *strays = strays.saturating_add(1);
-                (true, false)
+                true
             }
         });
         if !kept {
             *overflows = overflows.saturating_add(1);
         }
-        opened
     }
 
     /// `held`, read by its link, back to the port's reads ([`PortStore::give_back`]). A port that
@@ -2160,7 +2130,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     }
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
-        let pumped = self.port.pump(false);
+        let pumped = self.port.pump();
         if let Some(held) = self.port.take_for(self.peer) {
             let datagram = held.as_ref();
             // Cut to the buffer, as the stack cuts a datagram longer than the read.
@@ -2177,7 +2147,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     // The datagram is lent where the port holds it; one the session keeps goes back ahead of the
     // peer's others, to be lent again first, as a lending socket leaves it at the queue's head.
     fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
-        let pumped = self.port.pump(false);
+        let pumped = self.port.pump();
         if let Some(held) = self.port.take_for(self.peer) {
             if f(held.as_ref(), self.peer) {
                 self.port.give_back(held);
@@ -2820,59 +2790,38 @@ mod tests {
     }
 
     /// A source a peer's read took off the port's socket waits in the book, where no wait on the
-    /// socket finds it: the read wakes the listener's owner, and the port answers it is not asked
-    /// when ready until the listener took the source. A source the listener's own look took wakes
-    /// nothing. Turned red by a sort whose read wakes no one (`UdpPort::pump`), by one that wakes
-    /// for the listener's own look, or by a port that answers it holds no fresh source while one
-    /// waits (`PortRows::holds_fresh`).
+    /// socket finds it: the port answers it holds one until the listener took it, so the session
+    /// asks it at every step meanwhile (`DatagramPort::asked_when_ready`). Turned red by a port
+    /// that answers it holds no fresh source while one waits (`PortRows::holds_fresh`), or one
+    /// that answers it still holds the source the listener took.
     #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
     #[test]
-    fn a_source_a_peers_read_took_wakes_the_listener_and_is_asked_for() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::task::{Wake, Waker};
-
-        struct Wakes(AtomicUsize);
-        impl Wake for Wakes {
-            fn wake(self: Arc<Self>) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
+    fn a_source_a_peers_read_took_is_held_fresh_until_the_listener_takes_it() {
         let port = shared(
             HeapPort::new(Loop::default(), HeapPorts::sized(2, 4, 64)).expect("the heap has room"),
         );
-        let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
-        port.wake_on_progress(&Waker::from(wakes.clone()));
         queued(&port.socket, SYN);
         let peer = UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .expect("the share of the peer whose InitSyn came");
         assert_eq!(
-            wakes.0.load(Ordering::SeqCst),
-            0,
-            "the listener's own look wakes nothing"
+            port.holds_fresh(),
+            Some(false),
+            "the listener's own look took its source"
         );
-        assert_eq!(port.holds_fresh(), Some(false));
 
         queued_from(&port.socket, SYN, Sender::Stranger);
         let mut buf = [0u8; 64];
         assert_eq!(peer.try_recv(&mut buf), Ok(Some((SYN.len(), PEER))));
         assert_eq!(
-            wakes.0.load(Ordering::SeqCst),
-            1,
-            "the peer's read that took a new source woke the listener's owner"
-        );
-        assert_eq!(
             port.holds_fresh(),
             Some(true),
-            "the source waits for the listener"
+            "the source the peer's read took waits for the listener"
         );
         assert!(UdpPort::take_fresh(&port)
             .expect("the socket reads")
             .is_some());
         assert_eq!(port.holds_fresh(), Some(false), "the listener took it");
-        assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
     }
 
     /// A link over a socket of its own and one over a port's peer's share are one driver type
