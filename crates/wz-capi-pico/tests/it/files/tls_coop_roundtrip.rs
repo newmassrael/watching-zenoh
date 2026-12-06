@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(any(
-    feature = "tls-mbedtls",
-    all(feature = "transport-link-tls", not(feature = "engine-tokio"))
-))]
+#![cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
 
 //! The `tls/` link on the cooperative engine, reached through the exported `z_*` symbols as a C
 //! program would reach it (step T4 of L6, `docs/capi-pico-on-coop-engine.md`): a session listens

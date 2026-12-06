@@ -21,7 +21,7 @@ use std::sync::atomic::AtomicUsize;
 use wz_capi_port::ReplyCallback;
 #[cfg(all(feature = "advanced", feature = "ticker"))]
 use wz_capi_port::SubscriberSink;
-use wz_capi_port::{SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{SessionDrive, WireKey};
 #[cfg(all(feature = "advanced", feature = "ticker"))]
 use wz_session_core::locality::Locality;
 #[cfg(all(feature = "advanced", feature = "ticker"))]
@@ -74,6 +74,7 @@ unsafe fn ends_at_its_first_run(_owner: *mut core::ffi::c_void) -> bool {
 fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_thread() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
+    use wz_capi_port::SessionApi;
 
     let router = super::Router::start(CatchAll::None);
     let engine = super::open(&router);
@@ -271,7 +272,11 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 #[test]
 fn a_cancellation_of_an_owners_gets_waits_for_an_end_handed_out_on_another_thread() {
     joins_an_end_handed_out_on_another_thread(|engine, owner| {
-        SessionEngine::cancel_gets_of(engine, wz_capi_port::GetsOwner::of_place(owner), true)
+        wz_capi_port::SessionApi::cancel_gets_of(
+            engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        )
     });
 }
 
@@ -300,7 +305,11 @@ unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
     // SAFETY: as above.
     let engine = unsafe { &*inside.engine.load(Ordering::SeqCst) };
     engine.join_let_gos();
-    SessionEngine::cancel_gets_of(engine, wz_capi_port::GetsOwner::of_place(owner), true);
+    wz_capi_port::SessionApi::cancel_gets_of(
+        engine,
+        wz_capi_port::GetsOwner::of_place(owner),
+        true,
+    );
     inside.joined.store(true, Ordering::SeqCst);
 }
 

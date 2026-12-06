@@ -253,6 +253,9 @@ impl From<crate::send_wire_error::SendWireError> for SendDeclareError {
             // not take now: a replay paces it and tries again, as it does a link that is down.
             W::Expired => Self::TransportUnavailable,
             W::NoRoom => Self::NoRoom,
+            // Answered of a request or a liveliness get's Interest alone, never of a declaration:
+            // a link's gate that refuses one consumes it as sent.
+            W::EgressRefused => Self::TransportUnavailable,
         }
     }
 }

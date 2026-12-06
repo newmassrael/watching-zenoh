@@ -23,7 +23,7 @@
 //! consumes it.
 //!
 //! A publisher's set is kept where the engine keeps what every write of it is sent by, its write
-//! filter's record (`SessionEngine::limit_write_filter_links`), not in its handle, which is pico's
+//! filter's record (`wz_capi_port::SessionApi::limit_write_filter_links`), not in its handle, which is pico's
 //! block of four words, full on a 32-bit target: each put and delete of it that states no set of its
 //! own goes by that set.
 
@@ -831,12 +831,7 @@ pub(crate) mod tests {
 
     /// The doors over sessions of the cooperative engine, opened from configs that state the
     /// session's `entity-link-restriction` and the entities the tests hold.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "config-policy",
-        feature = "config-limits"
-    ))]
+    #[cfg(all(feature = "peer", feature = "config-policy", feature = "config-limits"))]
     pub(crate) mod sessions {
         use core::ffi::{c_void, CStr};
         use core::sync::atomic::{AtomicUsize, Ordering};

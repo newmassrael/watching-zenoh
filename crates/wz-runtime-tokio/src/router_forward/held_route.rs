@@ -328,7 +328,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L
     }
 
     fn now(&self) -> core::time::Duration {
-        crate::interceptor_now()
+        L::now()
     }
 }
 

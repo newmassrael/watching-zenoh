@@ -115,13 +115,14 @@ const ORDER: &[DeclaredTable] = &[
 ];
 
 /// The table of [`ORDER`] whose slots hold the rows of `table`: the one table of entities for a
-/// liveliness subscriber, a token and a queryable, whose rows are that table's, so a row's place is
+/// liveliness subscriber, a token, a queryable and a matching listener, whose rows are that table's, so a row's place is
 /// its rank among them.
 fn lap_of(table: DeclaredTable) -> DeclaredTable {
     match table {
         DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
-        | DeclaredTable::Queryables => DeclaredTable::Subscribers,
+        | DeclaredTable::Queryables
+        | DeclaredTable::MatchingListeners => DeclaredTable::Subscribers,
         other => other,
     }
 }
@@ -1359,7 +1360,8 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         DeclaredTable::Subscribers
         | DeclaredTable::LivelinessSubscribers
         | DeclaredTable::Tokens
-        | DeclaredTable::Queryables => {
+        | DeclaredTable::Queryables
+        | DeclaredTable::MatchingListeners => {
             let row = tables.subscriber(Handle::from_bits(bits)?)?;
             let kind = match row.callback().kind() {
                 ListenerKind::Samples => DeclaredKind::Subscriber,
@@ -1382,6 +1384,8 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
                 ListenerKind::Tokens | ListenerKind::Token => return None,
                 #[cfg(not(feature = "queryable"))]
                 ListenerKind::Queries => return None,
+                // A listener is told to no peer: its place holds nothing to send.
+                ListenerKind::Matching => return None,
             };
             (kind, row.id(), row.key(), row.complete(), row.origin())
         }
@@ -2838,10 +2842,17 @@ impl Told {
         !matches!(self, Self::Gone(_) | Self::Own) && !self.is_final()
     }
 
-    /// Whether it is the operation's own message (`Legs::own`), whose outcome on each face the
-    /// operation is told (`SendTo::told`).
-    pub(super) fn is_own(&self) -> bool {
-        matches!(self, Self::Own)
+    /// Its kind as the bits a plan keeps of an entry at index 0 (`Plan::push`): the operation's
+    /// own message, or an entry a refusal leaves to the replay, a declaration or a Final, the
+    /// Final marked as such too; a retraction is neither.
+    pub(super) fn kind_bits(&self) -> u64 {
+        match self {
+            Self::Own => super::plan::KIND_OWN,
+            Self::Gone(_) => 0,
+            #[cfg(wz_initial_final)]
+            Self::Final(_) => super::plan::KIND_REPLAYED | super::plan::KIND_FINAL,
+            _ => super::plan::KIND_REPLAYED,
+        }
     }
 
     /// Whether it is the Final of a transfer.

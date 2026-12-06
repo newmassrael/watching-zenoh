@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::lodge::Kept;
-use wz_capi_port::{EntityRow, LivelinessSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{EntityRow, LivelinessSink, SessionApi, SessionDrive, WireKey};
 use wz_platform::sync::SessionHeld;
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::RetractionKey;
@@ -201,6 +201,30 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
     until(&engine, "the retraction to reach the router", || {
         router.seen(|s| s.tokens.is_empty())
     });
+}
+
+/// The close takes the session's tokens out of its tables with its other entities, by the walk
+/// that lets go of every entity's row. The CONTROL is the session before its close, which holds
+/// the token. Turned red by a close that leaves a token's row in the tables.
+#[test]
+fn the_close_takes_the_sessions_tokens_out_of_its_tables() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    engine
+        .declare_entity_on_wire(
+            "demo/closing/token",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Token,
+        )
+        .expect("the engine has liveliness");
+    assert_eq!(
+        engine.tokens_left(),
+        1,
+        "CONTROL: the open session holds it"
+    );
+    SessionDrive::close(&*engine);
+    assert_eq!(engine.tokens_left(), 0, "the close took it");
 }
 
 /// A liveliness subscriber hears the router's token appear and go, and only on its key; once it

@@ -15,8 +15,7 @@
     feature = "session-step",
     feature = "config-drive",
     feature = "peer",
-    feature = "multi-thread",
-    not(feature = "engine-tokio")
+    feature = "multi-thread"
 ))]
 
 use std::ffi::{c_char, c_void, CStr};

@@ -2997,12 +2997,11 @@ pub enum RowCount {
     Tokens,
     /// The one table of entities of tables that keep a kind besides the subscribers:
     /// `MAX_SUBSCRIPTIONS` and, where the build lays them out, `MAX_LIVELINESS_SUBSCRIPTIONS`,
-    /// `MAX_LOCAL_TOKENS` and `MAX_QUERYABLES` summed, its rows of any of those kinds.
+    /// `MAX_LOCAL_TOKENS`, `MAX_QUERYABLES` and `MAX_MATCHING_LISTENERS` summed, its rows of any
+    /// of those kinds.
     EntityRows,
     /// The write filters' one table: the publishers', the queriers' and the key listeners'.
     WriteFilters,
-    /// `MAX_MATCHING_LISTENERS`.
-    MatchingListeners,
     /// The pending gets' one table: `MAX_PENDING_QUERIES` and, with `liveliness-get`,
     /// `MAX_PENDING_LIVELINESS_GETS`, every get of either kind a row of it.
     PendingGets,
@@ -3640,7 +3639,11 @@ pub(crate) unsafe fn drop_rows_from(
 
 impl<T> Drop for LentSeq<T> {
     fn drop(&mut self) {
-        self.drop_from(0);
+        // Rows that need no drop leave nothing to do: a length written here would be the last
+        // write to a table no one reads again, a store at every site that drops one.
+        if core::mem::needs_drop::<T>() {
+            self.drop_from(0);
+        }
     }
 }
 
@@ -6097,6 +6100,27 @@ mod tests {
         held.push(Counted(7, &drops)).expect("within the rows");
         drop(held);
         assert_eq!(drops.get(), 7, "a dropped table drops what it held");
+    }
+
+    /// A lent table of rows that need no drop writes nothing when it is dropped: not its rows and
+    /// not its own length. Read through `ManuallyDrop`, whose fields are plain words the drop
+    /// leaves in place. Turned red by a drop that shortens such a table to nothing first.
+    #[test]
+    fn a_lent_table_of_plain_rows_writes_nothing_when_dropped() {
+        let mut arena = arena_of(64);
+        let mut rows: BoundedVec<u32, 4, Lent> = arena.lend(4).expect("four rows fit");
+        for value in [5, 6, 7] {
+            rows.push(value).expect("within the rows");
+        }
+        let mut plain = core::mem::ManuallyDrop::new(rows);
+        // SAFETY: the table is dropped once, here, and only its plain fields are read after.
+        unsafe { core::mem::ManuallyDrop::drop(&mut plain) };
+        assert_eq!(plain.len(), 3, "the drop left the length as it was");
+        assert_eq!(
+            &plain[..],
+            &[5, 6, 7],
+            "the drop left the rows as they were"
+        );
     }
 
     /// A lent table's retain asks each value once, in order, drops each refused value once where it

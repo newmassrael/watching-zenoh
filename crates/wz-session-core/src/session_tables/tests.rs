@@ -84,9 +84,10 @@ type PinnedCall = <SubscriberCallback<Latched> as RowCallback>::Call;
 /// theirs holds.
 fn latched_call(call: PinnedCall) -> CCall<u32> {
     match call {
-        ListenerCall::Samples(call) | ListenerCall::Tokens(call) | ListenerCall::Queries(call) => {
-            call
-        }
+        ListenerCall::Samples(call)
+        | ListenerCall::Tokens(call)
+        | ListenerCall::Queries(call)
+        | ListenerCall::Matching(call) => call,
         ListenerCall::Token(call) => match call {},
     }
 }
@@ -745,7 +746,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     let calls = (
         begun(&tables, qbl.handle).unwrap(),
         begun(&tables, live.handle).unwrap(),
-        tables.begin_matching_listener(listener).unwrap(),
+        begun(&tables, listener).unwrap(),
         tables.begin_reply(get.handle).unwrap(),
     );
     assert_eq!(
@@ -768,7 +769,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
         .row
         .is_none());
     assert!(matches!(
-        tables.retire_get(get.handle),
+        tables.cancel_get(get.handle, |_| {}),
         Some(Removal::AfterCalls)
     ));
     assert!(ended::<CClosure<u32>>(calls.0));
@@ -776,7 +777,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     assert!(ended::<CClosure<u32>>(calls.1));
     assert!(released(&mut tables, live.handle));
     assert!(ended::<CClosure<u32>>(calls.2));
-    assert!(tables.release_matching_listener(listener).is_some());
+    assert!(released(&mut tables, listener));
     assert!(
         tables.begin_reply(get.handle).is_none(),
         "an ended get begins no call"
@@ -1669,7 +1670,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
     );
     assert_eq!(gone.len(), 1);
     assert_eq!(gone[0].0, listener);
-    assert!(matches!(&gone[0].1, Removal::Taken(row) if *row.callback() == 9));
+    assert!(matches!(&gone[0].1, Some(row) if *row.callback() == 9));
     assert!(tables.matching_listeners().get(listener).is_none());
     assert_eq!(
         tables
@@ -1704,13 +1705,13 @@ fn a_filter_undeclared_while_its_listener_is_called_leaves_it_to_the_last_call()
     let listener = tables
         .declare_matching_listener(filter, latched(4))
         .unwrap();
-    let call = tables.begin_matching_listener(listener).unwrap();
+    let call = begun(&tables, listener).unwrap();
     let mut gone = Vec::new();
-    let _ = tables.undeclare_write_filter(filter, |handle, removal| gone.push((handle, removal)));
-    assert!(matches!(gone.as_slice(), [(handle, Removal::AfterCalls)] if *handle == listener));
-    assert!(tables.begin_matching_listener(listener).is_none());
+    let _ = tables.undeclare_write_filter(filter, |handle, row| gone.push((handle, row.is_none())));
+    assert_eq!(gone, [(listener, true)], "its row stays for the call out");
+    assert!(begun(&tables, listener).is_none());
     assert!(ended::<CClosure<u32>>(call));
-    assert!(tables.release_matching_listener(listener).is_some());
+    assert!(released(&mut tables, listener));
 }
 
 #[test]
@@ -1824,9 +1825,10 @@ fn a_matching_listener_is_told_each_change_once() {
         tables.next_matching_change(&mut cursor, &NoPeers),
         Some((filter, false))
     );
-    // A peer's declaration counts too.
+    // A peer's declaration counts too, read once the peers' tables moved.
     let peers = Peers::default();
     peers.declares.set(true);
+    peers.written.set(1);
     let mut cursor = 0;
     assert_eq!(
         tables.next_matching_change(&mut cursor, &peers),
@@ -1863,53 +1865,65 @@ fn a_matching_verdict_is_recorded_through_shared_tables() {
 }
 
 /// A listener's callback is handed each verdict it is owed once, is owed nothing for a change
-/// undone before it was handed, and stays owed while its callback is out for a call. Turned red by
-/// a walk that hands a verdict twice, that hands a change undone before it was handed, or that
-/// records as handed a verdict whose callback was out.
+/// undone before it was handed, and stays owed while a call of it runs, so two calls of one
+/// listener never overlap. Turned red by a walk that hands a verdict twice, that hands a change
+/// undone before it was handed, or that begins a call beside one that runs (`take_owed_matching`
+/// reading no `running`).
 #[test]
 fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
-    let mut tables = Tables::new();
+    let mut tables = latched_tables();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
         .handle;
-    let listener = tables.declare_matching_listener(filter, 3).unwrap();
-    let take = |callback: &mut u32| Some(*callback);
-    let out = |_: &mut u32| None::<u32>;
-    assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
-        None,
-        "nothing moved"
-    );
+    let listener = tables
+        .declare_matching_listener(filter, latched(3))
+        .unwrap();
+    let owed = |tables: &LatchedTables| {
+        tables
+            .take_owed_matching(&mut 0)
+            .map(|(handle, matching, call)| {
+                let number = call.call;
+                assert!(
+                    !ended::<CClosure<u32>>(call),
+                    "a standing row is not let go"
+                );
+                (handle, matching, number)
+            })
+    };
+    assert_eq!(owed(&tables), None, "nothing moved");
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, true))
     );
-    assert_eq!(
-        tables.take_owed_matching(&mut 0, out),
-        None,
-        "its callback out"
+    let running = begun(&tables, listener).unwrap();
+    assert_eq!(owed(&tables), None, "a call of it runs");
+    assert!(
+        !ended::<CClosure<u32>>(running),
+        "a standing row is not let go"
     );
     assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
+        owed(&tables),
         Some((listener, true, 3)),
-        "still owed once its callback is back"
+        "still owed once its call ended"
     );
-    assert_eq!(tables.take_owed_matching(&mut 0, take), None, "handed once");
+    assert_eq!(owed(&tables), None, "handed once");
     peers.declares.set(false);
+    peers.written.set(1);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, false))
     );
     peers.declares.set(true);
+    peers.written.set(2);
     assert_eq!(
         tables.next_matching_change(&mut 0, &peers),
         Some((filter, true))
     );
     assert_eq!(
-        tables.take_owed_matching(&mut 0, take),
+        owed(&tables),
         None,
         "a change undone before it was handed owes nothing"
     );
@@ -2016,7 +2030,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     assert_eq!(ends.len(), 2, "each ended get is found once");
     assert!(ends.contains(&(first.handle, GetEnd::Answered)));
     assert!(ends.contains(&(second.handle, GetEnd::TimedOut)));
-    match tables.retire_get(first.handle) {
+    match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 7),
         _ => panic!("a get no call runs on is handed back at once"),
     }
@@ -2107,7 +2121,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
         Some(50),
         "CONTROL: the earliest get is due"
     );
-    assert!(tables.retire_get(earliest).is_some());
+    assert!(tables.cancel_get(earliest, |_| {}).is_some());
     assert!(
         tables.next_get_deadline().is_some_and(|due| due <= 100),
         "the due left is never past the standing get's deadline"
@@ -2210,7 +2224,7 @@ fn a_get_stands_until_it_ends_or_is_retired() {
     );
     assert!(tables.time_out_get(timed.handle));
     assert!(!tables.add_legs(timed.handle, 0), "nor one that timed out");
-    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(!tables.add_legs(answered.handle, 0), "nor a retired one");
 }
 
@@ -2276,7 +2290,7 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
         .unwrap();
     assert_eq!(first.request, request_of(first.handle));
     assert_ne!(first.request, 0, "no get is asked under id 0");
-    match tables.retire_get(first.handle) {
+    match tables.cancel_get(first.handle, |_| {}) {
         Some(Removal::Taken(row)) => assert_eq!(row.into_callback(), 1),
         _ => panic!("a get no call runs on is handed back at once"),
     }
@@ -2356,7 +2370,7 @@ fn a_get_retired_while_its_call_ran_is_let_go_by_the_walk_once_the_call_ended() 
         .unwrap();
     let call = tables.begin_reply(get.handle).unwrap();
     assert!(matches!(
-        tables.retire_get(get.handle),
+        tables.cancel_get(get.handle, |_| {}),
         Some(Removal::AfterCalls)
     ));
     assert!(
@@ -2413,7 +2427,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     assert!(found.contains(&first));
     assert!(found.contains(&last), "the ended get too");
     assert!(!found.contains(&other));
-    assert!(tables.retire_get(first).is_some());
+    assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(
         tables.next_get_of(&mut 0, |callback| *callback == 7),
         Some(last),
@@ -2607,12 +2621,22 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         true
     ));
     assert!(matches!(
-        tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"one")),
+        tables.admit_reply(
+            first.handle,
+            Answering::Reply(&mut open_keys()),
+            ASKED_AT,
+            &reply("a", b"one")
+        ),
         ReplyAdmitted::Held
     ));
     assert!(
         matches!(
-            tables.admit_reply(first.handle, GetKind::Query, ASKED_AT, &reply("a", b"two")),
+            tables.admit_reply(
+                first.handle,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply("a", b"two")
+            ),
             ReplyAdmitted::Held
         ),
         "two unstamped replies tie, and the later is held"
@@ -2620,7 +2644,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     assert!(matches!(
         tables.admit_reply(
             second.handle,
-            GetKind::Query,
+            Answering::Reply(&mut open_keys()),
             ASKED_AT,
             &reply("b", b"other")
         ),
@@ -2636,7 +2660,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
         ("a", b"two".as_slice())
     );
     assert!(!tables.take_held_into(first.handle, &mut taken));
-    assert!(tables.retire_get(second.handle).is_some());
+    assert!(tables.cancel_get(second.handle, |_| {}).is_some());
     assert!(
         !tables.take_held_into(second.handle, &mut taken),
         "what a retired get held went with it"
@@ -2678,7 +2702,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
     for key in &keys {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"1");
         assert!(matches!(
-            tables.admit_reply(first, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(first, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
             ReplyAdmitted::Held
         ));
     }
@@ -2687,14 +2711,14 @@ fn a_retired_get_hands_back_every_row_it_held() {
         tables.held.lend(lend).len()
     };
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
-    assert!(tables.retire_get(first).is_some());
+    assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
     let second = begin(&mut tables, 2);
     for key in &keys {
         let reply = ReplyRef::new(0, key, ReplyKind::Put, b"2");
         assert!(
             matches!(
-                tables.admit_reply(second, GetKind::Query, ASKED_AT, &reply),
+                tables.admit_reply(second, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
                 ReplyAdmitted::Held
             ),
             "the rows the retired get held are held again: {key}"
@@ -2764,7 +2788,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     ));
     match tables.admit_reply(
         plain.handle,
-        GetKind::Query,
+        Answering::Reply(&mut open_keys()),
         ASKED_AT,
         &reply("a/b", ReplyKind::Put),
     ) {
@@ -2778,7 +2802,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 plain.handle,
-                GetKind::Query,
+                Answering::Reply(&mut open_keys()),
                 ASKED_AT,
                 &reply("c/d", ReplyKind::Put)
             ),
@@ -2788,7 +2812,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     );
     match tables.admit_reply(
         latest.handle,
-        GetKind::Query,
+        Answering::Reply(&mut open_keys()),
         ASKED_AT,
         &reply("x", ReplyKind::Err),
     ) {
@@ -2801,7 +2825,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
     assert!(matches!(
         tables.admit_reply(
             latest.handle,
-            GetKind::Query,
+            Answering::Reply(&mut open_keys()),
             ASKED_AT,
             &reply("x", ReplyKind::Put)
         ),
@@ -2812,7 +2836,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         matches!(
             tables.admit_reply(
                 latest.handle,
-                GetKind::Query,
+                Answering::Reply(&mut open_keys()),
                 ASKED_AT,
                 &reply("x", ReplyKind::Err)
             ),
@@ -2938,7 +2962,12 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     ));
     assert_eq!(get_of_request(query.request), Some(query.handle));
     assert_eq!(get_of_request(0), None, "no handle makes the id zero");
-    match tables.admit_reply(query.handle, GetKind::Query, ASKED_AT, &reply) {
+    match tables.admit_reply(
+        query.handle,
+        Answering::Reply(&mut open_keys()),
+        ASKED_AT,
+        &reply,
+    ) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -2947,19 +2976,24 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     }
     assert!(
         matches!(
-            tables.admit_reply(snapshot.handle, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(
+                snapshot.handle,
+                Answering::Reply(&mut open_keys()),
+                ASKED_AT,
+                &reply
+            ),
             ReplyAdmitted::Dropped
         ),
         "a snapshot takes no Response"
     );
     assert!(
         matches!(
-            tables.admit_reply(query.handle, GetKind::Snapshot, ASKED_AT, &reply),
+            tables.admit_reply(query.handle, Answering::Token, ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         ),
         "a query takes no token"
     );
-    match tables.admit_reply(snapshot.handle, GetKind::Snapshot, ASKED_AT, &reply) {
+    match tables.admit_reply(snapshot.handle, Answering::Token, ASKED_AT, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 5);
             assert!(!ended::<CClosure<u32>>(call), "the snapshot still stands");
@@ -2969,7 +3003,7 @@ fn a_reply_is_admitted_by_one_look_at_the_row_its_id_names() {
     let stale = query.request ^ (1 << 16);
     assert!(
         get_of_request(stale).is_none_or(|handle| matches!(
-            tables.admit_reply(handle, GetKind::Query, ASKED_AT, &reply),
+            tables.admit_reply(handle, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
             ReplyAdmitted::Dropped
         )),
         "another generation of the row is no get"
@@ -3008,19 +3042,19 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, GetKind::Query, 0, &reply),
+            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 0, &reply),
             ReplyAdmitted::Dropped
         ),
         "a reply after its face's Final is refused"
     );
     assert!(
         matches!(
-            tables.admit_reply(get.handle, GetKind::Query, 2, &reply),
+            tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 2, &reply),
             ReplyAdmitted::Dropped
         ),
         "a face the get never asked answers nothing"
     );
-    match tables.admit_reply(get.handle, GetKind::Query, 1, &reply) {
+    match tables.admit_reply(get.handle, Answering::Reply(&mut open_keys()), 1, &reply) {
         ReplyAdmitted::Passed(Some(call)) => {
             assert_eq!(call.call, 4);
             assert!(!ended::<CClosure<u32>>(call), "the get still stands");
@@ -3031,6 +3065,96 @@ fn a_reply_from_a_face_whose_leg_ended_is_refused() {
 
 /// The place of the face the admission tests' gets ask their one leg of.
 const ASKED_AT: usize = 0;
+
+/// A key gate that takes every key: what the admission tests read a Response through, so a build
+/// whose key set is closed admits their keys all the same.
+fn open_keys() -> crate::reply::ReplyReceive {
+    let mut keys = crate::reply::ReplyReceive::default();
+    keys.set_key_gate(crate::key_gate::KeyGate::open());
+    keys
+}
+
+/// A Response is read through the key gate it came through by the one admission, before the get's
+/// row: one on a key outside a closed set is refused, and counted by that gate, though its get
+/// stands and its face owes it a Final; one on a key of the set, and an error, are admitted. The
+/// CONTROL is the reply outside the set admitted through an open gate. Turned red by an admission
+/// that hands a Response to its row without its gate (`Answering::Reply` in
+/// `SessionTables::admit_reply`).
+#[cfg(feature = "key-set-closed")]
+#[test]
+fn a_reply_is_admitted_through_the_key_gate_it_came_through() {
+    use crate::get_legs::LegOwes;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    let mut tables = latched_tables();
+    let get = tables
+        .begin_get(
+            PendingGetAsk {
+                kind: GetKind::Query,
+                accept: ReplyAcceptance::Any,
+                mode: ConsolidationMode::None,
+                legs: 1,
+                deadline: 10,
+                told: DeadlineTold::Reply,
+            },
+            latched(4),
+        )
+        .unwrap();
+    assert!(tables.owe_leg(get.handle, ASKED_AT, LegOwes::Final, true));
+    let mut closed = crate::reply::ReplyReceive::default();
+    closed.set_key_gate(crate::key_gate::KeyGate::closed(
+        &crate::key_catalogue::tests::TABLE,
+    ));
+    let outside = ReplyRef::new(0, "a/c", ReplyKind::Put, &[]);
+    assert!(
+        matches!(
+            tables.admit_reply(
+                get.handle,
+                Answering::Reply(&mut closed),
+                ASKED_AT,
+                &outside
+            ),
+            ReplyAdmitted::Dropped
+        ),
+        "a reply outside the closed set is refused"
+    );
+    assert_eq!(
+        closed.key_gate_refused().outside_set,
+        1,
+        "counted by the gate it came through"
+    );
+    match tables.admit_reply(
+        get.handle,
+        Answering::Reply(&mut open_keys()),
+        ASKED_AT,
+        &outside,
+    ) {
+        ReplyAdmitted::Passed(Some(call)) => {
+            assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+        }
+        _ => panic!("CONTROL: an open gate admits the same reply"),
+    }
+    for admitted in [
+        ReplyRef::new(0, "a/b", ReplyKind::Put, &[]),
+        ReplyRef::new(0, "", ReplyKind::Err, &[]),
+    ] {
+        match tables.admit_reply(
+            get.handle,
+            Answering::Reply(&mut closed),
+            ASKED_AT,
+            &admitted,
+        ) {
+            ReplyAdmitted::Passed(Some(call)) => {
+                assert!(!ended::<CClosure<u32>>(call), "the get still stands");
+            }
+            _ => panic!("a key of the set, and an error, are admitted"),
+        }
+    }
+    assert_eq!(
+        closed.key_gate_refused().outside_set,
+        1,
+        "and counted nothing more"
+    );
+}
 
 /// A get whose gate is longer than a fixed row keeps is refused before it takes a row, and its
 /// callback is handed back.
@@ -3991,7 +4115,7 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
         (refused.why, refused.callback),
         (RegisterError::TableFull, 4)
     );
-    assert!(tables.retire_get(query.handle).is_some());
+    assert!(tables.cancel_get(query.handle, |_| {}).is_some());
     assert!(tables.has_room_for_get(GetKind::Query));
     any(&mut tables, GetKind::Query, 5).expect("the row the query gave back holds the next");
 }
@@ -4164,7 +4288,7 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 5 * 2 + held,
+        1 + 4 * 2 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
@@ -6885,40 +7009,42 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
     assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
 }
 
-/// A matching listener's callback is reached to change through its handle while the listener
-/// stands, and not through that handle once the listener is undeclared, even after another took its
-/// slot. Turned red by an accessor that reads a retired row or ignores the handle's generation.
+/// A matching listener is reached through its handle while the listener stands, and not through
+/// that handle once the listener is undeclared, even after another took its slot of the one table
+/// of entities. Turned red by a read that finds a retired row or ignores the handle's generation,
+/// or that reads a row of another kind as a listener.
 #[test]
-fn a_listeners_callback_is_reached_by_its_handle_until_it_goes() {
+fn a_listener_is_reached_by_its_handle_until_it_goes() {
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap()
         .handle;
     let first = tables.declare_matching_listener(filter, 1).unwrap();
-    if let Some(callback) = tables.matching_listener_callback_mut(first) {
-        *callback = 2;
-    }
-    assert_eq!(
+    let read = |tables: &Tables, handle| {
         tables
             .matching_listeners()
-            .get(first)
-            .map(|row| *row.callback()),
-        Some(2),
-        "changed in its row"
-    );
+            .get(handle)
+            .map(|row| *row.callback())
+    };
+    assert_eq!(read(&tables, first), Some(1));
     let _ = tables.undeclare_matching_listener(first);
-    assert_eq!(tables.matching_listener_callback_mut(first), None);
+    assert_eq!(read(&tables, first), None);
+    let sub = subscribe(&mut tables, "m", Locality::Any, 2);
+    assert_eq!(
+        read(&tables, sub.handle.tag()),
+        None,
+        "a subscriber's row is no listener"
+    );
+    let _ = tables.undeclare_subscriber(sub.handle);
     let second = tables.declare_matching_listener(filter, 3).unwrap();
     assert_eq!(
-        tables.matching_listener_callback_mut(first),
+        read(&tables, first),
         None,
         "the undeclared listener's handle reaches no row that came since"
     );
-    assert_eq!(
-        tables.matching_listener_callback_mut(second).copied(),
-        Some(3)
-    );
+    assert_eq!(read(&tables, second), Some(3));
+    assert_eq!(tables.matching_listeners().iter().count(), 1);
 }
 
 /// A listener declared on an entity's filter does not own it, and its undeclaration leaves the
@@ -7433,6 +7559,45 @@ fn a_write_filter_row_answers_as_its_handle_does() {
     assert_eq!(peers.asked.get(), 2);
 }
 
+/// A listener's verdict is its filter's answer, read through the one answer the filter keeps until
+/// the peers' tables move: the peers are asked once for both, and again once they moved. Turned
+/// red by a listeners' read of its own, which asks the peers again.
+#[test]
+fn a_listeners_verdict_is_its_filters_answer() {
+    let mut tables = Tables::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "k", false)
+        .unwrap()
+        .handle;
+    tables.declare_matching_listener(filter, 3).unwrap();
+    let peers = Peers::default();
+    peers.declares.set(true);
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(true));
+    assert_eq!(peers.asked.get(), 1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, true))
+    );
+    assert_eq!(
+        peers.asked.get(),
+        1,
+        "the listener read the filter's answer"
+    );
+    peers.declares.set(false);
+    peers.written.set(1);
+    assert_eq!(
+        tables.next_matching_change(&mut 0, &peers),
+        Some((filter, false))
+    );
+    assert_eq!(peers.asked.get(), 2, "asked again once the peers moved");
+    assert_eq!(tables.write_filter_open(filter, &peers), Some(false));
+    assert_eq!(
+        peers.asked.get(),
+        2,
+        "the filter read the listener's answer"
+    );
+}
+
 /// A row read by its handle names the first bytes of a key it declares, and nothing once it went
 /// or for a key it does not start; an entity's row lends the declaration of its own key.
 ///
@@ -7863,7 +8028,8 @@ fn numbers(calls: &[PinnedCall]) -> Vec<u32> {
             crate::row_callback::ListenerCall::Samples(call)
             | crate::row_callback::ListenerCall::Tokens(call) => call.call,
             crate::row_callback::ListenerCall::Token(call) => match *call {},
-            crate::row_callback::ListenerCall::Queries(call) => call.call,
+            crate::row_callback::ListenerCall::Queries(call)
+            | crate::row_callback::ListenerCall::Matching(call) => call.call,
         })
         .collect()
 }
@@ -8694,7 +8860,7 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 /// The tables count the gets an answer or a deadline ended until each is retired, so a delivery
 /// reads whether an end is owed with no walk; a get retired while it stands (its asker cancelled
 /// it) is no end owed. Turned red by an end left uncounted in `end_leg` or `time_out_get`, by
-/// `retire_get` not taking an ended get off the count, or by it taking a standing get off it.
+/// `cancel_get` not taking an ended get off the count, or by it taking a standing get off it.
 #[test]
 fn the_tables_count_the_ended_gets_until_each_is_retired() {
     let mut tables = Tables::new();
@@ -8738,7 +8904,7 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
         )
         .unwrap();
     assert!(!tables.owes_ended_get(), "no get ended");
-    assert!(tables.retire_get(cancelled.handle).is_some());
+    assert!(tables.cancel_get(cancelled.handle, |_| {}).is_some());
     assert!(
         !tables.owes_ended_get(),
         "a get retired standing is no end owed"
@@ -8746,9 +8912,9 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
     assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
     assert!(tables.time_out_get(timed.handle));
     assert!(tables.owes_ended_get());
-    assert!(tables.retire_get(answered.handle).is_some());
+    assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(tables.owes_ended_get(), "one end is still owed");
-    assert!(tables.retire_get(timed.handle).is_some());
+    assert!(tables.cancel_get(timed.handle, |_| {}).is_some());
     assert!(!tables.owes_ended_get(), "every end was handed out");
 }
 
@@ -8874,6 +9040,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
                 TakenRow::Token => (2, 0),
                 TakenRow::LivelinessSubscriber(n) => (3, n),
                 TakenRow::WriteFilter => (4, 0),
+                TakenRow::Matching(n) => (5, n),
             };
             (undeclared.id, kind, callback)
         })
@@ -9201,49 +9368,45 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
     assert_eq!(tables.next_entity_id(), next, "no id kept");
 }
 
-/// A write filter and a matching listener go by one undeclaration: the filter's Interest ends with
-/// it and the listeners on it go too; a listener on an entity's filter ends none and leaves the
-/// filter standing.
+/// A write filter's unwatch takes the filter alone, once no listener is declared on it: it is
+/// refused while one stands, which goes first as an entity's row goes (`undeclare_row`), numbered
+/// by no id and counted on its filter no more, and the filter's Interest then ends with it.
 ///
 /// # Control
 ///
-/// An `ending_filter` that named the filter of a listener on an entity's filter reds the `ends`
-/// line; an arm of `unwatch` that undeclared the filter for a listener reds `stands`.
+/// The filter standing while its listener does is the CONTROL. An unwatch that took the filter
+/// with a listener on it reds `refused while a listener stands`; an entity's undeclaration that
+/// left the listener counted on its filter reds `counted no more`.
 #[test]
-fn a_filter_and_a_listener_go_by_one_unwatch() {
+fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
     let mut tables = Tables::new();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
     let asked = filter.interest.expect("a new Interest").id;
     let listener = tables.declare_matching_listener(filter.handle, 7).unwrap();
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Listener(listener)),
-        None,
-        "ends"
+    assert!(
+        tables.unwatch(filter.handle).is_none(),
+        "refused while a listener stands"
     );
-    assert_eq!(
-        tables.ending_filter(WatchedRow::Filter(filter.handle)),
-        Some(filter.handle)
-    );
-    let gone = tables.unwatch(WatchedRow::Listener(listener)).unwrap();
-    assert_eq!(gone.interest_final, None);
-    assert!(gone.row.is_some());
     assert!(
         tables.write_filters().get(filter.handle).is_some(),
-        "stands"
+        "CONTROL: the filter stands"
     );
-    let again = tables.declare_matching_listener(filter.handle, 8).unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(filter.handle)).unwrap();
+    assert_eq!(tables.listener_on(filter.handle), Some(listener));
+    let gone = tables.undeclare_row(DeclaredRow::of(listener)).unwrap();
+    assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
+    assert_eq!(gone.id, 0, "a listener is numbered by no id");
+    assert_eq!(
+        tables.kept_write_filter(filter.handle).unwrap().listeners,
+        0,
+        "counted no more"
+    );
+    assert_eq!(tables.listener_on(filter.handle), None);
+    let gone = tables.unwatch(filter.handle).unwrap();
     assert_eq!(gone.interest_final, Some(asked));
-    assert!(gone.row.is_none(), "a filter hands back no row of its own");
     assert!(tables.write_filters().get(filter.handle).is_none());
-    assert!(
-        tables.matching_listeners().get(again).is_none(),
-        "its listeners went with it"
-    );
-    assert!(tables.unwatch(WatchedRow::Filter(filter.handle)).is_none());
-    assert_eq!(tables.ending_filter(WatchedRow::Listener(again)), None);
+    assert!(tables.unwatch(filter.handle).is_none());
 }
 
 /// A write filter's undeclaration hands back the id it spent, which the session's groups were
@@ -9272,7 +9435,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         )
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(
         gone.interest_final,
         Some(asking.id),
@@ -9284,7 +9447,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         .declare_entity("demo/s", KeyForm::default(), filter(None))
         .unwrap();
     let handle: WriteFilterHandle = spending.row.handle().unwrap();
-    let gone = tables.unwatch(WatchedRow::Filter(handle)).unwrap();
+    let gone = tables.unwatch(handle).unwrap();
     assert_eq!(gone.interest_final, None, "no Interest");
     assert_eq!(gone.spent, Some(spending.id), "spent");
 
@@ -9597,7 +9760,7 @@ fn found_in(tables: &Tables, handle: KeyexprHandle) -> FoundDeclaration<'_> {
         .expect("a declaration that stands");
     FoundDeclaration {
         handle,
-        count: &row.head.count,
+        count: row.head.count(),
     }
 }
 
@@ -10281,7 +10444,7 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Err(NotPending::NotOurs)
     );
     assert!(matches!(
-        tables.retire_get(first.handle),
+        tables.cancel_get(first.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
     assert_eq!(
@@ -10305,7 +10468,7 @@ fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
         Ok(later.handle)
     );
     assert!(matches!(
-        tables.retire_get(later.handle),
+        tables.cancel_get(later.handle, |_| {}),
         Some(Removal::Taken(_))
     ));
     let query = begun_get(&mut tables, GetKind::Query, 4);
@@ -10348,7 +10511,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         tables.write_filters().get(filter.handle).unwrap()
     ));
     assert!(core::ptr::eq(
-        tables.matching_listener(listener).unwrap(),
+        tables.kept_matching_listener(listener).unwrap(),
         tables.matching_listeners().get(listener).unwrap()
     ));
     assert_eq!(
@@ -10356,7 +10519,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         "one/sub"
     );
     assert_eq!(
-        tables.matching_listener(listener).unwrap().filter(),
+        tables.kept_matching_listener(listener).unwrap().filter(),
         filter.handle
     );
 
@@ -10366,7 +10529,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         .is_some());
     assert!(tables.undeclare_subscriber(sub.handle).is_some());
     assert_eq!(tables.undeclare_keyexpr(key.handle), Some(key.id));
-    assert!(tables.matching_listener(listener).is_none());
+    assert!(tables.kept_matching_listener(listener).is_none());
     assert!(tables.write_filter(filter.handle).is_none());
     assert!(tables.subscriber(sub.handle).is_none());
     assert!(tables.keyexpr(key.handle).is_none());
@@ -10409,7 +10572,7 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     ));
     assert!(core::ptr::eq(
         tables.kept_matching_listener(listener).unwrap(),
-        tables.kept_matching().unwrap().get(listener).unwrap()
+        tables.matching_listeners().get(listener).unwrap()
     ));
     assert!(core::ptr::eq(
         tables.kept_pending_get(get.handle).unwrap(),
@@ -10441,4 +10604,41 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     assert!(none.kept_write_filter(filter.handle).is_none());
     assert!(none.kept_matching_listener(listener).is_none());
     assert!(none.kept_pending_get(get.handle).is_none());
+}
+
+/// A holder that keeps a declaration's count reads its facts at the count's address with no lock:
+/// the id the wire names the declaration by and the links it was told to, the count first among
+/// them, as the declaration answered them. Turned red by a head whose facts do not begin at its
+/// count (a field put before them), which reads another field as the id.
+#[test]
+fn a_declarations_facts_are_read_at_its_counts_address() {
+    let mut tables = Tables::new();
+    let first = tables.declare_keyexpr("demo/facts/first").unwrap();
+    let second = tables
+        .declare_keyexpr_on(
+            "demo/facts/second",
+            crate::link_restriction::RowLinks::ANY,
+            true,
+            |_| true,
+        )
+        .unwrap();
+    assert_ne!(first.id, second.id);
+    for declared in [&first, &second] {
+        let row = tables.keyexprs().get(declared.handle).unwrap();
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()) as usize,
+            declared.count,
+            "the declaration names its count where the row keeps it"
+        );
+        assert_eq!(
+            core::ptr::from_ref(row.head().count()).cast::<u8>(),
+            core::ptr::from_ref(row.head().facts()).cast::<u8>(),
+            "the count is the first of the facts"
+        );
+        // SAFETY: the count is a row's, standing for the read.
+        let facts = unsafe { row.head().count().facts() };
+        assert_eq!(facts.id(), declared.id);
+        assert!(facts.links() == row.links());
+        assert_eq!(facts.count().holds(), 1);
+    }
 }

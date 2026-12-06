@@ -23,10 +23,8 @@
 //! (`wz_capi_coop::RowClaim::hold_to`), one row for each session open at once, so the open of one
 //! more is refused by its engine's claim of a row.
 //!
-//! The pools are in every library without the tokio engine, the C library's form with no heap, and
-//! in one with it that has the doors which let a program reserve them itself (`object-pool`,
-//! `crate::object_pool`). The build script says which (`wz_process_pools`); a library of the
-//! tokio engine without the doors places its objects on the heap, as its sessions allocate.
+//! The pools are in every library, the C library's form with no heap; the doors let a program
+//! reserve them itself (`object-pool`, `crate::object_pool`).
 //!
 //! # Reserving
 //!
@@ -83,11 +81,12 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
-#[cfg(not(feature = "engine-tokio"))]
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
+#[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
+#[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limits::SessionLimits;
 
 use crate::object_slot::Kind;
@@ -166,8 +165,6 @@ pub(crate) struct Counts {
     pub(crate) configs: usize,
     /// Hellos a program keeps (`z_hello_clone`).
     pub(crate) hellos: usize,
-    /// Key expressions of each session a program holds declared (`z_declare_keyexpr`).
-    pub(crate) keyexprs: usize,
     /// The blocks of each pool of payload blocks, small, middle and largest
     /// ([`PAYLOAD_BLOCKS`]).
     pub(crate) payload_blocks: [usize; PAYLOAD_CLASSES],
@@ -192,7 +189,6 @@ impl Counts {
         queries: 0,
         configs: 0,
         hellos: 0,
-        keyexprs: 0,
         payload_blocks: [0; PAYLOAD_CLASSES],
         encodings: 0,
         gets: 0,
@@ -293,9 +289,9 @@ const QUERY_POOL: usize = {
 
 /// The pool of the hellos a program keeps ([`Plan::laid`]), or none in a build without them.
 const HELLO_POOL: usize = {
-    #[cfg(all(wz_process_pools, any(feature = "scout", feature = "scout-mcu")))]
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let pool = Kind::Hello as usize;
-    #[cfg(not(all(wz_process_pools, any(feature = "scout", feature = "scout-mcu"))))]
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
     let pool = POOLS;
     pool
 };
@@ -432,6 +428,7 @@ const fn count_of(size: usize) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unplanned {
     /// A count left at zero whose limit holds no bound.
+    #[cfg(any(test, feature = "object-pool"))]
     Unbounded,
     /// More slots, or more bytes, than the address space holds.
     TooLarge,
@@ -443,7 +440,6 @@ pub(crate) enum Unplanned {
 #[cfg(any(test, feature = "object-pool"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
-    keyexprs: Option<usize>,
     gets: Option<usize>,
     liveliness_gets: Option<usize>,
     advanced_publishers: Option<usize>,
@@ -459,7 +455,6 @@ impl Bounds {
     /// build's Kconfig states.
     pub(crate) fn of(limits: &SessionLimits) -> Self {
         Self {
-            keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
             gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
             liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
                 limits.max_pending_liveliness_gets(),
@@ -486,6 +481,7 @@ macro_rules! planned {
 }
 
 /// `each` of an entity for every one of `sessions` sessions.
+#[cfg(any(test, feature = "object-pool"))]
 const fn per_session(each: usize, sessions: usize) -> Result<usize, Unplanned> {
     match each.checked_mul(sessions) {
         Some(all) => Ok(all),
@@ -496,6 +492,7 @@ const fn per_session(each: usize, sessions: usize) -> Result<usize, Unplanned> {
 /// How many of an entity the pools hold for `sessions` sessions: `stated` held to `bound`, the
 /// bound itself for a count left at zero. A build without the plane (`has` false) holds none,
 /// whatever its limit says.
+#[cfg(any(test, feature = "object-pool"))]
 const fn bounded(
     has: bool,
     sessions: usize,
@@ -536,7 +533,6 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         } else {
             0
         },
-        keyexprs: planned!(bounded(true, sessions, stated.keyexprs, bounds.keyexprs)),
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
@@ -646,13 +642,6 @@ impl Plan {
             sizes: [0; POOLS],
         }
         .with_payloads(&objects.payload_blocks);
-        // A session of the tokio engine lies in its slot. One of the cooperative engine lies in
-        // its own arena and takes a row of its engine's table, to which the doors hold the
-        // sessions the program reserved (`install`), so no pool of the process holds it.
-        #[cfg(feature = "engine-tokio")]
-        {
-            plan = plan.with::<crate::session::SessionPlace>(Kind::Session, objects.sessions);
-        }
         // An entity of the cooperative engine lies in its own session's arena, as many as the
         // limit that session opened under admits (`crate::object_slot::held_places`): a pool of
         // the process's would let one session's entities spend another's.
@@ -673,28 +662,7 @@ impl Plan {
         {
             plan = plan.with::<crate::scout::KeptHello>(Kind::Hello, objects.hellos);
         }
-        plan = plan.with::<crate::keyexpr::DeclaredKeyexpr>(Kind::Keyexpr, objects.keyexprs);
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        {
-            plan = plan.with::<crate::get_row::GetRecord>(Kind::Get, objects.gets);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        {
-            plan = plan
-                .with::<crate::get_row::GetRecord>(Kind::LivelinessGet, objects.liveliness_gets);
-        }
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        {
-            plan = plan.with::<crate::advanced::AdvPubPlace>(
-                Kind::AdvancedPublisher,
-                objects.advanced_publishers,
-            );
-            plan = plan.with::<crate::advanced::AdvSubPlace>(
-                Kind::AdvancedSubscriber,
-                objects.advanced_subscribers,
-            );
-        }
         plan
     }
 
@@ -763,11 +731,10 @@ const fn ascending(pools: [(usize, usize); PAYLOAD_CLASSES]) -> [(usize, usize);
 #[derive(Clone, Copy)]
 enum Origin {
     /// The heap's, one allocation of this layout, freed when the pools are given up.
-    #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+    #[cfg(any(test, feature = "object-pool"))]
     Heap(Layout),
     /// A session arena's memory, one block of this layout, given back to it when the pools are
     /// given up.
-    #[cfg(not(feature = "engine-tokio"))]
     Memory(&'static dyn ArenaMemory, Layout),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
@@ -782,9 +749,8 @@ impl Origin {
     unsafe fn free(self, base: NonNull<u8>) {
         match self {
             // SAFETY: the caller's: the doors' entry took `base` for `layout` (`heap_memory`).
-            #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+            #[cfg(any(test, feature = "object-pool"))]
             Origin::Heap(layout) => unsafe { crate::object::give(base, layout) },
-            #[cfg(not(feature = "engine-tokio"))]
             Origin::Memory(memory, layout) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
@@ -1282,7 +1248,6 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
     let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
     let bounds = Bounds {
-        keyexprs: each::<{ caps::MAX_DECLARED_KEYEXPRS }>(limits.max_declared_keyexprs()),
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
             limits.max_pending_liveliness_gets(),
@@ -1302,10 +1267,9 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         queries,
         configs: caps::HELD_CONFIGS,
         hellos,
-        // At the bound of their limits, as the entities above.
-        keyexprs: 0,
         payload_blocks: [small, middle, largest],
         encodings,
+        // At the bound of their limits.
         gets: 0,
         liveliness_gets: 0,
         advanced_publishers: 0,
@@ -1314,14 +1278,12 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
     resolve(&built, &bounds)
 }
 
-/// The pools of an open under `limits` that states `held`, laid out unchecked ([`Plan::laid`]):
-/// `HELD_SESSIONS` sessions' entities ([`pooled_entities`]), the held values and `HELD_CONFIGS`
-/// configs. The build's region is this plan of the limits the library opens a session under and
-/// the build's held values ([`BUILT_PLAN`]), so a count that sizes nothing neither costs it a
-/// reading nor refuses it. Refused only by counts past the address space, or by a limit of no
-/// bound over an entity the build has a pool of.
-const fn open_plan(limits: &SessionLimits, held: &Held) -> Result<Plan, Unplanned> {
-    let entities = planned!(pooled_entities(limits, caps::HELD_SESSIONS));
+/// The pools of an open that states `held`, laid out unchecked ([`Plan::laid`]): the held values
+/// and `HELD_CONFIGS` configs. No limit a session opens under sizes a pool: an entity lies in its
+/// session's arena, and a declared key in the program's own struct. The build's region is this plan
+/// of the build's held values ([`BUILT_PLAN`]), so a count that sizes nothing neither costs it a
+/// reading nor refuses it.
+const fn open_plan(held: &Held) -> Plan {
     // Copied whole and then given the counts the open states, each in its own pool: a plan written
     // pool by pool spells out the count of every pool, the many an open leaves at none included.
     let mut plan = OPEN_FRAME;
@@ -1330,17 +1292,7 @@ const fn open_plan(limits: &SessionLimits, held: &Held) -> Result<Plan, Unplanne
         put(&mut plan.slots, row.pool, *count);
         rows = (rows_rest, counts_rest);
     }
-    // The entities' pools, which the frame leaves at none: a pool the build lays of no entity is
-    // none here too, and its count, known when the library is compiled, writes nothing.
-    let listed = Plan::listed(&entities).slots;
-    let mut pools: (&mut [usize], &[usize]) = (&mut plan.slots, &listed);
-    while let ([slot, slots_rest @ ..], [count, counts_rest @ ..]) = pools {
-        if *count != 0 {
-            *slot = *count;
-        }
-        pools = (slots_rest, counts_rest);
-    }
-    Ok(plan)
+    plan
 }
 
 /// The plan of an open before the counts it states: `HELD_SESSIONS` sessions' places and
@@ -1351,59 +1303,10 @@ const OPEN_FRAME: Plan = Plan::laid(&Counts {
     ..Counts::NONE
 });
 
-/// The entities of `sessions` sessions under `limits` that lie in the process pools, every other
-/// count none: each session's declared keys, and on the tokio engine every entity of a session,
-/// as the cooperative engine holds the rest in each session's own arena. Each count is as many as
-/// `limits` admit within the build's value of the limit, the bound itself where it holds one.
-const fn pooled_entities(limits: &SessionLimits, sessions: usize) -> Result<Counts, Unplanned> {
-    let entities = Counts {
-        keyexprs: planned!(entity_count::<{ caps::MAX_DECLARED_KEYEXPRS }>(
-            true,
-            limits.max_declared_keyexprs(),
-            sessions,
-        )),
-        ..Counts::NONE
-    };
-    #[cfg(feature = "engine-tokio")]
-    let entities = Counts {
-        gets: planned!(entity_count::<{ caps::MAX_PENDING_QUERIES }>(
-            cfg!(feature = "query"),
-            limits.max_pending_queries(),
-            sessions,
-        )),
-        liveliness_gets: planned!(entity_count::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            cfg!(feature = "liveliness-get"),
-            limits.max_pending_liveliness_gets(),
-            sessions,
-        )),
-        advanced_publishers: planned!(entity_count::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
-            cfg!(feature = "advanced"),
-            limits.max_advanced_publishers(),
-            sessions,
-        )),
-        advanced_subscribers: planned!(entity_count::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
-            cfg!(feature = "advanced"),
-            limits.max_advanced_subscribers(),
-            sessions,
-        )),
-        ..entities
-    };
-    Ok(entities)
-}
-
-/// How many of an entity `sessions` sessions hold where the build has it (`has`): as many as
-/// `value` admits within `CEILING`, the build's value of its limit, each ([`bounded`]).
-const fn entity_count<const CEILING: usize>(
-    has: bool,
-    value: Quota,
-    sessions: usize,
-) -> Result<usize, Unplanned> {
-    bounded(has, sessions, 0, each::<CEILING>(value))
-}
-
 /// How many of an entity one session holds: `value`, the limit the library opens a session under,
 /// within `CEILING`, the build's value of it, which sizes the pool; `None` where the limit holds no
 /// bound.
+#[cfg(any(test, feature = "object-pool"))]
 const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
     match value.lent_under(Quota::at_most(CEILING)) {
         Ok(each) => Some(each),
@@ -1422,7 +1325,7 @@ fn region_layout(bytes: usize) -> Option<Layout> {
 /// The memory of pools of `bytes` bytes from the heap, in one allocation taken through the doors'
 /// one entry (`crate::object::take`), and its layout; `None` when the heap has not the memory, or
 /// no layout admits the bytes or they are none.
-#[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
+#[cfg(any(test, feature = "object-pool"))]
 fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
     let layout = region_layout(bytes)?;
     let base = crate::object::take(layout)?;
@@ -1431,7 +1334,6 @@ fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
 
 /// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
 /// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
-#[cfg(not(feature = "engine-tokio"))]
 fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     let layout = region_layout(bytes)?;
     let base = memory.reserve(layout)?;
@@ -1442,16 +1344,8 @@ fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNu
 /// cooperative engine the memory its sessions' arenas are reserved from, which on a host is the
 /// system's fresh pages, never the program's `malloc`, so a program that let go of everything it
 /// made has nothing left on its heap.
-#[cfg(not(feature = "engine-tokio"))]
 fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
     arena_memory(crate::session::PRESET_MEMORY, bytes)
-}
-
-/// The memory the library reserves the build's region from itself on the tokio engine: its heap,
-/// as its sessions allocate.
-#[cfg(feature = "engine-tokio")]
-fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
-    heap_memory(bytes).map(|(base, layout)| (base, Origin::Heap(layout)))
 }
 
 /// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
@@ -1464,14 +1358,10 @@ fn reserve_from_heap(plan: &Plan) -> Option<Pools> {
     Some(unsafe { Pools::over(base, plan, Origin::Heap(layout)) })
 }
 
-/// The plan of the build's pools ([`open_plan`] of the limits the library opens a session under
-/// and the build's held values), worked out when the library is compiled: the counts are the
-/// build's constants and the limits it opens sessions under, so nothing of it is left to the first
+/// The plan of the build's pools ([`open_plan`] of the build's held values), worked out when the
+/// library is compiled: the counts are the build's constants, so nothing of it is left to the first
 /// object a program makes, which reserves the region of it ([`Reserved::region`]).
-const BUILT_PLAN: Result<Plan, Unplanned> = match open_plan(&session_limits(), &Held::BUILD) {
-    Ok(plan) => plan.checked(),
-    Err(unplanned) => Err(unplanned),
-};
+const BUILT_PLAN: Result<Plan, Unplanned> = open_plan(&Held::BUILD).checked();
 
 /// The plan the region is reserved from when no program's door reserved one: the build's
 /// ([`BUILT_PLAN`]), read where it lies rather than copied out.
@@ -1513,7 +1403,6 @@ impl Counts {
             queries,
             configs,
             hellos,
-            keyexprs,
             payload_blocks,
             encodings,
             gets,
@@ -1529,7 +1418,6 @@ impl Counts {
             queries: each(queries),
             configs: each(configs),
             hellos: each(hellos),
-            keyexprs: each(keyexprs),
             payload_blocks: payload_blocks.map(each),
             encodings: each(encodings),
             gets: each(gets),
@@ -1620,6 +1508,7 @@ pub(crate) fn take_block(bytes: usize) -> Option<(NonNull<u8>, usize)> {
 
 /// The limits every session of this ABI opens under before its config states any: the snapshot
 /// `z_open` starts from (`crate::session::opening_limits`).
+#[cfg(any(test, feature = "object-pool"))]
 const fn session_limits() -> SessionLimits {
     crate::session::opening_limits()
 }
@@ -1645,8 +1534,7 @@ pub(crate) fn plan_of(stated: &Counts) -> Result<Plan, Unplanned> {
 
 /// Lay `plan` out over the memory at `base` and hold it as the reservation, with `sessions`
 /// sessions open at once, unless one is held already: then the memory is not touched, and is let
-/// go as `origin` says. On the tokio engine the sessions are the plan's slots of handles; on the
-/// cooperative engine they hold its table of engines to that many rows
+/// go as `origin` says. The sessions hold the engine's table to that many rows
 /// (`wz_capi_coop::RowClaim::hold_to`), which a heap with no room for them refuses, the memory
 /// let go the same way.
 ///
@@ -1663,7 +1551,6 @@ unsafe fn install(
         if reserved.pools.is_some() {
             return Some(Refused::Reserved);
         }
-        #[cfg(not(feature = "engine-tokio"))]
         if let Err(rows) = wz_capi_coop::RowClaim::hold_to(sessions) {
             return Some(match rows {
                 // A session is open or opening though no pools are reserved: the program states its
@@ -1673,8 +1560,6 @@ unsafe fn install(
                 wz_capi_coop::RowsRefused::NoMemory => Refused::NoMemory,
             });
         }
-        #[cfg(feature = "engine-tokio")]
-        let _ = sessions;
         // The program stated every count at once: this is the region, and every open is judged
         // against what it holds.
         reserved.lay(base, plan, origin);
@@ -1757,17 +1642,6 @@ fn kept(pool: usize) -> Option<usize> {
         .then_some(pool)
 }
 
-/// The pool of the tokio engine's sessions, or none on the cooperative engine, whose sessions lie
-/// in their own arenas.
-#[cfg(any(test, feature = "object-pool"))]
-const SESSION_POOL: usize = {
-    #[cfg(feature = "engine-tokio")]
-    let pool = Kind::Session as usize;
-    #[cfg(not(feature = "engine-tokio"))]
-    let pool = POOLS;
-    pool
-};
-
 /// The pool of gets, or none in a build without them.
 #[cfg(any(test, feature = "object-pool"))]
 const GET_POOL: usize = {
@@ -1808,13 +1682,15 @@ const ADVANCED_POOLS: [usize; 2] = {
 #[cfg(any(test, feature = "object-pool"))]
 pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
     let pool = match number {
-        0 => SESSION_POOL,
+        // A session lies in its own arena, in no pool.
+        0 => POOLS,
         6 => Kind::Sample as usize,
         7 => REPLY_POOL,
         8 => QUERY_POOL,
         10 => Kind::Config as usize,
         11 => HELLO_POOL,
-        13 => Kind::Keyexpr as usize,
+        // A declared key lies in the program's own struct, in no pool.
+        13 => POOLS,
         14 => Kind::Encoding as usize,
         15 => GET_POOL,
         16 => LIVELINESS_GET_POOL,
@@ -1843,10 +1719,9 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
     }))
 }
 
-/// Give the pools up, and on the cooperative engine the count of sessions they were reserved with,
-/// unless they hold an object or a session is open: `false` then, and both are kept. A session of
-/// the cooperative engine holds a row of its engine's table and no slot of the pools, so its row is
-/// asked (`wz_capi_coop::RowClaim::let_go_of_count`), as the tokio engine's handle's slot is.
+/// Give the pools up, and the count of sessions they were reserved with, unless they hold an object
+/// or a session is open: `false` then, and both are kept. A session holds a row of its engine's
+/// table and no slot of the pools, so its row is asked (`wz_capi_coop::RowClaim::let_go_of_count`).
 #[cfg(feature = "object-pool")]
 pub(crate) fn release() -> bool {
     let (released, kept) = RESERVED.with(|reserved| {
@@ -1854,7 +1729,6 @@ pub(crate) fn release() -> bool {
             .pools
             .as_ref()
             .is_some_and(|pools| pools.held() > 0);
-        #[cfg(not(feature = "engine-tokio"))]
         let holds =
             holds || (reserved.pools.is_some() && !wz_capi_coop::RowClaim::let_go_of_count());
         if holds {
@@ -1897,7 +1771,7 @@ mod tests {
         let programs = crate::test_heap::uncounted(test_runner::threads);
         assert!(programs >= 1, "a runner runs one test at least");
         let built = BUILT_PLAN.expect("the build's counts make pools");
-        for kind in [Kind::Config, Kind::Sample, Kind::Keyexpr, Kind::Encoding] {
+        for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
             let first = first_plan().expect("the test binary's counts make pools");
             assert_eq!(
                 first.slots[kind as usize],
@@ -1912,7 +1786,6 @@ mod tests {
             queries: 9,
             configs: 10,
             hellos: 11,
-            keyexprs: 13,
             payload_blocks: [14, 15, 16],
             encodings: 17,
             gets: 18,
@@ -1929,7 +1802,6 @@ mod tests {
                 queries: 27,
                 configs: 30,
                 hellos: 33,
-                keyexprs: 39,
                 payload_blocks: [42, 45, 48],
                 encodings: 51,
                 gets: 54,
@@ -2035,7 +1907,6 @@ mod tests {
     }
 
     const BOUNDED: Bounds = Bounds {
-        keyexprs: Some(7),
         gets: Some(8),
         liveliness_gets: Some(9),
         advanced_publishers: Some(10),
@@ -2043,7 +1914,6 @@ mod tests {
     };
 
     const UNBOUNDED: Bounds = Bounds {
-        keyexprs: None,
         gets: None,
         liveliness_gets: None,
         advanced_publishers: None,
@@ -2100,16 +1970,23 @@ mod tests {
     fn an_entity_count_is_held_to_the_bound_of_its_limit_per_session() {
         let stated = Counts {
             sessions: 2,
-            keyexprs: 9,
             gets: 2,
+            liveliness_gets: 12,
             ..counts()
         };
         let objects = resolve(&stated, &BOUNDED).expect("every count is bounded");
         assert_eq!(objects.sessions, 2);
-        assert_eq!(
-            objects.keyexprs, 14,
-            "nine held to the bound, seven, per session"
-        );
+        if cfg!(feature = "liveliness-get") {
+            assert_eq!(
+                objects.liveliness_gets, 18,
+                "twelve held to the bound, nine, per session"
+            );
+        } else {
+            assert_eq!(
+                objects.liveliness_gets, 0,
+                "a build that asks nothing holds none"
+            );
+        }
         if cfg!(feature = "query") {
             assert_eq!(objects.gets, 4, "two under the bound, per session");
         } else {
@@ -2128,7 +2005,6 @@ mod tests {
             queries: 7,
             configs: 9,
             hellos: 10,
-            keyexprs: 1,
             payload_blocks: [11, 13, 14],
             encodings: 12,
             gets: 1,
@@ -2152,21 +2028,33 @@ mod tests {
         assert_eq!(objects.encodings, 12);
     }
 
-    /// A bounded count left at zero whose limit holds no bound is refused; with no session no
-    /// entity is asked for, so nothing is refused.
+    /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an
+    /// entity a limit bounds; with no session no entity is asked for, so nothing is refused.
     #[test]
     fn a_count_left_at_zero_whose_limit_holds_no_bound_is_refused() {
         let stated = Counts {
             sessions: 1,
             ..counts()
         };
-        assert_eq!(resolve(&stated, &UNBOUNDED), Err(Unplanned::Unbounded));
+        let bounded_entity = cfg!(any(
+            feature = "query",
+            feature = "liveliness-get",
+            feature = "advanced"
+        ));
+        if bounded_entity {
+            assert_eq!(resolve(&stated, &UNBOUNDED), Err(Unplanned::Unbounded));
+        } else {
+            assert!(
+                resolve(&stated, &UNBOUNDED).is_ok(),
+                "no entity is asked for"
+            );
+        }
         let no_session = Counts {
             configs: 1,
             ..counts()
         };
         let objects = resolve(&no_session, &UNBOUNDED).expect("no entity is asked for");
-        assert_eq!(objects.keyexprs, 0);
+        assert_eq!(objects.gets, 0);
     }
 
     /// Counts past the address space are refused.
@@ -2174,10 +2062,17 @@ mod tests {
     fn counts_past_the_address_space_are_refused() {
         let stated = Counts {
             sessions: usize::MAX,
-            keyexprs: 2,
+            gets: 2,
             ..counts()
         };
-        assert_eq!(resolve(&stated, &BOUNDED), Err(Unplanned::TooLarge));
+        if cfg!(feature = "query") {
+            assert_eq!(resolve(&stated, &BOUNDED), Err(Unplanned::TooLarge));
+        } else {
+            assert!(
+                resolve(&stated, &BOUNDED).is_ok(),
+                "a build that asks for no get counts none"
+            );
+        }
         let plan = plan_of(&[(Kind::Config, usize::MAX, slot_bytes(CLASSES - 1))]);
         assert_eq!(plan.bytes(), Err(Unplanned::TooLarge));
     }
@@ -2455,12 +2350,6 @@ mod tests {
                  count={count:>4} unused={unused:>7} unused_exact={unused_exact:>7}"
             );
         };
-        #[cfg(feature = "engine-tokio")]
-        row(
-            "session",
-            Kind::Session,
-            core::mem::size_of::<crate::session::SessionPlace>(),
-        );
         row(
             "sample",
             Kind::Sample,
@@ -2490,38 +2379,9 @@ mod tests {
             core::mem::size_of::<crate::scout::KeptHello>(),
         );
         row(
-            "keyexpr",
-            Kind::Keyexpr,
-            core::mem::size_of::<crate::keyexpr::DeclaredKeyexpr>(),
-        );
-        row(
             "encoding",
             Kind::Encoding,
             core::mem::size_of::<crate::encoding::HeldEncoding>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        row(
-            "get",
-            Kind::Get,
-            core::mem::size_of::<crate::get_row::GetRecord>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        row(
-            "liveliness_get",
-            Kind::LivelinessGet,
-            core::mem::size_of::<crate::get_row::GetRecord>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        row(
-            "advanced_publisher",
-            Kind::AdvancedPublisher,
-            core::mem::size_of::<crate::advanced::AdvPubPlace>(),
-        );
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        row(
-            "advanced_subscriber",
-            Kind::AdvancedSubscriber,
-            core::mem::size_of::<crate::advanced::AdvSubPlace>(),
         );
         // What a config is made of, the largest object: its entries' rows and text, and the
         // statements of wz's own doors beside them.
@@ -2622,7 +2482,7 @@ mod tests {
     }
 
     /// A slot's bytes are its pool's whatever the counts, so a plan takes them whole from the
-    /// build's: the plan of no object, of the build's counts and of one sample and one key each
+    /// build's: the plan of no object, of the build's counts and of one sample and one config each
     /// lists the same sizes, and laying it is listing it. Turned red by a pool whose slot's bytes
     /// hang on its count, or a laid plan whose sizes are not the listing's.
     #[test]
@@ -2630,7 +2490,7 @@ mod tests {
         let built = built_counts().expect("the build's counts make pools");
         let ones = Counts {
             samples: 1,
-            keyexprs: 1,
+            configs: 1,
             ..Counts::NONE
         };
         for objects in [Counts::NONE, built, ones] {
@@ -2640,11 +2500,12 @@ mod tests {
         }
     }
 
-    /// The plan an open lays is the one every entity's count makes: reading only the limits of
-    /// the pools the build lays changes what an open reads, not what it lays. Under the limits a
+    /// The plan an open lays is the one every entity's count makes: no entity lies in the process
+    /// pools, so the limits a session opens under change nothing an open lays. Under the limits a
     /// session opens with and the build's, each held value at the build's, none or one, and an
-    /// entity limit lowered, wherever the full counts make pools. Turned red by a pool
-    /// `open_plan` sizes from a count other than its own, or one it leaves out.
+    /// entity limit lowered, the declared keys' among them, wherever the full counts make pools.
+    /// Turned red by a pool `open_plan` sizes from a count other than its own, or one it leaves
+    /// out, or by a pool an entity's limit sizes.
     #[test]
     fn an_opens_plan_is_the_one_its_full_counts_make() {
         let mut lowered = session_limits();
@@ -2668,8 +2529,8 @@ mod tests {
                     continue;
                 };
                 assert_eq!(
-                    open_plan(limits, &held),
-                    Ok(Plan::laid(&objects)),
+                    open_plan(&held),
+                    Plan::laid(&objects),
                     "{limits:?} {held:?}"
                 );
                 compared += 1;
@@ -2739,8 +2600,6 @@ mod tests {
                 assert!(pools.give_back(slot), "{kind:?}: its slot goes back");
             }
         };
-        #[cfg(feature = "engine-tokio")]
-        check(Kind::Session);
         check(Kind::Sample);
         #[cfg(feature = "query")]
         check(Kind::Reply);
@@ -2749,16 +2608,7 @@ mod tests {
         check(Kind::Config);
         #[cfg(any(feature = "scout", feature = "scout-mcu"))]
         check(Kind::Hello);
-        check(Kind::Keyexpr);
         check(Kind::Encoding);
-        #[cfg(all(feature = "engine-tokio", feature = "query"))]
-        check(Kind::Get);
-        #[cfg(all(feature = "engine-tokio", feature = "liveliness-get"))]
-        check(Kind::LivelinessGet);
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        check(Kind::AdvancedPublisher);
-        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
-        check(Kind::AdvancedSubscriber);
         assert_eq!(pools.held(), 0);
     }
 
@@ -2799,10 +2649,6 @@ mod tests {
 
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(
-            bounds.keyexprs,
-            bound_within(limits.max_declared_keyexprs(), caps::MAX_DECLARED_KEYEXPRS)
-        );
         assert_eq!(
             bounds.gets,
             bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
@@ -3179,7 +3025,6 @@ mod tests {
     fn no_memory_is_asked_for_no_byte_or_past_a_layout() {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
-        #[cfg(not(feature = "engine-tokio"))]
         {
             let memory = &wz_capi_coop::arena::AllocatorMemory;
             assert!(arena_memory(memory, 0).is_none());
@@ -3218,7 +3063,7 @@ mod tests {
     /// of the plan's bytes, from a memory said zero, so a program that let go of everything it
     /// made has no block of it left on its heap. Turned red by a region taken from the heap
     /// (`heap_memory` in `build_memory`), which the refusal refuses.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+    #[cfg(all(feature = "os-host", any(unix, windows)))]
     #[test]
     fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
         let plan = first_plan().expect("the test binary's counts make pools");
@@ -3234,7 +3079,6 @@ mod tests {
     /// A region reserved from a memory is given back to it, whole and once, when its pools are let
     /// go, as `release` and a refused `install` let them go. Turned red by an origin that gives
     /// nothing back, or gives back another size than it reserved.
-    #[cfg(not(feature = "engine-tokio"))]
     #[test]
     fn a_region_is_given_back_to_the_memory_it_came_from() {
         use core::sync::atomic::{AtomicUsize, Ordering};
@@ -3410,7 +3254,6 @@ mod tests {
     fn the_doors_numbers_name_each_kinds_own_pool() {
         assert_eq!(pool_of_kind(6), Ok(Kind::Sample as usize));
         assert_eq!(pool_of_kind(10), Ok(Kind::Config as usize));
-        assert_eq!(pool_of_kind(13), Ok(Kind::Keyexpr as usize));
         assert_eq!(pool_of_kind(14), Ok(Kind::Encoding as usize));
         for class in 0..PAYLOAD_CLASSES {
             assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
@@ -3418,10 +3261,12 @@ mod tests {
         for gap in [1, 2, 3, 4, 5, 9, 12, 17, 19, 22, KIND_NUMBERS, usize::MAX] {
             assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
         }
-        #[cfg(not(feature = "engine-tokio"))]
         assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
-        #[cfg(feature = "engine-tokio")]
-        assert_eq!(pool_of_kind(0), Ok(Kind::Session as usize));
+        assert_eq!(
+            pool_of_kind(13),
+            Err(KindNotReported::NotKept),
+            "a declared key lies in the program's own struct"
+        );
         #[cfg(feature = "query")]
         assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }

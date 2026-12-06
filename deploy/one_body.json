@@ -206,12 +206,12 @@
           "why": "an engine reached from its handle in one body (ca03bf8ed5)"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_key_loan",
+          "helper": "<wz_capi_coop::engine::CoopEngine>::filter_key_loan",
           "count": 1,
           "why": "a filter's key loan found in one body (e5022df1c0)"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_facts",
+          "helper": "<wz_capi_coop::engine::CoopEngine>::filter_facts",
           "count": 1,
           "why": "a filter's facts found in one body (5c16989b8b)"
         },
@@ -466,12 +466,12 @@
           "why": "a face place's link facts cleared in one body (70ac09f597)"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_key_loan",
+          "helper": "<wz_capi_coop::engine::CoopEngine>::filter_key_loan",
           "count": 1,
           "why": "a filter's key loan found in one body (e5022df1c0)"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoopEngine as wz_capi_port::engine::SessionEngine>::filter_facts",
+          "helper": "<wz_capi_coop::engine::CoopEngine>::filter_facts",
           "count": 1,
           "why": "a filter's facts found in one body (5c16989b8b)"
         },

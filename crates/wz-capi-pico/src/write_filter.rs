@@ -52,7 +52,6 @@ use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
 // A build of one engine calls the engine through its own type, so the port's trait is in scope.
-#[cfg(not(feature = "engine-tokio"))]
 use crate::prelude::*;
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};
@@ -109,7 +108,7 @@ pub(crate) struct Filtered {
 
 /// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
 /// already), its id and its write filter on `plane`, by one request to the engine
-/// ([`wz_capi_port::SessionEngine::declare_filtered`]), the filter's record keeping `schema`, the
+/// ([`wz_capi_port::SessionApi::declare_filtered`]), the filter's record keeping `schema`, the
 /// schema of the entity's encoding; then the loan of its key and its id written in the filter's
 /// row's own words, which are all its handle reads them by. An engine whose record lends no key,
 /// or whose row lends no words, refuses the entity, its filter undeclared, with `Z_ERR_GENERIC`;
@@ -187,7 +186,7 @@ std::thread_local! {
 }
 
 /// How many reads of a filter's row this thread made ([`ROW_READS`]).
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 pub(crate) fn row_reads() -> usize {
     ROW_READS.with(core::cell::Cell::get)
 }
@@ -223,7 +222,7 @@ pub(crate) struct WriteFilter {
 
 impl WriteFilter {
     /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::SessionEngine::get_through_filter`]).
+    /// ([`wz_capi_port::SessionApi::get_through_filter`]).
     #[cfg(feature = "query")]
     pub(crate) fn id(&self) -> FilterId {
         self.id
@@ -338,7 +337,7 @@ impl FilterOn<'_> {
         !self.filter.active(self.engine)
     }
 
-    /// What the filter answers link by link (`SessionEngine::write_filter_links`): `None` from an
+    /// What the filter answers link by link (`wz_capi_port::SessionApi::write_filter_links`): `None` from an
     /// engine with no such answer in this build, and once the filter's session is closed.
     #[cfg(feature = "matching-links")]
     pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
@@ -346,7 +345,7 @@ impl FilterOn<'_> {
     }
 
     /// The set of links every write of the filter's entity is limited to
-    /// (`SessionEngine::write_filter_link_set`): `None` from an engine that keeps no set in this
+    /// (`wz_capi_port::SessionApi::write_filter_link_set`): `None` from an engine that keeps no set in this
     /// build, and once the filter's session is closed.
     #[cfg(feature = "link-set-reads")]
     pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {
@@ -364,7 +363,7 @@ fn interest_rule(mode: WhatAmI) -> InterestRule {
     }
 }
 
-#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+#[cfg(all(test, feature = "peer"))]
 mod tests {
     use super::*;
     use crate::session::{
@@ -472,7 +471,7 @@ mod tests {
         );
         #[cfg(feature = "unstable-api")]
         {
-            let next = wz_capi_port::SessionEngine::next_entity_id(
+            let next = wz_capi_port::SessionApi::next_entity_id(
                 crate::session::EngineHold::as_ref(pico.engine),
             )
             .expect("the session has ids left");

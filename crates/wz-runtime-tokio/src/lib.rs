@@ -2186,9 +2186,10 @@ pub mod unixpipe_pipeline;
 pub mod quic_config;
 
 // What a node that forwards a message holds while it routes it: the chunks of its
-// shared-memory slices. The buffers, the reader and the auth segment it is built on are
-// `wz_shm_host`'s, the one shared-memory system of the process both engines use.
-#[cfg(feature = "transport-shm")]
+// shared-memory slices. The relay is the router core's, which a routing build carries; the
+// buffers, the reader and the auth segment it is built on are `wz_shm_host`'s, the one
+// shared-memory system of the process both engines use.
+#[cfg(all(feature = "transport-shm", feature = "routing-peer"))]
 pub mod shm_relay;
 
 // The session's use of the shared-memory handoff of a link, over this engine's runtime.
@@ -2568,15 +2569,9 @@ pub mod routing_policy;
 ))]
 pub mod session_lifecycle_open;
 
-// R2702 — who is on the other end of a link: the validated routing identity and
-// the authenticated name, read off the handshake the session ran. Gated on the
-// UNION of its two consumers rather than on either, because that is what it is:
-// routing keys its graph on the zid and the §5.16 enforcer reads both as ACL
-// subject axes, and while the readers lived inside the routing module the
-// enforcer could not exist without one. The routing consumer is the region-hat forwarder, which a
-// peer node is as well since the single-net forwarder retired (open-debt item 751 step 7), so the
-// gate names it and not `routing-peer`, which a build can have with no forwarder to read them.
-#[cfg(any(feature = "routing-router-hat", feature = "access-acl"))]
+// Who is on the other end of a client session's link, as the §5.16 enforcer reads it. A router's
+// faces read the same through the router core (`wz_router_core::face`).
+#[cfg(feature = "access-acl")]
 pub(crate) mod peer_identity;
 
 // R311y108 — §5.21 router-hat slice 1a: the DUAL-mesh router forwarder. A 4th

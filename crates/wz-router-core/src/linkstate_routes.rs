@@ -19,7 +19,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::CodecError;
-use wz_routing_graph::{LinkId, LinkstateNetwork, Zid};
+use wz_routing_graph::{LinkId, LinkstateNetwork, WhatAmI, Zid};
 use wz_session_core::declare_build::{build_declare_queryable, set_declare_queryable_info};
 use wz_session_core::declare_routing_context::set_declare_source;
 use wz_session_core::keyexpr_match::{keyexpr_includes, keyexpr_intersects};
@@ -30,7 +30,8 @@ use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::transport_profile::owned::DeclareOwned;
 
 use crate::client_store::{ClientStore, Held};
-use crate::face::FaceId;
+use crate::face::{zid_of_wire, FaceId};
+use crate::face_io::FaceIo;
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
 use crate::route_cache::{RouteCache, RouteInputs};
@@ -778,4 +779,210 @@ pub fn is_tree_forward_target(
         return false;
     };
     id != inbound && inbound_zid != Some(zid) && is_child(children, zid)
+}
+
+/// Emit the CURRENT-mode interest reply set from a per-keyexpr candidate map —
+/// the shared SSOT of the `dump_interest_{subs,qabls}` legs of every hat. The
+/// caller GATHERS its plane-specific `per_ke` (each keyexpr already folded to ONE
+/// value `V` — `()` for subs, a merged
+/// [`QueryableInfo`](wz_session_core::queryable_info::QueryableInfo) for qabls);
+/// this fn owns only the aggregate-vs-explicit reply shape, identical for every
+/// plane:
+/// - AGGREGATE => ONE `Declare` keyed on the INTEREST keyexpr `target`, carrying
+///   the `merge`-fold of every candidate value. pico matches an aggregate
+///   interest's replies by keyexpr EQUALITY, so a concrete sub keyexpr would
+///   silently fail to match — the reply MUST carry the interest keyexpr.
+/// - explicit => one `Declare` per distinct candidate keyexpr, sorted for a
+///   deterministic wire order, each carrying its own pre-folded value.
+///
+/// Empty `per_ke` => nothing sent (the caller's terminating `DeclareFinal` still
+/// closes the interest; 0 matches keeps the soliciting peer's write-filter active
+/// = "no subscriber yet", correct). `send` is the caller's single-message egress
+/// (`send_one_to_face(inbound, _)`); a `build` error drops that ONE reply and
+/// never panics. `V` is `Copy`-free — values move through `into_values` /
+/// `into_iter`.
+pub fn emit_current_interest_replies<V>(
+    interest_id: u64,
+    target: &str,
+    aggregate: bool,
+    per_ke: impl IntoIterator<Item = (String, V)>,
+    merge: impl Fn(V, V) -> V,
+    mut build: impl FnMut(u64, &str, V) -> Result<DeclareOwned, CodecError>,
+    mut send: impl FnMut(NetworkMessage),
+) {
+    let mut entries: Vec<(String, V)> = per_ke.into_iter().collect();
+    if aggregate {
+        // No candidate, no reply: an empty fold has no value to declare.
+        let Some(merged) = entries.into_iter().map(|(_, value)| value).reduce(merge) else {
+            return;
+        };
+        if let Ok(decl) = build(interest_id, target, merged) {
+            send(NetworkMessage::Declare(Box::new(decl)));
+        }
+    } else {
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (ke, value) in entries {
+            if let Ok(decl) = build(interest_id, &ke, value) {
+                send(NetworkMessage::Declare(Box::new(decl)));
+            }
+        }
+    }
+}
+
+/// The routing identity of the peer of `face`: the zid its handshake named, through the one
+/// session-to-routing conversion every reader of it goes through ([`zid_of_wire`]).
+pub fn peer_zid_routing<F: FaceIo>(face: &F) -> Option<Zid> {
+    zid_of_wire(face.peer_zid())
+}
+
+/// The name the peer of `face` authenticated as ([`FaceIo::acl_username`]).
+pub fn peer_acl_username<F: FaceIo>(face: &F) -> Option<String> {
+    face.acl_username()
+}
+
+/// The neighbour's [`WhatAmI`] role for [`add_link`](LinkstateNetwork::add_link),
+/// derived from the handshake (R311td "F1"). Mirrors the engine's reading of the peer's zid: the
+/// raw wire datum lives in routing-agnostic session-core, and the routing
+/// interpretation (the 2-bit wire role -> the typed role via
+/// [`WhatAmI::from_wire`], the SSOT decode in `wz-codecs`) lives here at the
+/// driver boundary. The two fall-back cases are kept DISTINCT (not collapsed
+/// into one silent default):
+/// - role ABSENT (`None`): a face registered before the INIT exchange populated
+///   the slot — silently the peer-mesh default [`WhatAmI::Peer`] (legitimate).
+/// - role NON-CONFORMING (the reserved wire pattern): `log::warn!` then default
+///   to [`WhatAmI::Peer`], matching the ingest path's warn-on-invalid-whatami
+///   (`wz-routing-graph` `process_linkstates`) so a protocol violation is logged
+///   on both paths, not swallowed silently here.
+///
+/// An all-peer deployment hits neither branch (wire Peer -> Peer), so it is
+/// behaviour-unchanged.
+pub fn peer_whatami_routing<F: FaceIo>(face: &F) -> WhatAmI {
+    match face.peer_whatami_wire() {
+        None => WhatAmI::Peer,
+        Some(wire) => WhatAmI::from_wire(wire).unwrap_or_else(|| {
+            log::warn!("face handshake whatami wire={wire} non-conforming; recording as peer");
+            WhatAmI::Peer
+        }),
+    }
+}
+
+/// R2371 (`transport-stats`) — charge ONE interceptor drop to the face's own
+/// session counters, on the counter upstream puts that reason on.
+///
+/// # The mapping is upstream's, and it is not onto
+///
+/// `commons/zenoh-stats/src/stats.rs` @ `ReasonLabel::Downsampling` is the whole
+/// set of interceptor reasons upstream counts: downsampling (messages) and
+/// low-pass (messages AND bytes). An ACL denial has no counter there, so
+/// [`crate::interceptor::InterceptorKind::AccessControl`] charges nothing here. That asymmetry is
+/// deliberate — inventing a `wz_acl_dropped` counter would export a number no
+/// zenoh dashboard reads, and folding an ACL denial into the downsampler's
+/// counter would make a rate-limit graph move on a policy change. The forwarder's
+/// own `interceptor_dropped` witness still counts every drop including this one,
+/// which is where an ACL denial remains visible.
+///
+/// # Why the message is re-classified here
+///
+/// The byte figure `low_pass_dropped_bytes` wants is the PAYLOAD size, which is
+/// exactly what [`wz_session_core::network_message::stats_class`] already
+/// derives for the network counters. Deriving it once, in one place, is what
+/// keeps a dropped Put's bytes measured the same way as a delivered Put's.
+#[cfg(all(feature = "interceptors", feature = "transport-stats"))]
+pub fn charge_interceptor_drop<F: FaceIo>(
+    face: &F,
+    msg: &NetworkMessage,
+    kind: crate::interceptor::InterceptorKind,
+    flow: crate::interceptor::InterceptorFlow,
+) {
+    use wz_session_core::stats::StatDrop;
+    let reason = match kind {
+        crate::interceptor::InterceptorKind::Downsampling => StatDrop::Downsampling,
+        crate::interceptor::InterceptorKind::LowPass => StatDrop::LowPass,
+        // No upstream counter; see this function's docs. The QoS overwrite drops nothing, so
+        // no verdict names it; it is here because the match is exhaustive.
+        crate::interceptor::InterceptorKind::AccessControl
+        | crate::interceptor::InterceptorKind::QosOverwrite => return,
+    };
+    // The peer's alias space is not reachable from here either (the face table
+    // holds it, but a dropped message's SPACE moves no counter this function
+    // charges — only the kind and the byte count do), so the resolver is empty
+    // for the same stated reason the RX walk's is.
+    let class = wz_session_core::network_message::stats_class(msg, |_id| None);
+    let pl_bytes = class.payload.map_or(0, |p| p.pl_bytes);
+    match flow {
+        crate::interceptor::InterceptorFlow::Ingress => {
+            face.transport_stats().inc_rx_drop(reason, 1, pl_bytes)
+        }
+        crate::interceptor::InterceptorFlow::Egress => {
+            face.transport_stats().inc_tx_drop(reason, 1, pl_bytes)
+        }
+    }
+}
+
+/// The `transport-stats`-off twin: an interceptor drop still moves the
+/// forwarder's own witness, and nothing else. Kept as a real function rather
+/// than a `cfg` at each of the two call sites so the two flows cannot drift.
+#[cfg(all(feature = "interceptors", not(feature = "transport-stats")))]
+pub fn charge_interceptor_drop<F: FaceIo>(
+    _face: &F,
+    _msg: &NetworkMessage,
+    _kind: crate::interceptor::InterceptorKind,
+    _flow: crate::interceptor::InterceptorFlow,
+) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `emit_current_interest_replies` builds and sends for a candidate set: the key each
+    /// reply is built on, with its value, and how many replies were sent.
+    fn emitted(aggregate: bool, per_ke: &[(&str, u32)]) -> (Vec<(String, u32)>, usize) {
+        let mut built = Vec::new();
+        let mut sent = 0;
+        emit_current_interest_replies(
+            7,
+            "demo/**",
+            aggregate,
+            per_ke.iter().map(|(ke, value)| (String::from(*ke), *value)),
+            |a, b| a + b,
+            |interest_id, ke, value| {
+                assert_eq!(interest_id, 7, "each reply answers the interest");
+                built.push((String::from(ke), value));
+                build_declare_queryable(0, 0, Some(ke))
+            },
+            |_| sent += 1,
+        );
+        (built, sent)
+    }
+
+    /// An aggregate interest is answered with one reply on the interest's own key, carrying the
+    /// fold of every candidate. Turned red by a reply per candidate, or by a reply on a
+    /// candidate's key.
+    #[test]
+    fn an_aggregate_interest_is_answered_once_on_its_key_with_the_fold() {
+        let (built, sent) = emitted(true, &[("demo/b", 2), ("demo/a", 3)]);
+        assert_eq!(built, vec![(String::from("demo/**"), 5)]);
+        assert_eq!(sent, 1);
+    }
+
+    /// An explicit interest is answered with a reply per candidate, in the order of their keys,
+    /// whatever order the candidates came in. Turned red by the arrival order.
+    #[test]
+    fn an_explicit_interest_is_answered_per_candidate_in_key_order() {
+        let (built, sent) = emitted(false, &[("demo/b", 2), ("demo/a", 3)]);
+        assert_eq!(
+            built,
+            vec![(String::from("demo/a"), 3), (String::from("demo/b"), 2)]
+        );
+        assert_eq!(sent, 2);
+    }
+
+    /// No candidate is no reply, aggregate or not. Turned red by an aggregate reply built from an
+    /// empty fold.
+    #[test]
+    fn no_candidate_is_no_reply() {
+        assert_eq!(emitted(true, &[]), (Vec::new(), 0));
+        assert_eq!(emitted(false, &[]), (Vec::new(), 0));
+    }
 }

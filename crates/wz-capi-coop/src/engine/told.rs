@@ -165,7 +165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The row at cursor `at` of the links of the faces that stand (`SessionEngine::face_link_at`),
+    /// The row at cursor `at` of the links of the faces that stand (`wz_capi_port::SessionApi::face_link_at`),
     /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
     /// face's from what its link said as it came up, then each group member's, a peer row of its
     /// group's face, copied in place with nothing allocated.
@@ -175,7 +175,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::face_link_at`], with what the face keeps of its link beside the row
-    /// (`SessionEngine::face_link_facts_at`): the end that opened it, as its establishment said,
+    /// (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its establishment said,
     /// whether the two ends told each other their declarations, read as it is asked, and the frames
     /// the link did not write. A group's member is a member by its row, no exchange of the group's
     /// marks its declarations synced, and the group's link counts no member's frames.
@@ -266,7 +266,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The row at cursor `at` of the faces as the changes taken out announced them
-    /// (`SessionEngine::announced_face_link_at`), read from what each place holds untold
+    /// (`wz_capi_port::SessionApi::announced_face_link_at`), read from what each place holds untold
     /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
     /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
     /// went as, and one that holds nothing untold as its face stands; each face's place in order,
@@ -326,7 +326,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         None
     }
 
-    /// The faces that stand (`SessionEngine::face_snapshots`): each face's as its link said it
+    /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
     /// came up, then each member of a group the session joined, a transport of its own as both
     /// upstreams report it, read from its peer row of the group's face (`group`).
     pub(super) fn standing_faces(&self) -> Vec<FaceSnapshot> {

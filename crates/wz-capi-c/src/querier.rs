@@ -35,7 +35,7 @@ use crate::result::{ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::QueryStatement;
 
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 
 /// zenoh-c `z_querier_options_t` (`zenoh_commons.h:702-728`) — 32 bytes on the
 /// no-unstable oracle, 40 with `Z_FEATURE_UNSTABLE_API`.
@@ -845,7 +845,7 @@ fn promoted_value(
 ) -> (QueryOptions, crate::bytes::ValueChunk) {
     crate::get::with_promoted_value(opts, value, |bytes| {
         promotion?.promote_bytes(
-            wz_capi_core::session_defaults::PromotedMessage::Query,
+            wz_open_plan::session_defaults::PromotedMessage::Query,
             bytes,
         )
     })
@@ -939,15 +939,13 @@ fn owner_of(held: &QuerierHandle) -> wz_capi_port::GetsOwner {
 /// (`zenoh/src/api/session.rs` @ `// Remove all pending queries from this querier.`). Returns
 /// once no call of them runs and their closures were let go of, unless it is made from inside a
 /// callback of the session, which ends them as it ends
-/// ([`wz_capi_port::SessionEngine::cancel_gets_of`]).
+/// ([`SessionApi::cancel_gets_of`]).
 fn undeclare(held: &QuerierHandle) {
     let owner = owner_of(held);
     match held {
-        QuerierHandle::Registry(state) => {
-            SessionEngine::cancel_gets_of(&*state.engine, owner, true)
-        }
+        QuerierHandle::Registry(state) => SessionApi::cancel_gets_of(&*state.engine, owner, true),
         #[cfg(feature = "router-node")]
-        QuerierHandle::Node(node) => SessionEngine::cancel_gets_of(&*node.node, owner, true),
+        QuerierHandle::Node(node) => SessionApi::cancel_gets_of(&*node.node, owner, true),
     }
 }
 

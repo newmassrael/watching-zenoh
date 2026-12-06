@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionDrive, SessionEngine,
+    EntityRow, FilterId, FilterPlane, MatchingSink, Refusal, SessionApi, SessionDrive,
     SubscriberSink, WireKey,
 };
 use wz_session_core::declare_form::InterestAsk;
@@ -351,6 +351,27 @@ fn the_plan_lends_each_declaration_table_its_limit() {
     );
     assert_eq!(count("matching listeners"), None);
     assert_eq!(count("interests"), None);
+}
+
+/// A matching listener is a row of the one table of entities that widens none of its rows: the
+/// callback a row holds is as wide as it is with no listener among its kinds, so the listeners
+/// cost the table their own rows and nothing on every other. Turned red by a listener's row (its
+/// sink, its filter and its verdict) wider than the widest of the other kinds'.
+#[test]
+fn a_listener_widens_no_row_of_the_one_table() {
+    use wz_session_core::row_callback::Listener;
+    use wz_session_core::session_tables::{Presence, RowCallbacks, SubscriberCallback};
+    type Rows = crate::engine::CoopRows<wz_capi_port::PortCallbacks>;
+    type Without = Listener<
+        <Rows as RowCallbacks>::Subscriber,
+        <Rows as RowCallbacks>::LivelinessSubscriber,
+        <<Rows as RowCallbacks>::LivelinessPresence as Presence>::Uncalled,
+        <Rows as RowCallbacks>::Queryable,
+    >;
+    assert_eq!(
+        core::mem::size_of::<SubscriberCallback<Rows>>(),
+        core::mem::size_of::<Without>()
+    );
 }
 
 /// The subscribers' table at its limit refuses one more: no id, its callback let go of with the
@@ -1026,7 +1047,7 @@ fn a_liveliness_subscribers_row_is_a_slot_of_the_one_table() {
     });
 }
 
-/// One undeclaration retracts every kind (`SessionEngine::undeclare_entity`), the kind read off
+/// One undeclaration retracts every kind (`wz_capi_port::SessionApi::undeclare_entity`), the kind read off
 /// the row: a token's row takes the token alone, a liveliness subscriber's its own sink alone and
 /// a subscriber's its own, each leaving the others standing; a row retracted already lets nothing
 /// go. Turned red by an undeclaration that leaves a kind out (a token, here) or that reads one
@@ -1783,7 +1804,11 @@ fn a_filter_that_asks_nothing_holds_its_place_and_is_told_nothing() {
         });
         sim.rest(&engine);
         let asked = router.seen(|s| s.interests);
-        assert_eq!(SessionEngine::redeclare(&*engine), Ok(1), "the dial link");
+        assert_eq!(
+            wz_capi_port::SessionApi::redeclare(&*engine),
+            Ok(1),
+            "the dial link"
+        );
         sim.reads_until(&engine, "the asking filter's Interest told again", || {
             router.seen(|s| s.interests) == asked + 1
         });
@@ -1936,9 +1961,9 @@ fn a_filters_row_keeps_its_entitys_schema_and_words() {
 }
 
 /// The words the ABI keeps beside an entity lie in the session's row of it
-/// (`SessionEngine::entity_key_loan`): zero when the entity is declared, written and read back at
+/// (`wz_capi_port::SessionApi::entity_key_loan`): zero when the entity is declared, written and read back at
 /// one address while it stands, and none once it is undeclared or its session closed; its key
-/// (`SessionEngine::entity_key`) is read off the same row, and absent once it went. The CONTROL
+/// (`wz_capi_port::SessionApi::entity_key`) is read off the same row, and absent once it went. The CONTROL
 /// is the entity's id, read off the same row. Turned red by an engine that answers words from a
 /// place other than the row, or answers them past the entity.
 #[test]

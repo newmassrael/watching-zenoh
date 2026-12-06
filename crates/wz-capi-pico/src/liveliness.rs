@@ -113,10 +113,7 @@ pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFac
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
 /// none). Answers the row, which its owner retracts on the session's engine. `existing` is the
 /// caller's own key when it is already a declaration, which is shared rather than declared again.
-#[cfg(any(
-    feature = "advanced",
-    all(test, not(feature = "engine-tokio"), feature = "peer")
-))]
+#[cfg(any(feature = "advanced", all(test, feature = "peer")))]
 pub(crate) fn declare_token(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
@@ -452,10 +449,10 @@ pub(crate) static LIVELINESS_GET_MOVED: crate::get::GetFacts = crate::get::GetFa
 };
 
 /// The upstream layout this struct must match, measured against the reference
-/// build's header. Pinned by OFFSET as well as size for the R311y562 reason: a
+/// build's header. Pinned by OFFSET as well as size, because a
 /// wrong size can mean a harmless missing tail or a displaced field, and only an
 /// offset tells those apart. The mechanical gate
-/// (`crates/wz-integration-tests/tests/pico_abi_option_layout.rs`) is what
+/// (`tests/pico_abi_option_layout.rs`) is what
 /// notices upstream MOVING the field; this const is the compile-time floor under
 /// it. Without the unstable API the struct is the 8 B timeout alone.
 ///
@@ -756,7 +753,7 @@ mod tests {
     /// Turned red by a request that covers the key's non-wild prefix alone (the program's hold
     /// declares the whole key anew, a count of one), or a key step whose hold the record does not
     /// take over (a count of three).
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
@@ -778,7 +775,7 @@ mod tests {
         )
         .expect("declared");
         let held =
-            wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
+            wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), "demo/tok/*")
                 .expect("room for a hold");
         // SAFETY: the declaration's row stands while the token's record holds it, which it does
         // until the token is dropped below, after the last read of the count.
@@ -790,7 +787,7 @@ mod tests {
         );
         held.release(EngineHold::as_ref(&engine));
         assert_eq!(count.holds(), 1, "the token's record holds it alone");
-        wz_capi_port::SessionEngine::undeclare_entity(EngineHold::as_ref(&engine), token);
+        wz_capi_port::SessionApi::undeclare_entity(EngineHold::as_ref(&engine), token);
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
@@ -815,7 +812,7 @@ mod tests {
     /// does nothing. The CONTROL is the session's count of its engine before the declaration.
     /// Turned red by a release that leaves the row standing, one that keeps the count, or a block
     /// that holds anything but the handle.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;
@@ -823,8 +820,6 @@ mod tests {
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
         };
-        use wz_capi_port::SessionEngine;
-
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame.
         let loaned = unsafe { z_session_loan(&session) };
@@ -845,7 +840,7 @@ mod tests {
         let declared = unsafe { entity_of(z_liveliness_token_loan(&token).cast()) };
         let row = declared.expect("the block holds the handle").row();
         assert!(
-            SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
+            wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_some(),
             "the row stands"
         );
         assert_eq!(
@@ -860,7 +855,7 @@ mod tests {
                 Z_OK
             );
             assert!(
-                SessionEngine::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
+                wz_capi_port::SessionApi::entity_id_of(EngineHold::as_ref(&engine), row).is_none(),
                 "its undeclaration retracted it"
             );
             assert_eq!(

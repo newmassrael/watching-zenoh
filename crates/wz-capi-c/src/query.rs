@@ -23,16 +23,16 @@
 //!   listening, so an early one silently truncates the replies.
 //!
 //! The engine's keep of the query carries both (R2953): it is taken by the row the engine handed
-//! the callback ([`SessionEngine::keep_query`]), answered on the query's own route — the wire for
+//! the callback ([`wz_capi_port::SessionApi::keep_query`]), answered on the query's own route — the wire for
 //! a query a peer asked, this session's own pending GET for one it asked of itself — by the row
-//! of the keep ([`SessionEngine::answer_query`]), and released by
-//! [`SessionEngine::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
+//! of the keep ([`wz_capi_port::SessionApi::answer_query`]), and released by
+//! [`wz_capi_port::SessionApi::release_query`], whose last release sends the Final. The keep is taken inside the escape, i.e. inside the callback,
 //! which runs in the handler job the dispatch's terminator job runs after; that is what makes it
 //! visible to the job it must suppress. Each escape is its own keep: a callback that pushes the
 //! same query into two channels keeps it open until both copies are dropped.
 //!
 //! The queryable is declared through the port as every preset declares one
-//! ([`SessionEngine::declare_entity_on_link_set`]): the registry's engine or a node's, the C
+//! ([`wz_capi_port::SessionApi::declare_entity_on_link_set`]): the registry's engine or a node's, the C
 //! closure held in the row as the port's [`QueryableSink`].
 
 use std::cell::UnsafeCell;
@@ -57,7 +57,7 @@ use crate::string::view_string_over;
 // The cooperative engine is its own type and answers the port's calls by the trait; the tokio
 // engine is reached as the trait's object, whose calls need no import.
 #[cfg(feature = "os-host")]
-use wz_capi_port::SessionEngine;
+use wz_capi_port::SessionApi;
 use wz_capi_port::WireKey;
 use wz_capi_port::{EngineHolder, EntityOrder, EntityRow, QueryRow, QueryableSink, Refusal};
 
@@ -122,7 +122,7 @@ fn reply_buffer(
     match payload {
         Outbound::Chunk(chunk) => Some(chunk.send_handle()),
         Outbound::Bytes(_) => promotion?.promote(
-            wz_capi_core::session_defaults::PromotedMessage::Reply,
+            wz_open_plan::session_defaults::PromotedMessage::Reply,
             payload,
         ),
     }
@@ -194,7 +194,7 @@ enum PendingReply {
     },
 }
 
-/// A query kept past its callback: the engine's keep of it ([`SessionEngine::keep_query`]), on
+/// A query kept past its callback: the engine's keep of it ([`wz_capi_port::SessionApi::keep_query`]), on
 /// the session it came in on, held weakly so a copy kept past its session keeps none of the
 /// session's memory. Released once, at its drop, which is what lets the query's `ResponseFinal`
 /// go out once every keep is let go of.
@@ -205,7 +205,7 @@ struct KeptQuery {
 
 impl KeptQuery {
     /// Answer the query, whose key is `key`, now, on its own route, by the row of the keep
-    /// ([`SessionEngine::answer_query`]); a session gone answers nothing.
+    /// ([`wz_capi_port::SessionApi::answer_query`]); a session gone answers nothing.
     fn reply(&self, key: &str, answer: &mut dyn FnMut(&mut dyn ReplyOut)) {
         if let Some(engine) = self.engine.upgrade() {
             // The keep holds its row until the drop, so the engine finds the query.
@@ -2179,7 +2179,7 @@ mod tests {
     ))]
     #[test]
     fn a_large_reply_is_copied_into_the_sessions_provider_as_the_configuration_says() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let replies = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,
@@ -2218,7 +2218,7 @@ mod tests {
     ))]
     #[test]
     fn a_queryables_marshal_copies_its_large_replies_and_its_escaped_copy_keeps_the_promotion() {
-        use wz_capi_core::session_defaults::{PromotedMessages, ShmPromotion};
+        use wz_open_plan::session_defaults::{PromotedMessages, ShmPromotion};
         let promotion = crate::shm::Promotion::ready_for_test(ShmPromotion {
             threshold: 64,
             messages: PromotedMessages::ALL,

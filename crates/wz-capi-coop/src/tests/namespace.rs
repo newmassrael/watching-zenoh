@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;

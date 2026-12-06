@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 use wz_capi_port::{
-    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionDrive, SessionEngine, SubscriberSink,
+    EntityOrder, EntityRow, FilterPlane, MatchingSink, SessionApi, SessionDrive, SubscriberSink,
     WireKey,
 };
 use wz_session_core::locality::Locality;
@@ -327,6 +327,7 @@ fn keeping(
     engine: &EngineHold<SimEngine>,
     key: &str,
 ) -> Arc<std::sync::Mutex<Option<wz_capi_port::QueryRow>>> {
+    use wz_capi_port::SessionApi;
     use wz_capi_port::{QueryRow, QueryableSink};
     use wz_session_core::query_sink::QueryRef;
 
@@ -356,6 +357,7 @@ fn keeping(
 #[test]
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
     use wz_capi_port::cancellation::CancellationToken;
+    use wz_capi_port::SessionApi;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -422,6 +424,7 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
+    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened_delivering(&sim);
@@ -462,7 +465,11 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
             owner.ended.lock().unwrap().is_empty(),
             "CONTROL: the kept query holds the get open past the end"
         );
-        SessionEngine::cancel_gets_of(&*engine, wz_capi_port::GetsOwner::of_place(owner), true);
+        wz_capi_port::SessionApi::cancel_gets_of(
+            &*engine,
+            wz_capi_port::GetsOwner::of_place(owner),
+            true,
+        );
         assert_eq!(
             *owner.ended.lock().unwrap(),
             [7],
@@ -481,6 +488,7 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
+    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
@@ -522,6 +530,7 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_open() {
+    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened_delivering(&sim);

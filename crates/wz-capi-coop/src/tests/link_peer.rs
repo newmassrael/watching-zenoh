@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
+use wz_capi_port::{ReplyCallback, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;

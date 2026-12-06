@@ -9,10 +9,6 @@
 //! body lets every kind go ([`release_entity_handle`]).
 
 use wz_capi_port::{EntityRow, KeyView};
-// The engine's operations, which a build of the cooperative engine reaches as its own type; a
-// build that reaches it as the port's object calls them on that object.
-#[cfg(not(feature = "engine-tokio"))]
-use wz_capi_port::SessionEngine;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::session::EngineHold;
@@ -78,7 +74,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
+        all(test, feature = "peer")
     ))]
     pub(crate) fn engine(&self) -> &EngineHold {
         &self.engine
@@ -89,7 +85,7 @@ impl EntityHandle {
     #[cfg(any(
         feature = "unstable-api",
         feature = "link-set-reads",
-        all(test, not(feature = "engine-tokio"), feature = "peer")
+        all(test, feature = "peer")
     ))]
     pub(crate) fn row(&self) -> EntityRow {
         EntityRow::from_bits(self.row.get())
@@ -255,7 +251,7 @@ mod tests {
 
     /// A subscriber declared on an open session, through its door, with a closure that calls
     /// nothing, on `key`; the code its door answered.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn declare_subscriber(
         session: &crate::session::z_owned_session_t,
         out: &mut crate::pubsub::z_owned_subscriber_t,
@@ -288,7 +284,7 @@ mod tests {
     /// The CONTROL is the session's count of its engine before the declaration. Turned red by a
     /// release that does not undeclare (the row stands), one that keeps the count, or one that
     /// reaches the engine again for a null block.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_handle_names_its_row_and_its_release_undeclares_it_once() {
         use crate::pubsub::{
@@ -359,7 +355,6 @@ mod tests {
     /// which a session holds its keys to only where its `outbound-key-canon` policy is on, so the
     /// session is opened under it; a build without the gate has none to make.
     #[cfg(all(
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "outbound-key-canon",
         feature = "config-policy"
@@ -398,7 +393,7 @@ mod tests {
     /// stands while the row does: the loan is where the engine keeps the row's words and reads the
     /// key, and once the subscriber is let go of its null block lends nothing. Turned red by a loan
     /// written anywhere but the row, or a loan lent past its entity.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_key_loan_stands_while_its_row_does() {
         use crate::pubsub::{

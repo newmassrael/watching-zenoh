@@ -166,13 +166,6 @@ carries-link-admission = []
 carries-handshake-regions = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
-# A build of the pico ABI whose sessions run on the tokio engine (`wz-capi-core`), which runs
-# some policies' behaviour one way whatever a session states (the policy's `engine_fixed` in
-# deploy/wz-config.toml): their generated domains allow that value alone and default to it, so a
-# statement of the other is refused rather than run as something the engine does not do. Turned on
-# by `wz-capi-pico`'s `engine-tokio` (`wz_config.py --check`); carries no code. The zenoh-c ABI
-# carries none of those capabilities, and its sessions read none of those policies.
-fixed-by-engine-tokio = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
@@ -383,6 +376,14 @@ action-trace = []
 # session has no gate to install and admits every reply, and a reply written from its parts never
 # builds the owned message a gate would read, so a library with no access policy links neither.
 reply-egress-gate = ["alloc"]
+
+# `egress-qos-overwrite` lets a link's egress gate (`SessionLinkActions::set_egress_gate`) answer
+# a QoS of its own for a publication or a query it admits (`EgressVerdict::AdmitWith`), which the
+# send writes the message with and routes it by, as upstream's QoS overwrite rewrites a message
+# before its face schedules it. Named by the cooperative engine's `access-qos-overwrite`. Without it
+# the gate admits or refuses, and no send carries the code that rewrites a message. `pubsub-qos`
+# because a publication written from its parts carries a QoS only with it.
+egress-qos-overwrite = ["reply-egress-gate", "storage-profile", "codec-push", "pubsub-qos"]
 
 # `key-set-closed` compiles in the closed key set: the sealed key table, the delivery of a message
 # by the selection of its key, the refusal of a key outside the set and the per-peer allowance. It

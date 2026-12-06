@@ -1608,6 +1608,709 @@ mod reply_egress_gate {
     }
 }
 
+/// The egress gate of everything a link sends (`SessionLinkActions::set_egress_gate`): each kind
+/// of message the link's owner sends is asked of it once, a refused one never reaches the link and
+/// an admitted one is written, a key named by an id the link declared while the gate judged it is
+/// read as its literal, and a link with no gate, or with the gate of replies alone, asks it nothing.
+#[cfg(all(
+    wz_egress_gate,
+    feature = "codec-push",
+    feature = "codec-request",
+    feature = "declare-subscriber",
+    feature = "declare-keyexpr",
+    feature = "declare-undeclare",
+    feature = "declare-interest"
+))]
+mod egress_gate {
+    use alloc::boxed::Box;
+    use alloc::string::String;
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{established_bundle, CountingLink, PlainRuntime, StillClock};
+    use crate::declare_reply_sink::DeclareReplySink;
+    use crate::judged::{DataArm, DeclareArm, JudgedFacts, JudgedKey, JudgedKind, ReplyArm};
+    use crate::named_key::NamedKey;
+    use crate::network_message::NetworkMessage;
+    use crate::qos::Priority;
+    use crate::query_parts::{GetParts, QueryParts};
+    use crate::send_wire_error::SendWireError;
+    use crate::session_actions::{
+        DeclaredKind, EgressAsk, EgressGate, EgressVerdict, ReplyEgressGate, SendAs,
+        SessionLinkActions,
+    };
+    use crate::wire_key::WireKey;
+
+    type Actions = SessionLinkActions<PlainRuntime, StillClock>;
+
+    /// What the gate was asked: each message's kind and the literal key it was handed, `None` for
+    /// a key it was handed unresolved or none at all.
+    type Asked = Arc<std::sync::Mutex<Vec<(JudgedKind, Option<String>)>>>;
+
+    /// A gate that admits a message whose key is a literal outside `lab/secret/`, as an access
+    /// policy that denies that subtree does, and refuses one whose key it was not handed as a
+    /// literal, as such a policy refuses a key it cannot resolve. It records what it is asked.
+    fn gate(asked: &Asked) -> EgressGate<PlainRuntime, StillClock> {
+        let asked = Arc::clone(asked);
+        Box::new(
+            move |facts: &JudgedFacts<'_>, _link: &Actions, _ask: EgressAsk| {
+                let literal = match facts.key() {
+                    Some(JudgedKey::Wire {
+                        id: 0,
+                        suffix: Some(literal),
+                        ..
+                    }) => Some(String::from(literal)),
+                    _ => None,
+                };
+                let admits = literal
+                    .as_deref()
+                    .is_some_and(|key| !key.starts_with("lab/secret/"));
+                asked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((facts.kind(), literal));
+                if admits {
+                    EgressVerdict::Admit
+                } else {
+                    EgressVerdict::Refuse
+                }
+            },
+        )
+    }
+
+    fn asked_of(asked: &Asked) -> Vec<(JudgedKind, Option<String>)> {
+        core::mem::take(
+            &mut *asked
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn written(link: &CountingLink) -> usize {
+        link.written.load(Ordering::SeqCst)
+    }
+
+    const SEND: SendAs = SendAs {
+        reliable: true,
+        express: true,
+        priority: Priority::DEFAULT,
+    };
+
+    /// One send of each kind the link's owner makes, on `key`.
+    fn put(actions: &Actions, key: &str) {
+        let key = NamedKey::literal(key).expect("a key");
+        assert_eq!(
+            actions.send_plain_put_qos(key, b"value", None, SEND),
+            Some(Ok(())),
+            "a put is sent, or consumed, from its parts"
+        );
+    }
+
+    fn owned_put(actions: &Actions, key: &str) {
+        let push = crate::push_build::build_push_literal(key, b"value").expect("a push");
+        assert_eq!(
+            actions.send_network_message_qos(
+                NetworkMessage::Push(Box::new(push)),
+                true,
+                true,
+                Priority::DEFAULT
+            ),
+            Ok(())
+        );
+    }
+
+    fn declare(actions: &Actions, key: &str) {
+        let key = NamedKey::literal(key).expect("a key");
+        assert_eq!(
+            actions.send_declare_entity(DeclaredKind::Subscriber, 7, key, false),
+            Ok(())
+        );
+    }
+
+    fn undeclare(actions: &Actions, key: &str) {
+        actions.send_undeclare_entity(DeclaredKind::Subscriber, 7, Some((0, key)));
+    }
+
+    fn get(actions: &Actions, key: &str) {
+        get_on(actions, WireKey::literal(key).expect("a key"));
+    }
+
+    /// A get sent, or refused by the gate, which tells its sender so.
+    fn get_on(actions: &Actions, key: WireKey<'_>) {
+        let sent = actions.send_get_parts(GetParts {
+            rid: 3,
+            key,
+            query: QueryParts::PLAIN,
+        });
+        assert!(
+            matches!(sent, Ok(()) | Err(SendWireError::EgressRefused)),
+            "{sent:?}"
+        );
+    }
+
+    fn reply(actions: &Actions, key: &str) {
+        let reply = crate::response_build::build_response_reply(
+            5,
+            WireKey::literal(key).expect("a key"),
+            b"answer",
+        )
+        .expect("a reply");
+        assert_eq!(actions.try_send_response(reply), Ok(()));
+    }
+
+    fn answer(actions: &Actions, key: &str) {
+        actions.send_declare_subscriber_reply(9, key, 4);
+    }
+
+    fn token_interest(actions: &Actions, key: &str) {
+        assert_eq!(
+            actions.send_interest_liveliness_subscriber(11, true, 0, Some(key)),
+            Ok(())
+        );
+    }
+
+    /// The sends that build the Push they name themselves, which a link's owner may still make.
+    fn literal_put(actions: &Actions, key: &str) {
+        assert_eq!(actions.send_push_literal(key, b"value", true), Ok(()));
+    }
+
+    fn literal_del(actions: &Actions, key: &str) {
+        assert_eq!(actions.send_push_del_literal(key, true), Ok(()));
+    }
+
+    fn put_with_meta(actions: &Actions, key: &str) {
+        let meta = crate::metadata::PushMetadata::default();
+        assert_eq!(
+            actions.send_push_with_meta_literal(key, b"value", true, &meta),
+            Ok(())
+        );
+    }
+
+    /// Each kind of message the link's owner sends, by the kind the gate is asked it as.
+    type Sending = (fn(&Actions, &str), JudgedKind);
+
+    const SENDS: [Sending; 11] = [
+        (put, JudgedKind::Push(DataArm::Put)),
+        (owned_put, JudgedKind::Push(DataArm::Put)),
+        (literal_put, JudgedKind::Push(DataArm::Put)),
+        (literal_del, JudgedKind::Push(DataArm::Delete)),
+        (put_with_meta, JudgedKind::Push(DataArm::Put)),
+        (
+            declare,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: false,
+            },
+        ),
+        (
+            undeclare,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: true,
+            },
+        ),
+        (get, JudgedKind::Request(crate::judged::RequestArm::Query)),
+        (reply, JudgedKind::Response(ReplyArm::Put)),
+        (
+            answer,
+            JudgedKind::Declare {
+                arm: DeclareArm::Subscriber,
+                undeclare: false,
+            },
+        ),
+        (
+            token_interest,
+            JudgedKind::Interest {
+                current: true,
+                future: true,
+                tokens: true,
+            },
+        ),
+    ];
+
+    /// Each kind of send the gate refuses is consumed with nothing written, and the same send on a
+    /// key it admits is written; the gate is asked each once, as the kind it is, of the literal.
+    /// Turned red by a send that asks no gate (the refused one is written), by one that asks it
+    /// twice, or by a send that hands it another kind or key.
+    #[test]
+    fn each_send_the_gate_refuses_is_not_written_and_the_same_send_it_admits_is() {
+        for (index, (send, kind)) in SENDS.into_iter().enumerate() {
+            let (actions, link) = established_bundle();
+            let asked = Asked::default();
+            actions.set_egress_gate(Some(gate(&asked)));
+
+            send(&actions, "lab/secret/a");
+            assert_eq!(
+                written(&link),
+                0,
+                "send {index}: the refused one is not written"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(kind, Some(String::from("lab/secret/a")))],
+                "send {index}: asked once, as its kind, of its literal"
+            );
+
+            send(&actions, "lab/open/a");
+            assert_ne!(
+                written(&link),
+                0,
+                "send {index}: the admitted one is written"
+            );
+            assert_eq!(
+                asked_of(&asked),
+                [(kind, Some(String::from("lab/open/a")))],
+                "send {index}: asked once of the admitted one"
+            );
+        }
+    }
+
+    /// A key named by an id the link declared while the gate judged it is handed as the literal
+    /// it was declared for, and one named by an id the link never declared is handed unresolved
+    /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
+    /// declaration retracted is forgotten. CONTROL: the same get by a declared id is written.
+    #[test]
+    fn a_key_named_by_an_id_is_read_as_the_literal_the_link_declared_it_for() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
+        let declared = written(&link);
+
+        get_on(&actions, WireKey::from_parts(6, Some("/x")).expect("a key"));
+        assert!(written(&link) > declared, "CONTROL: a declared id passes");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Request(crate::judged::RequestArm::Query),
+                Some(String::from("lab/open/k/x"))
+            )],
+            "the gate reads the literal the id names"
+        );
+
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(8, None).expect("a key"));
+        assert_eq!(written(&link), before, "an id never declared is refused");
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)],
+            "handed unresolved"
+        );
+
+        // A Push the sender built naming the id itself is read alike.
+        let before = written(&link);
+        assert_eq!(actions.send_push_aliased(6, Some("/y"), b"v", true), Ok(()));
+        assert!(written(&link) > before, "a Push on a declared id passes");
+        assert_eq!(
+            asked_of(&asked),
+            [(
+                JudgedKind::Push(DataArm::Put),
+                Some(String::from("lab/open/k/y"))
+            )],
+            "the gate reads the literal the Push's id names"
+        );
+        let before = written(&link);
+        assert_eq!(actions.send_push_aliased(8, None, b"v", true), Ok(()));
+        assert_eq!(
+            written(&link),
+            before,
+            "a Push on an id never declared is refused"
+        );
+
+        actions.send_undeclare_kexpr(6);
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(
+            written(&link),
+            before,
+            "a retracted declaration is forgotten"
+        );
+    }
+
+    /// The gate keeps only what the link declared after it was installed: a key declared before is
+    /// one it cannot read, so the owner installs it before the link carries anything. Turned red
+    /// by a table that kept declarations made with no gate.
+    #[test]
+    fn a_declaration_made_before_the_gate_is_not_read_by_it() {
+        let (actions, link) = established_bundle();
+        assert_eq!(actions.send_declare_keyexpr(6, "lab/open/k"), Ok(()));
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let before = written(&link);
+        get_on(&actions, WireKey::from_parts(6, None).expect("a key"));
+        assert_eq!(
+            written(&link),
+            before,
+            "the id declared before the gate is refused"
+        );
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Request(crate::judged::RequestArm::Query), None)]
+        );
+    }
+
+    /// CONTROL for the tokio session, which installs the gate of replies alone and judges the
+    /// rest itself: a link with no gate writes every send and asks nothing, and a link with the
+    /// gate of replies alone asks it of a reply once and of nothing else. With the link's own gate
+    /// a reply is asked of it once too. Turned red by a send that asks the gate of replies, or by
+    /// a reply asked twice.
+    #[test]
+    fn a_link_with_no_gate_of_its_own_judges_nothing_but_its_replies() {
+        let (actions, link) = established_bundle();
+        for (index, (send, _)) in SENDS.into_iter().enumerate() {
+            let before = written(&link);
+            send(&actions, "lab/secret/a");
+            assert!(written(&link) > before, "send {index}: no gate, written");
+        }
+
+        let (actions, link) = established_bundle();
+        let replies = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&replies);
+        let reply_gate: ReplyEgressGate = Box::new(move |_: &JudgedFacts<'_>| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        actions.set_egress_reply_gate(Some(reply_gate));
+        put(&actions, "lab/secret/a");
+        get(&actions, "lab/secret/a");
+        declare(&actions, "lab/secret/a");
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            0,
+            "the gate of replies judges no put"
+        );
+        assert_ne!(written(&link), 0, "and the sends are written");
+        reply(&actions, "lab/secret/a");
+        assert_eq!(
+            replies.load(Ordering::SeqCst),
+            1,
+            "a reply is asked of it once"
+        );
+
+        let asked = Asked::default();
+        actions.set_egress_reply_gate(None);
+        actions.set_egress_gate(Some(gate(&asked)));
+        reply(&actions, "lab/open/a");
+        assert_eq!(
+            asked_of(&asked).len(),
+            1,
+            "the link's own gate is asked a reply once"
+        );
+        assert_eq!(replies.load(Ordering::SeqCst), 1);
+    }
+    /// A request and a liveliness get's Interest the gate refuses tell their sender so
+    /// (`SendWireError::EgressRefused`), which waits for an answer that will not come, and leave
+    /// nothing on the link; the same sends the gate admits are written and answer `Ok`, and a
+    /// publication and a subscriber's Interest it refuses answer as sent. Turned red by a refusal
+    /// of an awaited message consumed as sent (`send_get_parts`, `send_interest_liveliness_get`,
+    /// `refused`), or one of any other message told.
+    #[test]
+    fn a_refused_message_whose_sender_waits_for_an_answer_is_told() {
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        actions.set_egress_gate(Some(gate(&asked)));
+        let query = |key: &str| {
+            actions.send_get_parts(GetParts {
+                rid: 3,
+                key: WireKey::literal(key).expect("a key"),
+                query: QueryParts::PLAIN,
+            })
+        };
+        let owned_query = |key: &str| {
+            let request =
+                crate::request_build::build_request_query(4, WireKey::literal(key).expect("a key"))
+                    .expect("a request");
+            actions.send_network_message_qos(
+                NetworkMessage::Request(Box::new(request)),
+                true,
+                false,
+                Priority::DEFAULT,
+            )
+        };
+        let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
+        let sends: [(&str, &dyn Fn(&str) -> Result<(), SendWireError>); 3] = [
+            ("query", &query),
+            ("owned query", &owned_query),
+            ("liveliness get", &snapshot),
+        ];
+        for (name, send) in sends {
+            let before = written(&link);
+            assert_eq!(send("lab/open/a"), Ok(()), "CONTROL {name}: admitted");
+            assert!(written(&link) > before, "CONTROL {name}: written");
+            let before = written(&link);
+            assert_eq!(
+                send("lab/secret/a"),
+                Err(SendWireError::EgressRefused),
+                "{name}: told"
+            );
+            assert_eq!(written(&link), before, "{name}: nothing written");
+        }
+        let before = written(&link);
+        put(&actions, "lab/secret/a");
+        token_interest(&actions, "lab/secret/a");
+        assert_eq!(
+            written(&link),
+            before,
+            "the others refused, answered as sent"
+        );
+    }
+
+    /// A gate that admits the first message it is asked whole and refuses every later one, as a
+    /// rate limit of one message does, and admits every message it is asked the QoS of.
+    fn one_message(asked_whole: &Arc<AtomicUsize>) -> EgressGate<PlainRuntime, StillClock> {
+        let asked_whole = Arc::clone(asked_whole);
+        Box::new(
+            move |_: &JudgedFacts<'_>, _: &Actions, ask: EgressAsk| match ask {
+                EgressAsk::Admission if asked_whole.fetch_add(1, Ordering::SeqCst) > 0 => {
+                    EgressVerdict::Refuse
+                }
+                EgressAsk::Admission | EgressAsk::Qos => EgressVerdict::Admit,
+            },
+        )
+    }
+
+    /// A send of a message offered the link before, which names it so (`EgressAsk::Qos`), is
+    /// not asked whether it leaves: under a gate that admits one message whole, each such send
+    /// of the message is written, and a send that asks it whole again is refused. The CONTROL is
+    /// the first offer, written and counted. Turned red by a send that asks the gate whole
+    /// whatever its caller names (`offer_push_qos`, `send_push_qos`,
+    /// `try_send_network_message_asked`, `send_network_message_asked`).
+    #[test]
+    fn a_message_offered_again_is_not_asked_whether_it_leaves() {
+        let (actions, link) = established_bundle();
+        let asked_whole = Arc::new(AtomicUsize::new(0));
+        actions.set_egress_gate(Some(one_message(&asked_whole)));
+        let none = crate::metadata::PushMetadata::default();
+        let parts = crate::session_actions::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: b"value",
+            meta: &none,
+            head: None,
+        };
+        let key = NamedKey::literal("lab/a").expect("a key");
+        let owned = || {
+            NetworkMessage::Push(Box::new(
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push"),
+            ))
+        };
+
+        assert_eq!(
+            actions.offer_push_qos(key, parts, SEND, EgressAsk::Admission),
+            Some(Ok(crate::session_actions::Probed::Sent))
+        );
+        assert_eq!(
+            asked_whole.load(Ordering::SeqCst),
+            1,
+            "CONTROL: asked whole"
+        );
+        let mut before = written(&link);
+        assert_ne!(before, 0, "CONTROL: the first offer is written");
+
+        let again: [(&str, &dyn Fn()); 4] = [
+            ("offer", &|| {
+                assert_eq!(
+                    actions.offer_push_qos(key, parts, SEND, EgressAsk::Qos),
+                    Some(Ok(crate::session_actions::Probed::Sent))
+                );
+            }),
+            ("send", &|| {
+                assert_eq!(
+                    actions.send_push_qos(key, parts, SEND, EgressAsk::Qos),
+                    Some(Ok(()))
+                );
+            }),
+            ("try send", &|| {
+                assert!(actions
+                    .try_send_network_message_asked(
+                        &owned(),
+                        true,
+                        true,
+                        Priority::DEFAULT,
+                        EgressAsk::Qos
+                    )
+                    .is_ok());
+            }),
+            ("owned send", &|| {
+                assert_eq!(
+                    actions.send_network_message_asked(
+                        owned(),
+                        true,
+                        true,
+                        Priority::DEFAULT,
+                        EgressAsk::Qos
+                    ),
+                    Ok(())
+                );
+            }),
+        ];
+        for (name, send) in again {
+            send();
+            assert!(written(&link) > before, "{name}: written");
+            before = written(&link);
+        }
+        assert_eq!(asked_whole.load(Ordering::SeqCst), 1, "none asked whole");
+
+        assert_eq!(
+            actions.offer_push_qos(key, parts, SEND, EgressAsk::Admission),
+            Some(Ok(crate::session_actions::Probed::Sent))
+        );
+        assert_eq!(written(&link), before, "a second message is refused");
+    }
+
+    /// A gate that gives what it admits a QoS of its own (`EgressVerdict::AdmitWith`) has each
+    /// send write the message as the same send of a message that carried that QoS would.
+    #[cfg(wz_egress_qos)]
+    mod overwrite {
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        use super::{established_bundle, Actions, SEND};
+        use crate::judged::JudgedFacts;
+        use crate::metadata::PushMetadata;
+        use crate::named_key::NamedKey;
+        use crate::network_message::NetworkMessage;
+        use crate::qos::Priority;
+        use crate::query_parts::{GetParts, QueryParts};
+        use crate::sample::QosLevel;
+        use crate::session_actions::{EgressAsk, EgressVerdict, SendAs};
+        use crate::wire_key::WireKey;
+
+        /// The QoS the gate gives: a band and a flag no send below names of itself.
+        const GIVEN: QosLevel = QosLevel::DEFAULT
+            .with_priority(Priority::RealTime)
+            .with_express(true);
+
+        /// One send of each kind a QoS overwrite governs, of a message that carries `qos` where
+        /// it is `Some`, and of one that carries none of its own where it is `None`.
+        type Sending = fn(&Actions, Option<QosLevel>);
+
+        fn sent_as(qos: Option<QosLevel>) -> SendAs {
+            qos.map_or(SEND, |qos| SendAs {
+                express: qos.is_express(),
+                priority: qos.priority(),
+                ..SEND
+            })
+        }
+
+        fn owned(qos: Option<QosLevel>) -> NetworkMessage {
+            let mut push =
+                crate::push_build::build_push_literal("lab/a", b"value").expect("a push");
+            if let Some(qos) = qos {
+                crate::declare_ext_qos::set_push_qos(&mut push, qos).expect("the QoS is set");
+            }
+            NetworkMessage::Push(Box::new(push))
+        }
+
+        fn put(actions: &Actions, qos: Option<QosLevel>) {
+            let key = NamedKey::literal("lab/a").expect("a key");
+            assert_eq!(
+                actions.send_plain_put_qos(key, b"value", qos, sent_as(qos)),
+                Some(Ok(()))
+            );
+        }
+
+        fn owned_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            assert_eq!(
+                actions.send_network_message_qos(owned(qos), true, true, send.priority),
+                Ok(())
+            );
+        }
+
+        fn offered_put(actions: &Actions, qos: Option<QosLevel>) {
+            let send = sent_as(qos);
+            assert!(actions
+                .try_send_network_message_qos(&owned(qos), true, true, send.priority)
+                .is_ok());
+        }
+
+        fn literal_put(actions: &Actions, qos: Option<QosLevel>) {
+            match qos {
+                None => assert_eq!(actions.send_push_literal("lab/a", b"value", true), Ok(())),
+                Some(_) => owned_put(actions, qos),
+            }
+        }
+
+        fn put_with_meta(actions: &Actions, qos: Option<QosLevel>) {
+            let meta = PushMetadata {
+                qos,
+                ..PushMetadata::default()
+            };
+            assert_eq!(
+                actions.send_push_with_meta_literal("lab/a", b"value", true, &meta),
+                Ok(())
+            );
+        }
+
+        fn get(actions: &Actions, qos: Option<QosLevel>) {
+            assert_eq!(
+                actions.send_get_parts(GetParts {
+                    rid: 3,
+                    key: WireKey::literal("lab/a").expect("a key"),
+                    query: QueryParts {
+                        qos: qos.unwrap_or(QosLevel::DEFAULT),
+                        ..QueryParts::PLAIN
+                    },
+                }),
+                Ok(())
+            );
+        }
+
+        const SENDS: [(Sending, &str); 6] = [
+            (put, "put"),
+            (owned_put, "owned put"),
+            (offered_put, "offered put"),
+            (literal_put, "literal put"),
+            (put_with_meta, "put with metadata"),
+            (get, "get"),
+        ];
+
+        /// The frames a new established link is handed by `send` of a message carrying `qos`,
+        /// under a gate that answers `verdict` where one is given.
+        fn frames(
+            verdict: Option<EgressVerdict>,
+            send: Sending,
+            qos: Option<QosLevel>,
+        ) -> Vec<Vec<u8>> {
+            let (actions, link) = established_bundle();
+            let before = link.frames.lock().expect("no write panicked").len();
+            if let Some(verdict) = verdict {
+                actions.set_egress_gate(Some(Box::new(
+                    move |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| verdict,
+                )));
+            }
+            send(&actions, qos);
+            let frames = link.frames.lock().expect("no write panicked");
+            frames[before..].to_vec()
+        }
+
+        /// Each send of a message the gate gives `GIVEN` writes the frames the same send of a
+        /// message carrying `GIVEN` writes under no gate. The CONTROL is the send under a gate
+        /// that admits it as it is, which writes other frames. Turned red by a send that admits
+        /// the message without writing the QoS the gate gives (`send_plain_put_qos`,
+        /// `send_network_message_qos`, `try_send_network_message_qos`, `dispatch_own_push`,
+        /// `send_get_parts`), or that sends or drains it on its own band and flag.
+        #[test]
+        fn a_message_the_gate_gives_a_qos_is_written_as_one_that_carried_it() {
+            for (send, name) in SENDS {
+                let given = frames(Some(EgressVerdict::AdmitWith(GIVEN)), send, None);
+                assert!(!given.is_empty(), "{name}: the message is written");
+                assert_eq!(
+                    given,
+                    frames(None, send, Some(GIVEN)),
+                    "{name}: as one that carried the QoS"
+                );
+                assert_ne!(
+                    given,
+                    frames(Some(EgressVerdict::Admit), send, None),
+                    "CONTROL {name}: one admitted as it is is written otherwise"
+                );
+            }
+        }
+    }
+}
+
 /// What the bundle records of a peer's InitSyn and OpenSyn. Those facts are the acceptor's: a
 /// build with the accepting role takes an InitSyn's when its step admits it (`admit_init`) and an
 /// OpenSyn's cookie as it is read, and a build without it takes none, so what an initiator took
@@ -2471,7 +3174,12 @@ mod lent_frame_refusal {
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
             assert_eq!(
-                one_frame(&|actions| actions.send_push_qos(key, with_head(Some(own)), send)),
+                one_frame(&|actions| actions.send_push_qos(
+                    key,
+                    with_head(Some(own)),
+                    send,
+                    crate::session_actions::EgressAsk::Admission
+                )),
                 parts,
                 "the head of the key, qos {:#04x}",
                 qos.raw
@@ -2485,7 +3193,12 @@ mod lent_frame_refusal {
             );
             let before = runs();
             assert_eq!(
-                one_frame(&|actions| actions.send_push_qos(key, with_head(Some(other)), send)),
+                one_frame(&|actions| actions.send_push_qos(
+                    key,
+                    with_head(Some(other)),
+                    send,
+                    crate::session_actions::EgressAsk::Admission
+                )),
                 parts,
                 "the head of another declaration is not written, qos {:#04x}",
                 qos.raw
@@ -2526,7 +3239,12 @@ mod lent_frame_refusal {
         };
         assert!(!push.takes_head(key), "the head carries the default QoS");
         assert_eq!(
-            one_frame(&|actions| actions.send_push_qos(key, push, send)),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                push,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
             one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send)),
             "the put carries its own QoS"
         );
@@ -2562,11 +3280,17 @@ mod lent_frame_refusal {
         assert!(!del.takes_head(key), "a Del is no plain Put");
         assert!(push(crate::sample::SampleKind::Put).takes_head(key));
         assert_ne!(
-            one_frame(&|actions| actions.send_push_qos(key, del, send)),
+            one_frame(&|actions| actions.send_push_qos(
+                key,
+                del,
+                send,
+                crate::session_actions::EgressAsk::Admission
+            )),
             one_frame(&|actions| actions.send_push_qos(
                 key,
                 push(crate::sample::SampleKind::Put),
-                send
+                send,
+                crate::session_actions::EgressAsk::Admission,
             )),
             "the Del is not the Put its head begins"
         );
@@ -3902,10 +4626,7 @@ mod counted_gets {
 /// The session's facts are one row under one lock: what a door writes is what the whole row reads,
 /// and a reopen empties the handshake's part of it and keeps what is not the handshake's.
 mod facts_lock {
-    use super::bundle;
-    // The tests that count holds read an admitted Open (`codec-open-body`).
-    #[cfg(feature = "codec-open-body")]
-    use super::holds_in;
+    use super::{bundle, holds_in};
 
     #[test]
     fn a_fact_written_through_its_door_is_read_in_the_one_row() {
@@ -3916,6 +4637,56 @@ mod facts_lock {
             actions.with_facts(|facts| (facts.handshake.peer_whatami, facts.cookie_nonce));
         assert_eq!(whatami, Some(2), "the handshake's row");
         assert_eq!(nonce, Some(7), "the session's row");
+    }
+
+    /// What the handshake told of the peer is read in one hold, each fact as its own door reads
+    /// it, and what is read off it answers as the reads that take the lock themselves. CONTROL:
+    /// before the handshake nothing of the peer is read. Turned red by a read of the peer's facts
+    /// that takes the lock once per fact, or that reads a fact off another slot.
+    #[test]
+    fn the_peers_facts_are_read_in_one_hold() {
+        use crate::extbound::Bound;
+        use crate::peer_init_caps::PeerInitCaps;
+        use crate::session_actions::PeerFacts;
+        let (actions, _link) = bundle();
+        assert_eq!(actions.peer_facts(), PeerFacts::default(), "CONTROL");
+        let peer_role = crate::WhatAmI::Peer.to_wire();
+        actions.fact_remote_peer_zid(|slot| *slot = Some([0x0C; 4].into()));
+        actions.fact_peer_whatami(|slot| *slot = Some(peer_role));
+        actions.fact_peer_remote_bound(|slot| *slot = Some(Bound::South));
+        actions.set_peer_init_caps(Some(PeerInitCaps {
+            seq_num_res: 2,
+            req_id_res: 2,
+            batch_size: 1024,
+        }));
+        let mut peer = PeerFacts::default();
+        assert_eq!(holds_in(|| peer = actions.peer_facts()), 1, "one hold");
+        assert!(peer.zid.is_some(), "the zid the handshake told");
+        assert_eq!(peer.zid, actions.peer_session_zid(), "the zid's own door");
+        assert_eq!(peer.whatami, Some(peer_role), "the role");
+        assert_eq!(peer.remote_bound, Some(Bound::South), "the bound");
+        assert_eq!(
+            peer.init_caps,
+            actions.fact_inbound_peer_init_caps(|slot| *slot),
+            "the capabilities"
+        );
+        assert!(
+            peer.init_caps.is_some(),
+            "the capabilities the INIT carried"
+        );
+        assert_eq!(
+            actions.batch_mtu_of(&peer),
+            actions.negotiated_batch_mtu(),
+            "the budget read off the facts read already"
+        );
+        let mut hat = None;
+        assert_eq!(
+            holds_in(|| hat = actions.meets_remote_as_peer_hat()),
+            1,
+            "the role and the bound in one hold"
+        );
+        assert!(hat.is_some(), "the role arrived");
+        assert_eq!(hat, actions.meets_as_peer_hat(&peer), "the same rule");
     }
 
     #[cfg(feature = "session-reconnect")]
@@ -4261,7 +5032,8 @@ mod facts_lock {
     }
 
     /// The Open's origin is derived from the ring and the peer's zid read in one hold of the facts,
-    /// and is none before the peer's zid is known.
+    /// and is none before the peer's zid is known. The conduits are then seeded at it under their
+    /// own locks, after the facts' hold is let go (`reseed_tx_sn`, measured alone here).
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     #[test]
     fn the_open_origin_reads_the_ring_and_the_zid_in_one_hold() {
@@ -4271,7 +5043,14 @@ mod facts_lock {
         actions.fact_remote_peer_zid(|slot| *slot = Some(peer.into()));
         let mut origin = None;
         let holds = holds_in(|| origin = actions.open_initial_sn());
-        assert_eq!(holds, 1, "the ring and the zid are read in one hold");
+        let mut reseeded = None;
+        let seeding = holds_in(|| reseeded = actions.reseed_tx_sn(origin));
+        assert_eq!(reseeded, origin, "the seeding hands the origin on");
+        assert_eq!(
+            holds,
+            1 + seeding,
+            "the ring and the zid are read in one hold, beside the conduits' seeding"
+        );
         let mask = actions.negotiated_sn_mask();
         assert_eq!(
             origin,
@@ -4337,10 +5116,30 @@ mod facts_lock {
         assert_eq!(lease, Some(5), "the lease the OpenSyn advertised");
     }
 
-    /// An Init whose region does not read is refused before its patch is taken; one whose region
-    /// reads writes the region and caps the patch at the peer's level. A session that does not
-    /// read the region extensions takes no region and refuses none, and caps the patch alike.
-    /// Turned red by an admission that judges a region it does not read.
+    /// An InitAck at patch level 0 naming the zid `0x0C` four times, as its read hands it on.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "alloc",
+            all(feature = "codec-frame", feature = "session-slot")
+        )
+    ))]
+    fn init_ack() -> crate::inbound::InitFacts<'static> {
+        crate::inbound::InitFacts {
+            is_ack: true,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: crate::WhatAmI::Router.to_wire(),
+            zid: Some(crate::session_zid::SessionZid::from_array([0x0C; 4])),
+            s: None,
+            cookie: None,
+        }
+    }
+
+    /// An Init whose region does not read is refused before anything of it is taken; one whose
+    /// region reads writes the region and caps the patch at the peer's level. A session that does
+    /// not read the region extensions takes no region and refuses none, and caps the patch alike.
+    /// Turned red by an admission that judges a region it does not read, or that records the
+    /// Init's facts before it judges its region.
     #[cfg(all(
         feature = "codec-init-body",
         any(
@@ -4351,14 +5150,15 @@ mod facts_lock {
     #[test]
     fn an_init_whose_region_does_not_read_takes_no_patch() {
         use crate::extregion::{RegionName, RegionNameError};
+        let init = init_ack();
         let (actions, _link) = super::bundle_reading_regions(false);
         assert!(
-            actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            actions.admit_init_with(&init, Err(RegionNameError::Empty), 0),
             "a session that does not read the regions refuses no region"
         );
         assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
         let south = RegionName::new("south").expect("a valid region name");
-        assert!(actions.admit_init_region_and_patch(Ok(Some(south)), 0));
+        assert!(actions.admit_init_with(&init, Ok(Some(south)), 0));
         assert!(
             actions.fact_peer_region(|slot| slot.is_none()),
             "a session that does not read the regions takes none"
@@ -4371,7 +5171,7 @@ mod facts_lock {
         let earlier = RegionName::new("south").expect("a valid region name");
         actions.fact_peer_region(|slot| *slot = Some(earlier));
         assert!(
-            !actions.admit_init_region_and_patch(Err(RegionNameError::Empty), 0),
+            !actions.admit_init_with(&init, Err(RegionNameError::Empty), 0),
             "a region that does not read refuses the Init"
         );
         assert_eq!(
@@ -4383,8 +5183,13 @@ mod facts_lock {
             actions.fact_peer_region(|slot| slot.is_some()),
             "a refused Init writes no region"
         );
+        assert_eq!(
+            actions.peer_session_zid(),
+            None,
+            "and records none of its facts"
+        );
         assert!(
-            actions.admit_init_region_and_patch(Ok(None), 0),
+            actions.admit_init_with(&init, Ok(None), 0),
             "a peer that announces no region is admitted"
         );
         let (region_none, patch) = actions.with_facts(|facts| {
@@ -4398,6 +5203,84 @@ mod facts_lock {
             "the region is what the admitted Init announced"
         );
         assert_eq!(patch, Some(0), "the patch is capped at the peer's level");
+        assert_eq!(
+            actions.peer_session_zid(),
+            init.zid,
+            "with the Init's own facts"
+        );
+    }
+
+    /// The admission of an Init records its facts, its region and its patch level in the holds its
+    /// facts alone take (`admit_init`, the CONTROL, which takes at least one): one hold of the
+    /// facts for the whole Init. A refused region takes none. Turned red by a region or a patch
+    /// written in a hold of its own.
+    #[cfg(all(
+        feature = "codec-init-body",
+        any(
+            feature = "alloc",
+            all(feature = "codec-frame", feature = "session-slot")
+        )
+    ))]
+    #[test]
+    fn an_admitted_init_and_its_extensions_take_the_facts_once() {
+        use crate::extregion::{RegionName, RegionNameError};
+        use crate::inbound::ControlFacts;
+        let init = init_ack();
+        let (actions, _link) = bundle();
+        let alone = holds_in(|| actions.admit_init(&ControlFacts::Init(init)));
+        assert!(alone >= 1, "CONTROL: the Init's facts take the facts' lock");
+        let (actions, _link) = bundle();
+        let south = RegionName::new("south").expect("a valid region name");
+        let mut admitted = false;
+        let holds = holds_in(|| admitted = actions.admit_init_with(&init, Ok(Some(south)), 0));
+        assert!(admitted);
+        assert_eq!(
+            holds, alone,
+            "the region and the patch take no hold of their own"
+        );
+        assert_eq!(actions.fact_negotiated_patch(|slot| *slot), Some(0));
+        assert_eq!(actions.peer_session_zid(), init.zid);
+        if actions.reads_handshake_regions() {
+            let (actions, _link) = bundle();
+            let mut admitted = true;
+            let holds = holds_in(|| {
+                admitted = actions.admit_init_with(&init, Err(RegionNameError::Empty), 0)
+            });
+            assert!(!admitted);
+            assert_eq!(holds, 0, "a refused region takes no hold");
+        }
+    }
+
+    /// How a link names a key is read with the peer's role in one hold of the facts: a peer that
+    /// announced no role is told the dictionary's id, and a router the declared form, the CONTROL
+    /// that the role is read at all. Turned red by a role read in a hold of its own.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_keys_wire_form_reads_the_peers_role_in_the_one_hold() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, KeyWire, LinkKeys};
+        let (actions, _link) = bundle();
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        let mut wire = KeyWire::Literal;
+        let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
+        assert_eq!(holds, 1, "the keys and the role in one hold");
+        assert_eq!(
+            wire,
+            KeyWire::Shared {
+                id: 40,
+                suffix: Some("/alpha")
+            },
+            "a peer that is no router is told the id"
+        );
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        let holds = holds_in(|| wire = actions.key_wire_on_link("lab/rig/alpha"));
+        assert_eq!(holds, 1, "the keys and the role in one hold");
+        assert_eq!(
+            wire,
+            KeyWire::Declared,
+            "CONTROL: a router is told the declared form, so the role was read"
+        );
     }
 }
 
@@ -7101,6 +7984,7 @@ mod offered_push {
                 express: true,
                 priority: Priority::DEFAULT,
             },
+            crate::session_actions::EgressAsk::Admission,
         )
     }
 
@@ -7684,5 +8568,500 @@ mod namespace_egress {
             wrote(&link, from, "demo/s") && !wrote(&link, from, "myns/"),
             "the subscriber's retraction names its key as held"
         );
+    }
+}
+
+/// A session no handshake authenticated has no name for an ACL subject. Turned red by a reading
+/// that answers a name it was never given.
+#[test]
+fn a_session_no_one_authenticated_has_no_acl_username() {
+    let (actions, _link) = bundle();
+    assert_eq!(actions.peer_acl_username(), None);
+}
+
+/// The name an ACL subject reads is the authenticated principal's UTF-8 text, cleared with it,
+/// and none for bytes that are not text. Turned red by a reading that keeps a cleared name or
+/// takes the bytes lossily.
+#[cfg(feature = "session-extauth")]
+#[test]
+fn a_session_s_acl_username_is_the_text_its_peer_authenticated_as() {
+    use crate::auth_dispatch::AuthIdentity;
+    let (actions, _link) = bundle();
+    actions.set_peer_auth_id(Some(AuthIdentity(b"alice".to_vec())));
+    assert_eq!(actions.peer_acl_username().as_deref(), Some("alice"));
+    actions.set_peer_auth_id(Some(AuthIdentity(vec![0xff, 0xfe])));
+    assert_eq!(
+        actions.peer_acl_username(),
+        None,
+        "bytes that are not UTF-8 name no one"
+    );
+    actions.set_peer_auth_id(None);
+    assert_eq!(actions.peer_acl_username(), None, "a cleared principal");
+}
+
+/// The wire and the bytes of a link's conduit as a send place reads them (`transport_tx::link_place`),
+/// over a group's one link, which lends slots as a test asks: where a batch is written, what its
+/// link is handed, and what each batch is counted as.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    not(feature = "tx-lend-only")
+))]
+mod link_place {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use super::PlainRuntime;
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome};
+    #[cfg(feature = "transport-tx-lend")]
+    use crate::link::{LinkRoom, RoomAnswer, RoomWait, TxSlot, TxSlotGrant};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::send_place::{BatchBytes, BatchFor, BatchKind, BatchLend, PlaceOffer};
+    use crate::session_init_params::TxQueueConf;
+    use crate::transport_tx::{GroupTx, GroupTxLimits, LinkLend, LinkWire};
+
+    /// A link that lends its one slot of `width` bytes to each ask (none where `width` is zero),
+    /// with its room where `with_room` is set and apart otherwise, and keeps what it is handed.
+    #[derive(Default)]
+    struct Lender {
+        width: usize,
+        with_room: bool,
+        slot: Mutex<Vec<u8>>,
+        acquired: AtomicUsize,
+        aborted: AtomicUsize,
+        from_slot: Mutex<Vec<Vec<u8>>>,
+        as_bytes: Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl Lender {
+        fn new(width: usize, with_room: bool) -> Arc<Self> {
+            Arc::new(Self {
+                width,
+                with_room,
+                slot: Mutex::new(alloc::vec![0; width]),
+                ..Self::default()
+            })
+        }
+
+        fn from_slot(&self) -> Vec<Vec<u8>> {
+            self.from_slot.lock().expect("the sends").clone()
+        }
+
+        fn as_bytes(&self) -> Vec<Vec<u8>> {
+            self.as_bytes.lock().expect("the sends").clone()
+        }
+    }
+
+    impl BoxedLinkDriver for Lender {
+        fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            self.as_bytes
+                .lock()
+                .expect("the sends")
+                .push(bytes.to_vec());
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close_blocking(&self) {}
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn wait_for_room_lent(
+            &self,
+            _class: Reliability,
+            _priority: Priority,
+            _wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxSlotGrant>) {
+            let grant = self.with_room.then(|| {
+                self.acquired.fetch_add(1, Ordering::SeqCst);
+                TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                }
+            });
+            (RoomAnswer::at_once(LinkRoom::Free), grant)
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            if self.width == 0 || self.with_room {
+                return None;
+            }
+            self.acquired.fetch_add(1, Ordering::SeqCst);
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            start: usize,
+            len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
+            self.from_slot.lock().expect("the sends").push(written);
+            LinkSendOutcome::Sent
+        }
+
+        #[cfg(feature = "transport-tx-lend")]
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A group of 1,024-byte frames over `link`.
+    fn group(link: &Arc<Lender>) -> GroupTx<PlainRuntime> {
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let limits = GroupTxLimits {
+            frame_budget: 1024,
+            sn_mask: crate::sn::mask_from_res(2),
+            max_reassembly_bytes: usize::MAX,
+            qos: false,
+            compresses: false,
+            tx_queue: TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            ),
+        };
+        GroupTx::new(sink, 7, limits)
+    }
+
+    /// A reliable frame on the default conduit.
+    const FRAME: BatchFor = BatchFor {
+        priority: Priority::DEFAULT,
+        reliable: true,
+        kind: BatchKind::Frame,
+    };
+
+    /// Claim four bytes as `what`, write them, and offer them: what the link was offered.
+    fn send_four<'r, 'a>(
+        lend: &mut LinkLend,
+        wire: &LinkWire<'r, 'a, PlainRuntime>,
+        what: BatchFor,
+    ) -> PlaceOffer {
+        assert!(lend.claim(wire, 4, what), "the claim is granted");
+        lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(
+            lend.written(4),
+            [1, 2, 3, 4],
+            "the batch reads what was written"
+        );
+        lend.offer(wire, 4, what.priority, what.reliable)
+    }
+
+    /// A link that lends no slot has the batch written in the place's own buffer and handed over
+    /// as bytes, counted as a frame built apart where the build lends. Turned red by a claim that
+    /// refuses a batch its link lends no slot for, or an offer that hands the link none of it.
+    #[test]
+    fn a_batch_its_link_lends_no_slot_for_is_written_apart_and_handed_over() {
+        let link = Lender::new(0, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(lend.capacity(), 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty());
+        #[cfg(feature = "transport-tx-lend")]
+        assert_eq!(
+            (
+                lend.frame_counts().slot_frames,
+                lend.frame_counts().heap_frames
+            ),
+            (0, 1)
+        );
+        assert_eq!(
+            lend.offer(&wire, 4, Priority::DEFAULT, true),
+            PlaceOffer::Failed,
+            "an offer with no claim hands nothing over"
+        );
+        assert_eq!(link.as_bytes().len(), 1);
+    }
+
+    /// A batch is written in the slot its link lends and handed over as that slot, nothing
+    /// copied, counted as a slot's frame. Turned red by a claim that writes apart where the link
+    /// lends, or an offer that copies the slot out.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_batch_is_written_in_the_slot_its_link_lends_and_sent_from_there() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.as_bytes().is_empty(), "nothing was copied out");
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            (
+                lend.frame_counts().slot_frames,
+                lend.frame_counts().heap_frames
+            ),
+            (1, 0)
+        );
+    }
+
+    /// A slot shorter than the batch goes back unsent and the batch is written apart, counted as
+    /// a short slot's where it is a window's batch. Turned red by a claim that writes a batch
+    /// into a slot that cannot hold it.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_slot_shorter_than_the_batch_goes_back_and_the_batch_is_written_apart() {
+        let link = Lender::new(2, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the short slot went back"
+        );
+        assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
+        assert!(link.from_slot().is_empty());
+        assert_eq!(lend.frame_counts().heap_frames, 1);
+        #[cfg(feature = "transport-batching")]
+        {
+            let batch = BatchFor {
+                kind: BatchKind::Batch,
+                ..FRAME
+            };
+            assert_eq!(send_four(&mut lend, &wire, batch), PlaceOffer::Sent);
+            let counts = lend.batch_counts();
+            assert_eq!((counts.slot_frames, counts.heap_short_slot), (0, 1));
+        }
+    }
+
+    /// A claim let go gives its slot back unsent, and the next claim is lent it again. Turned red
+    /// by a release that keeps the slot, or one that sends it.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn a_claim_let_go_gives_its_slot_back_unsent() {
+        let link = Lender::new(64, false);
+        let group = group(&link);
+        let route = group.route();
+        let wire = LinkWire::new(&route);
+        let mut lend = LinkLend::new(0, 1024);
+        assert!(lend.claim(&wire, 4, FRAME));
+        lend.release(&wire);
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
+        assert!(link.from_slot().is_empty() && link.as_bytes().is_empty());
+        assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        assert_eq!(link.from_slot().len(), 1);
+    }
+
+    /// A link that lends its slot with its room has the frame that asked written in that slot,
+    /// asked for no other; a room no frame took goes back with the wire. Turned red by a claim
+    /// that asks the link for a slot again past the one its room lent, or a wire that keeps a
+    /// slot it was lent with a room no frame took.
+    #[cfg(feature = "transport-tx-lend")]
+    #[test]
+    fn the_slot_lent_with_a_frames_room_is_the_one_its_claim_writes() {
+        use crate::send_place::PlaceWire;
+        let link = Lender::new(64, true);
+        let group = group(&link);
+        let route = group.route();
+        {
+            let wire = LinkWire::new(&route);
+            let mut lend = LinkLend::new(0, 1024);
+            let room = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+            assert_eq!(room.room, LinkRoom::Free);
+            assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
+            assert_eq!(
+                link.acquired.load(Ordering::SeqCst),
+                1,
+                "one slot, lent with the room"
+            );
+            assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        }
+        {
+            let wire = LinkWire::new(&route);
+            let _ = wire.frame_room(Priority::DEFAULT, true, RoomWait::Block { wait_us: 0 });
+        }
+        assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            link.aborted.load(Ordering::SeqCst),
+            1,
+            "the slot lent with a room no frame took went back with the wire"
+        );
+    }
+}
+
+/// An Init that reaches a session outside the step that awaits it merges none of its extensions,
+/// as it records none of its facts: here an InitAck at patch level 0, under
+/// `handshake-stray-message = fail`, which lets it through to the session past its establishment.
+#[cfg(all(
+    wz_frame_admission,
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    not(feature = "tx-lend-only")
+))]
+mod stray_init {
+    use alloc::sync::Arc;
+
+    use super::{params, BoxedLinkDriver, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{dispatch_datagram, step_session, DatagramReader, SessionEngine};
+    use crate::driver_loop::{DriverLoopOutcome, IterationEvent};
+    use crate::extpatch::{CURRENT_PATCH, NO_PATCH};
+    use crate::policy::HandshakeStrayMessage;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+    use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// A dialled session under `handshake-stray-message = fail`, taken through `steps` of its
+    /// machine; `None` where the build's domain leaves the value out.
+    fn failing_after(steps: impl IntoIterator<Item = E>) -> Option<(Arc<Actions>, Machine)> {
+        let mut params = params();
+        params
+            .policy
+            .select_handshake_stray_message(HandshakeStrayMessage::Fail)
+            .ok()?;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(CountingLink::default());
+        let actions = Actions::new_generic(sink, params, StillClock).expect("the heap has room");
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in steps {
+            step_session(&mut engine, event);
+        }
+        Some((actions, engine))
+    }
+
+    /// An InitAck that names a 2-byte zid and carries a 3-byte cookie and no patch extension: a
+    /// peer at patch level 0.
+    const INIT_ACK: [u8; 9] = [
+        T_MID_INIT | FLAG_T_INIT_A,
+        PROTOCOL_VERSION,
+        0x12,
+        0xAA,
+        0xBB,
+        0x03,
+        0x01,
+        0x02,
+        0x03,
+    ];
+
+    /// `INIT_ACK` delivered to the session, and the outcome of its dispatch, `None` where none
+    /// was told.
+    fn deliver(actions: &Actions, engine: &mut Machine) -> Option<bool> {
+        let mut reader = DatagramReader::default();
+        let mut advanced = None;
+        dispatch_datagram(
+            &INIT_ACK,
+            actions,
+            engine,
+            &mut reader,
+            0,
+            &mut |event: IterationEvent<'_, '_>| {
+                if let IterationEvent::Poll(outcome) = event {
+                    advanced = Some(matches!(outcome, DriverLoopOutcome::AdvancedFsm));
+                }
+            },
+        );
+        advanced
+    }
+
+    /// Each capability an Init's extensions merge, set as a session that negotiated it holds it:
+    /// `INIT_ACK` offers none of them, so a merge of it takes each one off.
+    fn negotiated_everything(actions: &Actions) {
+        actions.fact_negotiated_patch(|slot| *slot = Some(CURRENT_PATCH));
+        #[cfg(feature = "transport-qos")]
+        actions.fact_is_qos(|slot| *slot = true);
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        actions.fact_is_compression(|slot| *slot = true);
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        actions.fact_is_shm(|slot| *slot = true);
+    }
+
+    /// Whether each capability `negotiated_everything` set is still held, by name.
+    fn still_negotiated(actions: &Actions) -> alloc::vec::Vec<(&'static str, bool)> {
+        // Mutable for the capabilities a build negotiates beside the patch level.
+        #[cfg_attr(
+            not(any(
+                feature = "transport-qos",
+                all(feature = "session-extcompression", feature = "transport-compression"),
+                all(feature = "session-extshm", feature = "transport-shm")
+            )),
+            allow(unused_mut)
+        )]
+        let mut held = alloc::vec![(
+            "patch",
+            actions.fact_negotiated_patch(|slot| *slot) == Some(CURRENT_PATCH)
+        )];
+        #[cfg(feature = "transport-qos")]
+        held.push(("qos", actions.fact_is_qos(|slot| *slot)));
+        #[cfg(all(feature = "session-extcompression", feature = "transport-compression"))]
+        held.push(("compression", actions.fact_is_compression(|slot| *slot)));
+        #[cfg(all(feature = "session-extshm", feature = "transport-shm"))]
+        held.push(("shm", actions.fact_is_shm(|slot| *slot)));
+        held
+    }
+
+    /// The InitAck the step awaits merges every extension of it, taking each capability it does
+    /// not offer off (the CONTROL, which shows each merge reads it); the same InitAck reaching the
+    /// established session is handed to the machine, ends nothing and merges nothing, so the
+    /// session keeps every capability and the patch level it negotiated. Turned red by any merge
+    /// of an Init the step does not take (`drive::decide_admitted`).
+    #[test]
+    fn an_init_ack_past_the_establishment_merges_none_of_its_extensions() {
+        let Some((actions, mut engine)) = failing_after([E::OutboundStart, E::LinkOpened]) else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::SentInitSyn);
+        negotiated_everything(&actions);
+        deliver(&actions, &mut engine);
+        assert_eq!(
+            actions.fact_negotiated_patch(|slot| *slot),
+            Some(NO_PATCH),
+            "CONTROL: the InitAck its step awaits caps the level at the peer's"
+        );
+        for (capability, held) in still_negotiated(&actions).into_iter().skip(1) {
+            assert!(!held, "CONTROL: the awaited InitAck merges {capability}");
+        }
+
+        let Some((actions, mut engine)) = failing_after([
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ]) else {
+            return;
+        };
+        assert_eq!(engine.get_current_state(), S::Established);
+        negotiated_everything(&actions);
+        assert_eq!(
+            deliver(&actions, &mut engine),
+            Some(true),
+            "the InitAck is handed to the machine"
+        );
+        assert_eq!(
+            engine.get_current_state(),
+            S::Established,
+            "CONTROL: under fail the InitAck ends nothing"
+        );
+        for (capability, held) in still_negotiated(&actions) {
+            assert!(held, "the session keeps the {capability} it negotiated");
+        }
     }
 }

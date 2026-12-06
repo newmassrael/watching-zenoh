@@ -28,7 +28,7 @@
 //! (R2953, open-debt item 836): it answers on the query's own route and holds
 //! the `ResponseFinal` until the copy is let go, as pico's `_z_query_clear`
 //! does. Either engine keeps the query by the row it handed the callback and
-//! names the keep by a row of its own (`SessionEngine::keep_query`), and the
+//! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
 //! the process pools' payload blocks, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
@@ -41,7 +41,7 @@
 //! ## Replies
 //!
 //! `z_query_reply` hands its reply to the session's engine by the row of the
-//! query (`SessionEngine::answer_query`), read where the caller holds it: no
+//! query (`wz_capi_port::SessionApi::answer_query`), read where the caller holds it: no
 //! copy of the caller's key and no list of replies is kept for later. While the
 //! C callback runs, the row is the call's, and the engine writes the reply into
 //! the responder of the dispatch the query arrived in, whose `Response`s leave
@@ -180,7 +180,7 @@ fn name_the_responder(out: &mut dyn ReplyOut, zid: &wz_session_core::session_zid
 }
 
 /// Answer the query `row` names, whose key is `query_key`, on the engine of `session`, through
-/// `write` ([`wz_capi_port::SessionEngine::answer_query`]): the one route of every reply, in
+/// `write` ([`wz_capi_port::SessionApi::answer_query`]): the one route of every reply, in
 /// the callback and after a keep, each reply naming the session as its responder
 /// ([`name_the_responder`]). A session gone answers nothing.
 fn answer_by_row(
@@ -192,8 +192,8 @@ fn answer_by_row(
     let Some(engine) = session.upgrade() else {
         return Ok(());
     };
-    let zid = wz_capi_port::SessionEngine::session_zid(&*engine);
-    wz_capi_port::SessionEngine::answer_query(
+    let zid = wz_capi_port::SessionApi::session_zid(&*engine);
+    wz_capi_port::SessionApi::answer_query(
         &*engine,
         row,
         query_key,
@@ -340,7 +340,7 @@ impl Drop for Deferred {
         tests::KEEPS_RELEASED.with(|released| released.set(released.get() + 1));
         // A session gone took its keep of the query with its memory.
         if let Some(engine) = self.engine.upgrade() {
-            wz_capi_port::SessionEngine::release_query(&*engine, self.row);
+            wz_capi_port::SessionApi::release_query(&*engine, self.row);
         }
     }
 }
@@ -395,7 +395,7 @@ impl QueryCall for RowCall<'_> {
 
     fn keep(&self) -> Result<Option<QueryRow>, Refusal> {
         match self.session.upgrade() {
-            Some(engine) => wz_capi_port::SessionEngine::keep_query(&*engine, self.row),
+            Some(engine) => wz_capi_port::SessionApi::keep_query(&*engine, self.row),
             None => Err(Refusal::Closed),
         }
     }
@@ -956,46 +956,6 @@ fn hand_query(
     });
 }
 
-// The weak session a queryable's row keeps lies in the two words the port holds for it.
-#[cfg(feature = "engine-tokio")]
-const _: () = assert!(
-    core::mem::size_of::<EngineHandle>() <= core::mem::size_of::<[usize; 2]>()
-        && core::mem::align_of::<EngineHandle>() <= core::mem::align_of::<[usize; 2]>()
-);
-
-/// `session`, moved into the two words a queryable's row keeps it in
-/// ([`wz_capi_port::SessionWord`]), let go of once with the row's callback where the handle has
-/// anything to let go of: the weak count of the tokio engine's, none of the cooperative engine's,
-/// which is plain words itself.
-#[cfg(feature = "engine-tokio")]
-fn session_word(session: EngineHandle) -> wz_capi_port::SessionWord {
-    let session = core::mem::ManuallyDrop::new(session);
-    let mut words = [0_usize; 2];
-    // SAFETY: the handle fits the words and their alignment (checked above) and is moved into them
-    // bitwise, the original never dropped; `release_session_word` takes it back once, and the
-    // marshal reads it where the row keeps the words.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            core::ptr::from_ref::<EngineHandle>(&session).cast::<u8>(),
-            words.as_mut_ptr().cast::<u8>(),
-            core::mem::size_of::<EngineHandle>(),
-        );
-        let release = core::mem::needs_drop::<EngineHandle>()
-            .then_some(release_session_word as unsafe fn([usize; 2]));
-        wz_capi_port::SessionWord::new(words, release)
-    }
-}
-
-/// Let go of the handle [`session_word`] moved into `words`, by its own drop.
-///
-/// # Safety
-/// `words` hold a handle `session_word` moved into them, let go of once, here.
-#[cfg(feature = "engine-tokio")]
-unsafe fn release_session_word(mut words: [usize; 2]) {
-    // SAFETY: the caller's: the words hold the handle, aligned for it, dropped in place once.
-    unsafe { core::ptr::drop_in_place(words.as_mut_ptr().cast::<EngineHandle>()) };
-}
-
 /// The C function of a queryable's closure, its first argument erased as the port holds it.
 fn erase_query_call(
     call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
@@ -1058,7 +1018,6 @@ pub(crate) unsafe fn marshal_query(
 ///
 /// # Safety
 /// [`crate::callbacks::PicoQueryable::c`]'s.
-#[cfg(not(feature = "engine-tokio"))]
 #[inline(always)]
 unsafe fn held_queryable(
     call: Option<wz_capi_port::CCall>,
@@ -1071,54 +1030,14 @@ unsafe fn held_queryable(
     unsafe { crate::callbacks::PicoQueryable::c(call, context, drop, then, session) }
 }
 
-/// A C queryable closure's parts as the tokio engine's row holds them: the port's sink, with the
-/// query marshal beside them and the session moved into the words the port keeps for it.
-///
-/// # Safety
-/// `wz_capi_port::QueryableSink::c`'s, with the marshal below.
-#[cfg(feature = "engine-tokio")]
-#[inline(always)]
-unsafe fn held_queryable(
-    call: Option<wz_capi_port::CCall>,
-    context: *mut c_void,
-    drop: Option<wz_capi_port::CDrop>,
-    then: Option<wz_capi_port::LetGo>,
-    session: EngineHandle,
-) -> crate::session::Queryable {
-    /// # Safety
-    /// `marshal_query`'s, with `session` a word `session_word` made.
-    unsafe fn marshal(
-        call: wz_capi_port::CCall,
-        context: *mut c_void,
-        session: &wz_capi_port::SessionWord,
-        view: &QueryRef<'_>,
-        row: QueryRow,
-    ) {
-        // SAFETY: the caller's: the words hold the handle `session_word` moved into them, lent for
-        // as long as the row keeps them, which outlives this call.
-        let session = unsafe { &*session.words().as_ptr().cast::<EngineHandle>() };
-        // SAFETY: the caller's.
-        unsafe { marshal_query(call, context, view, row, session) }
-    }
-    // SAFETY: the caller's.
-    unsafe {
-        wz_capi_port::QueryableSink::c(marshal, call, context, session_word(session), drop, then)
-    }
-}
-
 /// A Rust closure the library answers queries with itself, as a row of the session holds it: the
 /// admin space's.
 #[cfg(feature = "admin-space")]
 pub(crate) fn shared_queryable(
     call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static,
 ) -> crate::session::Queryable {
-    #[cfg(not(feature = "engine-tokio"))]
     {
         crate::callbacks::PicoQueryable::shared(call)
-    }
-    #[cfg(feature = "engine-tokio")]
-    {
-        wz_capi_port::QueryableSink::shared(call)
     }
 }
 
@@ -1523,7 +1442,7 @@ pub struct z_moved_queryable_t {
 }
 
 impl z_owned_queryable_t {
-    #[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(all(test, feature = "peer"))]
     #[inline]
     fn null_value() -> Self {
         Self {
@@ -1696,7 +1615,6 @@ impl PlainQueryable {
         test,
         feature = "entity-link-table",
         feature = "link-set-reads",
-        not(feature = "engine-tokio"),
         feature = "peer",
         feature = "config-policy",
         feature = "config-limits"
@@ -1708,7 +1626,7 @@ impl PlainQueryable {
     /// Retract the queryable from `engine`, the session it was declared on: once, by its owner,
     /// which lets go of it with this.
     pub(crate) fn retract(self, engine: &crate::session::EngineHold) {
-        wz_capi_port::SessionEngine::undeclare_entity(
+        wz_capi_port::SessionApi::undeclare_entity(
             crate::session::EngineHold::as_ref(engine),
             self.row,
         );
@@ -3316,15 +3234,7 @@ mod tests {
         }
     }
 
-    /// A session that is gone, as a copy made by a test holds it: a reply on the copy is refused as
-    /// on a closed session, and its drop releases nothing.
-    #[cfg(feature = "engine-tokio")]
-    fn no_session() -> EngineHandle {
-        alloc::sync::Weak::<wz_capi_core::faces::SharedSession>::new()
-    }
-
     /// As the tokio engine's: the cooperative engine's session is a type of its own.
-    #[cfg(not(feature = "engine-tokio"))]
     fn no_session() -> EngineHandle {
         EngineHandle::vacant()
     }
@@ -3915,7 +3825,7 @@ mod tests {
     /// declaration (slot 2, the wire), a tag the loan's readers do not know (the copy's row), a copy
     /// that takes no hold of its own or gives none back (the count), or a record whose hold of the
     /// declaration outlives the undeclaration.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryables_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -3958,7 +3868,7 @@ mod tests {
         let row = unsafe { crate::entity_handle::entity_of(z_queryable_loan(&queryable).cast()) }
             .expect("the block holds its handle")
             .row();
-        let own = wz_capi_port::SessionEngine::entity_key(shared, row)
+        let own = wz_capi_port::SessionApi::entity_key(shared, row)
             .own
             .expect("the record holds the prefix's declaration");
         assert_eq!(
@@ -4017,7 +3927,7 @@ mod tests {
     /// Declare queryables on `key` with closures that call nothing until the session refuses one,
     /// which is answered with the want of room: the session's queryable rows, all held, handed back
     /// to be let go of.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn fill_the_queryable_rows(
         session: &crate::session::z_owned_session_t,
         key: &z_loaned_keyexpr_t,
@@ -4054,7 +3964,7 @@ mod tests {
     }
 
     /// Let go of every queryable `held` holds.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     fn let_go_of_queryables(held: Vec<z_owned_queryable_t>) {
         for mut queryable in held {
             // SAFETY: a queryable declared and held by the caller, let go of once here.
@@ -4067,7 +3977,7 @@ mod tests {
     /// answers the key's code and a canon key the want of room; with a row given back the canon
     /// key declares. Turned red by a queryable kind that declares before the door's prologue
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -4120,7 +4030,7 @@ mod tests {
     /// undeclaration of one declared. The CONTROL is the count before the first call. Turned red
     /// by a refusal of the declaration (`crate::door::declare`) that leaves the closure with the
     /// caller or drops it twice.
-    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[cfg(feature = "peer")]
     #[test]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -4194,7 +4104,7 @@ mod tests {
 
 /// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
 /// a library that has them.
-#[cfg(all(test, wz_process_pools))]
+#[cfg(test)]
 mod pooled_text_tests {
     use super::*;
 

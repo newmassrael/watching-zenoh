@@ -41,11 +41,19 @@
 //! build, absent mbedtls headers, or absent C compiler all panic with the
 //! provisioning hint, matching `zenoh_pico_shared_library`'s contract.
 
+#![cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "liveliness",
+    feature = "unstable-api",
+    feature = "connectivity",
+    feature = "multi-thread"
+))]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use wz_integration_tests::bounded::BoundedOutput as _;
-use wz_integration_tests::common::{mbedtls_prefix, project_root, zenoh_pico_build_root};
+use wz_codegen_build::{checkout_root, mbedtls_prefix, zenoh_pico_build_root};
 
 /// One struct's measured layout: `(size, [(field, offset)])`.
 struct Layout {
@@ -162,9 +170,9 @@ const PINNED: &[(&str, &[&str])] = &[
 /// The reference build's generated config directory — the one whose `config.h`
 /// records what `scripts/build-zenoh-pico-cli.sh` actually configured.
 fn reference_config_include() -> PathBuf {
-    // R2326 — through the resolver, not `project_root().join(..)`: the resolver
-    // is where the root's provenance is graded, and a direct join is a route
-    // that silently skips that grading.
+    // Through the resolver, not a join of its own: the resolver is where the
+    // root's provenance is graded, and a direct join is a route that silently
+    // skips that grading.
     let dir = zenoh_pico_build_root().join("zenohpico/include");
     assert!(
         dir.join("zenoh-pico/config.h").is_file(),
@@ -178,8 +186,8 @@ fn reference_config_include() -> PathBuf {
 /// mbedtls headers, which the vendored pico headers include unconditionally on
 /// the TLS link path.
 fn mbedtls_include() -> PathBuf {
-    // R2326 — through the resolver, for the same reason
-    // `reference_config_include` above is.
+    // Through the resolver, for the same reason `reference_config_include`
+    // above is.
     let dir = mbedtls_prefix().join("include");
     assert!(
         dir.join("mbedtls/entropy.h").is_file(),
@@ -215,13 +223,13 @@ fn measure_reference(work: &Path) -> Vec<(String, Layout)> {
         .arg("-I")
         .arg(reference_config_include())
         .arg("-I")
-        .arg(project_root().join("vendor/zenoh-pico/include"))
+        .arg(checkout_root().join("vendor/zenoh-pico/include"))
         .arg("-I")
         .arg(mbedtls_include())
         .arg("-o")
         .arg(&bin_path)
         .arg(&c_path)
-        .output_bounded()
+        .output()
         .unwrap_or_else(|e| panic!("running {cc}: {e}"));
     assert!(
         out.status.success(),
@@ -230,7 +238,7 @@ fn measure_reference(work: &Path) -> Vec<(String, Layout)> {
     );
 
     let run = Command::new(&bin_path)
-        .output_bounded()
+        .output()
         .expect("running the layout probe");
     assert!(run.status.success(), "the layout probe exited non-zero");
     let text = String::from_utf8(run.stdout).expect("probe output is UTF-8");

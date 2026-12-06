@@ -9,9 +9,14 @@
 //! without the feature, with nothing made. A retry of a publish, the all-or-none form and a
 //! query's one node are refused by name in every build, the engine carrying none of them out.
 
-use wz_capi_port::{
-    FanoutError, Refusal, SessionEngine, StatementNotHonoured, SubscriberSink, WireKey,
-};
+#[cfg(any(
+    feature = "set-reads",
+    feature = "filter-links",
+    feature = "link-sets",
+    feature = "liveliness-get"
+))]
+use wz_capi_port::SessionApi;
+use wz_capi_port::{FanoutError, Refusal, StatementNotHonoured, SubscriberSink, WireKey};
 use wz_session_core::admission_retry::AdmissionRetry;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -700,7 +705,7 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
 mod world {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
+    use wz_capi_port::{ReplyCallback, SubscriberSink, WireKey};
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;

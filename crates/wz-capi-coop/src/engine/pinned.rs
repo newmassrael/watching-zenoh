@@ -134,13 +134,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// as zenoh-pico's does (`vendor/zenoh-pico/src/session/subscription.c` @
     /// `_z_trigger_subscriptions_impl`), one row at a time with the session let go of, so a put a
     /// callback makes on its own subscriber's key reaches it at once, at any depth. The number of
-    /// subscribers reached.
+    /// subscribers reached. A put whose payload lies in a buffer of shared memory (`shm`) is handed
+    /// as the range of the page a receiver of this session views, which a subscriber that keeps
+    /// it takes a share of, as a peer's descriptor is handed; a buffer that gives no view is
+    /// handed its bytes.
     #[cfg(feature = "local-subscriber")]
     pub(super) fn publish_to_subscribers(
         &self,
         keyexpr: &str,
         payload: &[u8],
         opts: &PublishOptions,
+        shm: super::InShm<'_>,
     ) -> Result<usize, FanoutError> {
         if !self.local_subscribers || !opts.allowed_destination.allows_local() {
             return Ok(0);
@@ -148,7 +152,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return Ok(0);
         };
-        let sample = opts.loopback_sample(keyexpr, payload);
+        #[cfg(feature = "transport-shm")]
+        let sample = match shm
+            .filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put)
+            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view)
+        {
+            Some(view) => {
+                let mut sample = opts.loopback_sample(keyexpr, &[]);
+                sample.payload = view;
+                sample
+            }
+            None => opts.loopback_sample(keyexpr, payload),
+        };
+        #[cfg(not(feature = "transport-shm"))]
+        let sample = {
+            let _ = shm;
+            opts.loopback_sample(keyexpr, payload)
+        };
         let mut fan = PinnedFanOut::local(keyexpr);
         Ok(self.pin_and_call(held, Handed::Sample(&sample.record()), &mut fan, false))
     }
@@ -327,7 +347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                 #[cfg(feature = "advanced")]
                                 if let Some(route) = call.row().sink.column_route() {
                                     if !call.row().latch.retired() {
-                                        wz_capi_port::SessionEngine::walk_column(
+                                        wz_capi_port::SessionApi::walk_column(
                                             self,
                                             route.row,
                                             wz_capi_port::column::Entry::Side(route.side, sample),
@@ -369,6 +389,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                         #[cfg(not(feature = "queryable"))]
                         ListenerCall::Queries(call) => match call {},
+                        // A fan reaches no listener's row either.
+                        ListenerCall::Matching(call) => {
+                            // SAFETY: the call was begun on its row by the pin and is ended once,
+                            // with no lock held.
+                            unsafe { call.finish() }
+                        }
                     };
                     // A row undeclared while this call ran is let go of as its last call ends.
                     self.entity_call_ended(end);

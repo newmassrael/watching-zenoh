@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! An advanced subscriber hosted on an engine's port: what declares its entities, asks its gets,
-//! runs its periodic jobs and takes it down, written over [`SessionEngine`] and nothing else.
+//! runs its periodic jobs and takes it down, written over [`SessionApi`] and nothing else.
 //!
 //! The host is generic over what holds the engine, `E` ([`EngineHolder`]): the port's object by
 //! count by default, or a holder of an engine's own type, which an ABI built with one engine names
@@ -29,14 +29,14 @@
 //!
 //! Dropping the handle retracts the entities in the order the tokio runtime's does, and in the
 //! middle of them ends the gets in flight, every one the engine holds of this subscriber
-//! ([`SessionEngine::cancel_gets_of`]), so that nothing arriving afterwards reaches the
+//! ([`wz_capi_port::SessionApi::cancel_gets_of`]), so that nothing arriving afterwards reaches the
 //! application's callback, which the application may free the moment the handle is dropped. A
 //! cancelled get's callback is dropped by the engine, and a dropped callback is a get's end for
 //! any reason, so the subscription is retracted first: a get that ends after it walks a column the
 //! engine holds for no row, and flushes nothing into a callback that is going away.
 //!
 //! The machine keeps no lock of its own: it is the column of the subscription's row
-//! ([`SessionEngine::attach_column`]), every entry of it (a sample, a heartbeat, a late
+//! ([`wz_capi_port::SessionApi::attach_column`]), every entry of it (a sample, a heartbeat, a late
 //! publisher's token, a get's reply and end, a job's run) walked by the engine under the lock its
 //! deliveries to the row are serialized by, and what a walk hands on is handed by the column with
 //! no lock of the engine held, in the order the walks kept it. The application may drop the
@@ -66,7 +66,7 @@ use wz_capi_port::column::{
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, MadeLiveliness, MadeReply, MadeSample, Refusal,
-    Retraction, SessionEngine, Tick, TickerId, Tickers, WireKey,
+    Retraction, SessionApi, Tick, TickerId, Tickers, WireKey,
 };
 use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::caps;
@@ -880,9 +880,9 @@ impl EntityRole {
 
 /// What holds an engine the host runs an advanced subscriber over: one whose callbacks the host
 /// makes itself, whichever callback set the engine takes ([`HostCallbacks`]).
-pub trait SubscriberHost: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>> {}
+pub trait SubscriberHost: EngineHolder<Target: SessionApi<Callbacks: HostCallbacks>> {}
 
-impl<E: EngineHolder<Target: SessionEngine<Callbacks: HostCallbacks>>> SubscriberHost for E {}
+impl<E: EngineHolder<Target: SessionApi<Callbacks: HostCallbacks>>> SubscriberHost for E {}
 
 /// The callbacks the host makes itself on its engine's set: the subscriber's as a Rust function
 /// and as a side subscription ([`MadeSample`]), the late-publisher liveliness subscription's as a
@@ -899,22 +899,22 @@ impl<A: AbiCallbacks<Sample: MadeSample, Liveliness: MadeLiveliness, Reply: Made
 
 /// The subscriber callback of the engine `E` holds.
 type SampleOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Sample;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Sample;
 
 /// The liveliness subscriber callback of the engine `E` holds.
 type LivelinessOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Liveliness;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Liveliness;
 
 /// The get callback of the engine `E` holds.
 type ReplyOf<E> =
-    <<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks as AbiCallbacks>::Reply;
+    <<<E as core::ops::Deref>::Target as SessionApi>::Callbacks as AbiCallbacks>::Reply;
 
 /// An order of an entity on the engine `E` holds, its callbacks of that engine's set.
-pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionEngine>::Callbacks>;
+pub type OrderOf<E> = EntityOrder<<<E as core::ops::Deref>::Target as SessionApi>::Callbacks>;
 
 /// How a host declares the four entities an advanced subscriber is made of on its engine, by one
 /// entry with the entity's role and order as data, as the engine declares every kind by one entry
-/// ([`SessionEngine::declare_entity_on_wire`]): the subscription on the subscriber's key, the
+/// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]): the subscription on the subscriber's key, the
 /// late-publisher liveliness subscription and the heartbeat subscription on the publishers' `@adv`
 /// key, and the detection token. An ABI declares them by its own plain declarations, so each entity
 /// names its key on the wire as that ABI's plain entry point does and the session's record of the
@@ -1308,7 +1308,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
     /// Declare a sample-miss listener. Any number may be declared and each is retracted on its
     /// own, by dropping the handle or [`SampleMissListener::undeclare`]. The listener is a row of
     /// the engine's listener rows owned by the subscription's row
-    /// ([`SessionEngine::ext_listeners`]), and its handle names the engine and that row alone, so a
+    /// ([`wz_capi_port::SessionApi::ext_listeners`]), and its handle names the engine and that row alone, so a
     /// listener that outlives its subscriber reaches nothing and retracts nothing. An engine that
     /// keeps no listener rows, or whose rows are full, holds none: the callback is let go of here.
     pub fn sample_miss_listener(
@@ -1513,7 +1513,7 @@ fn get_options<'a, E: SubscriberHost>(
 /// its column owns, and carries `finish` as its tag ([`Finish::tag`]): the engine keeps both in its row of the get and hands the tag back at the
 /// get's end, within the call for a get it refused or that reached nobody, so the subscriber keeps
 /// no record of the get and the teardown finds it by the subscriber
-/// ([`SessionEngine::cancel_gets_of`]).
+/// ([`wz_capi_port::SessionApi::cancel_gets_of`]).
 fn issue_get<E: SubscriberHost>(
     shared: &Shared<E>,
     keyexpr: &str,
@@ -1928,7 +1928,7 @@ fn column_of<E: SubscriberHost>(shared: &Shared<E>) -> Column {
 
 /// Hold the machine of `shared` as the column of its subscription's row `row`: from here the part
 /// is the engine's, its one owner, and the let-go its life names drops it once the engine is done
-/// with the row and every reach of the part ([`SessionEngine::attach_column`]). A refusal takes
+/// with the row and every reach of the part ([`wz_capi_port::SessionApi::attach_column`]). A refusal takes
 /// no hold, and the part stays its declaration's.
 fn attach_machine<E: SubscriberHost>(
     engine: &E,

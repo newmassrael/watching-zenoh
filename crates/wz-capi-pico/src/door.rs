@@ -362,7 +362,7 @@ pub(crate) fn declare_by(
     };
     // The session's record holds the declaration the key is announced on from here on, by the
     // hold the engine's key step took; the key is lent from the record.
-    wz_capi_port::SessionEngine::declare_entity(EngineHold::as_ref(engine), request)
+    wz_capi_port::SessionApi::declare_entity(EngineHold::as_ref(engine), request)
         .map_err(|refused| crate::refusal::declare_refusal_code(refused, facts.door))
 }
 
@@ -702,11 +702,7 @@ mod tests {
     /// the entity's record, so a hold the program takes of the same key is the second. Turned red
     /// by a body that reads the prefix rule from another kind's facts (the program's hold would
     /// declare the key anew, a count of one).
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
@@ -769,9 +765,8 @@ mod tests {
             ("demo/d1", "the subscriber's"),
             (key, "the liveliness subscriber's"),
         ] {
-            let held =
-                wz_capi_port::SessionEngine::acquire_keyexpr(EngineHold::as_ref(&engine), own)
-                    .expect("room for a hold");
+            let held = wz_capi_port::SessionApi::acquire_keyexpr(EngineHold::as_ref(&engine), own)
+                .expect("room for a hold");
             // SAFETY: the declaration's row stands while the entity's record holds it, which it
             // does until the entities are dropped below, after the last read of the count.
             let count = unsafe { &*(held.row_address() as *const KeyexprCount) };
@@ -888,12 +883,7 @@ mod tests {
     /// here: the cooperative engine answers a token's declaration with no key, so the token lends
     /// none whatever rule is read; `each_declaring_door_reads_its_own_kinds_rules` holds the
     /// token's row to its own facts.
-    #[cfg(all(
-        not(feature = "engine-tokio"),
-        feature = "peer",
-        feature = "liveliness",
-        feature = "queryable"
-    ))]
+    #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{

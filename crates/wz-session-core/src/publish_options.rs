@@ -1058,6 +1058,9 @@ impl From<SendWireError> for PublishError {
             SendWireError::HeldConduit => PublishError::HeldConduit,
             SendWireError::Expired => PublishError::Expired,
             SendWireError::NoRoom => PublishError::NoRoom,
+            // Answered of a request or a liveliness get's Interest alone, never of a publication:
+            // a link's gate that refuses one consumes it as sent.
+            SendWireError::EgressRefused => PublishError::TransportUnavailable,
         }
     }
 }

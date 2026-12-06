@@ -2324,7 +2324,7 @@ fn the_pico_presets_arena_lends_the_presets_rows() {
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_session_held_to_two_liveliness_subscribers_holds_an_advanced_subscribers_two() {
-    use wz_capi_port::{LivelinessSink, SessionEngine, WireKey};
+    use wz_capi_port::{LivelinessSink, WireKey};
     use wz_session_core::declare::liveliness_sample::LivelinessSample;
 
     let presets = pico_preset();

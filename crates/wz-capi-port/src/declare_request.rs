@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! One request for the declaration of an entity on its own key: [`DeclareRequest`], which a
-//! declaring door reads its arguments into and [`SessionEngine::declare_entity`] carries out, and
+//! declaring door reads its arguments into and [`crate::SessionApi::declare_entity`] carries out, and
 //! [`FilteredRequest`] for an entity that writes through a write filter (a publisher, a querier),
-//! which [`SessionEngine::declare_filtered`] carries out with the same key step.
+//! which [`crate::SessionApi::declare_filtered`] carries out with the same key step.
 //!
 //! A door states what its ABI's reference library states of an entity: its kind, its key, how
 //! much of the key the entity's own declaration covers, the declaration the caller holds when its
@@ -23,7 +23,7 @@ use wz_session_core::wire_id::EntityId;
 
 use crate::{
     Declared, EngineCallbacks, EntityRow, FilterId, FilterPlane, KeyHold, KeyView, PortCallbacks,
-    Refusal, SessionEngine, WireKey,
+    Refusal, SessionApi, WireKey,
 };
 
 /// How much of an entity's key the entity's own declaration covers.
@@ -82,7 +82,7 @@ pub struct HeldDeclaration {
 
 /// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
 /// the facts only that kind states: what a door states of the entity past its key
-/// ([`DeclareRequest::order`]) and what an engine records ([`SessionEngine::declare_entity_on_wire`]).
+/// ([`DeclareRequest::order`]) and what an engine records ([`crate::SessionApi::declare_entity_on_wire`]).
 ///
 /// A kind beside the subscriber is a variant only in a build with its capability (`queryable`,
 /// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
@@ -90,7 +90,7 @@ pub struct HeldDeclaration {
 /// have turned on.
 ///
 /// Its callbacks are of the callback set `A` of the engine the order is handed to
-/// ([`SessionEngine::Callbacks`]): the port's own unless the engine names another.
+/// ([`SessionApi::Callbacks`]): the port's own unless the engine names another.
 #[non_exhaustive]
 pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
     /// A subscriber.
@@ -167,7 +167,7 @@ fn writer_kind(plane: FilterPlane) -> EntityKind {
     }
 }
 
-/// The session's key gate asked (`ask`, the engine's [`SessionEngine::admit_declared`]) of a local
+/// The session's key gate asked (`ask`, the engine's [`crate::SessionApi::admit_declared`]) of a local
 /// declaration of `kind`, before anything of it is declared or told: the entity refused for a key
 /// the gate does not admit in that role. Asked only where `closed_built` (the closed key set is
 /// compiled in, [`CLOSED_BUILT`]), whose gate may refuse; elsewhere a gate admits every key and the
@@ -183,7 +183,7 @@ fn admitted(
     }
 }
 
-/// What a declaring door asks of the engine for one entity ([`SessionEngine::declare_entity`]),
+/// What a declaring door asks of the engine for one entity ([`crate::SessionApi::declare_entity`]),
 /// its callback of the engine's callback set `A`.
 pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     /// The entity's key, read where the caller keeps it for the call.
@@ -201,14 +201,14 @@ pub struct DeclareRequest<'a, A: EngineCallbacks = PortCallbacks> {
     pub retracts_naming_key: bool,
     /// The links the entity may use (policy `entity-link-restriction`), which the door admitted by
     /// the session's policy: `Any` for a door that states none. A set the engine cannot honour
-    /// refuses the declaration ([`SessionEngine::declare_entity_on_link_set`]).
+    /// refuses the declaration ([`crate::SessionApi::declare_entity_on_link_set`]).
     pub links: LinkRestriction,
     /// The kind of entity, and what it alone states; its callback goes with its row, or with the
     /// refusal.
     pub order: EntityOrder<A>,
 }
 
-/// Why [`SessionEngine::declare_entity`] declared nothing, by the step that refused: an ABI
+/// Why [`crate::SessionApi::declare_entity`] declared nothing, by the step that refused: an ABI
 /// answers a refused declaration of the key at the key's own door, and a refused entity at the
 /// entity's. Either way nothing is held and nothing stays declared, and the callback the request
 /// carried has been let go of.
@@ -220,7 +220,7 @@ pub enum DeclareRefusal {
     /// The entity itself, its key's declaration given back.
     Entity(Refusal),
     /// The entity's own id, which an entity numbered apart from its row takes between its key
-    /// and its write filter ([`SessionEngine::declare_filtered`]): the session has handed out
+    /// and its write filter ([`crate::SessionApi::declare_filtered`]): the session has handed out
     /// every one. Its key's declaration given back.
     Id,
 }
@@ -261,8 +261,8 @@ impl InterestRule {
     }
 }
 
-/// The write filter [`SessionEngine::declare_write_filter_on_link_set`] declares, as
-/// [`SessionEngine::declare_write_filter`]'s arguments name it: what it counts, its key, the
+/// The write filter [`crate::SessionApi::declare_write_filter_on_link_set`] declares, as
+/// [`crate::SessionApi::declare_write_filter`]'s arguments name it: what it counts, its key, the
 /// declaration the key is named by, its Interest, whether the session's own entities count, and
 /// the schema its record keeps.
 #[derive(Clone, Copy)]
@@ -282,7 +282,7 @@ pub struct FilterOrder<'a> {
 }
 
 /// What a door declaring an entity that writes through a write filter asks of the engine
-/// ([`SessionEngine::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
+/// ([`crate::SessionApi::declare_filtered`]): zenoh-pico's `_z_declare_publisher` and
 /// `_z_declare_querier`, whose entity's own declaration covers the whole key.
 pub struct FilteredRequest<'a> {
     /// The entity's key, read where the caller keeps it for the call.
@@ -296,20 +296,20 @@ pub struct FilteredRequest<'a> {
     /// Whether the session's own entities count too.
     pub count_local: bool,
     /// The schema of the encoding the entity is declared with, which the filter's record keeps
-    /// ([`SessionEngine::filter_schema`]); `None` for none.
+    /// ([`crate::SessionApi::filter_schema`]); `None` for none.
     pub schema: Option<&'a [u8]>,
     /// The links every write of the entity is limited to (policy `entity-link-restriction`),
     /// which the door admitted by the session's policy and the filter's record keeps from its
-    /// declaration ([`SessionEngine::declare_write_filter_on_link_set`]): `Any` for a door that
+    /// declaration ([`crate::SessionApi::declare_write_filter_on_link_set`]): `Any` for a door that
     /// states none.
     pub links: LinkRestriction,
     /// The one node every write of the entity is addressed to (policy `targeted-publication`),
     /// which the door admitted by the session's policy and the filter's record keeps
-    /// ([`SessionEngine::address_write_filter`]): `None` for every node.
+    /// ([`crate::SessionApi::address_write_filter`]): `None` for every node.
     pub node: Option<SessionZid>,
 }
 
-/// What [`SessionEngine::declare_filtered`] answers: the filter the entity writes through, the
+/// What [`crate::SessionApi::declare_filtered`] answers: the filter the entity writes through, the
 /// entity's own id, and its key as the filter's record keeps it and as the wire names it.
 ///
 /// The filter and the id are two facts, as zenoh-pico's entity keeps its `_filter` and its `_id`:
@@ -346,12 +346,12 @@ impl<'k> OwnDeclaration<'k> {
     /// caller's `held` one when it covers exactly that prefix, or one held here on `links`, the
     /// links the entity is told to, so the key's id reaches no peer the entity does not. Refused, holding
     /// nothing, for a key longer than a row of the session holds
-    /// ([`SessionEngine::longest_key`]), which is checked before anything is declared so that no
+    /// ([`crate::SessionApi::longest_key`]), which is checked before anything is declared so that no
     /// declaration is sent for an entity the session cannot keep.
     // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
     // one body, which each would otherwise carry a copy of.
     #[inline(never)]
-    fn take<E: SessionEngine + ?Sized>(
+    fn take<E: SessionApi + ?Sized>(
         engine: &E,
         keyexpr: &'k str,
         own: OwnPrefix,
@@ -432,7 +432,7 @@ impl<'k> OwnDeclaration<'k> {
     /// which leaves its holders unreturned; a refusal gives it back.
     // Out of line for the reason `take` is: both declarations end with it.
     #[inline(never)]
-    fn settle<E: SessionEngine + ?Sized>(self, engine: &E, recorded: bool) {
+    fn settle<E: SessionApi + ?Sized>(self, engine: &E, recorded: bool) {
         match self.taken {
             Some(hold) if recorded => hold.handed_over(engine),
             Some(hold) => hold.release(engine),
@@ -441,10 +441,10 @@ impl<'k> OwnDeclaration<'k> {
     }
 }
 
-/// [`SessionEngine::declare_entity`]'s body, one for every kind. An entity limited to a set of
-/// links is declared by [`SessionEngine::declare_entity_on_link_set`], and every other one by
-/// [`SessionEngine::declare_entity_on_wire`].
-pub(crate) fn declare<E: SessionEngine + ?Sized>(
+/// [`crate::SessionApi::declare_entity`]'s body, one for every kind. An entity limited to a set of
+/// links is declared by [`crate::SessionApi::declare_entity_on_link_set`], and every other one by
+/// [`crate::SessionApi::declare_entity_on_wire`].
+pub(crate) fn declare<E: SessionApi + ?Sized>(
     engine: &E,
     request: DeclareRequest<'_, E::Callbacks>,
 ) -> Result<Declared<EntityRow>, DeclareRefusal> {
@@ -473,9 +473,9 @@ pub(crate) fn declare<E: SessionEngine + ?Sized>(
     declared.map_err(DeclareRefusal::Entity)
 }
 
-/// [`SessionEngine::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
+/// [`crate::SessionApi::declare_filtered`]'s body: the key step of [`declare`] for the whole key,
 /// the entity's id, then its write filter, whose record takes over the key step's hold.
-pub(crate) fn declare_filtered<E: SessionEngine + ?Sized>(
+pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     engine: &E,
     request: FilteredRequest<'_>,
 ) -> Result<DeclaredFiltered, DeclareRefusal> {

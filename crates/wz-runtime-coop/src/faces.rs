@@ -3403,7 +3403,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     }
 
     /// When the first port to be listened on again is, on the session's clock.
+    // One body: the session's due and its wait each inlined the scan of the ports.
     #[cfg(feature = "listen")]
+    #[inline(never)]
     pub fn ports_again_us(&self) -> Option<u64> {
         self.listeners
             .iter()

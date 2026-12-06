@@ -93,7 +93,20 @@ pub(super) struct Plan {
     text_len: usize,
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
     whole: Option<DeclaredRow>,
+    /// The entries' kinds, one bit each in a word of 16 bits per kind (`Told::kind_bits`): the
+    /// operation's own message ([`KIND_OWN`]), an entry a refusal leaves to the face's replay
+    /// ([`KIND_REPLAYED`]) and the Final of a transfer ([`KIND_FINAL`]). One word, so a plan's
+    /// layout keeps the fields every write reads where they were.
+    kinds: u64,
 }
+
+/// The bit of an entry that is the operation's own message, at index 0 ([`Plan::kinds`]).
+pub(super) const KIND_OWN: u64 = 1;
+/// The bit of an entry a refusal leaves to the face's replay, its declarations and the Final of
+/// a transfer, which the replay tells again in its own order, at index 0.
+pub(super) const KIND_REPLAYED: u64 = 1 << 16;
+/// The bit of an entry that is the Final of a transfer, at index 0.
+pub(super) const KIND_FINAL: u64 = 1 << 32;
 
 impl Plan {
     /// Write an empty plan at `at`: its entries and its text are read only up to what was written.
@@ -106,6 +119,7 @@ impl Plan {
             addr_of_mut!((*at).len).write(0);
             addr_of_mut!((*at).text_len).write(0);
             addr_of_mut!((*at).whole).write(None);
+            addr_of_mut!((*at).kinds).write(0);
         }
     }
 
@@ -114,6 +128,7 @@ impl Plan {
         self.len = 0;
         self.text_len = 0;
         self.whole = None;
+        self.kinds = 0;
     }
 
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
@@ -149,11 +164,30 @@ impl Plan {
     }
 
     /// Put `entry` last in the plan: its index, or `None` where the plan holds every entry it can.
+    /// Its kind is kept as its bit in the words a write reads by kind, so a write reads which of a
+    /// leg's entries are of a kind by one mask, not by a walk of the entries.
     fn push(&mut self, entry: Entry) -> Option<usize> {
         let index = self.len;
         self.entries.get_mut(index)?.write(entry);
         self.len = index.saturating_add(1);
+        self.kinds |= entry.told.kind_bits() << index;
         Some(index)
+    }
+
+    /// Whether the entries `entries` tell the operation's own message.
+    pub(super) fn tells_own(&self, entries: u16) -> bool {
+        u64::from(entries) & self.kinds != 0
+    }
+
+    /// Of the entries `entries`, those a refusal leaves to the face's replay: the declarations
+    /// and the Final of a transfer.
+    pub(super) fn replayed(&self, entries: u16) -> u16 {
+        entries & (self.kinds / KIND_REPLAYED) as u16
+    }
+
+    /// Whether the entries `entries` hold the Final of a transfer.
+    pub(super) fn holds_final(&self, entries: u16) -> bool {
+        (u64::from(entries) * KIND_FINAL) & self.kinds != 0
     }
 
     /// The entry at `index`, while the plan holds one there.
@@ -553,6 +587,14 @@ impl PlanRoom {
         if self.waiting.load(Ordering::SeqCst) == 0 {
             return;
         }
+        self.ring_waiting();
+    }
+
+    /// Wake the writers and operations that wait on the room ([`Self::ring`]).
+    // Out of line: each place a ticket advances or a slot comes free inlined the lock and the
+    // wake, where only the read of whether one waits is the common path.
+    #[inline(never)]
+    fn ring_waiting(&self) {
         let mut moves = self.moves.lock();
         *moves = moves.wrapping_add(1);
         drop(moves);

@@ -7,7 +7,7 @@
 //! keeps holds open among them, and the close returns once no call or end of one runs on another
 //! thread (`SessionDrive::close`: every callback finished), so a C program may free what a
 //! callback reads once `z_close` returns. A get an owner asked (a querier's, an advanced
-//! subscriber's) is its owner's to end and join (`SessionEngine::cancel_gets_of`), as zenoh-pico's
+//! subscriber's) is its owner's to end and join (`wz_capi_port::SessionApi::cancel_gets_of`), as zenoh-pico's
 //! close leaves it, and is not counted here.
 
 use std::sync::{Condvar, Mutex, PoisonError};

@@ -11,7 +11,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use wz_capi_port::{KeyAsk, KeyNotHeld, SessionEngine, SessionKeys, SubscriberSink, WireKey};
+use wz_capi_port::{KeyAsk, KeyNotHeld, SessionApi, SessionKeys, SubscriberSink, WireKey};
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
@@ -84,7 +84,6 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
         .key(KeyAsk::Hold("demo/held"))
         .expect("room for a copy")
         .expect("a hold answers its key");
-    assert!(held.is_own());
     assert_eq!(held.as_str(), "demo/held");
     assert_eq!(
         engine.key_counts().used,
@@ -95,8 +94,12 @@ fn an_objects_key_is_a_copy_of_its_own_and_refused_past_the_sessions_bound() {
         .key(KeyAsk::Share(&held))
         .expect("room for a copy")
         .expect("a share answers its key");
-    assert!(shared.is_own());
     assert_eq!(shared.as_str(), "demo/held");
+    assert_ne!(
+        shared.as_str().as_ptr(),
+        held.as_str().as_ptr(),
+        "a share is another copy"
+    );
     assert!(matches!(keys(&engine).key(KeyAsk::Release(held)), Ok(None)));
     assert!(matches!(
         keys(&engine).key(KeyAsk::Release(shared)),

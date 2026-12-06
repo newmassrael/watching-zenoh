@@ -606,7 +606,7 @@ fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
 #[cfg(feature = "transport-stats")]
 #[test]
 fn the_sessions_counters_are_its_links_counters() {
-    use wz_capi_port::{SessionEngine, WireKey};
+    use wz_capi_port::WireKey;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
 
@@ -641,7 +641,7 @@ fn the_sessions_counters_are_its_links_counters() {
 
 /// The session's message reading is its links': what the router sent in the handshake is counted,
 /// the engine answers it through the port as `Some`, and the reading does not fall from one read
-/// to the next. Turned red by an engine that leaves `SessionEngine::message_reading` to the
+/// to the next. Turned red by an engine that leaves `wz_capi_port::SessionApi::message_reading` to the
 /// port's provided `None`, or by a link that counts nothing it receives. Run in the simulated
 /// world under each seed of its list.
 #[cfg(feature = "resource-snapshot")]
@@ -659,7 +659,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
             own.messages >= 1,
             "the router's answer to the handshake was received and counted: {own:?}"
         );
-        let ported = wz_capi_port::SessionEngine::message_reading(&*engine)
+        let ported = wz_capi_port::SessionApi::message_reading(&*engine)
             .expect("an engine built with the snapshot answers a reading");
         assert!(
             ported.messages >= own.messages,
@@ -691,7 +691,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    use wz_capi_port::{FanoutError, SessionEngine, WireKey};
+    use wz_capi_port::{FanoutError, WireKey};
     use wz_runtime_coop::sync::FacePlace;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
@@ -768,7 +768,7 @@ mod stalled_link {
 
     use wz_capi_port::{
         BareWrite, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold,
-        SessionDrive, SessionEngine, WireKey,
+        SessionApi, SessionDrive, WireKey,
     };
     use wz_runtime_coop::ClockSource;
     use wz_session_core::declare_form::InterestAsk;
@@ -983,9 +983,7 @@ mod stalled_link {
     mod retried {
         use std::sync::atomic::Ordering;
 
-        use wz_capi_port::{
-            FanoutError, SessionDrive, SessionEngine, StatementNotHonoured, WireKey,
-        };
+        use wz_capi_port::{FanoutError, SessionDrive, StatementNotHonoured, WireKey};
         use wz_session_core::admission_retry::AdmissionRetry;
         use wz_session_core::locality::Locality;
         use wz_session_core::policy::PublisherAdmissionRetry;
@@ -1153,6 +1151,83 @@ mod stalled_link {
                 assert!(
                     !SessionDrive::is_closed(&*publisher),
                     "a retried publish closed the session"
+                );
+            });
+        }
+
+        /// A retried publish its link's egress rules limit to one message an hour is asked of
+        /// them whether it leaves once: on a link that takes nothing more it pauses for each
+        /// further pass, as one under no rule does, where a pass that asked the rule again would
+        /// find the message past its limit, end the put and pause once. The CONTROL is a second
+        /// publish of the key, which the rule refuses on its first pass: no pause. The stream is
+        /// filled with publishes of a key no rule names ([`FILL_AT_MOST`]). Turned red by a pass
+        /// after the first that asks the gate whole (`CoopEngine::retry_on_faces`,
+        /// `LinkLeg::offer_to`, `SessionLinkActions::offer_push_qos`).
+        #[cfg(feature = "access-downsampling")]
+        #[test]
+        fn a_retried_publish_is_asked_of_its_rate_limit_once() {
+            use core::time::Duration;
+            use wz_router_core::interceptor::{InterceptorConfig, InterceptorFlow};
+            use wz_router_core::interceptor_rules::downsampling::{
+                DownsamplingMessage, DownsamplingRule,
+            };
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let config = CoopConfig {
+                    zid: config_zid(0xb8),
+                    tx_queue: stalling(zenohs()),
+                    endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                    traffic_policy: Some(InterceptorConfig::default().with_downsampling(vec![
+                        DownsamplingRule {
+                            key_exprs: vec!["demo/limited".to_owned()],
+                            min_interval: Duration::from_secs(3600),
+                            messages: vec![DownsamplingMessage::Put],
+                            flows: vec![InterceptorFlow::Egress],
+                            link_protocols: Vec::new(),
+                            interfaces: Vec::new(),
+                        },
+                    ])),
+                    ..sim.config()
+                };
+                let mut policy = crate::engine::resolve_policy(&config);
+                policy
+                    .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+                    .expect("the test build's domain holds every value");
+                let publisher = sim
+                    .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                    .expect("the session opens");
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let mut full = false;
+                for _ in 0..FILL_AT_MOST {
+                    let (answer, paused) = put(&publisher, b"fill");
+                    if paused > 0 {
+                        full = true;
+                        break;
+                    }
+                    assert!(answer.is_ok(), "a retried publish the stream took failed");
+                }
+                assert!(full, "CONTROL: a retried publish found the link full");
+                let limited = |payload: &[u8]| {
+                    let before = pauses(&publisher);
+                    let answer = publisher.publish_on_wire_all(
+                        "demo/limited",
+                        &WireKey::literal(),
+                        payload,
+                        &retried(),
+                    );
+                    (answer, pauses(&publisher) - before)
+                };
+                assert_eq!(
+                    limited(b"first"),
+                    (Ok(0), usize::from(RETRY.attempts)),
+                    "a pause for each further pass"
+                );
+                assert_eq!(
+                    limited(b"second").1,
+                    0,
+                    "CONTROL: a second message is past the limit on its first pass"
                 );
             });
         }
@@ -1432,7 +1507,7 @@ mod stalled_link {
 
     /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
     /// the plain way `congestion` names, as a pico program's declared publisher puts
-    /// (`SessionEngine::publish_filtered` bare): its write filter is named by the key's own
+    /// (`wz_capi_port::SessionApi::publish_filtered` bare): its write filter is named by the key's own
     /// declaration, counts the session's own subscribers when `count_local`, and the way, to
     /// `destination`, is kept on the filter's row. The hold of the key's declaration is the
     /// caller's.

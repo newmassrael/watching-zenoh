@@ -109,9 +109,9 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
-use crate::accept_loop::FaceId;
 use crate::counter::{Counter, Gauge};
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
+use wz_router_core::face::FaceId;
 use wz_router_core::face_io::FaceIo;
 use wz_router_core::router_engine::RouterEngine;
 use wz_router_core::router_locks::RouterLocks;
@@ -572,9 +572,9 @@ impl<L: RouterEngine> Credit<L> {
 
 /// A read-only handle on what the router holds back (see [`RouterForwarder::egress_view`]).
 #[derive(Clone)]
-pub struct EgressView(Arc<Credit<crate::sync::PlainLocks>>);
+pub struct EgressView<L: RouterEngine = crate::sync::PlainLocks>(Arc<Credit<L>>);
 
-impl EgressView {
+impl<L: RouterEngine> EgressView<L> {
     /// What the router holds back now, as the capacity report carries it.
     pub fn counts(&self) -> wz_session_core::capacity::EgressCounts {
         let credit = &*self.0;
@@ -1275,7 +1275,7 @@ impl<
         }
     }
 
-    /// The answer to [`FaceForwarder::read_gate`](crate::accept_loop::FaceForwarder::read_gate):
+    /// The answer to [`FaceForwarder::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate):
     /// whether face `id` must wait, and on what. It only reads: offering the destinations room is
     /// the loop's, once per notice from a link ([`FaceForwarder::woken`]) and once per tick, and
     /// the pass that releases a face wakes it. A face that drained them itself here, as every
@@ -1389,7 +1389,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
 
     /// Whether no face is gated, by one load and with neither the gates' lock nor the tables
     /// taken: what the drive of a face asks after every frame, before it asks whether its own face
-    /// is ([`FaceForwarder::read_gate`](crate::accept_loop::FaceForwarder::read_gate)).
+    /// is ([`FaceForwarder::read_gate`](wz_router_core::router_inbound::RouterInbound::read_gate)).
     pub(super) fn no_face_gated(&self) -> bool {
         self.credit.gated.none()
     }
@@ -1400,10 +1400,10 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     }
 }
 
-impl<F: FaceIo> FaceRouter<F> {
+impl<F: FaceIo, L: RouterEngine, C> FaceRouter<F, L, C> {
     /// A handle that reads what the router holds back, for the capacity report: the handler of
     /// that report is stored inside this forwarder, so it cannot hold the forwarder itself.
-    pub fn egress_view(&self) -> EgressView {
+    pub fn egress_view(&self) -> EgressView<L> {
         EgressView(Arc::clone(&self.credit))
     }
 }
