@@ -6705,8 +6705,20 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
         return 1
     fi
     if python3 "$script" --classify-reason alt-abi api-compat-pico "" >/dev/null 2>&1; then
-        echo "  Layer C0e FAIL: api-compat-pico was read as an alt-abi -- the ABI this" \
-            "preset carries could then be excluded from it" >&2
+        echo "  Layer C0e FAIL: api-compat-pico was read as an alt-abi -- wz's own C ABI" \
+            "could then be excluded as an alternative to itself" >&2
+        return 1
+    fi
+    # own-engine reads the facade's manifest: the C ABI whose feature names its library's
+    # `os-host` qualifies, and the Rust family, a member that names no engine, does not.
+    if ! python3 "$script" --classify-reason own-engine api-compat-pico "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: api-compat-pico, which builds its C library on its own" \
+            "engine, was not read as own-engine" >&2
+        return 1
+    fi
+    if python3 "$script" --classify-reason own-engine api-compat-rust "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: api-compat-rust was read as own-engine -- a member of the" \
+            "preset could then be excluded from it" >&2
         return 1
     fi
 
