@@ -731,6 +731,20 @@ pub fn interface_indices_of_address(
     indices_of_address_in(&each_interface, address, out).ok_or(IfaceResolveError::Undetermined)
 }
 
+/// The first IPv4 address of the interface named `name`, as zenoh reads an interface's name in
+/// its scouting config (`commons/zenoh-util/src/net/mod.rs` @
+/// `pub fn get_interface(name: &str) -> ZResult<Option<IpAddr>> {`): none for a name the host does
+/// not know, an interface that is down or without a carrier, or one that holds no IPv4 address.
+#[cfg(unix)]
+pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
+    let mut first = [IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    let kept = unicast_addresses_of_interface(name, &IpAddr::is_ipv4, &mut first).ok()?;
+    match first.get(..kept.len)?.first()? {
+        IpAddr::V4(address) => Some(*address),
+        IpAddr::V6(_) => None,
+    }
+}
+
 /// Windows lists no interface by flags here: a scouting window asks on its group socket alone, as
 /// the host crate's reading answers there.
 #[cfg(windows)]
@@ -793,6 +807,15 @@ pub fn interface_indices_of_address(
     Ok(fold.kept)
 }
 
+/// See the Unix form: an adapter is named by its `AdapterName`, its `FriendlyName` or its
+/// `Description`, read from the IPv4 adapter table as zenoh reads it there; a table that cannot
+/// be read names none.
+#[cfg(windows)]
+pub fn interface_ipv4_of_name(name: &str) -> Option<Ipv4Addr> {
+    use windows_sys::Win32::Networking::WinSock::AF_INET;
+    adapter_ipv4_of_name(&read_adapter_rows(u32::from(AF_INET))?, name)
+}
+
 /// One adapter of the Windows adapter table, as far as a multicast socket asks of it.
 #[cfg(any(windows, all(test, feature = "host-multicast")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -801,6 +824,23 @@ struct AdapterRow {
     ipv6_if_index: u32,
     /// Every unicast address of the adapter, in the table's order.
     unicast: Vec<IpAddr>,
+    /// The names the adapter answers to: its `AdapterName`, `FriendlyName` and `Description`.
+    names: [alloc::string::String; 3],
+}
+
+/// The first IPv4 address of the first adapter named `name` that holds one, an adapter named by
+/// any of its names, as zenoh's `get_interface` reads the table
+/// (`commons/zenoh-util/src/net/mod.rs` @ `|| name == ffi::pwstr_to_string(iface.FriendlyName)`).
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
+fn adapter_ipv4_of_name(rows: &[AdapterRow], name: &str) -> Option<Ipv4Addr> {
+    rows.iter()
+        .filter(|row| row.names.iter().any(|named| named == name))
+        .find_map(|row| {
+            row.unicast.iter().find_map(|address| match address {
+                IpAddr::V4(address) => Some(*address),
+                IpAddr::V6(_) => None,
+            })
+        })
 }
 
 /// The index of every adapter that holds `address`, in the table's order.
@@ -871,10 +911,51 @@ fn read_adapter_rows(family: u32) -> Option<Vec<AdapterRow>> {
         rows.push(AdapterRow {
             ipv6_if_index: adapter.Ipv6IfIndex,
             unicast,
+            // SAFETY: each is null or a NUL-terminated text of the list described above.
+            names: unsafe {
+                [
+                    narrow_text(adapter.AdapterName),
+                    wide_text(adapter.FriendlyName),
+                    wide_text(adapter.Description),
+                ]
+            },
         });
         cursor = adapter.Next;
     }
     Some(rows)
+}
+
+/// The text of a NUL-terminated byte string of the adapter table, empty for a null pointer.
+///
+/// # Safety
+/// `text` is null or points at a NUL-terminated string that lives for the call.
+#[cfg(windows)]
+unsafe fn narrow_text(text: *const u8) -> alloc::string::String {
+    if text.is_null() {
+        return alloc::string::String::new();
+    }
+    // SAFETY: the caller's contract.
+    unsafe { core::ffi::CStr::from_ptr(text.cast()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The text of a NUL-terminated UTF-16 string of the adapter table, empty for a null pointer.
+///
+/// # Safety
+/// `text` is null or points at a NUL-terminated UTF-16 string that lives for the call.
+#[cfg(windows)]
+unsafe fn wide_text(text: *const u16) -> alloc::string::String {
+    if text.is_null() {
+        return alloc::string::String::new();
+    }
+    let mut len = 0;
+    // SAFETY: the caller's contract: every unit up to the NUL is readable.
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: the `len` units before the NUL, read above.
+    alloc::string::String::from_utf16_lossy(unsafe { core::slice::from_raw_parts(text, len) })
 }
 
 /// The IP address a Windows `SOCKADDR` of the adapter table holds, or `None` for another family.
@@ -920,14 +1001,17 @@ mod tests {
             AdapterRow {
                 ipv6_if_index: 1,
                 unicast: alloc::vec![ip("::1"), ip("127.0.0.1")],
+                names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 12,
                 unicast: alloc::vec![ip("fe80::5"), ip("10.0.0.5")],
+                names: Default::default(),
             },
             AdapterRow {
                 ipv6_if_index: 14,
                 unicast: alloc::vec![ip("fe80::5")],
+                names: Default::default(),
             },
         ];
         assert_eq!(adapter_indices_of(&rows, ip("10.0.0.5")), [12]);
@@ -1322,5 +1406,44 @@ mod tests {
             );
             assert_eq!(index_of_name_bytes(&[b'a'; libc::IF_NAMESIZE]), 0);
         }
+    }
+
+    /// An adapter is named by any of its three names, and a name stands for the first IPv4 address
+    /// of the first adapter of that name that holds one; a name no adapter answers to names none.
+    /// Turned red by a reading of one of the names alone, or one that gave an IPv6 address.
+    #[test]
+    fn an_adapter_is_named_by_any_of_its_names() {
+        let named = |names: [&str; 3]| names.map(alloc::string::String::from);
+        let rows = alloc::vec![
+            AdapterRow {
+                ipv6_if_index: 3,
+                unicast: alloc::vec![ip("fe80::3")],
+                names: named(["{A3}", "Ethernet", "Intel(R) Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 4,
+                unicast: alloc::vec![ip("fe80::4"), ip("10.0.0.4"), ip("10.0.0.5")],
+                names: named(["{A4}", "Ethernet", "Realtek Ethernet"]),
+            },
+            AdapterRow {
+                ipv6_if_index: 7,
+                unicast: alloc::vec![ip("192.168.1.7")],
+                names: named(["{A7}", "Wi-Fi", "Wireless Adapter"]),
+            },
+        ];
+        for name in ["{A7}", "Wi-Fi", "Wireless Adapter"] {
+            assert_eq!(
+                adapter_ipv4_of_name(&rows, name),
+                Some(Ipv4Addr::new(192, 168, 1, 7)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            adapter_ipv4_of_name(&rows, "Ethernet"),
+            Some(Ipv4Addr::new(10, 0, 0, 4)),
+            "the first adapter of the name that holds an IPv4 address, its first"
+        );
+        assert_eq!(adapter_ipv4_of_name(&rows, "{A3}"), None, "no IPv4 address");
+        assert_eq!(adapter_ipv4_of_name(&rows, "wifi"), None);
     }
 }

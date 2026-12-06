@@ -67,16 +67,18 @@ workspace = true
 refused = ["domain-api", "domain-platform"]
 # The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
 # (`wz-runtime-tokio`'s guards), and `api-compat-rust` reaches that engine through the zenoh
-# crate: the AP sets give up the slot profile, the MCU sets the Rust API.
+# crate: the AP sets give up the slot profile, the MCU sets the Rust API. The zenoh-pico C library
+# runs on its own lend-only engine, which the tokio engine refuses too: its set gives up the tokio
+# runtime and the Rust API, and the MCU sets give the C library up.
 feature-sets = [
     # The AP profile with the zenoh-pico C ABI.
-    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed"] },
+    { name = "ap-pico", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "session-lwip-fixed", "runtime-tokio", "api-compat-rust"] },
     # The AP profile with the zenoh-c C ABI.
     { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-rust"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-rust"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
@@ -102,9 +104,9 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-feat
 # by the rest-http-bridge feature. It carries its own wz-runtime-tokio feature
 # set; the facade also forwards them below so wz::runtime_tokio composes.
 wz-rest = { path = "../wz-rest", optional = true }
-# §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib). It
-# depends on wz-runtime-tokio directly (NOT the facade) to avoid a package
-# cycle; the facade only re-exports it as `wz::capi_pico`.
+# §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib), on its own
+# cooperative engine (`os-host`) and not on the facade, which only re-exports it as
+# `wz::capi_pico`.
 wz-capi-pico = { path = "../wz-capi-pico", optional = true, default-features = false }
 # R311y498 (§5.27 api-compat-c) — the zenoh-c-compatible C ABI, the sibling of
 # wz-capi-pico over the same session model. Optional + gated exactly as its twin.
@@ -849,6 +851,9 @@ session-unicast-accept = [
     # the session core's defaults.
     "wz-runtime-coop?/interest-answer",
     "wz-runtime-coop?/accept-cookie",
+    # The zenoh-pico C library's engine accepts on the cooperative runtime, so it mints the cookie
+    # where the runtime does.
+    "wz-capi-pico?/accept-cookie",
 ]
 session-unicast-open = [
     "wz-runtime-tokio?/session-unicast-open",
@@ -1002,6 +1007,8 @@ transport-lowlatency = ["wz-runtime-tokio?/transport-lowlatency"]
 transport-qos = [
     "wz-runtime-tokio?/transport-qos",
     "wz-runtime-coop?/transport-qos",
+    # The zenoh-pico C library's engine implements the cooperative runtime's transport.
+    "wz-capi-pico?/transport-qos",
 ]
 # R311mc — transport-multicast additionally weak-forwards to wz-session-lwip:
 # the MCU multicast drive loop (run_multicast_session) + its observer-staging
@@ -1308,16 +1315,18 @@ api-compat-c = [
     "wz-capi-c/gossip",
 ]
 # R311y284 — api-compat-pico BUILT: pulls the wz-capi-pico cdylib and
-# re-exports it as `wz::capi_pico` (src/lib.rs). Promoted from the `= []`
-# reserved placeholder to the real dep gate. Also turns on `runtime-tokio`
-# so the runtime-XOR guard (lib.rs, keyed on the runtime-tokio feature) still
-# fires against runtime-coop — the crate is inherently the AP/tokio profile.
+# re-exports it as `wz::capi_pico` (src/lib.rs). The C library runs its sessions on its own
+# cooperative engine, named by the system it runs on: this facade is a host's, so `os-host`.
+# That engine reads and sends only what the session lends, which the tokio runtime refuses in its
+# build graph, so the feature turns on no runtime of the facade, and a build that also names
+# `runtime-tokio` (preset-ap-full among them) stops at the runtime's own refusal: the tokio AP
+# is preset-ap-full, the C library on its own engine is api-compat-pico alone.
 # The pico ABI's capabilities (query, queryable, liveliness, advanced pub/sub, gossip) are named
 # here, as the dependency takes no default features: the drop-in exports what the reference
 # build does.
 api-compat-pico = [
     "dep:wz-capi-pico",
-    "runtime-tokio",
+    "wz-capi-pico/os-host",
     "wz-capi-pico/query",
     "wz-capi-pico/queryable",
     "wz-capi-pico/liveliness",
@@ -1346,8 +1355,13 @@ transport-multilink = ["wz-runtime-tokio?/transport-multilink"]
 transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # The node's resource snapshot (the sampled snapshot of the observation plane): the hosted
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;
-# on the cooperative runtime, each link's session counts.
-resource-snapshot = ["wz-runtime-tokio?/resource-snapshot", "wz-runtime-coop?/resource-snapshot"]
+# on the cooperative runtime, each link's session counts. The zenoh-pico C library's engine
+# implements the cooperative runtime's faces, so it counts too where the runtime does.
+resource-snapshot = [
+    "wz-runtime-tokio?/resource-snapshot",
+    "wz-runtime-coop?/resource-snapshot",
+    "wz-capi-pico?/resource-snapshot",
+]
 
 # ============================================================
 # Domain aggregates (one per atom namespace, each = union of its atomic set)
@@ -2332,8 +2346,7 @@ preset-ap-full = [
     # `query-value` is the one §5.7 atom missing from an otherwise complete query
     # family; `transport-multilink` and `transport-qos` are the last two demo keys
     # held back; the serial pair is a link kind an automotive AP host plausibly
-    # has and every other link kind is already here; `api-compat-pico` is the
-    # zenoh-pico C ABI drop-in, a surface a kitchen-sink AP deploy offers;
+    # has and every other link kind is already here;
     # `switchboard` mirrors `preset-ap-client`, which has carried it all along.
     "query-value",
     "transport-multilink",
@@ -2343,7 +2356,9 @@ preset-ap-full = [
     # R311y498 — `api-compat-c` is NOT here, and that is a decision rather than an
     # omission: the two C ABIs share the `z_*` symbol namespace, so a binary can
     # offer one or the other. The facade turns enabling both into a compile_error.
-    "api-compat-pico",
+    # Nor is `api-compat-pico`: its C library runs on its own cooperative engine, whose
+    # lend-only session the tokio runtime this preset runs on refuses in one build graph, so the
+    # facade refuses the two together too. The C library is built on its own.
     # `api-compat-rust` is the Rust drop-in family, which shares no symbol namespace with either C
     # ABI (it is Rust crates under upstream's package names), so a kitchen-sink AP deploy offers it
     # beside whichever C ABI it picks.

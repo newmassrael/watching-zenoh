@@ -9,7 +9,7 @@
 //! print "no more matching subscribers" the moment ONE peer went away while
 //! another was still subscribed — the opposite of the truth. The aggregation (an
 //! OR across faces, delivered once when the session-level verdict FLIPS) lives in
-//! [`declare_matching_listener`](wz_capi_core::faces::SharedSession::declare_matching_listener)
+//! `wz_capi_core::faces::SharedSession::declare_matching_listener`
 //! and is shared with the zenoh-pico ABI. This module is the zenoh-c spelling.
 //!
 //! ## BOTH forms are exported since R311y564

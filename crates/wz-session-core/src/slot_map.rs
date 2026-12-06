@@ -1299,7 +1299,7 @@ pub trait SlotColumns<T> {
 
     /// The next slot at or after `cursor` that holds a live row, or with `retired` a retired
     /// one, the cursor moved past it, the set lending `lend`: its handle and the place of its row,
-    /// `stride` the bytes of a row's place ([`next_row`]).
+    /// `stride` the bytes of a row's place (`next_row`).
     fn next(
         &self,
         lend: Self::Lend,

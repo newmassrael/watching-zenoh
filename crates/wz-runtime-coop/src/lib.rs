@@ -159,13 +159,17 @@ pub mod session_runtime;
 pub mod session_drive;
 
 // The user-password authentication a session's links run in their handshake, built for each link
-// by its side. Documented in its own `//!`.
-#[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+// by its side. Documented in its own `//!`. The heap profile's, as the transport that holds it is:
+// under `session-slot` the crate links no `alloc`.
+#[cfg(all(
+    any(feature = "auth-usrpwd", feature = "auth-pubkey"),
+    not(feature = "session-slot")
+))]
 pub mod auth;
 
 // The links a session may hold to one peer, and the multilink extension each link's handshake
-// runs when that is more than one. Documented in its own `//!`.
-#[cfg(feature = "transport-multilink")]
+// runs when that is more than one. Documented in its own `//!`. The heap profile's, as `auth`.
+#[cfg(all(feature = "transport-multilink", not(feature = "session-slot")))]
 pub mod peer_links;
 
 // An endpoint's text read into the locator a link opens towards, for every engine over this

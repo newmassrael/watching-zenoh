@@ -47,8 +47,8 @@ use crate::dial::Begun;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 use crate::faces::{
-    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, FaceWire,
-    IdleWait, LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
+    DialAnswer, DialEndpoint, EndpointTexts, FaceId, FacePlaces, FaceRead, FaceRecord, IdleWait,
+    LinkEnd, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, Wire,
 };
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
@@ -198,13 +198,9 @@ pub trait TransportFaces {
             <Self::Lock as LockKind>::LinkCount,
         >>::Sink,
     >;
-    /// What a face holds of its link while the link is up or in its handshake: the session's half
-    /// of the link itself, or a handle on the place that holds it apart from the session's state.
-    type Wire: FaceWire;
     /// The engine's record of one face.
     type Face: FaceRecord<
         <Self::Lock as LockKind>::LinkCount,
-        Wire = Self::Wire,
         Pump = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Pump,
         Dial = <Self::Links as SessionLinks<<Self::Lock as LockKind>::LinkCount>>::Dial,
     >;
@@ -276,6 +272,7 @@ pub type GroupOf<T> = <T as TransportFaces>::Group;
 
 /// A dial under way over the network of `T`.
 type DialOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial;
+
 /// The session's table of its faces, each place holding the face's record beside its row, which
 /// the supervisor and the transport are handed to read a face by its place.
 pub type FaceRowsOf<T> = <T as TransportFaces>::Places;

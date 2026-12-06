@@ -26,7 +26,7 @@
 //!
 //! wz's registry has no publisher entity: a publisher is a keyexpr plus publish
 //! options, and [`z_publisher_put`] fans out through the same
-//! [`publish_all`](wz_capi_core::faces::SharedSession::publish_all) that
+//! `wz_capi_core::faces::SharedSession::publish_all` that
 //! [`z_put`](crate::put::z_put) uses. That is deliberate rather than a shortcut —
 //! one publish path means a declared publisher and a session put cannot diverge
 //! on the wire, and the aliasing optimisation a real declaration would enable is

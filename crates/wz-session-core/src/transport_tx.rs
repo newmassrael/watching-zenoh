@@ -4352,10 +4352,11 @@ impl BatchTx {
     /// A conduit with nothing staged whose first frame on either channel is numbered
     /// `initial_sn`.
     fn numbered_from(initial_sn: u64) -> Self {
-        Self {
-            sn: ConduitTxSn::new(initial_sn),
-            ..Self::default()
-        }
+        // Seeded on the default conduit rather than written as a literal that takes the rest from
+        // it: a build with neither the stage nor the counts has no rest to take.
+        let mut batch = Self::default();
+        batch.sn.reset(initial_sn);
+        batch
     }
 
     /// The stage back to its initial state and the numbers to `initial_sn`, the counts kept.
@@ -5696,7 +5697,7 @@ impl BatchLendCounts {
 }
 
 /// R311y214 — one conduit's outbound Frame SN generator, SPLIT per reliability channel, held
-/// under the conduit's lock ([`BatchTx::sn`]). Both zenoh and zenoh-pico split the TX SN by
+/// under the conduit's lock (`BatchTx::sn`). Both zenoh and zenoh-pico split the TX SN by
 /// reliability even at one priority conduit: zenoh's non-QoS `TransportPriorityTx { reliable,
 /// best_effort }` still holds two generators (`io/zenoh-transport/src/common/priority.rs`), and
 /// pico's `_z_transport_tx_get_sn(ztc, reliability)` mints from `_sn_tx_reliable` /
