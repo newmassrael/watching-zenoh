@@ -111,6 +111,13 @@ pub trait FaceSession {
         wz_session_core::link::LinkCause::UNSTATED
     }
 
+    /// Whether the link's session closed its transport whole rather than lost it with the link
+    /// (`SessionLinkActions::closed_whole`). The provided form says not, as [`Self::end_cause`]
+    /// tells nothing.
+    fn closed_whole(&self) -> bool {
+        false
+    }
+
     /// What a wait over the link's input found in its stack, `ready` or not, or, `true`, that the
     /// session's links moved since ([`LinkSupervisor::links_moved`]). Told only of a link its
     /// owner waits on. A link whose step passes over a stack that gave nothing reads it again once
@@ -496,6 +503,10 @@ impl<S: FaceSession, E, N: CountKind> FaceSession for Wire<S, E, N> {
 
     fn end_cause(&self) -> wz_session_core::link::LinkCause {
         self.session.end_cause()
+    }
+
+    fn closed_whole(&self) -> bool {
+        self.session.closed_whole()
     }
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -4950,6 +4961,10 @@ mod tests {
 
         fn end_cause(&self) -> wz_session_core::link::LinkCause {
             (**self).end_cause()
+        }
+
+        fn closed_whole(&self) -> bool {
+            (**self).closed_whole()
         }
 
         #[cfg(any(feature = "listen", feature = "group"))]
